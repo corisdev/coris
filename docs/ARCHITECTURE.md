@@ -46,6 +46,7 @@ added by the milestone that first uses it.
 |---|---|---|
 | UI | `gpui-kit` 0.13 (pins and re-exports GPUI, `gpui-base`, `gpui-component`) | in use |
 | Settings, files | `serde`, `toml`, `serde_json` | in use |
+| UI tests | `gpui-kit` feature `test-support`, development only: headless windows for layout and interaction tests in `coris_ui` | in use |
 | File tree | `notify` 9, `ignore` 0.4 | M1 |
 | Session state | `rusqlite` 0.44 | M1 |
 | Text buffer | the `gpui-component` editor's own rope | M2 |

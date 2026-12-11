@@ -11,3 +11,7 @@ gpui-kit.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The same pinned crate with its headless window harness, for window tests.
+gpui-kit = { workspace = true, features = ["test-support"] }
