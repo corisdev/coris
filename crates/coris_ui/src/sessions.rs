@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled as _, TestSupportExt as _, div, px,
+    Styled as _, TestSupportExt as _, div,
 };
 
 use crate::sample::{self, Session, SessionState};
@@ -10,16 +10,20 @@ use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, heading};
 
 pub fn render(cx: &App) -> impl IntoElement {
-    let mut list = div().flex().flex_col().gap(px(2.)).px(px(6.));
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_2))
+        .px(size(theme::SPACE_6));
     for (index, folder) in sample::FOLDERS.iter().enumerate() {
         list = list.child(
             div()
                 .h(size(theme::ROW_HEIGHT))
-                .pl(px(6.))
+                .pl(size(theme::SPACE_6))
                 .when_first(index == 0)
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(size(theme::SPACE_6))
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
                 .child(div().text_color(color(theme::MUTED)).child("▾"))
@@ -39,8 +43,8 @@ pub fn render(cx: &App) -> impl IntoElement {
         if !any {
             list = list.child(
                 div()
-                    .px(px(12.))
-                    .py(px(4.))
+                    .px(size(theme::SPACE_12))
+                    .py(size(theme::SPACE_4))
                     .text_size(size(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child("No sessions. Start one to work in this folder."),
@@ -48,7 +52,7 @@ pub fn render(cx: &App) -> impl IntoElement {
         }
     }
 
-    let mut agents = div().flex().flex_wrap().gap(px(6.));
+    let mut agents = div().flex().flex_wrap().gap(size(theme::SPACE_6));
     for agent in sample::AGENTS {
         agents = agents.child(chip().child(*agent));
     }
@@ -68,7 +72,7 @@ pub fn render(cx: &App) -> impl IntoElement {
             div()
                 .h(size(theme::TAB_BAR_HEIGHT))
                 .flex_shrink_0()
-                .px(px(12.))
+                .px(size(theme::SPACE_12))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -84,12 +88,12 @@ pub fn render(cx: &App) -> impl IntoElement {
         .child(div().flex_1())
         .child(
             div()
-                .p(px(12.))
+                .p(size(theme::SPACE_12))
                 .border_t_1()
                 .border_color(color(theme::BORDER))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(size(theme::SPACE_8))
                 .child(heading("AGENTS"))
                 .child(agents),
         )
@@ -103,7 +107,11 @@ trait FirstGroup {
 
 impl FirstGroup for Div {
     fn when_first(self, first: bool) -> Self {
-        if first { self } else { self.mt(px(8.)) }
+        if first {
+            self
+        } else {
+            self.mt(size(theme::SPACE_8))
+        }
     }
 }
 
@@ -112,18 +120,18 @@ fn session_card(session: &Session, cx: &App) -> impl IntoElement {
         .relative()
         .flex()
         .flex_col()
-        .gap(px(4.))
-        .pt(px(8.))
-        .pb(px(8.))
-        .pl(px(12.))
-        .pr(px(10.))
+        .gap(size(theme::SPACE_4))
+        .pt(size(theme::SPACE_8))
+        .pb(size(theme::SPACE_8))
+        .pl(size(theme::SPACE_12))
+        .pr(size(theme::SPACE_10))
         .rounded(size(theme::RADIUS_BUTTON))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(size(theme::SPACE_8))
                 .child(
                     div()
                         .flex_1()
@@ -143,7 +151,7 @@ fn session_card(session: &Session, cx: &App) -> impl IntoElement {
                 .left_0()
                 .top_0()
                 .bottom_0()
-                .w(px(2.))
+                .w(size(theme::INDICATOR_THICKNESS))
                 .rounded_l(size(theme::RADIUS_BUTTON))
                 .bg(color(theme::AGENT)),
         );
@@ -154,7 +162,7 @@ fn session_card(session: &Session, cx: &App) -> impl IntoElement {
 fn state(state: SessionState) -> AnyElement {
     match state {
         SessionState::NeedsApproval => chip()
-            .h(px(18.))
+            .h(size(theme::STATE_CHIP_HEIGHT))
             .border_color(color(theme::APPROVAL_BORDER))
             .text_color(color(theme::AGENT))
             .child("Approve")
@@ -169,10 +177,10 @@ fn state(state: SessionState) -> AnyElement {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(5.))
+            .gap(size(theme::SPACE_5))
             .text_size(size(theme::TEXT_SM))
             .text_color(color(theme::FOREGROUND))
-            .child(dot(theme::AGENT, 7.))
+            .child(dot(theme::AGENT, theme::DOT_SIZE))
             .child(elapsed)
             .into_any_element(),
     }
@@ -184,7 +192,7 @@ fn detail(session: &Session, cx: &App) -> impl IntoElement {
     let mut row = div()
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(size(theme::SPACE_4))
         .overflow_hidden()
         .whitespace_nowrap()
         .text_size(size(theme::TEXT_SM))

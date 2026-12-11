@@ -93,11 +93,75 @@ pub const WINDOW_WIDTH: f32 = 1440.;
 pub const WINDOW_HEIGHT: f32 = 900.;
 pub const MARK_SIZE: f32 = 22.;
 
+// Spacing: gaps, paddings and margins. The design puts them on a 2 px step
+// (`Tokens.dc.html`); the few off-step values are the ones `Main.dc.html` draws.
+pub const SPACE_2: f32 = 2.;
+pub const SPACE_4: f32 = 4.;
+/// Off the step: inside chips (`.chip` gap) and count badges, as in `Main.dc.html`.
+pub const SPACE_5: f32 = 5.;
+pub const SPACE_6: f32 = 6.;
+/// Off the step: the horizontal padding of `.chip` in `Main.dc.html`.
+pub const SPACE_7: f32 = 7.;
+pub const SPACE_8: f32 = 8.;
+pub const SPACE_10: f32 = 10.;
+pub const SPACE_12: f32 = 12.;
+pub const SPACE_14: f32 = 14.;
+pub const SPACE_16: f32 = 16.;
+pub const SPACE_18: f32 = 18.;
+pub const SPACE_20: f32 = 20.;
+pub const SPACE_24: f32 = 24.;
+
+// Sizes of small parts.
+/// The macOS window buttons, from the window's top-left corner, centred in the title bar.
+pub const WINDOW_BUTTONS_X: f32 = 12.;
+pub const WINDOW_BUTTONS_Y: f32 = 13.;
+/// The title bar's workspace switcher and command field, the composer's input line.
+pub const FIELD_HEIGHT: f32 = 26.;
+/// Buttons and fields: composer controls, permission choices, the search field.
+pub const CONTROL_HEIGHT: f32 = 28.;
+/// Square icon buttons in the composer.
+pub const ICON_BUTTON_SIZE: f32 = 28.;
+pub const SEND_BUTTON_SIZE: f32 = 30.;
+pub const ICON_SIZE: f32 = 17.;
+/// The settings icon in the title bar.
+pub const TITLE_BAR_ICON_SIZE: f32 = 18.;
+pub const CHIP_HEIGHT: f32 = 20.;
+/// Small chips: counts and the "agent" tag.
+pub const CHIP_HEIGHT_SMALL: f32 = 17.;
+/// The "Approve" state chip of a session.
+pub const STATE_CHIP_HEIGHT: f32 = 18.;
+/// Round count badges and the permission-mode letter.
+pub const BADGE_SIZE: f32 = 16.;
+pub const BADGE_MIN_WIDTH: f32 = 18.;
+/// Activity and language-server dots.
+pub const DOT_SIZE: f32 = 7.;
+pub const DOT_SIZE_SMALL: f32 = 6.;
+/// The active tab's line and the selected session's bar.
+pub const INDICATOR_THICKNESS: f32 = 2.;
+/// The bar beside lines the agent wrote, in the open file.
+pub const AGENT_LINE_BAR_WIDTH: f32 = 3.;
+pub const TERMINAL_TAB_BAR_HEIGHT: f32 = 30.;
+pub const TERMINAL_CURSOR_WIDTH: f32 = 8.;
+pub const TERMINAL_CURSOR_HEIGHT: f32 = 16.;
+/// The breadcrumb bar above the open file.
+pub const PATH_BAR_HEIGHT: f32 = 28.;
+pub const GUTTER_WIDTH: f32 = 34.;
+pub const PROBLEMS_HEADING_HEIGHT: f32 = 24.;
+/// File tree: indent per level, and where directories and files start.
+pub const TREE_INDENT: f32 = 16.;
+pub const TREE_DIR_INSET: f32 = 8.;
+pub const TREE_FILE_INSET: f32 = 14.;
+/// The change list: where a file row's name starts, and the status letter's column.
+pub const CHANGE_ROW_INSET: f32 = 34.;
+pub const CHANGE_STATUS_WIDTH: f32 = 12.;
+
 // Corner radii.
 pub const RADIUS_CHIP: f32 = 4.;
 pub const RADIUS_BUTTON: f32 = 6.;
 pub const RADIUS_CARD: f32 = 8.;
-pub const RADIUS_BUBBLE: f32 = 10.;
+/// `Tokens.dc.html` calls 10 "input"; `Main.dc.html` uses it for the user's message bubble.
+pub const RADIUS_INPUT: f32 = 10.;
+/// The composer box, as drawn in `Main.dc.html`.
 pub const RADIUS_COMPOSER: f32 = 12.;
 
 // Type: Inter 13/20 for the interface, JetBrains Mono 13/21 for code.

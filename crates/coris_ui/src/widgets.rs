@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     App, Div, FontWeight, Global, IntoElement, ParentElement as _, SharedString, Styled as _, Svg,
-    div, px, svg,
+    div, svg,
 };
 
 use crate::theme::{self, color, size};
@@ -45,9 +45,9 @@ pub fn chip() -> Div {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(5.))
-        .h(px(20.))
-        .px(px(7.))
+        .gap(size(theme::SPACE_5))
+        .h(size(theme::CHIP_HEIGHT))
+        .px(size(theme::SPACE_7))
         .rounded(size(theme::RADIUS_CHIP))
         .bg(color(theme::ELEVATED))
         .border_1()
@@ -61,7 +61,7 @@ pub fn chip() -> Div {
 pub fn dot(token: u32, diameter: f32) -> Div {
     div()
         .flex_shrink_0()
-        .size(px(diameter))
+        .size(size(diameter))
         .rounded_full()
         .bg(color(token))
 }
@@ -71,7 +71,7 @@ pub fn icon(name: gpui_kit::assets::IconName, side: f32, token: u32) -> Svg {
     svg()
         .path(name.path())
         .flex_shrink_0()
-        .size(px(side))
+        .size(size(side))
         .text_color(color(token))
 }
 

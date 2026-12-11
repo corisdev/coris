@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{Entity, FontWeight, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{Entity, FontWeight, IntoElement, ParentElement as _, Styled as _, div};
 
 use crate::sample;
 use crate::theme::{self, color, size};
@@ -14,8 +14,8 @@ pub fn render(input: &Entity<InputState>, agent: &'static str) -> impl IntoEleme
         .w_full()
         .max_w(size(theme::CHAT_MAX_WIDTH))
         .flex_shrink_0()
-        .px(px(24.))
-        .pb(px(18.))
+        .px(size(theme::SPACE_24))
+        .pb(size(theme::SPACE_18))
         .child(
             div()
                 .flex()
@@ -25,28 +25,37 @@ pub fn render(input: &Entity<InputState>, agent: &'static str) -> impl IntoEleme
                 .rounded(size(theme::RADIUS_COMPOSER))
                 .bg(color(theme::SUNKEN))
                 .child(
-                    div().flex().gap(px(6.)).pt(px(10.)).px(px(12.)).child(
-                        chip()
-                            .child(sample::ATTACHED_FILE)
-                            .child(div().text_color(color(theme::MUTED)).child("×")),
-                    ),
+                    div()
+                        .flex()
+                        .gap(size(theme::SPACE_6))
+                        .pt(size(theme::SPACE_10))
+                        .px(size(theme::SPACE_12))
+                        .child(
+                            chip()
+                                .child(sample::ATTACHED_FILE)
+                                .child(div().text_color(color(theme::MUTED)).child("×")),
+                        ),
                 )
                 .child(
-                    div().pt(px(8.)).pb(px(4.)).px(px(14.)).child(
-                        Input::new(input)
-                            .appearance(false)
-                            .h(px(26.))
-                            .text_size(size(theme::TEXT_INPUT)),
-                    ),
+                    div()
+                        .pt(size(theme::SPACE_8))
+                        .pb(size(theme::SPACE_4))
+                        .px(size(theme::SPACE_14))
+                        .child(
+                            Input::new(input)
+                                .appearance(false)
+                                .h(size(theme::FIELD_HEIGHT))
+                                .text_size(size(theme::TEXT_INPUT)),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
-                        .pt(px(6.))
-                        .px(px(8.))
-                        .pb(px(8.))
+                        .gap(size(theme::SPACE_4))
+                        .pt(size(theme::SPACE_6))
+                        .px(size(theme::SPACE_8))
+                        .pb(size(theme::SPACE_8))
                         .text_size(size(theme::TEXT_BASE))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(icon_button(IconName::Plus))
@@ -54,7 +63,7 @@ pub fn render(input: &Entity<InputState>, agent: &'static str) -> impl IntoEleme
                         .child(
                             control()
                                 .bg(color(theme::ELEVATED))
-                                .child(dot(theme::AGENT, 7.))
+                                .child(dot(theme::AGENT, theme::DOT_SIZE))
                                 .child(agent)
                                 .child(div().text_color(color(theme::MUTED)).child("▾")),
                         )
@@ -77,7 +86,7 @@ pub fn render(input: &Entity<InputState>, agent: &'static str) -> impl IntoEleme
                             control()
                                 .child(
                                     div()
-                                        .size(px(16.))
+                                        .size(size(theme::BADGE_SIZE))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -92,13 +101,13 @@ pub fn render(input: &Entity<InputState>, agent: &'static str) -> impl IntoEleme
                         )
                         .child(
                             div()
-                                .size(px(30.))
+                                .size(size(theme::SEND_BUTTON_SIZE))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .rounded(size(theme::RADIUS_CARD))
                                 .bg(color(theme::AGENT))
-                                .child(icon(IconName::ArrowUp, 17., theme::PANEL)),
+                                .child(icon(IconName::ArrowUp, theme::ICON_SIZE, theme::PANEL)),
                         ),
                 ),
         )
@@ -107,22 +116,22 @@ pub fn render(input: &Entity<InputState>, agent: &'static str) -> impl IntoEleme
 /// A 28 px square button holding one icon.
 fn icon_button(name: IconName) -> impl IntoElement {
     div()
-        .size(px(28.))
+        .size(size(theme::ICON_BUTTON_SIZE))
         .flex()
         .items_center()
         .justify_center()
         .rounded(size(theme::RADIUS_CHIP))
-        .child(icon(name, 17., theme::MUTED))
+        .child(icon(name, theme::ICON_SIZE, theme::MUTED))
 }
 
 /// A 28 px high labelled control, such as the agent selector.
 fn control() -> gpui_kit::Div {
     div()
-        .h(px(28.))
-        .px(px(8.))
+        .h(size(theme::CONTROL_HEIGHT))
+        .px(size(theme::SPACE_8))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(size(theme::SPACE_6))
         .rounded(size(theme::RADIUS_BUTTON))
         .whitespace_nowrap()
 }

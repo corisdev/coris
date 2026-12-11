@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{App, Image, IntoElement, ParentElement as _, Styled as _, div, img, px};
+use gpui_kit::{App, Image, IntoElement, ParentElement as _, Styled as _, div, img};
 
 use crate::sample;
 use crate::theme::{self, color, size};
@@ -17,14 +17,14 @@ pub fn render(mark: &Arc<Image>, cx: &App) -> impl IntoElement {
         .h(size(theme::TITLE_BAR_HEIGHT))
         .bg(color(theme::PANEL))
         .border_color(color(theme::BORDER))
-        .pr(px(12.))
+        .pr(size(theme::SPACE_12))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(size(theme::SPACE_12))
                 .child(
                     img(mark.clone())
                         .flex_shrink_0()
@@ -32,7 +32,7 @@ pub fn render(mark: &Arc<Image>, cx: &App) -> impl IntoElement {
                 )
                 .child(
                     chip()
-                        .h(px(26.))
+                        .h(size(theme::FIELD_HEIGHT))
                         .text_size(size(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(sample::WORKSPACE_NAME)
@@ -46,8 +46,8 @@ pub fn render(mark: &Arc<Image>, cx: &App) -> impl IntoElement {
                     div().flex_1().min_w_0().flex().justify_center().child(
                         div()
                             .w(size(theme::COMMAND_FIELD_WIDTH))
-                            .h(px(26.))
-                            .px(px(10.))
+                            .h(size(theme::FIELD_HEIGHT))
+                            .px(size(theme::SPACE_10))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -68,7 +68,7 @@ pub fn render(mark: &Arc<Image>, cx: &App) -> impl IntoElement {
                 )
                 .child(
                     chip()
-                        .child(dot(theme::AGENT, 7.))
+                        .child(dot(theme::AGENT, theme::DOT_SIZE))
                         .child(format!("{running} agents running")),
                 )
                 .child(
@@ -79,7 +79,7 @@ pub fn render(mark: &Arc<Image>, cx: &App) -> impl IntoElement {
                 )
                 .child(icon(
                     gpui_kit::assets::IconName::Settings,
-                    18.,
+                    theme::TITLE_BAR_ICON_SIZE,
                     theme::MUTED,
                 )),
         )
