@@ -1,17 +1,17 @@
-# ADE Constitution
+# Coris Constitution
 
-ADE is a Rust-native Agent Development Environment: a desktop app for running
-and supervising AI coding agents, with the editor, file and git tools a person
-needs to review their work. Architecture is described in
+Coris is a Rust-native agent development environment (ADE): a desktop app for
+running and supervising AI coding agents, with the editor, file and git tools
+a person needs to review their work. Architecture is described in
 `docs/ARCHITECTURE.md`; this document holds the rules every change must keep.
 
 ## Core Principles
 
 ### I. Core crates do not depend on GPUI
 
-Logic lives in core crates (`ade_settings`, `ade_workspace`, `ade_project`,
-`ade_lsp`, `ade_git`, `ade_terminal`, `ade_agent`) that MUST NOT depend on
-`gpui-kit` or any GPUI crate. Only `ade_ui` and the `ade` binary may. Views
+Logic lives in core crates (`coris_settings`, `coris_workspace`, `coris_project`,
+`coris_lsp`, `coris_git`, `coris_terminal`, `coris_agent`) that MUST NOT depend on
+`gpui-kit` or any GPUI crate. Only `coris_ui` and the `coris` binary may. Views
 are thin: they render state owned by a core crate and forward user actions to
 it. This keeps logic testable in CI without a window or GPU.
 
@@ -26,12 +26,12 @@ the app.
 
 Opening a folder MUST NOT execute anything from it. Language servers are off
 by default and start only after the project opts in through settings. Agents
-act through explicit permission decisions; ADE never auto-approves a tool call
+act through explicit permission decisions; Coris never auto-approves a tool call
 the user has not allowed.
 
-### IV. ADE holds no credentials
+### IV. Coris holds no credentials
 
-ADE MUST NOT store, log or transmit API keys or tokens. Authentication belongs
+Coris MUST NOT store, log or transmit API keys or tokens. Authentication belongs
 to each agent's own CLI and to the user's git credential helper and SSH agent.
 
 ### V. External protocols stay behind our own types
@@ -75,4 +75,4 @@ Amending it requires a change that states the reason and updates any spec or
 document the amendment contradicts. A plan that violates a principle MUST name
 the violation and justify it in its Complexity Tracking section.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-11 | **Last Amended**: 2026-12-11
+**Version**: 1.0.1 | **Ratified**: 2026-12-11 | **Last Amended**: 2026-12-11

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-default-members = ["crates/ade"]
+default-members = ["crates/coris"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,12 +11,12 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-ade_settings = { path = "crates/ade_settings" }
-ade_ui = { path = "crates/ade_ui" }
+coris_settings = { path = "crates/coris_settings" }
+coris_ui = { path = "crates/coris_ui" }
 
 # UI. `gpui-kit` pins the matching GPUI release and re-exports GPUI plus
-# gpui-component, so it is the only UI dependency. Only `ade_ui` and the
-# `ade` binary may depend on it.
+# gpui-component, so it is the only UI dependency. Only `coris_ui` and the
+# `coris` binary may depend on it.
 gpui-kit = { version = "0.13", features = ["tree-sitter"] }
 
 # Core

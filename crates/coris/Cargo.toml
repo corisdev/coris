@@ -1,0 +1,13 @@
+[package]
+name = "coris"
+description = "Coris, an agent development environment (ADE)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+coris_ui.workspace = true
+
+[lints]
+workspace = true

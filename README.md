@@ -1,8 +1,8 @@
-# ADE
+# Coris
 
-An Agent Development Environment: a Rust-native desktop app for running and
-supervising AI coding agents (Claude Code, Codex and others), with a file
-explorer, code editor, source control and commit graph alongside.
+Coris is an agent development environment (ADE): a Rust-native desktop app for
+running and supervising AI coding agents (Claude Code, Codex and others), with
+a file explorer, code editor, source control and commit graph alongside.
 
 Built on [GPUI](https://github.com/zed-industries/gpui) through
 [GPUI Kit](https://github.com/longbridge/gpui-kit).
