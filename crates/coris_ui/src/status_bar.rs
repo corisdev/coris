@@ -1,0 +1,63 @@
+//! Status bar: branch, sync state, problems, language server and agent link.
+
+use gpui_kit::{
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    TestSupportExt as _, div, px,
+};
+
+use crate::sample;
+use crate::theme::{self, color, size};
+use crate::widgets::{Fonts, dot};
+
+pub fn render(cx: &App) -> impl IntoElement {
+    let session = sample::selected_session();
+    let errors = sample::PROBLEMS.iter().filter(|p| p.error).count();
+    let warnings = sample::PROBLEMS.len() - errors;
+    let (ahead, behind) = sample::AHEAD_BEHIND;
+    div()
+        .id("status-bar")
+        .h(size(theme::STATUS_BAR_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .px(px(12.))
+        .bg(color(theme::PANEL))
+        .border_t_1()
+        .border_color(color(theme::BORDER))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::FOREGROUND))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .font_family(Fonts::mono(cx))
+                .child(session.branch.unwrap_or("main")),
+        )
+        .child(format!("↑{ahead} ↓{behind}"))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(div().text_color(color(theme::DANGER)).child("●"))
+                .child(errors.to_string())
+                .child(
+                    div()
+                        .pl(px(8.))
+                        .text_color(color(theme::WARNING))
+                        .child("▲"),
+                )
+                .child(warnings.to_string()),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(dot(theme::SUCCESS, 7.))
+                .child(sample::LSP_STATUS),
+        )
+        .child(format!("{} · {}", session.agent, sample::AGENT_PROTOCOL))
+        .test_support()
+}
