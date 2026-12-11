@@ -8,9 +8,9 @@
 
 **Input**: The Search tab of the right sidebar: search the workspace's files, results grouped by folder and file, matches highlighted in the editor. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `b04f7ee`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/Search.dc.html`
+**Screens**: `screens/Search.dc.html`; `screens/SettingsGeneral.dc.html` ("Hide ignored files"); `screens/SettingsKeymap.dc.html` ("Find in workspace")
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -94,10 +94,11 @@ Part B. The search reads the workspace's files, skips ignored ones, and its resu
 
 **Part B, real data** (depends on `coris_project`, M1 and M2; the editor, M2; `coris_agent`, M6)
 
-- **FR-006**: The search MUST honor match case, whole word and regular expression, and MUST skip ignored and binary files.
-- **FR-007**: The search MUST run off the interface thread, stream results, and be cancelled by a new query.
-- **FR-008**: Searching MUST NOT run any program from the workspace (constitution III).
-- **FR-009**: The core search logic MUST live in a core crate and be tested without a window (constitution I and II).
+- **FR-006**: The search MUST honor match case, whole word and regular expression, and MUST skip binary files and, while Settings › General "Hide ignored files" is on (the default), files matched by ignore rules (`014-settings-general`); the summary says "ignored files skipped" only then.
+- **FR-007**: "Find in workspace" (Ctrl Shift F in the default keymap) MUST open the Search tab with focus in the field.
+- **FR-008**: The search MUST run off the interface thread, stream results, and be cancelled by a new query.
+- **FR-009**: Searching MUST NOT run any program from the workspace (constitution III).
+- **FR-010**: The core search logic MUST live in a core crate and be tested without a window (constitution I and II).
 
 ### Key Entities
 
