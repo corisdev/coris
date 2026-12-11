@@ -8,9 +8,9 @@
 
 **Input**: Split the center column in two so one session's chat sits beside another session's terminal. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `b04f7ee`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/Split.dc.html`
+**Screens**: `screens/Split.dc.html`; `screens/SettingsKeymap.dc.html` ("Split right")
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -31,7 +31,7 @@ A developer splits the center column and follows one agent's chat while another 
 
 **Acceptance Scenarios**:
 
-1. **Given** the main window with one center pane, **When** the user presses "Split right" in the center tab bar, **Then** the center column shows two panes of equal width divided by a `border` line, and the right sidebar is hidden.
+1. **Given** the main window with one center pane, **When** the user presses "Split right" in the center tab bar or its key binding (Ctrl \ in the default keymap, `017-settings-keymap`), **Then** the center column shows two panes of equal width divided by a `border` line, and the right sidebar is hidden.
 2. **Given** a pane, **When** it renders, **Then** it has a 30-high header on `panel` with a session state dot, the session title in `foreground-bright`, "<agent> · <folder>" in `muted` (with "· terminal" for a terminal session), and the branch as a chip in the code font on the right.
 3. **Given** a chat pane, **When** it renders, **Then** it shows the conversation and its own composer, as in the Chat tab of `003-main-shell`.
 4. **Given** a terminal pane, **When** it renders, **Then** it shows the terminal in the code font at 13 with a line height of 21 on `background`.
