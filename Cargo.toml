@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/ade"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+ade_settings = { path = "crates/ade_settings" }
+ade_ui = { path = "crates/ade_ui" }
+
+# UI. `gpui-kit` pins the matching GPUI release and re-exports GPUI plus
+# gpui-component, so it is the only UI dependency. Only `ade_ui` and the
+# `ade` binary may depend on it.
+gpui-kit = { version = "0.13", features = ["tree-sitter"] }
+
+# Core
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1

@@ -1,0 +1,18 @@
+[package]
+name = "ade_workspace"
+description = "Multi-root workspaces and the .ade-workspace file."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ade_settings.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

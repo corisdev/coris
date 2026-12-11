@@ -1,0 +1,150 @@
+# Architecture
+
+ADE is a desktop app for running and supervising AI coding agents (Claude
+Code, Codex and others) across the folders of a workspace, with the tools a
+person needs to review what the agents do: a file explorer, a code editor
+with per-project language servers, source control and a commit graph.
+
+Rules that every change must keep are in
+[`.specify/memory/constitution.md`](../.specify/memory/constitution.md).
+
+## Crates
+
+Logic and UI are separate. Core crates hold the logic and do not depend on
+GPUI, so they are tested without a window. `ade_ui` holds thin views over them.
+
+```
+ade ──► ade_ui ──► (core crates, as panels are built)
+                    ade_workspace ──► ade_settings
+                    ade_lsp ───────► ade_settings
+                    ade_project
+                    ade_git
+                    ade_terminal
+                    ade_agent
+```
+
+| Crate | Responsibility | GPUI |
+|---|---|---|
+| `ade` | Binary. Starts the app. | yes |
+| `ade_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
+| `ade_settings` | Settings schema and the three layers: user, workspace, project. | no |
+| `ade_workspace` | Multi-folder workspace, the `.ade-workspace` file, session state. | no |
+| `ade_project` | One folder: file tree, file watching, ignore rules, file contents. | no |
+| `ade_lsp` | Language server processes, keyed by `(project root, server)`. | no |
+| `ade_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
+| `ade_terminal` | PTY and terminal emulation. | no |
+| `ade_agent` | Agent registry, ACP sessions, permission decisions, worktrees. | no |
+
+## Dependencies
+
+Only dependencies in use are in `Cargo.toml`. The rest of this table is the
+intended choice for each area, with the version current on 2026-12-11; each is
+added by the milestone that first uses it.
+
+| Area | Crate | Status |
+|---|---|---|
+| UI | `gpui-kit` 0.13 (pins and re-exports GPUI, `gpui-base`, `gpui-component`) | in use |
+| Settings, files | `serde`, `toml`, `serde_json` | in use |
+| File tree | `notify` 9, `ignore` 0.4 | M1 |
+| Session state | `rusqlite` 0.44 | M1 |
+| Text buffer | the `gpui-component` editor's own rope | M2 |
+| LSP | `lsp-types` 0.97 (the version `gpui-component` uses), own stdio client | M2 |
+| Terminal | `portable-pty` 0.9, `alacritty_terminal` 0.26 | M3 |
+| Git | `git2` 0.21 for reads; the `git` CLI for fetch, pull, push | M4 |
+| Agents | `agent-client-protocol` 5 | M6 |
+
+`gpui-kit` needs a recent stable Rust; the toolchain is pinned in
+`rust-toolchain.toml`.
+
+## Design
+
+### Workspace
+
+One window shows one workspace: an ordered list of folders (projects), as in a
+VS Code multi-root workspace. It is saved as a `*.ade-workspace` JSON file:
+
+```json
+{ "folders": [{ "path": "api" }, { "path": "/srv/web", "name": "Web" }], "settings": {} }
+```
+
+Recent workspaces and per-workspace layout (dock sizes, open tabs) are stored
+in SQLite in the user data directory, not in the workspace file, so the file
+can be committed and shared.
+
+### Settings
+
+Three layers, the later overriding the earlier per key:
+
+1. user: `~/.config/ade/settings.toml`
+2. workspace: the `settings` key of the workspace file
+3. project: `<project>/.ade/settings.toml`
+
+### Language servers, per project
+
+```toml
+[lsp]
+enabled = true                 # master switch for this project
+
+[lsp.servers.rust-analyzer]
+enabled = false                # switch off one server
+```
+
+`ade_lsp` keys servers by `(project root, server name)`. When settings change
+it starts and stops servers immediately. The status bar shows the state and
+offers the switch. The master switch defaults to off, because a language
+server runs code chosen by the repository.
+
+### Source control
+
+One section per repository in the workspace: staged, unstaged and untracked
+changes; stage and unstage by file and by hunk; diff view; commit; branch
+switch and create; fetch, pull, push; stash.
+
+### Commit graph
+
+`ade_git` walks commits in topological order and assigns each a lane. This is
+a pure function with unit tests. The UI draws rows in a virtualized list and
+loads history in pages, so large repositories stay responsive. Selecting a
+commit shows its details and diff; the context menu offers checkout,
+cherry-pick, revert, branch and tag.
+
+### Agents
+
+- **Registry.** An agent is `{ id, name, acp command, cli command, env }`.
+  Claude Code and Codex are built in (`ade_agent::builtin_agents`); users add
+  others in settings.
+- **ACP sessions.** The agent's ACP adapter runs as a subprocess speaking
+  JSON-RPC on stdio. The chat panel streams messages and tool calls, asks the
+  user for permission decisions, and shows proposed edits as diffs to accept
+  or reject. Several sessions run in parallel, each bound to one project.
+- **Terminal.** Any agent's CLI can also run in an embedded terminal, for
+  features only its own interface has. This also works when an adapter breaks.
+- **Isolation.** A session can run in its own `git worktree`, so parallel
+  agents do not overwrite each other's work.
+- **Credentials.** ADE stores none. Each agent's CLI handles its own login.
+
+## Milestones
+
+| | Scope | Done when |
+|---|---|---|
+| M0 | Workspace of crates with their boundaries, empty window, CI, docs | **done** |
+| M1 | Dock layout, multi-folder workspace, file explorer, settings | a folder opens and its tree can be browsed |
+| M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch | completion and diagnostics from rust-analyzer |
+| M3 | Terminal: PTY, tabs, agent CLIs | `claude` runs inside the app |
+| M4 | Source control: status, diff, hunk staging, commit, branches, sync | a full commit without leaving the app |
+| M5 | Commit graph | smooth on a repository of 100,000 commits |
+| M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees | Claude Code and Codex run side by side |
+| M7 | Command palette, keymap, themes, packaging for macOS and Linux | installable builds |
+
+The terminal comes before ACP because it gives a working agent at the lowest
+cost. Each milestone is specified under `specs/` before it is built; M1 is
+[`specs/001-app-shell/spec.md`](../specs/001-app-shell/spec.md).
+
+## Risks
+
+- **GPUI and gpui-kit are pre-1.0.** Versions are pinned and upgraded on
+  purpose; the core/UI split limits how much an upgrade touches.
+- **The `gpui-component` editor is less complete than a mature editor.**
+  Accepted, since agents are the focus; reassessed in M2.
+- **ACP and its adapters are still moving.** ACP types stay inside
+  `ade_agent`; the terminal is the fallback.
