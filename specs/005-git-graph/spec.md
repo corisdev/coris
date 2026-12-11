@@ -8,9 +8,9 @@
 
 **Input**: The Git Graph tab of the center column: commit graph, action bar for the selected commit, file diff in Unified and Split modes, and 3-way conflict resolution. Depends on `003-main-shell` and `004-git-panel` (the right sidebar of this screen is the git panel).
 
-**Design reference**: `corisdev/coris-design` @ `b04f7ee`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/SourceControl.dc.html`
+**Screens**: `screens/SourceControl.dc.html`; `screens/Dialogs.dc.html` (confirm and error dialogs); `screens/SettingsKeymap.dc.html` ("Open Git Graph")
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -31,7 +31,7 @@ A developer opens the Git Graph tab and sees the commits of one repository as ro
 
 **Acceptance Scenarios**:
 
-1. **Given** the center tab bar, **When** the user selects Git Graph (from the tab bar, the "Review diff" link in the chat, or the branch name in the status bar), **Then** the tab is active and the center shows the graph above the diff pane.
+1. **Given** the center tab bar, **When** the user selects Git Graph (from the tab bar, the "Review diff" link in the chat, the branch name in the status bar, or "Open Git Graph", Ctrl Shift G in the default keymap), **Then** the tab is active and the center shows the graph above the diff pane.
 2. **Given** the graph, **When** it renders, **Then** a 26-high header row reads GRAPH (64), DESCRIPTION (remaining width), AUTHOR (110), DATE (76), COMMIT (64) in upper case, weight 600, `muted`.
 3. **Given** a commit row, **When** it renders, **Then** it is 30 high, with a 64-wide graph cell of lanes 18 apart and a commit dot of radius 4.5, then ref chips, the message (cut with an ellipsis), the author, the age in `muted` and the short id in the code font.
 4. **Given** lanes, **When** they render, **Then** the main branch lane uses `primary`, an agent branch lane uses `agent`, and further lanes use `success` and `purple`.
@@ -54,8 +54,9 @@ The developer selects a commit and checks it out, cherry-picks it, reverts it or
 
 1. **Given** the graph, **When** the user selects a row, **Then** it gets the `selected` background and the 44-high action bar below the graph shows its message (`foreground-bright`, weight 600), "short id · author · age", and the buttons Checkout, Cherry-pick, Revert, Branch.
 2. **Given** a selected commit, **When** the user presses Checkout, Cherry-pick or Revert, **Then** that git operation runs on the selected commit (Part B; in Part A the buttons render without effect).
-3. **Given** a selected commit, **When** the user presses Branch, **Then** [NEEDS CLARIFICATION: how is the new branch's name entered? No dialog or inline field is designed.]
-4. **Given** a selected commit, **When** the diff pane renders, **Then** [NEEDS CLARIFICATION: does the diff pane show the selected commit's changes, or always HEAD against the working tree as in the design ("HEAD compared with working tree")?]
+3. **Given** a session that is working in this folder, **When** the user presses Checkout, **Then** the confirm dialog of `Dialogs.dc.html` asks "Switch to <branch> while an agent is running?", names the session and its branch and says switching pauses it, with Cancel, "Pause and switch" (default) and a "Don't ask again" check box.
+4. **Given** a selected commit, **When** the user presses Branch, **Then** [NEEDS CLARIFICATION: how is the new branch's name entered? No dialog or inline field is designed.]
+5. **Given** a selected commit, **When** the diff pane renders, **Then** [NEEDS CLARIFICATION: does the diff pane show the selected commit's changes, or always HEAD against the working tree as in the design ("HEAD compared with working tree")?]
 
 ---
 
@@ -110,7 +111,7 @@ Part B. The graph, diffs and conflicts come from the repository selected in the 
 1. **Given** a repository, **When** the graph opens, **Then** commits are shown in topological order with lanes from `coris_git`, and history loads in pages as the user scrolls.
 2. **Given** the repository selector, **When** the user picks another repository of the workspace, **Then** the graph, diff pane and status bar show that repository.
 3. **Given** the branch filter, **When** the user picks a branch, **Then** only commits reachable from it are shown.
-4. **Given** an operation that fails (for example checkout with conflicting local changes), **When** git refuses, **Then** the user sees git's reason and the repository is unchanged.
+4. **Given** an operation that fails (for example checkout with conflicting local changes), **When** git refuses, **Then** the error dialog of `Dialogs.dc.html` says what failed and what to do next, with git's output under Details, and the repository is unchanged.
 5. **Given** "Ask agent to resolve", **When** the user presses it, **Then** the conflict is handed to an agent session and the proposed result appears in Result for the user to accept or edit before Mark resolved.
 
 ### Edge Cases
@@ -138,7 +139,7 @@ Part B. The graph, diffs and conflicts come from the repository selected in the 
 
 - **FR-007**: Lane assignment MUST be a pure function in `coris_git` with unit tests, as `docs/ARCHITECTURE.md` describes.
 - **FR-008**: The graph MUST draw only visible rows and load history in pages.
-- **FR-009**: Checkout, cherry-pick, revert and branch MUST run on the selected commit and report failures without changing the repository.
+- **FR-009**: Checkout, cherry-pick, revert and branch MUST run on the selected commit and report failures with the error dialog of `013-dialogs` without changing the repository; Checkout MUST confirm first while a session works in the folder.
 - **FR-010**: Stage hunk and Discard hunk MUST act on one hunk only.
 - **FR-011**: The 3-way view MUST be fed from the index's conflict stages; Mark resolved MUST write the result and stage it.
 - **FR-012**: Whether a commit is the agent's or the user's MUST be decided from Coris's session records and the user's git identity, not from the author name alone.
