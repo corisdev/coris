@@ -8,9 +8,9 @@
 
 **Input**: The parts of the design that no other spec covers: composer controls (agent menu, model, attach, commands, dictate, permission mode, attached file chip), the permission card in the chat, the language server switches outside Settings and the Problems panel, the title bar's workspace chip and session counters, the "+ Add" and "+ Add folder to workspace" entries, and the Terminal and file tabs with real data. It also lists the menus and forms the design names but does not draw, and the Brand screen. Depends on `003-main-shell`; relates to `006-new-session` (agents), `007-settings` (language server switches, agents) and `011-split-view` (chat in a pane).
 
-**Design reference**: `corisdev/coris-design` @ `b04f7ee`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/Main.dc.html`; `screens/Split.dc.html` (the same permission card and composer in a pane); `screens/Brand.dc.html` (listed only to record that it is out of scope)
+**Screens**: `screens/Main.dc.html`; `screens/Split.dc.html` (the same permission card and composer in a pane); `screens/Dialogs.dc.html` (permission from another session, language server warning); `screens/SettingsPermissions.dc.html` (modes, command rules, trusted folders); `screens/SettingsGeneral.dc.html` (notifications); `screens/SettingsKeymap.dc.html` (approve and deny keys); `screens/Brand.dc.html` (listed only to record that it is out of scope)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -36,7 +36,8 @@ A developer reads a pending request in the chat, sees the exact command, and all
 3. **Given** the card, **When** the user presses Deny, **Then** it is replaced by a row with a `danger` cross, "Denied", the command and an Undo button, followed by the agent's reply.
 4. **Given** a denied request in Part A, **When** the user presses Undo, **Then** the card returns to pending.
 5. **Given** the sessions sidebar and the title bar, **When** a request is pending, **Then** the session row shows the "Approve" chip and the title bar's "N needs approval" counter includes it; when it is decided, both update.
-6. **Given** Always allow, **When** the user presses it, **Then** the rule is remembered for [NEEDS CLARIFICATION: how far does "Always allow <command>" reach: this session, this folder, the workspace, or every workspace of the user, and in which settings layer is it stored?]
+6. **Given** Always allow, **When** the user presses it, **Then** an Allow command rule for the command's prefix (`<prefix> *`) is added to Settings › Permissions › Command rules (`015-settings-permissions`), scoped to the session's folder as the design's rules show ("cargo test *" · api), where the user can see and remove it.
+7. **Given** a pending request that has focus, **When** the user presses Ctrl Enter or Ctrl Backspace (default keymap, `017-settings-keymap`), **Then** the request is allowed once or denied.
 
 ---
 
@@ -56,7 +57,7 @@ The developer opens the agent menu under the message field, picks another agent,
 4. **Given** the menu, **When** the user presses "+ Add agent" (below a `border` divider), **Then** Settings opens at the Agents section (`007-settings`).
 5. **Given** the composer, **When** a file is attached, **Then** a chip with the file name and a `×` shows above the field; pressing `×` removes it.
 6. **Given** the attach button ("Attach a file"), **When** the user presses it, **Then** the system file dialog opens and the chosen file is added as a chip.
-7. **Given** the permission mode control, **When** it renders, **Then** it shows a circled initial and the mode's name ("A", "Auto"), whose meaning is [NEEDS CLARIFICATION: which permission modes exist and what does "Auto" let the agent do without asking? Constitution III forbids approving a tool call the user has not allowed.]
+7. **Given** the permission mode control, **When** it renders, **Then** it shows a circled initial and the session's mode, one of the modes of Settings › Permissions (`015-settings-permissions`): Ask ("Every edit and every command asks first."), Accept edits ("File edits in the workspace go through; commands still ask."), Auto ("The agent decides. Deny rules and untrusted folders still apply."); a new session starts in the default mode set there. The menu that changes it for one session is not drawn (see Waiting for design).
 8. **Given** a session that has already started, **When** the user picks another agent in the menu, **Then** [NEEDS CLARIFICATION: does picking another agent switch the running session to it, start a new session with the same context, or apply only to sessions that have not started?]
 
 ---
@@ -73,7 +74,7 @@ The developer sees whether a folder's language servers are on from the Files tab
 
 1. **Given** the Files tab, **When** a folder row renders, **Then** it ends with a chip with a 6 px dot (`success` on, `subtle` off) and "LSP on" or "LSP off".
 2. **Given** the status bar, **When** it renders, **Then** it shows a 7 px dot and "<server> on for <folder>" or "Language servers off for <folder>" for the folder of the active file or session.
-3. **Given** the Files chip or the status bar entry, **When** the user presses it, **Then** that folder's language servers switch on or off, and every place listed here updates.
+3. **Given** the Files chip or the status bar entry, **When** the user presses it, **Then** that folder's language servers switch on or off, and every place listed here updates; turning them on for a folder that is not trusted first shows the warning dialog of `007-settings`, User Story 2, scenario 7.
 4. **Given** language servers off, **When** the Problems panel renders, **Then** it reads "Language servers are off for <folder>, so there are no diagnostics." with a "Turn on for <folder>" button, which switches them on.
 5. **Given** language servers off, **When** the editor and the status bar render, **Then** the error line has no tint and the error and warning counts read 0.
 6. **Given** a switch from any of these places, **When** it changes, **Then** the result is the same as switching the folder in Settings (`007-settings`, User Story 2), written to the same layer.
@@ -150,7 +151,7 @@ Part B. The file tab edits the file and marks the lines the agent added.
 - A workspace with no sessions: both title bar counters are hidden.
 - A folder whose language has no known server: its Files chip reads "LSP off" and the switch explains there is nothing to start.
 - A permission request that arrives while the user types: the card appears in the conversation; focus stays in the composer.
-- A permission request for a session not on screen: the session row's Approve chip and the title bar counter show it.
+- A permission request for a session not on screen: the session row's Approve chip and the title bar counter show it, and the "agent permission from another session" dialog of `Dialogs.dc.html` opens (agent-colored frame, the session and folder, the command, "Open session", Deny, Allow once as the default). When Coris is in the background, Settings › General "An agent needs approval" decides whether a system notification is sent (`014-settings-general`).
 - An attached file that is deleted before sending: its chip says it is missing and the message sends without it.
 - Long commands in the permission card wrap inside the code block rather than widening the card.
 
@@ -169,7 +170,7 @@ Part B. The file tab edits the file and marks the lines the agent added.
 
 **Part B, real data** (depends on `coris_agent`, M6; `coris_lsp`, M2; `coris_settings` and `coris_workspace`, M1; `coris_terminal`, M3; the editor, M2)
 
-- **FR-007**: Permission requests MUST come from the session's agent and each decision MUST go back to that session only; Coris MUST NOT decide on the user's behalf (constitution III).
+- **FR-007**: Permission requests MUST come from the session's agent and each decision MUST go back to that session only; Coris MUST NOT decide on the user's behalf (constitution III). A request is decided without asking only by the session's mode, the per-action settings and the command rules the user set (`015-settings-permissions`); Deny rules and untrusted folders always apply.
 - **FR-008**: Once a decision has reached the agent it MUST NOT be presented as reversible; Undo is shown only in Part A (see Out of scope).
 - **FR-009**: The agent menu MUST list the agent registry with each agent's installed state, found without running it.
 - **FR-010**: The language server switches MUST write the folder setting through `coris_settings`, and `coris_lsp` MUST start or stop that folder's servers without restarting Coris.
@@ -195,11 +196,10 @@ The design names these controls but does not draw what they open. They render wi
 | Model selector menu | Composer | this spec |
 | Commands button ("Commands") | Composer | this spec |
 | Dictate button ("Dictate") | Composer | this spec |
-| Permission mode menu | Composer | this spec, after the clarification in User Story 2 |
+| Permission mode menu (the modes are known, the menu is not drawn) | Composer | this spec |
 | "More" and "More commit actions" menus | Git panel | `004-git-panel` |
 | Commit context menu ("checkout, cherry-pick, revert, branch and tag" in `docs/ARCHITECTURE.md`) | Git Graph | `005-git-graph` |
 | Agent Edit and "+ Add agent" forms | Settings | `007-settings` |
-| General, Permissions, Appearance, Keymap sections | Settings | `007-settings` |
 | "Install guide" target | Welcome | `009-welcome` |
 
 ## Out of scope
