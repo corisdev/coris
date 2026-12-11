@@ -1,9 +1,10 @@
 # Architecture
 
-ADE is a desktop app for running and supervising AI coding agents (Claude
-Code, Codex and others) across the folders of a workspace, with the tools a
-person needs to review what the agents do: a file explorer, a code editor
-with per-project language servers, source control and a commit graph.
+Coris is an agent development environment (ADE): a desktop app for running and
+supervising AI coding agents (Claude Code, Codex and others) across the
+folders of a workspace, with the tools a person needs to review what the
+agents do: a file explorer, a code editor with per-project language servers,
+source control and a commit graph.
 
 Rules that every change must keep are in
 [`.specify/memory/constitution.md`](../.specify/memory/constitution.md).
@@ -11,29 +12,29 @@ Rules that every change must keep are in
 ## Crates
 
 Logic and UI are separate. Core crates hold the logic and do not depend on
-GPUI, so they are tested without a window. `ade_ui` holds thin views over them.
+GPUI, so they are tested without a window. `coris_ui` holds thin views over them.
 
 ```
-ade ──► ade_ui ──► (core crates, as panels are built)
-                    ade_workspace ──► ade_settings
-                    ade_lsp ───────► ade_settings
-                    ade_project
-                    ade_git
-                    ade_terminal
-                    ade_agent
+coris ──► coris_ui ──► (core crates, as panels are built)
+                        coris_workspace ──► coris_settings
+                        coris_lsp ───────► coris_settings
+                        coris_project
+                        coris_git
+                        coris_terminal
+                        coris_agent
 ```
 
 | Crate | Responsibility | GPUI |
 |---|---|---|
-| `ade` | Binary. Starts the app. | yes |
-| `ade_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
-| `ade_settings` | Settings schema and the three layers: user, workspace, project. | no |
-| `ade_workspace` | Multi-folder workspace, the `.ade-workspace` file, session state. | no |
-| `ade_project` | One folder: file tree, file watching, ignore rules, file contents. | no |
-| `ade_lsp` | Language server processes, keyed by `(project root, server)`. | no |
-| `ade_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
-| `ade_terminal` | PTY and terminal emulation. | no |
-| `ade_agent` | Agent registry, ACP sessions, permission decisions, worktrees. | no |
+| `coris` | Binary. Starts the app. | yes |
+| `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
+| `coris_settings` | Settings schema and the three layers: user, workspace, project. | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state. | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents. | no |
+| `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
+| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
+| `coris_terminal` | PTY and terminal emulation. | no |
+| `coris_agent` | Agent registry, ACP sessions, permission decisions, worktrees. | no |
 
 ## Dependencies
 
@@ -61,7 +62,7 @@ added by the milestone that first uses it.
 ### Workspace
 
 One window shows one workspace: an ordered list of folders (projects), as in a
-VS Code multi-root workspace. It is saved as a `*.ade-workspace` JSON file:
+VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 
 ```json
 { "folders": [{ "path": "api" }, { "path": "/srv/web", "name": "Web" }], "settings": {} }
@@ -75,9 +76,9 @@ can be committed and shared.
 
 Three layers, the later overriding the earlier per key:
 
-1. user: `~/.config/ade/settings.toml`
+1. user: `~/.config/coris/settings.toml`
 2. workspace: the `settings` key of the workspace file
-3. project: `<project>/.ade/settings.toml`
+3. project: `<project>/.coris/settings.toml`
 
 ### Language servers, per project
 
@@ -89,7 +90,7 @@ enabled = true                 # master switch for this project
 enabled = false                # switch off one server
 ```
 
-`ade_lsp` keys servers by `(project root, server name)`. When settings change
+`coris_lsp` keys servers by `(project root, server name)`. When settings change
 it starts and stops servers immediately. The status bar shows the state and
 offers the switch. The master switch defaults to off, because a language
 server runs code chosen by the repository.
@@ -102,7 +103,7 @@ switch and create; fetch, pull, push; stash.
 
 ### Commit graph
 
-`ade_git` walks commits in topological order and assigns each a lane. This is
+`coris_git` walks commits in topological order and assigns each a lane. This is
 a pure function with unit tests. The UI draws rows in a virtualized list and
 loads history in pages, so large repositories stay responsive. Selecting a
 commit shows its details and diff; the context menu offers checkout,
@@ -111,7 +112,7 @@ cherry-pick, revert, branch and tag.
 ### Agents
 
 - **Registry.** An agent is `{ id, name, acp command, cli command, env }`.
-  Claude Code and Codex are built in (`ade_agent::builtin_agents`); users add
+  Claude Code and Codex are built in (`coris_agent::builtin_agents`); users add
   others in settings.
 - **ACP sessions.** The agent's ACP adapter runs as a subprocess speaking
   JSON-RPC on stdio. The chat panel streams messages and tool calls, asks the
@@ -121,7 +122,7 @@ cherry-pick, revert, branch and tag.
   features only its own interface has. This also works when an adapter breaks.
 - **Isolation.** A session can run in its own `git worktree`, so parallel
   agents do not overwrite each other's work.
-- **Credentials.** ADE stores none. Each agent's CLI handles its own login.
+- **Credentials.** Coris stores none. Each agent's CLI handles its own login.
 
 ## Milestones
 
@@ -147,4 +148,4 @@ cost. Each milestone is specified under `specs/` before it is built; M1 is
 - **The `gpui-component` editor is less complete than a mature editor.**
   Accepted, since agents are the focus; reassessed in M2.
 - **ACP and its adapters are still moving.** ACP types stay inside
-  `ade_agent`; the terminal is the fallback.
+  `coris_agent`; the terminal is the fallback.

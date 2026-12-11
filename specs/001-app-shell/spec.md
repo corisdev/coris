@@ -12,7 +12,7 @@
 
 ### User Story 1 - Open a folder and browse it (Priority: P1)
 
-A developer starts ADE, opens a project folder and sees its files in an explorer panel. They expand and collapse directories and can tell at a glance which entries git ignores.
+A developer starts Coris, opens a project folder and sees its files in an explorer panel. They expand and collapse directories and can tell at a glance which entries git ignores.
 
 **Why this priority**: Every later feature (editing, git, agents) acts on an open project. Nothing else is usable without it.
 
@@ -20,10 +20,10 @@ A developer starts ADE, opens a project folder and sees its files in an explorer
 
 **Acceptance Scenarios**:
 
-1. **Given** ADE has no workspace open, **When** the user chooses "Open Folder" and picks a directory, **Then** the explorer shows that directory's children, directories before files, each group sorted by name.
+1. **Given** Coris has no workspace open, **When** the user chooses "Open Folder" and picks a directory, **Then** the explorer shows that directory's children, directories before files, each group sorted by name.
 2. **Given** an open project, **When** the user expands a directory, **Then** its children appear, and collapsing hides them again.
 3. **Given** a project whose `.gitignore` excludes `target/`, **When** the explorer shows the root, **Then** `target/` is visibly dimmed.
-4. **Given** an open project, **When** a file is created, renamed or deleted outside ADE, **Then** the explorer reflects the change within 1 second without user action.
+4. **Given** an open project, **When** a file is created, renamed or deleted outside Coris, **Then** the explorer reflects the change within 1 second without user action.
 
 ---
 
@@ -39,7 +39,7 @@ A developer whose work spans several repositories adds them all to one workspace
 
 1. **Given** a workspace with one folder, **When** the user adds a second folder, **Then** the explorer shows both as separate top-level roots.
 2. **Given** a workspace with two folders, **When** the user removes one, **Then** it disappears from the explorer and nothing on disk is deleted.
-3. **Given** a workspace with folders, **When** the user saves it and later opens the saved `.ade-workspace` file, **Then** the same folders appear in the same order.
+3. **Given** a workspace with folders, **When** the user saves it and later opens the saved `.coris-workspace` file, **Then** the same folders appear in the same order.
 4. **Given** a saved workspace that lists a folder which no longer exists, **When** it is opened, **Then** the other folders load and the missing one is shown as unavailable.
 5. **Given** the user adds a folder that is already in the workspace, **When** they confirm, **Then** no duplicate is added and they are told why.
 
@@ -73,7 +73,7 @@ A developer sets a preference for themselves, and a project overrides it for tha
 
 1. **Given** a value in user settings only, **When** a project's settings are resolved, **Then** the user value applies.
 2. **Given** the same key in user, workspace and project settings, **When** resolved for that project, **Then** the project value wins; for another project in the workspace, the workspace value wins.
-3. **Given** a settings file is edited while ADE runs, **When** it is saved, **Then** the new values apply without restarting.
+3. **Given** a settings file is edited while Coris runs, **When** it is saved, **Then** the new values apply without restarting.
 4. **Given** a settings file with a syntax error, **When** it is loaded, **Then** the last valid values stay in effect and the user is shown where the error is.
 
 ### Edge Cases
@@ -90,7 +90,7 @@ A developer sets a preference for themselves, and a project overrides it for tha
 
 - **FR-001**: Users MUST be able to open a folder as a new workspace.
 - **FR-002**: Users MUST be able to add folders to and remove folders from the open workspace.
-- **FR-003**: The system MUST save a workspace to a `.ade-workspace` file and reopen it from that file.
+- **FR-003**: The system MUST save a workspace to a `.coris-workspace` file and reopen it from that file.
 - **FR-004**: The system MUST keep a list of recently opened workspaces and offer it on start.
 - **FR-005**: The explorer MUST show each workspace folder as a tree, loading a directory's children only when it is expanded.
 - **FR-006**: The explorer MUST mark entries excluded by git ignore rules.
