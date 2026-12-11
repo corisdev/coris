@@ -31,6 +31,6 @@
 
 ## Notes
 
-- 3 [NEEDS CLARIFICATION] marker(s) left in the spec on purpose, to be answered with `/speckit-clarify` before `/speckit-plan`.
+- 2 [NEEDS CLARIFICATION] marker(s) left in the spec on purpose (the worktree location was resolved by design `c6021cd`), to be answered with `/speckit-clarify` before `/speckit-plan`.
 - As in `003-main-shell`, the spec names project files (`theme.rs`, `sample.rs`), core crates and milestones from `docs/ARCHITECTURE.md` so the two parts and their dependencies are explicit; this is the project's convention, not a leak of implementation choices.
 - Success criteria include the project's quality gates (fmt, clippy, test) as in `003-main-shell`.
