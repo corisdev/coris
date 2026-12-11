@@ -8,9 +8,9 @@
 
 **Input**: The dialog that starts an agent session: agent, folder, chat or terminal, new worktree or in place, branch, task description. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `b04f7ee`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/NewSession.dc.html`
+**Screens**: `screens/NewSession.dc.html`; `screens/SettingsGeneral.dc.html` (the "New sessions" defaults)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -58,7 +58,7 @@ The developer chooses whether the agent runs as a native chat or as its own CLI 
 3. **Given** "New git worktree" is selected, **When** the section renders, **Then** a row below the cards shows a Branch field in the code font, the word "from", and a base branch selector chip.
 4. **Given** "In the folder itself" is selected, **When** the section renders, **Then** the branch row is hidden.
 5. **Given** any choice, **When** it changes, **Then** the footer summary reads "<agent> in <folder>, as chat | in a terminal, on its own worktree | in your working copy" in `muted` at 12.
-6. **Given** the dialog opens, **When** no choice has been made, **Then** Chat and New git worktree are selected, as in the design.
+6. **Given** the dialog opens, **When** no choice has been made, **Then** the agent is the "Default agent" and WHERE IT WORKS follows "Run in" from Settings › General (`014-settings-general`); RUN AS starts on Chat, as in the design.
 
 ---
 
@@ -77,7 +77,7 @@ Part B. The agents listed are those Coris finds on the computer, and Start sessi
 3. **Given** Chat, **When** the session starts, **Then** the agent's ACP adapter starts and receives the task as its first prompt.
 4. **Given** Terminal, **When** the session starts, **Then** the agent's CLI runs in a new terminal tab in the chosen directory, with the task passed if the CLI accepts one.
 5. **Given** a branch name that already exists or is not valid, **When** the user presses Start session, **Then** the dialog stays open and says why.
-6. **Given** a worktree, **When** it is created, **Then** it is placed [NEEDS CLARIFICATION: where are worktrees created: inside the repository, next to it, or under Coris's data directory? This decides what the user sees on disk and what git and file watchers pick up.]
+6. **Given** a worktree, **When** it is created, **Then** it is placed in its own directory under the "Worktree location" of Settings › General (one directory per session; the design shows `~/.coris/worktrees`)
 7. **Given** a start that fails (agent exits, worktree cannot be created), **When** it fails, **Then** the user sees the reason and no half-made session is left in the sidebar.
 
 ### Edge Cases
@@ -116,7 +116,7 @@ Part B. The agents listed are those Coris finds on the computer, and Start sessi
 
 ## Out of scope
 
-Mentioning files with `@` in the task (the placeholder names it; the completion list is not designed), choosing a model or permission mode in the dialog, templates of tasks, starting several sessions at once, removing worktrees when a session ends.
+Mentioning files with `@` in the task (the placeholder names it; the completion list is not designed), choosing a model or permission mode in the dialog, templates of tasks, starting several sessions at once. Removing a worktree after its branch is merged is a setting of `014-settings-general`.
 
 ## Deviations from the design
 
@@ -139,5 +139,5 @@ To be filled in during implementation.
 
 - The folder preselected is the folder of the session selected in the sidebar, or the first workspace folder when none is selected.
 - The base branch defaults to the repository's default branch: in the design the folder is on an agent branch while the selector shows `main`.
-- The branch field starts with a suggested name the user can edit; how it is suggested is left to the plan.
+- The branch field starts with a suggested name the user can edit, beginning with the "Branch prefix" of Settings › General (the design shows `agent/`); how the rest is suggested is left to the plan.
 - Sample agent names, folder names, branch names and task text in the design are illustrative.
