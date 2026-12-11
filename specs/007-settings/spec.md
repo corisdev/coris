@@ -8,9 +8,9 @@
 
 **Input**: The Settings tab: section navigation, the User / Workspace / per-folder scope, per-folder language server switches with a preview of `settings.toml`, and the agents table. Depends on `003-main-shell`; builds on the settings layers of `001-app-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `b04f7ee`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/Settings.dc.html`
+**Screens**: `screens/Settings.dc.html`; `screens/Dialogs.dc.html` (the warning before turning on language servers); `screens/SettingsPermissions.dc.html` (trusted folders, read only here)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -35,7 +35,7 @@ A developer opens Settings from the title bar and moves between sections.
 2. **Given** the Settings tab, **When** it renders, **Then** a navigation column 180 wide on `panel`, with a `border` divider, lists General, Agents, Language servers, Permissions, Appearance and Keymap as rows 30 high; the current section has the `selected` background and `foreground-bright` text, the others `muted`.
 3. **Given** the content area, **When** it renders, **Then** it has a padding of 20 by 28 and sections 22 apart, each with a heading at 16, weight 600, `foreground-bright`, and a description line in `muted`.
 4. **Given** the status bar, **When** Settings is active, **Then** it reads "Settings" on the left and, on the right, where the last change was saved ("Saved to <file>").
-5. **Given** a section without designed content (General, Permissions, Appearance, Keymap), **When** the user selects it, **Then** [NEEDS CLARIFICATION: what do sections without designed content show: an empty page with their heading, or are they hidden until designed?]
+5. **Given** the navigation, **When** the user selects General, Permissions, Appearance or Keymap, **Then** that page replaces the content area (`014-settings-general`, `015-settings-permissions`, `016-settings-appearance`, `017-settings-keymap`); Agents and Language servers are sections of this page, and selecting either brings it into view.
 
 ---
 
@@ -54,7 +54,8 @@ The developer turns language servers on for a folder they trust, sees which serv
 3. **Given** a folder switched on, **When** the section renders, **Then** a second card lists that folder's servers in 40-high rows: a running server shows "Running · <folder>" in `success` with Restart and Turn off; a server switched off shows "Off for <folder>" in `muted` with Turn on.
 4. **Given** any switch change, **When** the preview renders, **Then** the code block on `sunken` shows the folder's `.coris/settings.toml` as it will be written: `[lsp] enabled = true|false`, plus a `[lsp.servers.<name>] enabled = false` table for each server switched off.
 5. **Given** the scope chips (User, Workspace, one per folder), **When** the user picks one, **Then** it gets a `primary` outline and the hint reads "A folder's setting overrides the workspace, which overrides the user."
-6. **Given** the scope is User or Workspace, **When** the user flips a folder's switch, **Then** [NEEDS CLARIFICATION: which layer does the switch write, and which file does the preview show? The design selects Workspace while the preview is titled `api/.coris/settings.toml`.]
+6. **Given** a scope, **When** the user flips a folder's switch, **Then** the change is written to the selected scope's layer, and the preview and the status bar name that layer's file. This follows the Settings pages added in design `c6021cd` (User → `~/.config/coris/settings.toml`, Workspace → the `.coris-workspace` file, a folder → `<folder>/.coris/settings.toml`); `Settings.dc.html` still titles its preview with the folder's file while Workspace is selected, which the implementation records as a deviation.
+7. **Given** a folder that is not trusted (Settings › Permissions, `015-settings-permissions`), **When** the user turns its language servers on, **Then** the warning dialog of `Dialogs.dc.html` asks "Turn on language servers for <folder>?", names the server and says it runs code from the folder; Cancel is the default, "Turn on" is neutral, and a "Trust this folder" check box (checked) marks the folder trusted when the user turns them on. A trusted folder switches without the dialog.
 
 ---
 
@@ -103,18 +104,19 @@ Part B. The screen reads the three layers, writes changes to the right file at o
 **Part A, interface with sample data**
 
 - **FR-001**: Settings MUST open as a center tab from the title bar and from the command palette, and hide the right sidebar while active.
-- **FR-002**: The navigation MUST mark the current section, and selecting a section MUST bring its content into view.
+- **FR-002**: The navigation MUST mark the current entry; Agents and Language servers MUST bring their section into view, the other entries MUST open their own page.
 - **FR-003**: Each folder switch MUST toggle, and the server card and preview MUST follow it as in User Story 2.
 - **FR-004**: The scope chips MUST allow one selection at a time.
 - **FR-005**: Edit, + Add agent, Restart, Turn off and Turn on render; Edit and + Add agent have no effect in this feature.
 - **FR-006**: Colors, sizes and fonts MUST come from `crates/coris_ui/src/theme.rs`; sample content from `crates/coris_ui/src/sample.rs`.
+- **FR-007**: The warning dialog MUST follow the warning level of `013-dialogs`.
 
 **Part B, real data** (depends on `coris_settings` and `coris_workspace`, M1; `coris_lsp`, M2; `coris_agent`, M6)
 
-- **FR-007**: Changes MUST be written to the layer chosen by the scope, in the formats of `docs/ARCHITECTURE.md` (user and folder TOML files, the workspace file's `settings` key).
-- **FR-008**: Language servers MUST start only for folders whose resolved settings turn them on; the default is off (constitution III).
-- **FR-009**: The preview MUST show exactly what is written to the file.
-- **FR-010**: No credential MUST be shown, asked for or stored on this screen (constitution IV).
+- **FR-008**: Changes MUST be written to the layer chosen by the scope, in the formats of `docs/ARCHITECTURE.md` (user and folder TOML files, the workspace file's `settings` key).
+- **FR-009**: Language servers MUST start only for folders whose resolved settings turn them on; the default is off (constitution III). Turning them on for a folder that is not trusted MUST go through the warning dialog.
+- **FR-010**: The preview MUST show exactly what is written to the file.
+- **FR-011**: No credential MUST be shown, asked for or stored on this screen (constitution IV).
 
 ### Key Entities
 
@@ -125,7 +127,7 @@ Part B. The screen reads the three layers, writes changes to the right file at o
 
 ## Out of scope
 
-Content of General, Permissions, Appearance and Keymap (not designed); the agent edit and add forms (not designed); editing settings files as text from this screen; themes and key bindings (M7).
+The General, Permissions, Appearance and Keymap pages (specs 014 to 017); the agent edit and add forms (not designed); editing settings files as text from this screen; themes and key bindings (M7).
 
 ## Deviations from the design
 
@@ -146,6 +148,6 @@ To be filled in during implementation.
 
 ## Assumptions
 
-- Settings is one scrolling page of sections; the navigation brings a section into view, as the design shows Language servers and Agents together under a selected "Language servers".
+- Agents and Language servers form one scrolling page, as both navigation entries link to `Settings.dc.html`; the other entries are separate pages.
 - Changes save immediately; there is no Save button, as the status bar's "Saved to …" suggests.
 - Sample folder names, languages and server names in the design are illustrative.
