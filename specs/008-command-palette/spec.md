@@ -8,9 +8,9 @@
 
 **Input**: One field to jump to a session, file or symbol, or run a command. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `b04f7ee`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/CommandPalette.dc.html`
+**Screens**: `screens/CommandPalette.dc.html`; `screens/SettingsKeymap.dc.html` (bindings)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -128,6 +128,6 @@ To be filled in during implementation.
 
 ## Assumptions
 
-- Key bindings are written as the design writes them (Ctrl K, Ctrl N, Ctrl ,); their macOS form is decided with the keymap in M7.
+- Key bindings are written as the design writes them (Ctrl K, Ctrl N, Ctrl ,); on macOS Ctrl is ⌘ and Alt is ⌥, as Settings › Keymap states (`017-settings-keymap`). Commands show the binding currently set in the keymap, not a fixed one.
 - Matching ignores case.
 - Sample session names, file names and symbols in the design are illustrative.
