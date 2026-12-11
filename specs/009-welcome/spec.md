@@ -8,9 +8,9 @@
 
 **Input**: The window shown when no workspace is open: open a folder, a workspace file or clone a repository; recent workspaces; agents found on this computer. Depends on `003-main-shell`; the open and recent behavior builds on `001-app-shell` (FR-001, FR-003, FR-004).
 
-**Design reference**: `corisdev/coris-design` @ `b04f7ee`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/Welcome.dc.html`
+**Screens**: `screens/Welcome.dc.html`; `screens/SettingsGeneral.dc.html` ("When Coris starts")
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -34,7 +34,7 @@ A developer starts Coris with no workspace and sees how to begin.
 1. **Given** no workspace is open, **When** the window shows, **Then** the title bar shows only the Coris mark and "No workspace open" in `muted`, there are no sidebars, and the status bar reads "Ready".
 2. **Given** the welcome content, **When** it renders, **Then** it is a column at most 720 wide, centered, with a padding of 40 by 24 and 28 between blocks: the Coris lockup (mark and "coris" in the code font at 34, weight 600, `foreground-bright`), the heading "Open a workspace" (26, weight 600), and the line "A workspace is one or more folders. Agents, files and git all work inside it." (14, `muted`).
 3. **Given** the actions row, **When** it renders, **Then** it shows three 36-high buttons: "Open folder" on `primary`, then "Open workspace file" and "Clone repository".
-4. **Given** a workspace was open when Coris last quit, **When** Coris starts again, **Then** [NEEDS CLARIFICATION: does Coris always show Welcome at start, or reopen the last workspace and show Welcome only when there is none?]
+4. **Given** a workspace was open when Coris last quit, **When** Coris starts again, **Then** Settings › General "When Coris starts" decides (`014-settings-general`): "Reopen last workspace" (the default) opens it, "Welcome" shows this screen; with no last workspace, or when it can no longer be opened, Welcome shows either way.
 
 ---
 
