@@ -27,7 +27,7 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, Image, ImageFormat, IntoElement,
     ParentElement as _, Render, Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, point, px,
+    WindowOptions, div, point,
 };
 
 use crate::theme::{color, size};
@@ -99,7 +99,10 @@ fn open_main_window(cx: &mut App) {
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
             // Centre the macOS window buttons in the 40 px title bar.
-            traffic_light_position: Some(point(px(12.), px(13.))),
+            traffic_light_position: Some(point(
+                size(theme::WINDOW_BUTTONS_X),
+                size(theme::WINDOW_BUTTONS_Y),
+            )),
             ..TitleBar::title_bar_options()
         }),
         ..TitleBar::window_options()
@@ -173,7 +176,7 @@ impl Render for Shell {
 mod tests {
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Entity, Pixels, TestAppContext, WindowHandle};
+    use gpui_kit::{Entity, Pixels, TestAppContext, WindowHandle, px};
 
     use super::*;
 

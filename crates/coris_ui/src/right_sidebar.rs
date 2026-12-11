@@ -4,7 +4,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div, px,
+    TestSupportExt as _, div,
 };
 
 use crate::sample::{self, Change, TreeRow};
@@ -34,8 +34,8 @@ pub fn render(tab: RightTab, cx: &mut Context<Shell>) -> impl IntoElement {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(18.))
-                .px(px(14.))
+                .gap(size(theme::SPACE_18))
+                .px(size(theme::SPACE_14))
                 .border_b_1()
                 .border_color(color(theme::BORDER))
                 .text_size(size(theme::TEXT_TAB))
@@ -47,7 +47,11 @@ pub fn render(tab: RightTab, cx: &mut Context<Shell>) -> impl IntoElement {
                 .child(
                     right_tab(RightTab::Changes, tab, cx)
                         .child("Changes")
-                        .child(chip().h(px(17.)).child(sample::CHANGES.len().to_string()))
+                        .child(
+                            chip()
+                                .h(size(theme::CHIP_HEIGHT_SMALL))
+                                .child(sample::CHANGES.len().to_string()),
+                        )
                         .test_support(),
                 )
                 .child(
@@ -69,7 +73,7 @@ fn right_tab(tab: RightTab, active: RightTab, cx: &mut Context<Shell>) -> gpui_k
         .h(size(theme::TAB_BAR_HEIGHT))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(size(theme::SPACE_6))
         .cursor_pointer()
         .text_color(color(if is_active {
             theme::FOREGROUND_BRIGHT
@@ -83,7 +87,7 @@ fn right_tab(tab: RightTab, active: RightTab, cx: &mut Context<Shell>) -> gpui_k
                     .bottom_0()
                     .left_0()
                     .right_0()
-                    .h(px(2.))
+                    .h(size(theme::INDICATOR_THICKNESS))
                     .bg(color(theme::PRIMARY)),
             )
         })
@@ -95,14 +99,18 @@ fn row() -> Div {
         .h(size(theme::ROW_HEIGHT))
         .flex()
         .items_center()
-        .gap(px(6.))
-        .pr(px(10.))
+        .gap(size(theme::SPACE_6))
+        .pr(size(theme::SPACE_10))
         .whitespace_nowrap()
         .text_size(size(theme::TEXT_BASE))
 }
 
 fn files() -> impl IntoElement {
-    let mut tree = div().id("files-view").pt(px(6.)).flex().flex_col();
+    let mut tree = div()
+        .id("files-view")
+        .pt(size(theme::SPACE_6))
+        .flex()
+        .flex_col();
     for (index, folder) in sample::FOLDERS.iter().enumerate() {
         let (lsp_dot, lsp_label) = if folder.lsp_on {
             (theme::SUCCESS, "LSP on")
@@ -111,8 +119,8 @@ fn files() -> impl IntoElement {
         };
         tree = tree.child(
             row()
-                .pl(px(8.))
-                .when(index > 0, |this| this.mt(px(6.)))
+                .pl(size(theme::SPACE_8))
+                .when(index > 0, |this| this.mt(size(theme::SPACE_6)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
                     div()
@@ -124,7 +132,7 @@ fn files() -> impl IntoElement {
                 .child(
                     chip()
                         .font_weight(FontWeight::NORMAL)
-                        .child(dot(lsp_dot, 6.))
+                        .child(dot(lsp_dot, theme::DOT_SIZE_SMALL))
                         .child(lsp_label),
                 ),
         );
@@ -136,8 +144,8 @@ fn files() -> impl IntoElement {
     }
     tree.child(
         row()
-            .pl(px(8.))
-            .mt(px(6.))
+            .pl(size(theme::SPACE_8))
+            .mt(size(theme::SPACE_6))
             .text_color(color(theme::MUTED))
             .child("+ Add folder to workspace"),
     )
@@ -148,10 +156,10 @@ fn tree_row(entry: &TreeRow) -> impl IntoElement {
     let depth = f32::from(entry.depth);
     // Directories carry an arrow, so their names line up with files 6 px in.
     let indent = match entry.dir {
-        Some(_) => 8. + 16. * depth,
-        None => 14. + 16. * depth,
+        Some(_) => theme::TREE_DIR_INSET + theme::TREE_INDENT * depth,
+        None => theme::TREE_FILE_INSET + theme::TREE_INDENT * depth,
     };
-    let mut item = row().pl(px(indent));
+    let mut item = row().pl(size(indent));
     if entry.selected {
         item = item.bg(color(theme::SELECTED));
     }
@@ -167,11 +175,12 @@ fn tree_row(entry: &TreeRow) -> impl IntoElement {
             "▸"
         }));
     }
-    item = item.child(entry.name).child(div().flex_1());
+    // Long names end in an ellipsis instead of pushing the status letter out.
+    item = item.child(div().flex_1().min_w_0().truncate().child(entry.name));
     if entry.by_agent {
         item = item.child(
             chip()
-                .h(px(17.))
+                .h(size(theme::CHIP_HEIGHT_SMALL))
                 .border_color(color(theme::APPROVAL_BORDER))
                 .text_color(color(theme::AGENT))
                 .child("agent"),
@@ -188,7 +197,7 @@ fn changes() -> impl IntoElement {
     let unstaged: Vec<&Change> = sample::CHANGES.iter().filter(|c| !c.staged).collect();
     div()
         .id("changes-view")
-        .pt(px(4.))
+        .pt(size(theme::SPACE_4))
         .flex()
         .flex_col()
         .child(change_group("Staged Changes", &staged))
@@ -200,11 +209,11 @@ fn change_group(title: &'static str, changes: &[&Change]) -> impl IntoElement {
     let mut group = div().flex().flex_col().child(
         div()
             .h(size(theme::ROW_HEIGHT_COMPACT))
-            .pl(px(20.))
-            .pr(px(8.))
+            .pl(size(theme::SPACE_20))
+            .pr(size(theme::SPACE_8))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(size(theme::SPACE_6))
             .child(div().text_color(color(theme::MUTED)).child("▾"))
             .child(
                 div()
@@ -214,9 +223,9 @@ fn change_group(title: &'static str, changes: &[&Change]) -> impl IntoElement {
             .child(div().flex_1())
             .child(
                 div()
-                    .min_w(px(18.))
-                    .h(px(16.))
-                    .px(px(5.))
+                    .min_w(size(theme::BADGE_MIN_WIDTH))
+                    .h(size(theme::BADGE_SIZE))
+                    .px(size(theme::SPACE_5))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -231,23 +240,32 @@ fn change_group(title: &'static str, changes: &[&Change]) -> impl IntoElement {
         group = group.child(
             div()
                 .h(size(theme::ROW_HEIGHT_COMPACT))
-                .pl(px(34.))
-                .pr(px(8.))
+                .pl(size(theme::CHANGE_ROW_INSET))
+                .pr(size(theme::SPACE_8))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(size(theme::SPACE_6))
                 .whitespace_nowrap()
-                .child(div().text_color(color(change.color)).child(change.name))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color(change.color))
+                        .child(change.name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(size(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(change.dir),
                 )
-                .child(div().flex_1())
                 .child(
                     div()
-                        .w(px(12.))
+                        .flex_shrink_0()
+                        .w(size(theme::CHANGE_STATUS_WIDTH))
                         .flex()
                         .justify_end()
                         .text_color(color(change.color))
@@ -261,14 +279,14 @@ fn change_group(title: &'static str, changes: &[&Change]) -> impl IntoElement {
 fn search() -> impl IntoElement {
     div()
         .id("search-view")
-        .p(px(12.))
+        .p(size(theme::SPACE_12))
         .flex()
         .flex_col()
-        .gap(px(10.))
+        .gap(size(theme::SPACE_10))
         .child(
             div()
-                .h(px(28.))
-                .px(px(8.))
+                .h(size(theme::CONTROL_HEIGHT))
+                .px(size(theme::SPACE_8))
                 .flex()
                 .items_center()
                 .rounded(size(theme::RADIUS_CHIP))

@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, StyledText, TestSupportExt as _, div, px,
+    Styled as _, StyledText, TestSupportExt as _, div,
 };
 
 use crate::sample;
@@ -46,7 +46,7 @@ fn tab_bar(active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
         .text_size(size(theme::TEXT_TAB))
         .child(
             center_tab(CenterTab::Chat, active, cx)
-                .child(dot(theme::AGENT, 7.))
+                .child(dot(theme::AGENT, theme::DOT_SIZE))
                 .child("Chat")
                 .test_support(),
         )
@@ -65,7 +65,7 @@ fn tab_bar(active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
             div()
                 .flex()
                 .items_center()
-                .px(px(14.))
+                .px(size(theme::SPACE_14))
                 .border_r_1()
                 .border_color(color(theme::BORDER))
                 .text_color(color(theme::MUTED))
@@ -76,8 +76,8 @@ fn tab_bar(active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.))
-                .px(px(14.))
+                .gap(size(theme::SPACE_12))
+                .px(size(theme::SPACE_14))
                 .text_color(color(theme::MUTED))
                 .child("Split right")
                 .child("+"),
@@ -96,8 +96,8 @@ fn center_tab(
         .relative()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .px(px(14.))
+        .gap(size(theme::SPACE_8))
+        .px(size(theme::SPACE_14))
         .border_r_1()
         .border_color(color(theme::BORDER))
         .cursor_pointer()
@@ -113,7 +113,7 @@ fn center_tab(
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(2.))
+                    .h(size(theme::INDICATOR_THICKNESS))
                     .bg(color(theme::PRIMARY)),
             )
         })
@@ -127,7 +127,7 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
     let mut chips = div()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(size(theme::SPACE_8))
         .child(chip().child(session.agent))
         .child(chip().child(session.folder));
     if let Some(branch) = session.branch {
@@ -150,11 +150,11 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
         let mut row = div()
             .id(ElementId::Name(format!("tool-call-{index}").into()))
             .h(size(theme::CARD_ROW_HEIGHT))
-            .pl(px(12.))
-            .pr(px(10.))
+            .pl(size(theme::SPACE_12))
+            .pr(size(theme::SPACE_10))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(size(theme::SPACE_6))
             .whitespace_nowrap()
             .when(index > 0, |this| {
                 this.border_t_1().border_color(color(theme::BORDER))
@@ -181,11 +181,11 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
         tools = tools.child(row);
     }
 
-    let mut buttons = div().flex().flex_wrap().gap(px(8.));
+    let mut buttons = div().flex().flex_wrap().gap(size(theme::SPACE_8));
     for (index, label) in sample::PERMISSION_CHOICES.iter().enumerate() {
         let button = div()
-            .h(px(28.))
-            .px(px(12.))
+            .h(size(theme::CONTROL_HEIGHT))
+            .px(size(theme::SPACE_12))
             .flex()
             .items_center()
             .rounded(size(theme::RADIUS_BUTTON))
@@ -216,18 +216,18 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
         .overflow_hidden()
         .flex()
         .flex_col()
-        .gap(px(14.))
-        .py(px(18.))
-        .px(px(24.))
+        .gap(size(theme::SPACE_14))
+        .py(size(theme::SPACE_18))
+        .px(size(theme::SPACE_24))
         .text_size(size(theme::TEXT_MESSAGE))
         .line_height(size(theme::LINE_HEIGHT_MESSAGE))
         .child(
             div().flex().justify_end().child(
                 div()
                     .max_w(size(theme::MESSAGE_MAX_WIDTH))
-                    .py(px(10.))
-                    .px(px(14.))
-                    .rounded(size(theme::RADIUS_BUBBLE))
+                    .py(size(theme::SPACE_10))
+                    .px(size(theme::SPACE_14))
+                    .rounded(size(theme::RADIUS_INPUT))
                     .bg(color(theme::SELECTED))
                     .child(sample::USER_PROMPT),
             ),
@@ -238,8 +238,8 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
             div()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
-                .p(px(14.))
+                .gap(size(theme::SPACE_10))
+                .p(size(theme::SPACE_14))
                 .border_1()
                 .border_color(color(theme::APPROVAL_BORDER))
                 .rounded(size(theme::RADIUS_CARD))
@@ -251,8 +251,8 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
                 )
                 .child(
                     div()
-                        .py(px(8.))
-                        .px(px(10.))
+                        .py(size(theme::SPACE_8))
+                        .px(size(theme::SPACE_10))
                         .rounded(size(theme::RADIUS_BUTTON))
                         .bg(color(theme::SUNKEN))
                         .font_family(mono.clone())
@@ -265,9 +265,9 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .py(px(10.))
-                .px(px(14.))
+                .gap(size(theme::SPACE_10))
+                .py(size(theme::SPACE_10))
+                .px(size(theme::SPACE_14))
                 .rounded(size(theme::RADIUS_CARD))
                 .bg(color(theme::ELEVATED))
                 .text_size(size(theme::TEXT_BASE))
@@ -309,11 +309,11 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
             div()
                 .w_full()
                 .max_w(size(theme::CHAT_MAX_WIDTH))
-                .pt(px(16.))
-                .px(px(24.))
+                .pt(size(theme::SPACE_16))
+                .px(size(theme::SPACE_24))
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(size(theme::SPACE_8))
                 .child(
                     div()
                         .text_size(size(theme::TEXT_TITLE))
@@ -331,12 +331,12 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
 fn terminal(cx: &App) -> impl IntoElement {
     let mono = Fonts::mono(cx);
     let mut tabs = div()
-        .h(px(30.))
+        .h(size(theme::TERMINAL_TAB_BAR_HEIGHT))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .px(px(16.))
+        .gap(size(theme::SPACE_8))
+        .px(size(theme::SPACE_16))
         .border_b_1()
         .border_color(color(theme::BORDER))
         .text_size(size(theme::TEXT_SM))
@@ -360,8 +360,8 @@ fn terminal(cx: &App) -> impl IntoElement {
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .py(px(14.))
-        .px(px(18.))
+        .py(size(theme::SPACE_14))
+        .px(size(theme::SPACE_18))
         .font_family(mono)
         .text_size(size(theme::TEXT_BASE))
         .line_height(size(theme::LINE_HEIGHT_CODE));
@@ -370,8 +370,8 @@ fn terminal(cx: &App) -> impl IntoElement {
     }
     body = body.child(
         div()
-            .w(px(8.))
-            .h(px(16.))
+            .w(size(theme::TERMINAL_CURSOR_WIDTH))
+            .h(size(theme::TERMINAL_CURSOR_HEIGHT))
             .bg(color(theme::FOREGROUND_BRIGHT)),
     );
 
@@ -397,18 +397,18 @@ fn terminal_line(line: &'static str) -> impl IntoElement {
         row.child(div().text_color(color(theme::SUCCESS)).child(folder))
             .child(
                 div()
-                    .pl(px(8.))
+                    .pl(size(theme::SPACE_8))
                     .text_color(color(theme::MUTED))
                     .child(branch),
             )
-            .child(div().pl(px(8.)).child(format!("$ {command}")))
+            .child(div().pl(size(theme::SPACE_8)).child(format!("$ {command}")))
     } else if let Some(rest) = line.strip_prefix("● ") {
         let (call, added) = rest.split_once("  ").unwrap_or((rest, ""));
         row.child(div().text_color(color(theme::SUCCESS)).child("●"))
-            .child(div().pl(px(8.)).child(call))
+            .child(div().pl(size(theme::SPACE_8)).child(call))
             .child(
                 div()
-                    .pl(px(16.))
+                    .pl(size(theme::SPACE_16))
                     .text_color(color(theme::SUCCESS))
                     .child(added),
             )
@@ -424,12 +424,12 @@ fn terminal_line(line: &'static str) -> impl IntoElement {
 fn file(cx: &mut Context<Shell>) -> impl IntoElement {
     let mono = Fonts::mono(cx);
     let mut crumbs = div()
-        .h(px(28.))
+        .h(size(theme::PATH_BAR_HEIGHT))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(6.))
-        .px(px(16.))
+        .gap(size(theme::SPACE_6))
+        .px(size(theme::SPACE_16))
         .text_size(size(theme::TEXT_SM))
         .text_color(color(theme::MUTED));
     for (index, part) in sample::OPEN_FILE_PATH.iter().enumerate() {
@@ -452,7 +452,7 @@ fn file(cx: &mut Context<Shell>) -> impl IntoElement {
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .py(px(6.))
+        .py(size(theme::SPACE_6))
         .font_family(mono)
         .text_size(size(theme::TEXT_BASE));
     let (error_line, error_message) = sample::ERROR_LINE;
@@ -476,14 +476,14 @@ fn file(cx: &mut Context<Shell>) -> impl IntoElement {
                             .left_0()
                             .top_0()
                             .bottom_0()
-                            .w(px(3.))
+                            .w(size(theme::AGENT_LINE_BAR_WIDTH))
                             .bg(color(theme::SUCCESS)),
                     )
                 })
                 .child(
                     div()
-                        .w(px(34.))
-                        .mr(px(18.))
+                        .w(size(theme::GUTTER_WIDTH))
+                        .mr(size(theme::SPACE_18))
                         .flex()
                         .justify_end()
                         .text_color(color(theme::LINE_NUMBER))
@@ -500,7 +500,7 @@ fn file(cx: &mut Context<Shell>) -> impl IntoElement {
                 .when(number == error_line, |this| {
                     this.child(
                         div()
-                            .ml(px(24.))
+                            .ml(size(theme::SPACE_24))
                             .text_size(size(theme::TEXT_SM))
                             .text_color(color(theme::DANGER))
                             .child(error_message),
@@ -514,14 +514,14 @@ fn file(cx: &mut Context<Shell>) -> impl IntoElement {
         .border_t_1()
         .border_color(color(theme::BORDER))
         .bg(color(theme::PANEL))
-        .py(px(8.))
-        .px(px(16.))
+        .py(size(theme::SPACE_8))
+        .px(size(theme::SPACE_16))
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(size(theme::SPACE_2))
         .child(
             div()
-                .h(px(24.))
+                .h(size(theme::PROBLEMS_HEADING_HEIGHT))
                 .flex()
                 .items_center()
                 .child(heading(format!("PROBLEMS · {}", sample::PROBLEMS.len()))),
@@ -537,7 +537,7 @@ fn file(cx: &mut Context<Shell>) -> impl IntoElement {
                 .h(size(theme::ROW_HEIGHT))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(size(theme::SPACE_6))
                 .whitespace_nowrap()
                 .child(div().text_color(color(token)).child(mark))
                 .child(problem.message)

@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    TestSupportExt as _, div, px,
+    TestSupportExt as _, div,
 };
 
 use crate::sample;
@@ -20,8 +20,8 @@ pub fn render(cx: &App) -> impl IntoElement {
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(16.))
-        .px(px(12.))
+        .gap(size(theme::SPACE_16))
+        .px(size(theme::SPACE_12))
         .bg(color(theme::PANEL))
         .border_t_1()
         .border_color(color(theme::BORDER))
@@ -38,12 +38,12 @@ pub fn render(cx: &App) -> impl IntoElement {
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(size(theme::SPACE_4))
                 .child(div().text_color(color(theme::DANGER)).child("●"))
                 .child(errors.to_string())
                 .child(
                     div()
-                        .pl(px(8.))
+                        .pl(size(theme::SPACE_8))
                         .text_color(color(theme::WARNING))
                         .child("▲"),
                 )
@@ -54,8 +54,8 @@ pub fn render(cx: &App) -> impl IntoElement {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .child(dot(theme::SUCCESS, 7.))
+                .gap(size(theme::SPACE_6))
+                .child(dot(theme::SUCCESS, theme::DOT_SIZE))
                 .child(sample::LSP_STATUS),
         )
         .child(format!("{} · {}", session.agent, sample::AGENT_PROTOCOL))
