@@ -62,6 +62,8 @@ The developer selects a commit and checks it out, cherry-picks it, reverts it or
 
 ### User Story 3 - Review a file's changes in Unified or Split mode (Priority: P1)
 
+> **Moved**: the diff view, the hunk actions and the click on a change row are specified in [`021-source-control-review`](../021-source-control-review/spec.md) (M4). When the graph is built, its diff pane shows the same view for the selected commit; the scenarios below stay as the design reference.
+
 The developer reads the changes to a file either as one interleaved column or as two columns side by side, and stages or discards a hunk, or comments on it to the agent.
 
 **Why this priority**: Reviewing an agent's diff is the core supervision task of the product.

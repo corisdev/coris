@@ -137,7 +137,7 @@ cherry-pick, revert, branch and tag.
 | M1 | Multi-folder workspace, Files tab, layered settings, saved layout | a folder opens and its tree can be browsed (**done**) |
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
-| M4 | Source control: status, diff, hunk staging, commit, branches, sync (status, stage, commit, sync on real repositories **done**, `004-git-panel`; diff, hunk staging, branch switch and create open) | a full commit without leaving the app |
+| M4 | Source control: status, diff, hunk staging, commit, branches, sync (status, stage, commit, sync on real repositories **done**, `004-git-panel`; diff, hunk staging, branch switch and create specified in `021-source-control-review`) | a full commit without leaving the app |
 | M5 | Commit graph | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees | Claude Code and Codex run side by side |
 | M7 | Command palette, keymap, themes, packaging for macOS and Linux | installable builds |
