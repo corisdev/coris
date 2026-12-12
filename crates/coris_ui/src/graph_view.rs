@@ -574,6 +574,7 @@ fn render_details(
         .map(|p| p.0.chars().take(7).collect())
         .collect();
     let facts = div()
+        .id("graph-details-facts")
         .flex_1()
         .min_w_0()
         .overflow_hidden()
@@ -846,8 +847,25 @@ fn render_details(
                         .bg(color(lane_color(tint)))
                 })),
         )
-        .child(facts)
-        .child(tree.vertical_scrollbar(files_scroll).test_support())
+        .child(facts.test_support())
+        .child(
+            // The wheel over the files moves only the files while they have
+            // more to show: a div does not stop the event, and the table
+            // under it would scroll at the same time.
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .on_scroll({
+                    let files_scroll = files_scroll.clone();
+                    move |_, _, cx| {
+                        if files_scroll.max_offset().y > px(0.) {
+                            cx.stop_propagation();
+                        }
+                    }
+                })
+                .child(tree.vertical_scrollbar(files_scroll).test_support()),
+        )
         .child(
             div()
                 .w(size(theme::GRAPH_DETAILS_STRIP))
@@ -2057,9 +2075,12 @@ mod tests {
     fn the_files_of_the_details_row_scroll_and_the_table_stays(cx: &mut TestAppContext) {
         let o = open_graph(cx, |proj| {
             init(proj);
-            write(proj, "base.txt", "0\n");
-            git(proj, &["add", "."]);
-            git(proj, &["commit", "-q", "-m", "base"]);
+            // Enough history that the table can scroll too.
+            for i in 0..60 {
+                write(proj, "base.txt", &format!("{i}\n"));
+                git(proj, &["add", "."]);
+                git(proj, &["commit", "-q", "-m", &format!("base {i}")]);
+            }
             for i in 0..20 {
                 write(proj, &format!("f{i:02}.txt"), "1\n");
             }
@@ -2082,6 +2103,16 @@ mod tests {
         cx.run_until_parked();
         assert!(top(cx, "graph-file-f10.txt") < file, "the files scrolled");
         assert_eq!(top(cx, "graph-row-1"), row, "the table did not");
+        // Over the facts, which do not scroll, the wheel moves the table.
+        with(cx, o.window, |window, cx| {
+            window.scroll(
+                "graph-details-facts",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-100.))),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(top(cx, "graph-row-1") < row, "the table scrolled");
     }
 
     #[gpui_kit::test]
