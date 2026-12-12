@@ -2056,7 +2056,6 @@ impl Shell {
         shell: &Entity<Shell>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mono = Fonts::mono(cx);
         let summary = self
             .graph
             .read(cx)
@@ -2095,16 +2094,6 @@ impl Shell {
             .rounded(size(theme::RADIUS_CARD))
             .shadow_lg()
             .text_size(size(theme::TEXT_BASE))
-            .child(
-                div()
-                    .px(size(theme::SPACE_14))
-                    .pt(size(theme::SPACE_4))
-                    .pb(size(theme::SPACE_6))
-                    .font_family(mono)
-                    .text_size(size(theme::TEXT_XS))
-                    .text_color(color(theme::MUTED))
-                    .child(id.0.clone()),
-            )
             .child(commit_menu_item(
                 "graph-menu-tag",
                 "Add Tag\u{2026}",
