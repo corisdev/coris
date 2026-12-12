@@ -10,15 +10,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
-    AuthorKind, CommitId, GitError, GraphRow, GraphWalker, RefLabelKind, Repository, SegmentKind,
+    AuthorKind, ChangeKind, CommitId, FileDiff, GitError, GraphRow, GraphWalker, RefLabelKind,
+    Repository, SegmentKind,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Corners, ElementId, EventEmitter, FocusHandle,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    PathBuilder, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, UniformListScrollHandle, Window, actions, canvas, div, fill, point, px,
-    uniform_list,
+    Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, Corners, ElementId, Entity,
+    EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement as _, PathBuilder, Pixels,
+    Point, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    actions, anchored, canvas, deferred, div, fill, list, point, px,
 };
 
 use crate::diff_view::{DiffId, DiffKey};
@@ -73,12 +74,14 @@ pub struct Graph {
     /// The hidden diff tab of the selection.
     pub diff: Option<DiffId>,
     pub menu: Option<GraphMenu>,
+    /// The commit a right-click opened the actions menu on, and where.
+    pub commit_menu: Option<(CommitId, Point<Pixels>)>,
     pub error: Option<String>,
     /// Local branches, for the filter menu.
     pub branches: Vec<String>,
     source: Option<Arc<dyn Repository>>,
     generation: u64,
-    scroll: UniformListScrollHandle,
+    list: ListState,
     focus: FocusHandle,
 }
 
@@ -94,11 +97,12 @@ impl Graph {
             selected: None,
             diff: None,
             menu: None,
+            commit_menu: None,
             error: None,
             branches: Vec::new(),
             source: None,
             generation: 0,
-            scroll: UniformListScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(240.)),
             focus: cx.focus_handle(),
         }
     }
@@ -161,6 +165,7 @@ impl Graph {
             Ok((walker, rows, branches)) => {
                 self.total = walker.total();
                 self.rows = rows;
+                self.list.reset(self.rows.len());
                 self.branches = branches;
                 self.walker = Some(Arc::new(Mutex::new(walker)));
                 if let Some(id) = &self.selected
@@ -172,6 +177,7 @@ impl Graph {
             Err(error) => {
                 self.rows.clear();
                 self.walker = None;
+                self.list.reset(0);
                 self.total = 0;
                 self.selected = None;
                 self.error = Some(error.to_string());
@@ -210,7 +216,11 @@ impl Graph {
                 }
                 this.loading = false;
                 match result {
-                    Ok(rows) => this.rows.extend(rows),
+                    Ok(rows) => {
+                        let old = this.rows.len();
+                        this.rows.extend(rows);
+                        this.list.splice(old..old, this.rows.len() - old);
+                    }
                     Err(error) => this.error = Some(error.to_string()),
                 }
                 cx.notify();
@@ -223,10 +233,6 @@ impl Graph {
     fn selected_index(&self) -> Option<usize> {
         let id = self.selected.as_ref()?;
         self.rows.iter().position(|r| r.commit.id == *id)
-    }
-
-    pub fn selected_row(&self) -> Option<&GraphRow> {
-        self.selected_index().map(|i| &self.rows[i])
     }
 }
 
@@ -242,10 +248,9 @@ pub struct GraphStatus {
     pub total: usize,
 }
 
-/// The pieces the center column needs while the Graph tab is active.
+/// The piece the center column needs while the Graph tab is active.
 pub struct GraphParts {
     pub body: AnyElement,
-    pub toolbar: AnyElement,
 }
 
 /// The color of a lane: HEAD's chain, then the cycle.
@@ -365,10 +370,10 @@ fn render_header() -> impl IntoElement {
         .h(size(theme::GRAPH_HEADER_HEIGHT))
         .flex_shrink_0()
         .pl(size(theme::GRAPH_ROW_PADDING))
+        .pr(size(theme::SPACE_12))
         .flex()
         .items_center()
         .gap(size(theme::GRAPH_ROW_PADDING))
-        .bg(color(theme::PANEL))
         .border_b_1()
         .border_color(color(theme::BORDER))
         .text_size(size(theme::TEXT_GRAPH_HEADER))
@@ -376,10 +381,45 @@ fn render_header() -> impl IntoElement {
         .text_color(color(theme::MUTED))
         .child(header_cell("Graph").w(size(theme::GRAPH_CELL_WIDTH)))
         .child(header_cell("Description").flex_1().min_w_0())
-        .child(header_cell("Author").w(size(theme::GRAPH_AUTHOR_WIDTH)))
         .child(header_cell("Date").w(size(theme::GRAPH_DATE_WIDTH)))
+        .child(header_cell("Author").w(size(theme::GRAPH_AUTHOR_WIDTH)))
         .child(header_cell("Commit").w(size(theme::GRAPH_COMMIT_WIDTH)))
         .test_support()
+}
+
+/// The author as the table shows it.
+fn author_name(row: &GraphRow) -> String {
+    match row.commit.author_kind {
+        AuthorKind::You => "You".to_owned(),
+        AuthorKind::Other => row.commit.author.clone(),
+    }
+}
+
+/// "Sat Dec 12 2026 09:45:59 UTC" for seconds since the Unix epoch.
+pub fn full_date(time: i64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let days = time.div_euclid(86_400);
+    let secs = time.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{} {} {day:02} {year} {:02}:{:02}:{:02} UTC",
+        DAYS[(days + 4).rem_euclid(7) as usize],
+        MONTHS[(month - 1) as usize],
+        secs / 3_600,
+        secs % 3_600 / 60,
+        secs % 60
+    )
 }
 
 fn render_row(
@@ -388,18 +428,20 @@ fn render_row(
     selected: bool,
     now: i64,
     mono: &SharedString,
-    cx: &mut Context<Shell>,
+    shell: &Entity<Shell>,
 ) -> AnyElement {
     let id = row.commit.id.clone();
-    let author = match row.commit.author_kind {
-        AuthorKind::You => "You".to_owned(),
-        AuthorKind::Other => row.commit.author.clone(),
-    };
+    let menu_id = id.clone();
+    let click_shell = shell.clone();
+    let menu_shell = shell.clone();
     div()
         .id(ElementId::Name(format!("graph-row-{at}").into()))
+        .w_full()
         .h(size(theme::GRAPH_ROW_HEIGHT))
         .flex_shrink_0()
+        .overflow_hidden()
         .pl(size(theme::GRAPH_ROW_PADDING))
+        .pr(size(theme::SPACE_12))
         .flex()
         .items_center()
         .gap(size(theme::GRAPH_ROW_PADDING))
@@ -413,6 +455,7 @@ fn render_row(
             div()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_6))
@@ -421,14 +464,14 @@ fn render_row(
                         .iter()
                         .map(|label| ref_chip(&label.name, label.kind, row.color)),
                 )
-                .child(div().min_w_0().truncate().child(row.commit.summary.clone())),
-        )
-        .child(
-            div()
-                .w(size(theme::GRAPH_AUTHOR_WIDTH))
-                .flex_shrink_0()
-                .truncate()
-                .child(author),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(row.commit.summary.clone()),
+                ),
         )
         .child(
             div()
@@ -439,56 +482,299 @@ fn render_row(
         )
         .child(
             div()
+                .w(size(theme::GRAPH_AUTHOR_WIDTH))
+                .flex_shrink_0()
+                .truncate()
+                .child(author_name(row)),
+        )
+        .child(
+            div()
                 .w(size(theme::GRAPH_COMMIT_WIDTH))
                 .flex_shrink_0()
                 .font_family(mono.clone())
                 .text_color(color(theme::MUTED))
                 .child(row.commit.short_id.clone()),
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.graph_focus(window, cx);
-            this.graph_select(Some(id.clone()), cx);
-        }))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            click_shell.update(cx, |this, cx| {
+                this.graph_focus(window, cx);
+                let open = this.graph.read(cx).selected.as_ref() == Some(&id);
+                this.graph_select((!open).then(|| id.clone()), cx);
+            })
+        })
+        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+            let (id, at) = (menu_id.clone(), event.position);
+            menu_shell.update(cx, |this, cx| {
+                this.graph.update(cx, |graph, cx| {
+                    graph.commit_menu = Some((id, at));
+                    graph.menu = None;
+                    cx.notify();
+                })
+            })
+        })
         .test_support()
         .into_any_element()
 }
 
-/// A button of the action bar; faded and inert when `enabled` is false.
-fn action_button(
+/// The row that opens under a clicked commit: its lanes going on, the facts of
+/// the commit and the files it changed.
+fn render_details(
+    row: &GraphRow,
+    files: &[FileDiff],
+    mono: &SharedString,
+    shell: &Entity<Shell>,
+) -> AnyElement {
+    let mut lanes: Vec<(usize, u8)> = Vec::new();
+    for segment in &row.segments {
+        let lane = match segment.kind {
+            SegmentKind::Through => segment.from,
+            SegmentKind::Leave => segment.to,
+            SegmentKind::Join => continue,
+        };
+        if !lanes.iter().any(|(l, _)| *l == lane) {
+            lanes.push((lane, segment.color));
+        }
+    }
+    let label = |text: &'static str| {
+        div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color(theme::FOREGROUND_BRIGHT))
+            .child(text)
+    };
+    let parents: Vec<String> = row
+        .commit
+        .parents
+        .iter()
+        .map(|p| p.0.chars().take(7).collect())
+        .collect();
+    let facts = div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .border_l_1()
+        .border_color(color(theme::BORDER))
+        .pl(size(theme::SPACE_12))
+        .pr(size(theme::SPACE_16))
+        .py(size(theme::SPACE_12))
+        .line_height(gpui_kit::relative(1.5))
+        .child(
+            div()
+                .flex()
+                .gap(size(theme::SPACE_5))
+                .child(label("Commit:"))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .child(row.commit.id.0.clone()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(size(theme::SPACE_5))
+                .child(label("Parents:"))
+                .child(if parents.is_empty() {
+                    div()
+                        .text_color(color(theme::MUTED))
+                        .child("none (root commit)")
+                } else {
+                    div().font_family(mono.clone()).child(parents.join(", "))
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(size(theme::SPACE_5))
+                .child(label("Author:"))
+                .child(author_name(row)),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(size(theme::SPACE_5))
+                .child(label("Date:"))
+                .child(full_date(row.commit.time)),
+        )
+        .child(
+            div()
+                .mt(size(theme::SPACE_12))
+                .truncate()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(row.commit.summary.clone()),
+        );
+
+    let mut tree = div()
+        .id("graph-details-files")
+        .flex_1()
+        .min_w_0()
+        .overflow_y_scroll()
+        .border_l_1()
+        .border_color(color(theme::BORDER))
+        .py(size(theme::SPACE_10))
+        .flex()
+        .flex_col();
+    let mut folder: Option<std::path::PathBuf> = None;
+    for file in files {
+        let dir = file.path.parent().map(std::path::Path::to_path_buf);
+        if dir != folder {
+            folder = dir.clone();
+            if let Some(dir) = dir.filter(|d| !d.as_os_str().is_empty()) {
+                let parts: Vec<String> = dir
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                tree = tree.child(
+                    div()
+                        .h(size(theme::SPACE_24))
+                        .pl(size(theme::SPACE_8))
+                        .flex()
+                        .items_center()
+                        .text_color(color(theme::MUTED))
+                        .child(parts.join(" / ")),
+                );
+            }
+        }
+        let (letter, tint) = match file.status {
+            ChangeKind::Added | ChangeKind::Untracked => ("A", theme::SUCCESS),
+            ChangeKind::Deleted => ("D", theme::DANGER),
+            ChangeKind::Conflicted => ("!", theme::WARNING),
+            ChangeKind::Modified | ChangeKind::Renamed => ("M", theme::WARNING),
+        };
+        let name = file
+            .path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let (open_shell, open_id, open_path) =
+            (shell.clone(), row.commit.id.clone(), file.path.clone());
+        tree = tree.child(
+            div()
+                .id(ElementId::Name(
+                    format!("graph-file-{}", file.path.display()).into(),
+                ))
+                .h(size(theme::SPACE_24))
+                .pl(size(theme::GRAPH_FILE_INDENT))
+                .pr(size(theme::SPACE_8))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_6))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(theme::SELECTED)))
+                .child(div().text_color(color(tint)).child(name))
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_BRANCH))
+                        .text_color(color(theme::MUTED))
+                        .child(format!("+{}", file.added)),
+                )
+                .child(div().flex_1())
+                .child(div().text_color(color(tint)).child(letter))
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    let (id, path) = (open_id.clone(), open_path.clone());
+                    open_shell.update(cx, |this, cx| this.graph_open_file(id, path, cx))
+                })
+                .test_support(),
+        );
+    }
+
+    let close_shell = shell.clone();
+    div()
+        .id("graph-details")
+        .w_full()
+        .h(size(theme::GRAPH_DETAILS_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .bg(color(theme::PANEL))
+        .border_t_1()
+        .border_b_1()
+        .border_color(color(theme::BORDER))
+        .text_size(size(theme::TEXT_TAB))
+        .text_color(color(theme::FOREGROUND))
+        .child(
+            div()
+                .relative()
+                .w(size(theme::GRAPH_DETAILS_LANES))
+                .flex_shrink_0()
+                .children(lanes.into_iter().map(|(lane, tint)| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(size(
+                            theme::GRAPH_ROW_PADDING
+                                + theme::GRAPH_LANE_X
+                                + theme::GRAPH_LANE_SPACING * lane as f32
+                                - theme::GRAPH_LINE_WIDTH / 2.,
+                        ))
+                        .w(size(theme::GRAPH_LINE_WIDTH))
+                        .bg(color(lane_color(tint)))
+                })),
+        )
+        .child(facts)
+        .child(tree)
+        .child(
+            div()
+                .w(size(theme::GRAPH_DETAILS_STRIP))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(size(theme::SPACE_8))
+                .border_l_1()
+                .border_color(color(theme::BORDER))
+                .child(
+                    div()
+                        .id("graph-details-close")
+                        .size(size(theme::CONTROL_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(size(theme::RADIUS_BUTTON))
+                        .cursor_pointer()
+                        .text_color(color(theme::MUTED))
+                        .hover(|style| style.bg(color(theme::SELECTED)))
+                        .child("\u{2715}")
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            close_shell.update(cx, |this, cx| this.graph_select(None, cx))
+                        })
+                        .test_support(),
+                ),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+type MenuAction = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+
+/// An entry of the commit actions menu; faded and inert when `action` is None.
+fn commit_menu_item(
     id: &'static str,
     label: &'static str,
-    enabled: bool,
-    on_click: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
-    cx: &mut Context<Shell>,
+    action: Option<MenuAction>,
+    shell: &Entity<Shell>,
 ) -> AnyElement {
-    let button = div()
-        .id(id)
-        .h(size(theme::CONTROL_HEIGHT))
-        .px(size(theme::SPACE_10))
-        .flex()
-        .items_center()
-        .rounded(size(theme::RADIUS_BUTTON))
-        .border_1()
-        .border_color(color(theme::BORDER_STRONG))
-        .bg(color(theme::ELEVATED))
-        .text_size(size(theme::TEXT_SM))
-        .text_color(color(theme::FOREGROUND_BRIGHT))
-        .child(label);
-    if enabled {
-        button
-            .cursor_pointer()
-            .hover(|style| style.bg(color(theme::BORDER_STRONG)))
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)),
-            )
+    let item = menu_item(id.to_owned(), label.to_owned(), false);
+    match action {
+        Some(action) => {
+            let shell = shell.clone();
+            item.on_click(move |_: &ClickEvent, window, cx| {
+                shell.update(cx, |this, cx| action(this, window, cx))
+            })
             .test_support()
             .into_any_element()
-    } else {
-        button
+        }
+        None => item
             .opacity(theme::DISABLED_OPACITY)
+            .cursor_default()
             .test_support()
-            .into_any_element()
+            .into_any_element(),
     }
+}
+
+fn menu_rule() -> impl IntoElement {
+    div()
+        .h(px(1.))
+        .my(size(theme::MENU_PADDING))
+        .bg(color(theme::BORDER_STRONG))
 }
 
 fn menu_item(id: String, label: String, active: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -585,8 +871,13 @@ impl Shell {
             _ => None,
         };
         self.graph.update(cx, |graph, cx| {
+            let old = graph.selected_index();
             graph.selected = id;
             graph.diff = diff;
+            graph.commit_menu = None;
+            for at in [old, graph.selected_index()].into_iter().flatten() {
+                graph.list.splice(at..at + 1, 1);
+            }
             cx.notify();
         });
     }
@@ -609,7 +900,7 @@ impl Shell {
             "up" => false,
             _ => return,
         };
-        let (target, scroll) = {
+        let (target, list, at) = {
             let graph = self.graph.read(cx);
             if graph.rows.is_empty() {
                 return;
@@ -619,36 +910,64 @@ impl Shell {
                 Some(i) => i.saturating_sub(1),
                 None => 0,
             };
-            (graph.rows[at].commit.id.clone(), (graph.scroll.clone(), at))
+            (graph.rows[at].commit.id.clone(), graph.list.clone(), at)
         };
-        scroll.0.scroll_to_item(scroll.1, ScrollStrategy::Nearest);
+        list.scroll_to_reveal_item(at);
         self.graph_select(Some(target), cx);
         cx.stop_propagation();
     }
 
-    /// Checkout, Cherry-pick or Revert of the selected commit.
-    fn graph_commit_op(&mut self, kind: CommitOp, window: &mut Window, cx: &mut Context<Self>) {
-        let (repo, id) = {
-            let graph = self.graph.read(cx);
-            match (graph.repo, graph.selected.clone()) {
-                (Some(repo), Some(id)) => (repo, id),
-                _ => return,
-            }
+    /// Checkout, Cherry-pick or Revert of commit `id`.
+    fn graph_commit_op(
+        &mut self,
+        kind: CommitOp,
+        id: CommitId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_close_menu(cx);
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
         };
         self.git
             .update(cx, |git, cx| git.run_commit_op(repo, kind, id, window, cx));
     }
 
-    /// Branch: the picker at its name step, starting at the selected commit.
-    fn graph_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (repo, id) = {
-            let graph = self.graph.read(cx);
-            match (graph.repo, graph.selected.clone()) {
-                (Some(repo), Some(id)) => (repo, id),
-                _ => return,
-            }
+    /// Create Branch: the picker at its name step, starting at commit `id`.
+    fn graph_branch(&mut self, id: CommitId, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
         };
         self.open_branch_picker_at(repo, Some(id.0), window, cx);
+    }
+
+    fn graph_close_menu(&mut self, cx: &mut Context<Self>) {
+        self.graph.update(cx, |graph, cx| {
+            graph.commit_menu = None;
+            cx.notify();
+        });
+    }
+
+    /// A click on a file of the details row: its comparison in a tab.
+    fn graph_open_file(&mut self, id: CommitId, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        let Some((source, root)) = self
+            .git
+            .read(cx)
+            .repos
+            .get(repo)
+            .map(|b| (b.repo.clone(), b.root.clone()))
+        else {
+            return;
+        };
+        let key = DiffKey::CommitFile { root, id, path };
+        let tab = self
+            .diffs
+            .update(cx, |diffs, cx| diffs.open(key, source, cx));
+        self.select_center(CenterTab::Diff(tab), cx);
     }
 
     fn graph_toggle_menu(&mut self, menu: GraphMenu, cx: &mut Context<Self>) {
@@ -687,9 +1006,9 @@ impl Shell {
 
     /// The body and the toolbar of the Graph tab.
     pub(crate) fn graph_parts(&mut self, cx: &mut Context<Self>) -> GraphParts {
-        let body = self.graph_body(cx);
-        let toolbar = self.graph_toolbar(cx);
-        GraphParts { body, toolbar }
+        GraphParts {
+            body: self.graph_body(cx),
+        }
     }
 
     fn graph_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -704,45 +1023,48 @@ impl Shell {
             |id: &'static str, text: String, menu: GraphMenu, cx: &mut Context<Shell>| {
                 chip()
                     .id(id)
+                    .h(size(theme::DIFF_CHIP_HEIGHT))
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
                     .cursor_pointer()
                     .child(text)
-                    .child("\u{25be}")
+                    .child(div().text_color(color(theme::MUTED)).child("\u{25be}"))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.graph_toggle_menu(menu, cx)
                     }))
                     .test_support()
             };
+        let legend = |tint: u32, text: &'static str| {
+            chip()
+                .text_size(size(theme::TEXT_SM))
+                .child(dot(tint, theme::DOT_SIZE))
+                .child(text)
+        };
         div()
-            .flex()
+            .id("graph-toolbar")
+            .h(size(theme::GRAPH_TOOLBAR_HEIGHT))
             .flex_shrink_0()
+            .flex()
             .items_center()
             .gap(size(theme::SPACE_8))
-            .px(size(theme::SPACE_14))
+            .pl(size(theme::SPACE_12))
+            .pr(size(theme::SPACE_10))
+            .border_b_1()
+            .border_color(color(theme::BORDER))
+            .text_size(size(theme::TEXT_SM))
+            .child(div().text_color(color(theme::MUTED)).child("Repo:"))
             .child(toolbar_chip("graph-repo", repo_name, GraphMenu::Repo, cx))
+            .child(div().w(size(theme::SPACE_6)))
+            .child(div().text_color(color(theme::MUTED)).child("Branches:"))
             .child(toolbar_chip(
                 "graph-filter",
-                filter.unwrap_or_else(|| "All branches".to_owned()),
+                filter.unwrap_or_else(|| "Show All".to_owned()),
                 GraphMenu::Filter,
                 cx,
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(size(theme::SPACE_5))
-                    .text_color(color(theme::MUTED))
-                    .child(dot(theme::AGENT, theme::DOT_SIZE))
-                    .child("Agent"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(size(theme::SPACE_5))
-                    .text_color(color(theme::MUTED))
-                    .child(dot(theme::PRIMARY, theme::DOT_SIZE))
-                    .child("You"),
-            )
+            .child(div().flex_1())
+            .child(legend(theme::AGENT, "Agent"))
+            .child(legend(theme::PRIMARY, "You"))
             .into_any_element()
     }
 
@@ -755,8 +1077,8 @@ impl Shell {
             .id("graph-menu")
             .occlude()
             .absolute()
-            .top(size(theme::SPACE_4))
-            .right(size(theme::SPACE_14))
+            .top(size(theme::GRAPH_TOOLBAR_HEIGHT))
+            .left(size(theme::SPACE_12))
             .min_w(size(theme::GRAPH_AUTHOR_WIDTH + theme::GRAPH_DATE_WIDTH))
             .max_h(size(theme::PICKER_LIST_HEIGHT))
             .overflow_y_scroll()
@@ -793,7 +1115,7 @@ impl Shell {
                 list = list.child(
                     menu_item(
                         "graph-filter-all".into(),
-                        "All branches".into(),
+                        "Show All".into(),
                         filter.is_none(),
                     )
                     .on_click(
@@ -845,51 +1167,59 @@ impl Shell {
 
     fn graph_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mono = Fonts::mono(cx);
-        let (rows, selected, loading, error, menu, diff, repo_ready) = {
+        let shell = cx.entity();
+        let (rows, loading, error, menu, commit_menu, repo_ready, list_state) = {
             let graph = self.graph.read(cx);
             (
                 graph.rows.len(),
-                graph.selected_row().cloned(),
                 graph.loading,
                 graph.error.clone(),
                 graph.menu,
-                graph.diff,
+                graph.commit_menu.clone(),
                 graph.repo.is_some(),
+                graph.list.clone(),
             )
         };
-        let scroll = self.graph.read(cx).scroll.clone();
         let focus = self.graph.read(cx).focus.clone();
-        let selected_id = selected.as_ref().map(|r| r.commit.id.clone());
-        let list = uniform_list(
-            "graph-list",
-            rows,
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+        let graph = self.graph.clone();
+        let diffs = self.diffs.clone();
+        let rows_list = list(list_state, {
+            let mono = mono.clone();
+            let shell = shell.clone();
+            move |at, _, cx| {
                 let now = now();
-                let near_end = range.end + NEAR_END >= this.graph.read(cx).rows.len();
-                let rendered: Vec<AnyElement> = {
-                    let graph = this.graph.read(cx);
-                    range
-                        .clone()
-                        .filter_map(|at| {
-                            let row = graph.rows.get(at)?.clone();
-                            let is_selected = selected_id.as_ref() == Some(&row.commit.id);
-                            Some((at, row, is_selected))
-                        })
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .map(|(at, row, is_selected)| {
-                            render_row(at, &row, is_selected, now, &mono, cx)
-                        })
-                        .collect()
+                let (row, selected, diff, near_end) = {
+                    let graph = graph.read(cx);
+                    let Some(row) = graph.rows.get(at).cloned() else {
+                        return div().into_any_element();
+                    };
+                    (
+                        row.clone(),
+                        graph.selected.as_ref() == Some(&row.commit.id),
+                        graph.diff,
+                        at + NEAR_END >= graph.rows.len(),
+                    )
                 };
                 if near_end {
-                    let graph = this.graph.clone();
+                    let graph = graph.clone();
                     cx.defer(move |cx| graph.update(cx, |graph, cx| graph.load_more(cx)));
                 }
-                rendered
-            }),
-        )
-        .track_scroll(&scroll)
+                let line = render_row(at, &row, selected, now, &mono, &shell);
+                if !selected {
+                    return line;
+                }
+                let files: Vec<FileDiff> = diff
+                    .and_then(|id| diffs.read(cx).tab(id).map(|t| t.data.diffs.clone()))
+                    .unwrap_or_default();
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(line)
+                    .child(render_details(&row, &files, &mono, &shell))
+                    .into_any_element()
+            }
+        })
         .flex_1()
         .min_h_0();
 
@@ -922,7 +1252,7 @@ impl Shell {
                         .test_support(),
                 )
             })
-            .when(rows > 0, |this| this.child(list))
+            .when(rows > 0, |this| this.child(rows_list))
             .when(loading, |this| {
                 this.child(
                     div()
@@ -935,95 +1265,9 @@ impl Shell {
                 )
             });
 
-        let has = selected.is_some();
-        let actions = div()
-            .id("graph-actions")
-            .h(size(theme::ACTION_BAR_HEIGHT))
-            .flex_shrink_0()
-            .px(size(theme::SPACE_14))
-            .flex()
-            .items_center()
-            .gap(size(theme::SPACE_8))
-            .bg(color(theme::PANEL))
-            .border_t_1()
-            .border_b_1()
-            .border_color(color(theme::BORDER))
-            .child(div().flex_1().min_w_0().flex().flex_col().when_some(
-                selected.clone(),
-                |this, row| {
-                    let who = match row.commit.author_kind {
-                        AuthorKind::You => "You".to_owned(),
-                        AuthorKind::Other => row.commit.author.clone(),
-                    };
-                    this.child(
-                        div()
-                            .id("graph-selected-message")
-                            .aria_label(row.commit.summary.clone())
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                            .child(row.commit.summary.clone())
-                            .test_support(),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(size(theme::TEXT_SM))
-                            .text_color(color(theme::MUTED))
-                            .child(format!(
-                                "{} \u{b7} {} \u{b7} {}",
-                                row.commit.short_id,
-                                who,
-                                short_age(row.commit.time, now())
-                            )),
-                    )
-                },
-            ))
-            .child(action_button(
-                "graph-checkout",
-                "Checkout",
-                has,
-                |this, window, cx| this.graph_commit_op(CommitOp::Checkout, window, cx),
-                cx,
-            ))
-            .child(action_button(
-                "graph-cherry-pick",
-                "Cherry-pick",
-                has,
-                |this, window, cx| this.graph_commit_op(CommitOp::CherryPick, window, cx),
-                cx,
-            ))
-            .child(action_button(
-                "graph-revert",
-                "Revert",
-                has,
-                |this, window, cx| this.graph_commit_op(CommitOp::Revert, window, cx),
-                cx,
-            ))
-            .child(action_button(
-                "graph-branch",
-                "Branch",
-                has,
-                |this, window, cx| this.graph_branch(window, cx),
-                cx,
-            ))
-            .test_support();
-
-        let diff_pane: AnyElement = match diff {
-            Some(id) if has => self.diff_body(id, cx),
-            _ => div()
-                .id("graph-diff-empty")
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(color(theme::MUTED))
-                .child("Select a commit to see its changes")
-                .test_support()
-                .into_any_element(),
-        };
-
         let menu = menu.map(|menu| self.graph_menu(menu, cx));
+        let commit_menu = commit_menu.map(|(id, at)| self.graph_commit_menu(id, at, &shell, cx));
+        let toolbar = self.graph_toolbar(cx);
         div()
             .id("graph-view")
             .flex_1()
@@ -1031,12 +1275,155 @@ impl Shell {
             .relative()
             .flex()
             .flex_col()
+            .child(toolbar)
             .child(render_header())
             .child(list_area)
-            .child(actions)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(diff_pane))
             .children(menu)
+            .children(commit_menu)
             .test_support()
+            .into_any_element()
+    }
+
+    /// The menu of a right-click on a commit. Entries the app cannot run yet
+    /// are drawn faded, as the design lists them.
+    fn graph_commit_menu(
+        &mut self,
+        id: CommitId,
+        at: Point<Pixels>,
+        shell: &Entity<Shell>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mono = Fonts::mono(cx);
+        let summary = self
+            .graph
+            .read(cx)
+            .rows
+            .iter()
+            .find(|r| r.commit.id == id)
+            .map(|r| r.commit.summary.clone())
+            .unwrap_or_default();
+        let op = |kind: CommitOp, id: &CommitId| {
+            let id = id.clone();
+            Some(Box::new(
+                move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    this.graph_commit_op(kind, id.clone(), window, cx)
+                },
+            ) as MenuAction)
+        };
+        let branch_id = id.clone();
+        let hash = id.clone();
+        let text = summary;
+        let menu = div()
+            .id("graph-commit-menu")
+            .occlude()
+            .w(size(theme::GRAPH_COMMIT_MENU_WIDTH))
+            .py(size(theme::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .bg(color(theme::ELEVATED))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .rounded(size(theme::RADIUS_CARD))
+            .shadow_lg()
+            .text_size(size(theme::TEXT_BASE))
+            .child(
+                div()
+                    .px(size(theme::SPACE_14))
+                    .pt(size(theme::SPACE_4))
+                    .pb(size(theme::SPACE_6))
+                    .font_family(mono)
+                    .text_size(size(theme::TEXT_XS))
+                    .text_color(color(theme::MUTED))
+                    .child(id.0.clone()),
+            )
+            .child(commit_menu_item(
+                "graph-menu-tag",
+                "Add Tag\u{2026}",
+                None,
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-branch",
+                "Create Branch\u{2026}",
+                Some(Box::new(move |this, window, cx| {
+                    this.graph_branch(branch_id.clone(), window, cx)
+                })),
+                shell,
+            ))
+            .child(menu_rule())
+            .child(commit_menu_item(
+                "graph-menu-checkout",
+                "Checkout\u{2026}",
+                op(CommitOp::Checkout, &id),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-cherry-pick",
+                "Cherry Pick\u{2026}",
+                op(CommitOp::CherryPick, &id),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-revert",
+                "Revert\u{2026}",
+                op(CommitOp::Revert, &id),
+                shell,
+            ))
+            .child(menu_rule())
+            .child(commit_menu_item(
+                "graph-menu-merge",
+                "Merge into current branch\u{2026}",
+                None,
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-rebase",
+                "Rebase current branch on this Commit\u{2026}",
+                None,
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-reset",
+                "Reset current branch to this Commit\u{2026}",
+                None,
+                shell,
+            ))
+            .child(menu_rule())
+            .child(commit_menu_item(
+                "graph-menu-copy-hash",
+                "Copy Commit Hash to Clipboard",
+                Some(Box::new(move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(hash.0.clone()));
+                    this.graph_close_menu(cx);
+                })),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-copy-subject",
+                "Copy Commit Subject to Clipboard",
+                Some(Box::new(move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    this.graph_close_menu(cx);
+                })),
+                shell,
+            ));
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("graph-commit-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.graph_close_menu(cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| this.graph_close_menu(cx)),
+                    ),
+            )
+            .child(deferred(
+                anchored().position(at).anchor(Anchor::TopLeft).child(menu),
+            ))
             .into_any_element()
     }
 }
@@ -1046,7 +1433,7 @@ mod tests {
     use std::path::Path;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Pixels, ScrollStrategy, TestAppContext, px};
+    use gpui_kit::{Pixels, TestAppContext, px};
 
     use super::short_age;
     use crate::files::tests::{Opened, open_proj, write};
@@ -1260,11 +1647,16 @@ mod tests {
         );
         let shell = o.shell.clone();
         cx.update(|cx| {
-            let scroll = shell.read(cx).graph.read(cx).scroll.clone();
-            scroll.scroll_to_item(199, ScrollStrategy::Top);
+            let list = shell.read(cx).graph.read(cx).list.clone();
+            list.scroll_to(gpui_kit::ListOffset {
+                item_ix: 199,
+                offset_in_item: px(0.),
+            });
         });
-        with(cx, o.window, |_, _| ());
-        with(cx, o.window, |_, _| ());
+        for _ in 0..4 {
+            with(cx, o.window, |_, _| ());
+            cx.run_until_parked();
+        }
         cx.run_until_parked();
         assert_eq!(rows(cx, &o).len(), 400);
         assert_eq!(
@@ -1320,22 +1712,50 @@ mod tests {
         click(cx, o.window, &format!("graph-row-{at}"));
     }
 
+    /// A right-click on the row of `summary` and a click on `item` of its menu.
+    fn menu(cx: &mut TestAppContext, o: &Opened, summary: &str, item: &str) {
+        let id = format!("graph-row-{}", row_of(cx, o, summary));
+        with(cx, o.window, |window, cx| window.right_click(id, cx));
+        cx.run_until_parked();
+        click(cx, o.window, item);
+    }
+
     #[gpui_kit::test]
-    fn selecting_a_commit_fills_the_action_bar_and_shows_its_diff(cx: &mut TestAppContext) {
+    fn clicking_a_commit_opens_its_details_and_its_files_open_in_a_tab(cx: &mut TestAppContext) {
         let o = open_graph(cx, two_branches);
-        assert!(present(cx, o.window, "graph-diff-empty"));
-        assert_eq!(
-            height(cx, &o, "graph-actions"),
-            px(theme::ACTION_BAR_HEIGHT)
-        );
+        assert!(!present(cx, o.window, "graph-details"));
         select(cx, &o, "topic work");
-        assert_eq!(label(cx, o.window, "graph-selected-message"), "topic work");
-        assert!(present(cx, o.window, "diff-view"));
-        assert!(present(cx, o.window, "diff-file-t.txt"));
-        assert!(!present(cx, o.window, "hunk-stage-0-0"));
-        assert!(!present(cx, o.window, "graph-diff-empty"));
-        // The hidden tab is not in the tab bar.
+        assert!(present(cx, o.window, "graph-details"));
+        assert_eq!(
+            height(cx, &o, "graph-details"),
+            px(theme::GRAPH_DETAILS_HEIGHT)
+        );
+        assert!(present(cx, o.window, "graph-file-t.txt"));
+        // The commit's own diff has no tab.
         assert!(!present(cx, o.window, "center-tab-diff-0"));
+        click(cx, o.window, "graph-file-t.txt");
+        assert!(present(cx, o.window, "diff-view"));
+        assert!(!present(cx, o.window, "hunk-stage-0-0"));
+        assert!(present(cx, o.window, "center-tab-diff-1"));
+
+        click(cx, o.window, "center-tab-Graph");
+        click(cx, o.window, "graph-details-close");
+        assert!(!present(cx, o.window, "graph-details"));
+        select(cx, &o, "topic work");
+        select(cx, &o, "topic work");
+        assert!(
+            !present(cx, o.window, "graph-details"),
+            "a second click closes"
+        );
+    }
+
+    #[test]
+    fn dates_read_in_full() {
+        assert_eq!(super::full_date(0), "Thu Jan 01 1970 00:00:00 UTC");
+        assert_eq!(
+            super::full_date(1_000_000_000),
+            "Sun Sep 09 2001 01:46:40 UTC"
+        );
     }
 
     #[gpui_kit::test]
@@ -1357,8 +1777,7 @@ mod tests {
     #[gpui_kit::test]
     fn branch_from_a_commit_creates_and_switches(cx: &mut TestAppContext) {
         let o = open_graph(cx, two_branches);
-        select(cx, &o, "base");
-        click(cx, o.window, "graph-branch");
+        menu(cx, &o, "base", "graph-menu-branch");
         assert!(present(cx, o.window, "branch-picker"));
         assert!(!present(cx, o.window, "branch-create"), "the name step");
         type_in_picker(cx, &o, "fix/x");
@@ -1378,12 +1797,11 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn checkout_cherry_pick_and_revert_act_on_the_selected_commit(cx: &mut TestAppContext) {
+    fn the_commit_menu_checks_out_cherry_picks_and_reverts(cx: &mut TestAppContext) {
         let o = open_graph(cx, two_branches);
         let proj = o.proj();
 
-        select(cx, &o, "base");
-        click(cx, o.window, "graph-checkout");
+        menu(cx, &o, "base", "graph-menu-checkout");
         click(cx, o.window, "dialog-confirm");
         assert_eq!(git(&proj, &["branch", "--show-current"]), "");
         assert_eq!(
@@ -1403,8 +1821,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        select(cx, &o, "topic work");
-        click(cx, o.window, "graph-cherry-pick");
+        menu(cx, &o, "topic work", "graph-menu-cherry-pick");
         assert_eq!(
             rows(cx, &o).len(),
             4,
@@ -1412,8 +1829,7 @@ mod tests {
             git(&proj, &["log", "--all", "--oneline", "--decorate"])
         );
 
-        select(cx, &o, "second");
-        click(cx, o.window, "graph-revert");
+        menu(cx, &o, "second", "graph-menu-revert");
         assert!(
             rows(cx, &o)
                 .iter()
@@ -1439,8 +1855,7 @@ mod tests {
             git(proj, &["commit", "-q", "-am", "main edit"]);
         });
         let head = git(&o.proj(), &["rev-parse", "HEAD"]);
-        select(cx, &o, "topic edit");
-        click(cx, o.window, "graph-cherry-pick");
+        menu(cx, &o, "topic edit", "graph-menu-cherry-pick");
         click(cx, o.window, "dialog-confirm");
         assert!(present(cx, o.window, "dialog"), "the failure dialog");
         assert_eq!(git(&o.proj(), &["status", "--porcelain"]), "");

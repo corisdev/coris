@@ -30,10 +30,7 @@ pub fn render(
     terminals: &TerminalList,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
-    let (graph_body, graph_toolbar) = match graph {
-        Some(parts) => (Some(parts.body), Some(parts.toolbar)),
-        None => (None, None),
-    };
+    let graph_body = graph.map(|parts| parts.body);
     let content: AnyElement = match (tab, file) {
         (CenterTab::Graph, _) if graph_body.is_some() => graph_body.expect("checked by the guard"),
         (CenterTab::Terminal, _) => terminals::render(terminals, cx).into_any_element(),
@@ -47,7 +44,7 @@ pub fn render(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(tab_bar(tab, tabs, diff_tabs, graph_toolbar, scroll, cx))
+        .child(tab_bar(tab, tabs, diff_tabs, scroll, cx))
         .child(content)
         .test_support()
 }
@@ -56,7 +53,6 @@ fn tab_bar(
     active: CenterTab,
     tabs: &[TabInfo],
     diff_tabs: &[DiffTabInfo],
-    graph_toolbar: Option<AnyElement>,
     scroll: &ScrollHandle,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
@@ -98,7 +94,6 @@ fn tab_bar(
         )
         .child(files)
         .child(div().flex_1())
-        .children(graph_toolbar)
         .child(
             div()
                 .flex()

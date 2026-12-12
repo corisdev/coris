@@ -57,11 +57,17 @@ pub enum DiffKey {
         root: PathBuf,
         side: DiffSide,
     },
-    /// A commit against its first parent, shown in the Git Graph tab; it has
-    /// no tab of its own.
+    /// A commit against its first parent, read for the details row of the
+    /// Git Graph tab; it has no tab of its own.
     Commit {
         root: PathBuf,
         id: CommitId,
+    },
+    /// One file of a commit against its first parent, in a tab of its own.
+    CommitFile {
+        root: PathBuf,
+        id: CommitId,
+        path: PathBuf,
     },
 }
 
@@ -70,20 +76,21 @@ impl DiffKey {
         match self {
             DiffKey::File { root, .. }
             | DiffKey::Group { root, .. }
-            | DiffKey::Commit { root, .. } => root,
+            | DiffKey::Commit { root, .. }
+            | DiffKey::CommitFile { root, .. } => root,
         }
     }
 
     pub fn side(&self) -> DiffSide {
         match self {
             DiffKey::File { side, .. } | DiffKey::Group { side, .. } => *side,
-            DiffKey::Commit { .. } => DiffSide::Commit,
+            DiffKey::Commit { .. } | DiffKey::CommitFile { .. } => DiffSide::Commit,
         }
     }
 
     /// Shown as a list of files, each under its name.
     fn grouped(&self) -> bool {
-        !matches!(self, DiffKey::File { .. })
+        !matches!(self, DiffKey::File { .. } | DiffKey::CommitFile { .. })
     }
 }
 
@@ -196,6 +203,12 @@ impl DiffTab {
                 DiffSide::Staged | DiffSide::Commit => Group::Staged.title().to_owned(),
             },
             DiffKey::Commit { id, .. } => format!("Commit {}", short(id)),
+            DiffKey::CommitFile { id, path, .. } => {
+                let name = path
+                    .file_name()
+                    .map_or_else(|| path_id(path), |n| n.to_string_lossy().into_owned());
+                format!("{name} ({})", short(id))
+            }
         }
     }
 }
@@ -369,6 +382,11 @@ fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<(Vec<FileDiff>, us
             let read = repo.commit_diffs(id)?;
             let more = read.total_files.saturating_sub(read.files.len());
             Ok((read.files, more))
+        }
+        DiffKey::CommitFile { id, path, .. } => {
+            let mut files = repo.commit_diffs(id)?.files;
+            files.retain(|f| f.path == *path);
+            Ok((files, 0))
         }
         DiffKey::Group { side, .. } => {
             let wanted = match side {
@@ -660,10 +678,13 @@ impl Shell {
         let mono = Fonts::mono(cx);
         let title = match &key {
             DiffKey::File { path, .. } => path_id(path),
+            DiffKey::CommitFile { path, .. } => path_id(path),
             DiffKey::Group { .. } | DiffKey::Commit { .. } => label,
         };
         let compared = match &key {
-            DiffKey::Commit { id, .. } => format!("{} compared with its parent", short(id)),
+            DiffKey::Commit { id, .. } | DiffKey::CommitFile { id, .. } => {
+                format!("{} compared with its parent", short(id))
+            }
             _ => match side {
                 DiffSide::Unstaged => "Index compared with working tree".to_owned(),
                 _ => "HEAD compared with index".to_owned(),
