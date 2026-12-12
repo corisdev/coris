@@ -1,6 +1,6 @@
 # Feature Specification: [FEATURE NAME]
 
-**Feature Branch**: `[###-feature-name]`
+**Feature Branch**: `[type/###-feature-name]` (CONTRIBUTING.md, Branches)
 
 **Created**: [DATE]
 

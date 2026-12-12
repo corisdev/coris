@@ -51,9 +51,16 @@ git config core.hooksPath .githooks
 ## Branches
 
 - `main` is always releasable; CI must pass before merging.
-- Work on short-lived branches named `<type>/<short-description>`
-  (`feat/git-panel`, `fix/title-bar-drag`) or, for a spec milestone,
-  `<NNN>-<slug>` as created by Spec Kit (`004-git-panel`).
+- Work on short-lived branches named `<type>/<short-description>`, where
+  `<type>` is one of the commit types above and `<short-description>` is
+  lower-case kebab-case (`fix/title-bar-drag`, `refactor/theme-tokens`,
+  `docs/design-screens`).
+- A spec milestone uses the same form, with the spec's directory name as the
+  description: `<type>/<NNN>-<slug>`, the type its main commits will have
+  (`specs/004-git-panel/` is built on `feat/004-git-panel`). The number ties
+  the branch to its spec, as the `(004)` at the end of commit subjects does.
+  Branches created before this rule (`002-rebrand-coris`, `003-main-shell`)
+  keep their names.
 - Prefer rebasing onto `main` over merge commits; squash fix-up commits
   before merging so every commit on `main` follows the convention.
 
