@@ -1698,6 +1698,109 @@ impl crate::Shell {
     }
 }
 
+gpui_kit::actions!(agent, [KeepAgentHunk, RejectAgentHunk]);
+
+/// Keep / Reject the agent's hunk at the editor's cursor (US3a.4).
+#[cfg(target_os = "macos")]
+const KEEP_KEY: &str = "cmd-y";
+#[cfg(target_os = "macos")]
+const REJECT_KEY: &str = "cmd-n";
+#[cfg(not(target_os = "macos"))]
+const KEEP_KEY: &str = "ctrl-shift-y";
+#[cfg(not(target_os = "macos"))]
+const REJECT_KEY: &str = "ctrl-shift-n";
+#[cfg(target_os = "macos")]
+pub(crate) const KEEP_HINT: &str = "\u{2318}Y";
+#[cfg(target_os = "macos")]
+pub(crate) const REJECT_HINT: &str = "\u{2318}N";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const KEEP_HINT: &str = "Ctrl+Shift+Y";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const REJECT_HINT: &str = "Ctrl+Shift+N";
+
+pub fn init(cx: &mut gpui_kit::App) {
+    cx.bind_keys([
+        gpui_kit::KeyBinding::new(KEEP_KEY, KeepAgentHunk, Some(crate::editing::CONTEXT)),
+        gpui_kit::KeyBinding::new(REJECT_KEY, RejectAgentHunk, Some(crate::editing::CONTEXT)),
+    ]);
+}
+
+/// A pending hunk of one session in an open file.
+pub(crate) struct AgentHunk {
+    session: SessionId,
+    path: PathBuf,
+    pub hunk: coris_agent::PendingHunk,
+}
+
+impl crate::Shell {
+    /// Every session's pending hunks in `path`, in row order. The review
+    /// store keys files by the path the agent gave, which may be the
+    /// canonical form of the path the editor opened.
+    pub(crate) fn agent_hunks(&self, path: &Path, cx: &gpui_kit::App) -> Vec<AgentHunk> {
+        let canonical = std::fs::canonicalize(path).ok();
+        let paths: Vec<&Path> = std::iter::once(path)
+            .chain(canonical.as_deref().filter(|c| *c != path))
+            .collect();
+        let mut out = Vec::new();
+        for s in self.agents.read(cx).sessions() {
+            for p in &paths {
+                out.extend(s.review.pending_hunks(p).into_iter().map(|hunk| AgentHunk {
+                    session: s.info.id.clone(),
+                    path: p.to_path_buf(),
+                    hunk,
+                }));
+            }
+        }
+        out.sort_by_key(|h| h.hunk.rows.start);
+        out
+    }
+
+    /// The hunk the cursor is in, else the next one, else the first; with
+    /// its place "K of N".
+    pub(crate) fn current_agent_hunk(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> Option<(AgentHunk, usize, usize)> {
+        let id = self.active_doc()?;
+        let editors = self.editors.read(cx);
+        let path = editors.doc(id)?.path.clone();
+        let row = editors.cursor_line(id, cx) as usize;
+        let mut hunks = self.agent_hunks(&path, cx);
+        let total = hunks.len();
+        if total == 0 {
+            return None;
+        }
+        let index = hunks
+            .iter()
+            .position(|h| h.hunk.rows.end > row)
+            .unwrap_or(0);
+        Some((hunks.swap_remove(index), index + 1, total))
+    }
+
+    /// Keeps the hunk at the cursor; false when there is none.
+    pub(crate) fn keep_agent_hunk(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((h, _, _)) = self.current_agent_hunk(cx) else {
+            return false;
+        };
+        self.keep_review(&h.session, h.hunk.turn, Some(h.path), Some(h.hunk.hunk), cx);
+        true
+    }
+
+    /// Rejects the hunk at the cursor; false when there is none.
+    pub(crate) fn reject_agent_hunk(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((h, _, _)) = self.current_agent_hunk(cx) else {
+            return false;
+        };
+        let path = Some(h.path);
+        self.reject_review(&h.session, h.hunk.turn, path, Some(h.hunk.hunk), window, cx);
+        true
+    }
+}
+
 #[cfg(test)]
 mod window_tests {
     use std::path::Path;
@@ -1897,6 +2000,10 @@ mod window_tests {
         with(cx, o.window, |w, cx| w.press("escape", cx));
         cx.run_until_parked();
         assert!(!present(cx, o.window, "new-session-dialog"));
+        // The close button does the same.
+        click(cx, o.window, "new-session");
+        click(cx, o.window, "new-session-close");
+        assert!(!present(cx, o.window, "new-session-dialog"));
     }
 
     #[gpui_kit::test]
@@ -2082,6 +2189,90 @@ mod window_tests {
                 .cloned()
         });
         assert_eq!(outcome.as_deref(), Some("Rejected 1 of 1 hunks"));
+    }
+
+    #[gpui_kit::test]
+    fn the_editor_marks_agent_hunks_and_keeps_or_rejects_at_the_cursor(cx: &mut TestAppContext) {
+        let before: String = (1..=30).map(|n| format!("{n}\n")).collect();
+        let after = before
+            .replacen("\n2\n", "\ntwo\n", 1)
+            .replacen("\n14\n", "\nfourteen\n", 1)
+            .replacen("\n26\n", "\ntwenty-six\n", 1);
+        let initial = before.clone();
+        let o = open_with(cx, Script::new(), "", move |proj| {
+            write(proj, "a.txt", &initial)
+        });
+        let path = o.proj().join("a.txt");
+        let script = Script::new().on_prompt(
+            "edit",
+            vec![Step::Write {
+                path: path.clone(),
+                text: after.clone(),
+            }],
+        );
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |a, _| {
+                a.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "edit");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "agent-hunk-bar"));
+
+        let shell = o.shell.clone();
+        let p = path.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_file(p, w, cx))
+        });
+        cx.run_until_parked();
+        let rows = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let shell = o.shell.read(cx);
+                shell
+                    .agent_hunks(&path, cx)
+                    .into_iter()
+                    .map(|h| h.hunk.rows)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(rows(cx), vec![1..2, 13..14, 25..26]);
+        assert!(present(cx, o.window, "agent-hunk-bar"));
+        let place = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                o.shell
+                    .read(cx)
+                    .current_agent_hunk(cx)
+                    .map(|(_, k, n)| (k, n))
+            })
+        };
+        assert_eq!(place(cx), Some((1, 3)));
+
+        // Reject in place undoes only the hunk at the cursor, in the buffer
+        // and on disk.
+        click(cx, o.window, "agent-hunk-reject");
+        cx.run_until_parked();
+        let expected = after.replacen("\ntwo\n", "\n2\n", 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        let text = cx.update(|cx| {
+            let editors = o.shell.read(cx).editors.read(cx);
+            editors.text(editors.find(&path).unwrap(), cx).unwrap()
+        });
+        assert_eq!(text, expected);
+        assert_eq!(rows(cx), vec![13..14, 25..26]);
+
+        // The shortcut keeps the next one and leaves the file as it is.
+        let key = KEEP_KEY;
+        with(cx, o.window, |w, cx| w.press(key, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), vec![25..26]);
+        assert_eq!(place(cx), Some((1, 1)));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+
+        click(cx, o.window, "agent-hunk-keep");
+        cx.run_until_parked();
+        assert!(rows(cx).is_empty());
+        assert!(!present(cx, o.window, "agent-hunk-bar"));
     }
 
     #[gpui_kit::test]

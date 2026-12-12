@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use coris_agent::{
-    Entry, FileReview, HunkState, Notice, PermissionOptionKind, PermissionRequest, PermissionState,
-    PlanStatus, SessionId, SessionState, ToolCall, ToolStatus,
+    Entry, FileReview, HunkState, Notice, PermissionKind, PermissionOptionKind, PermissionRequest,
+    PermissionState, PlanStatus, SessionId, SessionState, ToolCall, ToolStatus,
 };
 use coris_git::LineKind;
 use gpui_kit::component::input::TextareaState;
@@ -678,7 +678,7 @@ fn entry_element(
             plan.test_support().into_any_element()
         }
         Entry::Tool(call) => tool_element(ix, &call, &item, shell, sid, mono),
-        Entry::Permission(request) => permission_element(ix, &request, shell, sid, mono),
+        Entry::Permission(request) => permission_element(ix, &request, &item, shell, sid, mono),
         Entry::Notice(notice) => notice_element(ix, &notice, &item, shell, sid),
         Entry::TurnSummary { turn } => summary_element(ix, turn, &item, shell, sid, mono),
     }
@@ -712,7 +712,11 @@ fn tool_element(
         Some(format!("+{} \u{2212}{}", call.added, call.removed))
     } else if !call.output.is_empty() && call.status.is_finished() {
         let lines: usize = call.output.iter().map(|o| o.lines().count()).sum();
-        Some(format!("{lines} lines"))
+        Some(if lines == 1 {
+            "1 line".to_owned()
+        } else {
+            format!("{lines} lines")
+        })
     } else {
         None
     };
@@ -873,6 +877,7 @@ fn outcome(state: &PermissionState) -> &'static str {
 fn permission_element(
     ix: usize,
     request: &PermissionRequest,
+    item: &Item,
     shell: &WeakEntity<Shell>,
     sid: &SessionId,
     mono: &SharedString,
@@ -942,10 +947,22 @@ fn permission_element(
             .test_support(),
         );
     }
-    let detail = request
-        .command
-        .clone()
-        .or_else(|| request.diffs.first().map(|d| d.path.display().to_string()));
+    // As the design words it: who asks, for what, then the command or the
+    // file (relative to the session's folder); an edit's diff is in the
+    // tool card above.
+    let file = request.diffs.first().map(|d| {
+        d.path
+            .strip_prefix(&item.workdir)
+            .unwrap_or(&d.path)
+            .display()
+            .to_string()
+    });
+    let title = match request.kind {
+        PermissionKind::Command => format!("{} wants to run a command", item.agent),
+        PermissionKind::Edit if file.is_some() => format!("{} wants to edit a file", item.agent),
+        _ => request.title.clone(),
+    };
+    let detail = request.command.clone().or(file);
     div()
         .id(eid("entry", ix))
         .child(
@@ -959,11 +976,7 @@ fn permission_element(
                 .border_color(color(theme::APPROVAL_BORDER))
                 .rounded(size(theme::RADIUS_CARD))
                 .bg(color(theme::APPROVAL_BACKGROUND))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(request.title.clone()),
-                )
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
                 .children(detail.map(|text| {
                     div()
                         .py(size(theme::SPACE_8))

@@ -87,7 +87,11 @@ pub fn render(
                     chip()
                         .id("running-counter")
                         .child(dot(theme::AGENT, theme::DOT_SIZE))
-                        .child(format!("{running} agents running"))
+                        .child(if running == 1 {
+                            "1 agent running".to_owned()
+                        } else {
+                            format!("{running} agents running")
+                        })
                         .test_support(),
                 )
                 .child(

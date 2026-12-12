@@ -288,10 +288,14 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 | ACP log | A tab | A dialog with the redacted log | Smaller change; the log is read rarely |
 | Saving | Written in the background | Written on the main thread after an 800 ms debounce | Saves are small; SQLite access stays on one thread |
 | Row menu | Rename | No Rename | Not needed for the done-when; left for later |
-| Editor | Gutter marks with ⌘Y/⌘N (T046) | Not built | Review is inline in the chat instead |
-| Split view | Sessions bound to split panes (T053) | Not built | Out of time; one chat panel at a time |
+| Editor | Keep / Reject next to each agent hunk, ⌘Y / ⌘N | Agent hunks are marked in the gutter and tinted; one bar above the text, "Agent change K of N" with Keep ⌘Y and Reject ⌘N, acts on the hunk at or after the cursor. On Linux the keys are Ctrl+Shift+Y / Ctrl+Shift+N | One bar instead of buttons on each hunk; Ctrl+Y is Redo outside macOS |
+| Split view | Sessions bound to split panes (T053) | Not built | Blocked: `011-split-view` has a spec only, and the spec leaves the split itself to it. "Split right" in the tab bar is still a label |
 | Idle stop | Only agents that can load | Idle processes stop after 30 min whatever the agent supports | Resume falls back to a new conversation with a notice |
-| Checks | T075 walkthrough, T076 shots | Not run | Need real agents and a manual pass |
+| Permission card | "Claude Code wants to run a command" | Title "<agent> wants to run a command" / "<agent> wants to edit a file" with the command or the path relative to the session's folder; other kinds keep the agent's title | As the design; the edit's diff is in the tool card just above |
+| New session dialog | 600 wide | 560 wide (`NEW_SESSION_WIDTH`); its height follows the content and the worktree row reads "Branch … from <base> ▾" | Width chosen in T005; base is cycled by click, not a list |
+| Sidebar | AGENTS section under the sessions | Not shown; agents are picked in the New session dialog | Not in this spec's stories |
+| Shots (T076) | — | `shot` gained `chat`, `chat=review` and `new-session`, served by `coris-fake-agent`; compared with `Main.dc.html` and `NewSession.dc.html` | The choice hints, the close button, "1 agent running" and "1 line" were fixed after the comparison |
+| Checks | T075 walkthrough | Not run | Needs a person at the window and real agents: Codex is not installed here, and Claude Code would spend the user's account. §1 gates and the fake-agent paths of §2–§4 are covered by the window and process tests |
 
 ## Success Criteria *(mandatory)*
 

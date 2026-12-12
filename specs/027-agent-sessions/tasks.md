@@ -235,7 +235,7 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
   - for `FileWriteRequested` on an open doc, apply the text as one edit transaction, save, and answer `written: true`; otherwise answer `false`;
   - on `FileChanged`, reload a clean tab and feed `SessionView.review`.
 - [X] T045 [US3a] Build the review tab in `crates/coris_ui/src/diff_view.rs`: the turn's files listed, unified hunks, Keep and Reject per hunk and per file, Keep all and Reject all in the bar, and the toast "no longer applies". Rejections write through the editor when the file is open. The turn summary in `crates/coris_ui/src/chat.rs` gets Review, Keep all and Reject all, and shows the result line afterwards (US3a.3–5).
-- [ ] T046 [US3a] Mark the agent's pending hunks in the editor gutter, with Keep/Reject in place and ⌘Y / ⌘N, in `crates/coris_ui/src/editor.rs` (US3a.4).
+- [X] T046 [US3a] Mark the agent's pending hunks in the editor gutter, with Keep/Reject in place and ⌘Y / ⌘N, in `crates/coris_ui/src/editor.rs` (US3a.4).
 - [X] T047 [US3a] Window tests in `crates/coris_ui/src/diff_view.rs` and `crates/coris_ui/src/agent_sessions.rs`:
   - a write lands and appears in Review;
   - Reject one hunk changes only that hunk on disk;
@@ -361,7 +361,7 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
   - the crate graph (`coris_ui → coris_agent → coris_git`);
   - the M6 row, done.
 - [ ] T075 Walk through `specs/027-agent-sessions/quickstart.md` §2–§4 with `coris-fake-agent`, and §5 with Claude Code and Codex side by side (SC-002; SC-003–006 timings, with SC-003 frame times measured through GPUI's frame timing while scrolling the fake's 2,000-entry script; SC-010 memory with `ps`). Record in the Deviations table of `specs/027-agent-sessions/spec.md` how each adapter delivered edits (fs write or snapshot).
-- [ ] T076 Compare the chat, the dialog and the review tab at 1440×900 with `Main.dc.html` and `NewSession.dc.html` using `cargo run -p coris_ui --features visual-test --example shot`, and against the R15 patterns. Fill the Deviations table in `specs/027-agent-sessions/spec.md`, including the plan.md entries that held.
+- [X] T076 Compare the chat, the dialog and the review tab at 1440×900 with `Main.dc.html` and `NewSession.dc.html` using `cargo run -p coris_ui --features visual-test --example shot`, and against the R15 patterns. Fill the Deviations table in `specs/027-agent-sessions/spec.md`, including the plan.md entries that held.
 - [X] T077 Add a test in `crates/coris_agent/tests/boundary.rs` that scans `crates/coris_agent/src` and fails when `agent_client_protocol` appears outside `acp.rs`, `testing.rs` and `bin/coris-fake-agent.rs` (FR-016, Principle V).
 - [X] T078 Run the gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (SC-001).
 

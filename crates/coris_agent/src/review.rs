@@ -9,7 +9,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use coris_git::{FileDiff, Hunk, diff_texts};
+use std::ops::Range;
+
+use coris_git::{FileDiff, Hunk, LineKind, diff_texts};
 use serde::{Deserialize, Serialize};
 
 use crate::ChangeTally;
@@ -53,6 +55,15 @@ pub struct FileReview {
     pub diff: FileDiff,
     pub states: Vec<HunkState>,
     pub source: ChangeSource,
+}
+
+/// A pending hunk as the editor marks it: the zero-based rows of the
+/// agent's text it covers (one row where it only removed lines).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingHunk {
+    pub turn: u32,
+    pub hunk: usize,
+    pub rows: Range<usize>,
 }
 
 /// The file changed since the agent's write, so the hunk no longer applies
@@ -247,6 +258,30 @@ impl ReviewStore {
             .collect()
     }
 
+    /// Pending hunks of `path` with the rows they cover, in row order: what
+    /// the editor marks and ⌘Y / ⌘N act on (US3a.4).
+    pub fn pending_hunks(&self, path: &Path) -> Vec<PendingHunk> {
+        let mut out: Vec<PendingHunk> = self
+            .pending_in(path)
+            .into_iter()
+            .flat_map(|(turn, file)| {
+                file.diff
+                    .hunks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| file.states.get(*i) == Some(&HunkState::Pending))
+                    .map(|(i, h)| PendingHunk {
+                        turn,
+                        hunk: i,
+                        rows: hunk_rows(h),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        out.sort_by_key(|h| (h.rows.start, h.turn));
+        out
+    }
+
     /// What the agent changed and the user did not reject.
     pub fn tally(&self) -> ChangeTally {
         let mut tally = ChangeTally::default();
@@ -351,6 +386,31 @@ fn line_with_end(text: &str, range: std::ops::Range<usize>) -> &str {
     &text[range.start..end]
 }
 
+/// The rows of the agent's text a hunk covers: its added lines, or the row
+/// after the last kept line where it only removed lines.
+fn hunk_rows(hunk: &Hunk) -> Range<usize> {
+    let added: Vec<usize> = hunk
+        .lines
+        .iter()
+        .filter(|l| l.kind == LineKind::Added)
+        .filter_map(|l| l.new_no)
+        .map(|n| n as usize - 1)
+        .collect();
+    match (added.iter().min(), added.iter().max()) {
+        (Some(&first), Some(&last)) => first..last + 1,
+        _ => {
+            let row = hunk
+                .lines
+                .iter()
+                .take_while(|l| l.kind != LineKind::Removed)
+                .filter_map(|l| l.new_no)
+                .last()
+                .map_or(0, |n| n as usize);
+            row..row + 1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +431,20 @@ mod tests {
         let mut s = ReviewStore::default();
         s.record(1, Path::new("/w/f"), before, after, ChangeSource::FsWrite);
         s
+    }
+
+    #[test]
+    fn pending_hunks_give_the_rows_of_the_agent_text_in_order() {
+        let mut s = store(Some(&before()), Some(&three_hunks()));
+        let path = Path::new("/w/f");
+        let rows: Vec<_> = s.pending_hunks(path).into_iter().map(|h| h.rows).collect();
+        assert_eq!(rows, vec![1..2, 13..14, 25..26]);
+        s.keep(1, path, Some(1));
+        let left: Vec<_> = s.pending_hunks(path).into_iter().map(|h| h.hunk).collect();
+        assert_eq!(left, vec![0, 2]);
+        // A hunk that only removes lines marks the row after the last kept one.
+        let s = store(Some(&before()), Some(&before().replacen("\n14\n", "\n", 1)));
+        assert_eq!(s.pending_hunks(path)[0].rows, 13..14);
     }
 
     #[test]

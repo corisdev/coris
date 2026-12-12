@@ -474,16 +474,25 @@ fn section(label: &'static str) -> impl IntoElement {
     div().pt(size(theme::SPACE_12)).child(heading(label))
 }
 
+/// A two-line choice card: the label and what it means (`006` US2.1–2).
 fn choice(
     id: impl Into<ElementId>,
     label: SharedString,
+    hint: &'static str,
     active: bool,
     enabled: bool,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    chip()
+    div()
         .id(id.into())
-        .h(size(theme::CONTROL_HEIGHT))
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_2))
         .px(size(theme::SPACE_12))
+        .py(size(theme::SPACE_8))
+        .rounded(size(theme::RADIUS_CARD))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
         .when(enabled, |c| c.cursor_pointer())
         .when(!enabled, |c| c.opacity(theme::DISABLED_OPACITY))
         .when(active, |c| {
@@ -492,6 +501,12 @@ fn choice(
                 .text_color(color(theme::FOREGROUND_BRIGHT))
         })
         .child(label)
+        .child(
+            div()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(hint),
+        )
 }
 
 impl Render for NewSession {
@@ -581,16 +596,21 @@ impl Render for NewSession {
         let mut folders = div().flex().flex_wrap().gap(size(theme::SPACE_6));
         for (index, folder) in self.folders.iter().enumerate() {
             folders = folders.child(
-                choice(
-                    ElementId::Name(format!("folder-chip-{index}").into()),
-                    folder.name.clone().into(),
-                    index == self.folder,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.pick_folder(index, window, cx)
-                }))
-                .test_support(),
+                chip()
+                    .id(ElementId::Name(format!("folder-chip-{index}").into()))
+                    .h(size(theme::CONTROL_HEIGHT))
+                    .px(size(theme::SPACE_12))
+                    .cursor_pointer()
+                    .when(index == self.folder, |c| {
+                        c.bg(color(theme::SELECTED))
+                            .border_color(color(theme::PRIMARY))
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                    })
+                    .child(folder.name.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.pick_folder(index, window, cx)
+                    }))
+                    .test_support(),
             );
         }
 
@@ -604,6 +624,7 @@ impl Render for NewSession {
                 choice(
                     "run-chat",
                     "Chat".into(),
+                    "Native chat over ACP, with approvals and diff review",
                     self.run_as == RunMode::Chat,
                     chat_ok,
                 )
@@ -619,6 +640,7 @@ impl Render for NewSession {
                 choice(
                     "run-terminal",
                     "Terminal".into(),
+                    "Its own CLI, in a terminal tab",
                     self.run_as == RunMode::Terminal,
                     term_ok,
                 )
@@ -641,6 +663,7 @@ impl Render for NewSession {
                     choice(
                         "where-worktree",
                         "New git worktree".into(),
+                        "Its own branch and folder, so agents do not collide",
                         self.place == Where::Worktree,
                         git,
                     )
@@ -656,6 +679,7 @@ impl Render for NewSession {
                     choice(
                         "where-folder",
                         "In the folder itself".into(),
+                        "Edits your working copy directly",
                         self.place == Where::Folder,
                         true,
                     )
@@ -672,6 +696,7 @@ impl Render for NewSession {
                     .flex()
                     .items_center()
                     .gap(size(theme::SPACE_6))
+                    .child(div().text_color(color(theme::MUTED)).child("Branch"))
                     .child(
                         div()
                             .id("branch-field")
@@ -687,7 +712,10 @@ impl Render for NewSession {
                             .h(size(theme::FIELD_HEIGHT))
                             .cursor_pointer()
                             .font_family(mono.clone())
-                            .child(self.base.clone().unwrap_or_else(|| "\u{2014}".into()))
+                            .child(format!(
+                                "{} \u{25be}",
+                                self.base.as_deref().unwrap_or("\u{2014}")
+                            ))
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.cycle_base(cx)),
                             )
@@ -728,10 +756,25 @@ impl Render for NewSession {
             .text_color(color(theme::FOREGROUND))
             .child(
                 div()
-                    .text_size(size(theme::TEXT_DIALOG_TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child("New session"),
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(size(theme::TEXT_DIALOG_TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                            .child("New session"),
+                    )
+                    .child(
+                        div()
+                            .id("new-session-close")
+                            .cursor_pointer()
+                            .text_color(color(theme::MUTED))
+                            .child("\u{d7}")
+                            .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
+                            .test_support(),
+                    ),
             )
             .child(section("AGENT"))
             .child(agents)
