@@ -1,7 +1,10 @@
 //! Which program a new terminal runs, and the environment it gets.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// Where `resolve_shell` looks. Real values come from `ShellProbe::system()`;
 /// tests fill in fakes.
@@ -133,10 +136,211 @@ pub(crate) fn terminal_env_from(get: impl Fn(&str) -> Option<String>) -> BTreeMa
     env
 }
 
+/// The environment agents start with (027 research R13): Coris's own, with
+/// `PATH` and the locale taken from the user's login shell, plus the usual
+/// user bin directories that exist. A program started from the Dock would
+/// otherwise miss `node` and the agents' CLIs.
+///
+/// The shell runs once, in the home directory (never in a workspace folder,
+/// so no folder hook runs), as `<shell> -l -c 'env -0'` with no terminal and
+/// a 2 s limit; on failure Coris's own environment is used. Cached for the
+/// process.
+pub fn login_environment() -> &'static [(OsString, OsString)] {
+    static ENV: OnceLock<Vec<(OsString, OsString)>> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let (shell, _) = resolve_shell(None, &[], &ShellProbe::system());
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        login_environment_from(
+            &shell,
+            &home,
+            std::env::vars_os().collect(),
+            Duration::from_secs(2),
+        )
+    })
+}
+
+/// The user bin directories appended to `PATH` when they exist (Athas's
+/// list, without `~/.cargo/bin`).
+const USER_BIN_DIRS: &[&str] = &[
+    "~/.local/bin",
+    "~/.volta/bin",
+    "~/.bun/bin",
+    "~/.npm-global/bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+];
+
+pub(crate) fn login_environment_from(
+    shell: &Path,
+    home: &Path,
+    base: Vec<(OsString, OsString)>,
+    timeout: Duration,
+) -> Vec<(OsString, OsString)> {
+    let mut env = base;
+    let set = |env: &mut Vec<(OsString, OsString)>, key: OsString, value: OsString| {
+        env.retain(|(k, _)| *k != key);
+        env.push((key, value));
+    };
+    if let Some(found) = run_login_shell(shell, home, timeout) {
+        for (key, value) in found {
+            let name = key.to_string_lossy();
+            if name == "PATH" || name == "LANG" || name.starts_with("LC_") {
+                set(&mut env, key, value);
+            }
+        }
+    }
+    let mut path: Vec<PathBuf> = env
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| std::env::split_paths(v).collect())
+        .unwrap_or_default();
+    for dir in USER_BIN_DIRS {
+        let dir = match dir.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(dir),
+        };
+        if dir.is_dir() && !path.contains(&dir) {
+            path.push(dir);
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(&path) {
+        set(&mut env, "PATH".into(), joined);
+    }
+    env
+}
+
+/// `env -0` from a login shell, or `None` when it fails or takes too long.
+fn run_login_shell(
+    shell: &Path,
+    home: &Path,
+    timeout: Duration,
+) -> Option<Vec<(OsString, OsString)>> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(shell)
+        .args(["-l", "-c", "env -0"])
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) | Err(_) => return None,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    Some(parse_env0(&reader.join().ok()?))
+}
+
+/// `KEY=value` entries separated by NUL bytes.
+pub(crate) fn parse_env0(bytes: &[u8]) -> Vec<(OsString, OsString)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    bytes
+        .split(|b| *b == 0)
+        .filter_map(|entry| {
+            let eq = entry.iter().position(|b| *b == b'=')?;
+            (eq > 0).then(|| {
+                (
+                    std::ffi::OsStr::from_bytes(&entry[..eq]).to_owned(),
+                    std::ffi::OsStr::from_bytes(&entry[eq + 1..]).to_owned(),
+                )
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    fn fake_shell(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("fake-shell");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn env0_parses_values_with_equals_and_newlines() {
+        let env = parse_env0(b"A=1\0B=x=y\0C=line\nnext\0=bad\0");
+        let keys: Vec<_> = env
+            .iter()
+            .map(|(k, v)| (k.to_str().unwrap(), v.to_str().unwrap()))
+            .collect();
+        assert_eq!(keys, [("A", "1"), ("B", "x=y"), ("C", "line\nnext")]);
+    }
+
+    #[test]
+    fn the_login_path_and_locale_are_merged_over_the_process_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        let seen = tmp.path().join("cwd");
+        let shell = fake_shell(
+            tmp.path(),
+            &format!(
+                "pwd > '{}'\nprintf 'PATH=/login/bin\\000LANG=fr_FR.UTF-8\\000SECRET=no\\000'",
+                seen.display()
+            ),
+        );
+        let base = vec![
+            ("PATH".into(), "/usr/bin".into()),
+            ("HOME".into(), home.clone().into_os_string()),
+        ];
+        let env = login_environment_from(&shell, &home, base, Duration::from_secs(2));
+        let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        let path: Vec<PathBuf> = std::env::split_paths(&get("PATH").unwrap()).collect();
+        assert_eq!(path[0], PathBuf::from("/login/bin"));
+        assert!(path.contains(&home.join(".local/bin")));
+        assert_eq!(get("LANG").unwrap(), "fr_FR.UTF-8");
+        assert_eq!(get("SECRET"), None);
+        assert!(get("HOME").is_some());
+        // The shell ran in the home directory, not a workspace folder.
+        let cwd = std::fs::read_to_string(&seen).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(cwd.trim()).unwrap(),
+            std::fs::canonicalize(&home).unwrap()
+        );
+    }
+
+    fn first_path(env: &[(OsString, OsString)]) -> PathBuf {
+        let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        std::env::split_paths(path).next().unwrap()
+    }
+
+    #[test]
+    fn a_slow_or_failing_shell_falls_back_to_the_process_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = vec![("PATH".into(), "/usr/bin".into())];
+        let slow = fake_shell(tmp.path(), "sleep 5");
+        let start = Instant::now();
+        let env =
+            login_environment_from(&slow, tmp.path(), base.clone(), Duration::from_millis(200));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(first_path(&env), PathBuf::from("/usr/bin"));
+        let failing = fake_shell(tmp.path(), "exit 1");
+        let env = login_environment_from(&failing, tmp.path(), base, Duration::from_secs(2));
+        assert_eq!(first_path(&env), PathBuf::from("/usr/bin"));
+    }
 
     fn probe(
         env: Option<&str>,

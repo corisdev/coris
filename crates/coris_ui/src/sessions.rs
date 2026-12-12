@@ -1,22 +1,79 @@
-//! Sessions sidebar: agent sessions grouped under their workspace folder.
+//! Sessions sidebar: agent sessions grouped under their workspace folder
+//! (`003`, `027` contracts/ui.md).
 
+use std::path::PathBuf;
+
+use coris_agent::{RunMode, SessionId, SessionInfo, SessionState, SessionWorkdir};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled as _, TestSupportExt as _, div,
+    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, div,
 };
 
-use crate::sample::{self, Session, SessionState};
+use crate::Shell;
+use crate::agent_sessions::elapsed;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, heading};
 
-pub fn render(cx: &App) -> impl IntoElement {
+/// What a row shows, read before the listeners borrow the context.
+struct Row {
+    info: SessionInfo,
+    pending: usize,
+    running_since: Option<std::time::Instant>,
+}
+
+pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
+    let (all, selected_id): (Vec<Row>, Option<SessionId>) = {
+        let agents = shell.agents.read(cx);
+        (
+            agents
+                .sessions()
+                .iter()
+                .map(|s| Row {
+                    info: s.info.clone(),
+                    pending: s.conversation.pending_permissions(),
+                    running_since: s.running_since,
+                })
+                .collect(),
+            agents.selected_id().cloned(),
+        )
+    };
     let mut list = div()
+        .id("session-list")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(size(theme::SPACE_2))
         .px(size(theme::SPACE_6));
-    for (index, folder) in sample::FOLDERS.iter().enumerate() {
-        list = list.child(
+    let roots: Vec<(String, PathBuf)> = shell
+        .workspace
+        .projects
+        .iter()
+        .map(|p| (p.name.clone(), p.root.clone()))
+        .collect();
+    let mut groups: Vec<(String, Vec<&Row>)> = roots
+        .iter()
+        .map(|(name, root)| {
+            let mut sessions: Vec<&Row> = all.iter().filter(|s| s.info.folder == *root).collect();
+            sessions.sort_by_key(|s| std::cmp::Reverse(s.info.created_at));
+            (name.clone(), sessions)
+        })
+        .collect();
+    let mut other: Vec<&Row> = all
+        .iter()
+        .filter(|s| !roots.iter().any(|(_, r)| *r == s.info.folder))
+        .collect();
+    if !other.is_empty() {
+        other.sort_by_key(|s| std::cmp::Reverse(s.info.created_at));
+        groups.push(("Other".into(), other));
+    }
+    let mono = Fonts::mono(cx);
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for (index, (name, sessions)) in groups.iter().enumerate() {
+        rows.push(
             div()
                 .h(size(theme::ROW_HEIGHT))
                 .pl(size(theme::SPACE_6))
@@ -26,37 +83,31 @@ pub fn render(cx: &App) -> impl IntoElement {
                 .gap(size(theme::SPACE_6))
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                .child(div().text_color(color(theme::MUTED)).child("▾"))
-                .child(folder.name)
-                .child(
-                    div()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(color(theme::MUTED))
-                        .child(folder.language),
-                ),
+                .child(div().text_color(color(theme::MUTED)).child("\u{25be}"))
+                .child(name.clone())
+                .into_any_element(),
         );
-        let mut any = false;
-        for session in sample::SESSIONS.iter().filter(|s| s.folder == folder.name) {
-            any = true;
-            list = list.child(session_card(session, cx));
-        }
-        if !any {
-            list = list.child(
+        if sessions.is_empty() {
+            rows.push(
                 div()
                     .px(size(theme::SPACE_12))
                     .py(size(theme::SPACE_4))
                     .text_size(size(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
-                    .child("No sessions. Start one to work in this folder."),
+                    .child("No sessions. Start one to work in this folder.")
+                    .into_any_element(),
             );
         }
+        for session in sessions {
+            let selected = selected_id.as_ref() == Some(&session.info.id);
+            let menu = shell.session_menu.as_ref() == Some(&session.info.id);
+            rows.push(session_row(session, selected, &mono, cx));
+            if menu {
+                rows.push(row_menu(session, cx));
+            }
+        }
     }
-
-    let mut agents = div().flex().flex_wrap().gap(size(theme::SPACE_6));
-    for agent in sample::AGENTS {
-        agents = agents.child(chip().child(*agent));
-    }
-    agents = agents.child(chip().text_color(color(theme::MUTED)).child("+ Add"));
+    list = list.children(rows);
 
     div()
         .id("sessions")
@@ -80,23 +131,16 @@ pub fn render(cx: &App) -> impl IntoElement {
                 .child(
                     chip()
                         .id("new-session")
+                        .cursor_pointer()
                         .text_color(color(theme::FOREGROUND_BRIGHT))
-                        .child("+ New session"),
+                        .child("+ New session")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_new_session(window, cx)
+                        }))
+                        .test_support(),
                 ),
         )
         .child(list)
-        .child(div().flex_1())
-        .child(
-            div()
-                .p(size(theme::SPACE_12))
-                .border_t_1()
-                .border_color(color(theme::BORDER))
-                .flex()
-                .flex_col()
-                .gap(size(theme::SPACE_8))
-                .child(heading("AGENTS"))
-                .child(agents),
-        )
         .test_support()
 }
 
@@ -115,35 +159,73 @@ impl FirstGroup for Div {
     }
 }
 
-fn session_card(session: &Session, cx: &App) -> impl IntoElement {
-    let mut card = div()
-        .relative()
-        .flex()
-        .flex_col()
-        .gap(size(theme::SPACE_4))
-        .pt(size(theme::SPACE_8))
-        .pb(size(theme::SPACE_8))
-        .pl(size(theme::SPACE_12))
-        .pr(size(theme::SPACE_10))
-        .rounded(size(theme::RADIUS_BUTTON))
-        .text_color(color(theme::FOREGROUND_BRIGHT))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(size(theme::SPACE_8))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(session.title),
-                )
-                .child(state(session.state)),
-        )
-        .child(detail(session, cx));
-    if session.selected {
+fn row_id(prefix: &str, id: &SessionId) -> ElementId {
+    ElementId::Name(format!("{prefix}-{}", id.0).into())
+}
+
+fn session_row(
+    session: &Row,
+    selected: bool,
+    mono: &gpui_kit::SharedString,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let id = session.info.id.clone();
+    let menu_id = id.clone();
+    let mut card =
+        div()
+            .id(row_id("session", &id))
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_4))
+            .pt(size(theme::SPACE_8))
+            .pb(size(theme::SPACE_8))
+            .pl(size(theme::SPACE_12))
+            .pr(size(theme::SPACE_10))
+            .rounded(size(theme::RADIUS_BUTTON))
+            .cursor_pointer()
+            .text_color(color(theme::FOREGROUND_BRIGHT))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.select_session(&id, window, cx)
+            }))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Right,
+                cx.listener(move |this, _, _, cx| this.toggle_session_menu(&menu_id, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_8))
+                    .when(
+                        !session.info.connected && !session.info.state.is_ended(),
+                        |row| {
+                            // The agent's process is stopped; it reconnects on demand.
+                            row.child(
+                                div()
+                                    .id(row_id("session-disconnected", &session.info.id))
+                                    .size(size(theme::DOT_SIZE))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(color(theme::MUTED))
+                                    .test_support(),
+                            )
+                        },
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(session.info.title.clone()),
+                    )
+                    .child(state(session)),
+            )
+            .child(detail(session, mono))
+            .test_support();
+    if selected {
         card = card.bg(color(theme::SELECTED)).child(
             // The design's inset 2 px agent-colored edge.
             div()
@@ -156,24 +238,34 @@ fn session_card(session: &Session, cx: &App) -> impl IntoElement {
                 .bg(color(theme::AGENT)),
         );
     }
-    card
+    card.into_any_element()
 }
 
-fn state(state: SessionState) -> AnyElement {
-    match state {
-        SessionState::NeedsApproval => chip()
+fn state(session: &Row) -> AnyElement {
+    let text = |label: String, token: u32| {
+        div()
+            .flex_shrink_0()
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(token))
+            .child(label)
+            .into_any_element()
+    };
+    if session.pending > 0 {
+        return chip()
+            .id(row_id("session-approve", &session.info.id))
             .h(size(theme::STATE_CHIP_HEIGHT))
             .border_color(color(theme::APPROVAL_BORDER))
             .text_color(color(theme::AGENT))
             .child("Approve")
-            .into_any_element(),
-        SessionState::Done => div()
-            .flex_shrink_0()
-            .text_size(size(theme::TEXT_SM))
-            .text_color(color(theme::SUCCESS))
-            .child("Done")
-            .into_any_element(),
-        SessionState::Running(elapsed) => div()
+            .test_support()
+            .into_any_element();
+    }
+    match &session.info.state {
+        SessionState::Starting => text("Starting\u{2026}".into(), theme::MUTED),
+        SessionState::Idle => text("Idle".into(), theme::MUTED),
+        SessionState::Done => text("Done".into(), theme::SUCCESS),
+        SessionState::Failed { .. } => text("Failed".into(), theme::DANGER),
+        SessionState::Running | SessionState::NeedsApproval => div()
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -181,14 +273,14 @@ fn state(state: SessionState) -> AnyElement {
             .text_size(size(theme::TEXT_SM))
             .text_color(color(theme::FOREGROUND))
             .child(dot(theme::AGENT, theme::DOT_SIZE))
-            .child(elapsed)
+            .child(session.running_since.map(elapsed).unwrap_or_default())
             .into_any_element(),
     }
 }
 
-/// "Agent · branch · +added -removed", or "Agent · note".
-fn detail(session: &Session, cx: &App) -> impl IntoElement {
-    let mono = Fonts::mono(cx);
+/// "Agent · branch · +added −removed · own worktree", or "Agent · in your
+/// working copy".
+fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
     let mut row = div()
         .flex()
         .items_center()
@@ -197,26 +289,114 @@ fn detail(session: &Session, cx: &App) -> impl IntoElement {
         .whitespace_nowrap()
         .text_size(size(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
-        .child(session.agent)
-        .child("·");
-    if let Some(branch) = session.branch {
+        .child(session.info.agent_name.clone())
+        .child("\u{b7}");
+    row = match &session.info.workdir {
+        SessionWorkdir::Worktree { branch, .. } => {
+            row.child(div().font_family(mono.clone()).child(branch.clone()))
+        }
+        SessionWorkdir::Project(_) if session.info.run_mode == RunMode::Terminal => {
+            row.child("in a terminal")
+        }
+        SessionWorkdir::Project(_) => row.child("in your working copy"),
+    };
+    let tally = &session.info.changes;
+    if tally.added > 0 || tally.removed > 0 {
         row = row
-            .child(div().font_family(mono).child(branch))
-            .child("·")
+            .child("\u{b7}")
             .child(
                 div()
                     .text_color(color(theme::SUCCESS))
-                    .child(format!("+{}", session.added)),
-            );
-        if session.removed > 0 {
-            row = row.child(
+                    .child(format!("+{}", tally.added)),
+            )
+            .child(
                 div()
                     .text_color(color(theme::DANGER))
-                    .child(format!("-{}", session.removed)),
+                    .child(format!("\u{2212}{}", tally.removed)),
             );
-        }
-    } else if let Some((text, name)) = session.note {
-        row = row.child(text).child(div().font_family(mono).child(name));
+    }
+    if matches!(session.info.workdir, SessionWorkdir::Worktree { .. }) {
+        row = row.child(
+            chip()
+                .h(size(theme::CHIP_HEIGHT_SMALL))
+                .child("own worktree"),
+        );
     }
     row
+}
+
+/// The row's menu, under the row: what applies to the session's state.
+fn row_menu(session: &Row, cx: &mut Context<Shell>) -> AnyElement {
+    let id = session.info.id.clone();
+    let state = &session.info.state;
+    let ended = state.is_ended();
+    let mut items: Vec<(&'static str, &'static str, MenuAction)> = Vec::new();
+    if session.info.run_mode == RunMode::Chat {
+        items.push((
+            "menu-terminal",
+            "Open in terminal",
+            MenuAction::OpenInTerminal,
+        ));
+        items.push(("menu-acp-log", "Show ACP log", MenuAction::ShowLog));
+    }
+    if !ended {
+        items.push(("menu-end", "End session", MenuAction::End));
+    }
+    if !session.info.connected && !ended && session.info.run_mode == RunMode::Chat {
+        items.push(("menu-reconnect", "Reconnect", MenuAction::Reconnect));
+    }
+    if matches!(state, SessionState::Failed { .. }) {
+        items.push(("menu-retry", "Retry", MenuAction::Reconnect));
+    }
+    if ended && matches!(session.info.workdir, SessionWorkdir::Worktree { .. }) {
+        items.push((
+            "menu-remove-worktree",
+            "Remove worktree",
+            MenuAction::RemoveWorktree,
+        ));
+    }
+    if ended {
+        items.push(("menu-remove", "Remove from list", MenuAction::Remove));
+    }
+    let mut menu = div()
+        .id(row_id("session-menu", &id))
+        .mx(size(theme::SPACE_6))
+        .py(size(theme::SPACE_4))
+        .flex()
+        .flex_col()
+        .rounded(size(theme::RADIUS_BUTTON))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .bg(color(theme::ELEVATED))
+        .text_size(size(theme::TEXT_SM));
+    for (element, label, action) in items {
+        let id = id.clone();
+        menu = menu.child(
+            div()
+                .id(element)
+                .h(size(theme::ROW_HEIGHT_COMPACT))
+                .px(size(theme::SPACE_10))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(color(theme::SELECTED)))
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.session_menu = None;
+                    this.session_menu_action(&id, action, window, cx)
+                }))
+                .test_support(),
+        );
+    }
+    menu.test_support().into_any_element()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    OpenInTerminal,
+    ShowLog,
+    End,
+    Reconnect,
+    RemoveWorktree,
+    Remove,
 }

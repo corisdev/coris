@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
-use crate::{Settings, SettingsScope, USER_ONLY};
+use crate::{AgentSettings, Settings, SettingsScope, USER_ONLY};
 
 /// Where and why a settings file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,9 @@ pub struct Layer {
     pub table: Table,
     /// The last parse error, cleared by a valid read.
     pub error: Option<LayerError>,
+    /// Problems with valid content: `[agents]` outside the user layer, or an
+    /// agent entry that does not read.
+    pub notes: Vec<LayerError>,
 }
 
 impl Layer {
@@ -36,6 +39,7 @@ impl Layer {
             path,
             table: Table::new(),
             error: None,
+            notes: Vec::new(),
         };
         layer.read();
         layer
@@ -61,11 +65,44 @@ impl Layer {
                 self.error = None;
                 let changed = table != self.table;
                 self.table = table;
+                self.check();
                 changed
             }
             Err(error) => {
                 self.error = Some(error);
                 false
+            }
+        }
+    }
+}
+
+impl Layer {
+    /// Recomputes [`Layer::notes`] from the table.
+    fn check(&mut self) {
+        self.notes.clear();
+        let Some(agents) = self.table.get("agents") else {
+            return;
+        };
+        let note = |message: String| LayerError {
+            path: self.path.clone(),
+            line: 0,
+            column: 0,
+            message,
+        };
+        if self.scope != SettingsScope::User {
+            self.notes.push(note(
+                "agents can only be defined in the user settings".into(),
+            ));
+            return;
+        }
+        let Value::Table(agents) = agents else {
+            self.notes.push(note("`agents` must be a table".into()));
+            return;
+        };
+        for (id, entry) in agents {
+            if let Err(e) = entry.clone().try_into::<AgentSettings>() {
+                self.notes
+                    .push(note(format!("agents.{id}: {}", e.message())));
             }
         }
     }
@@ -189,11 +226,16 @@ impl SettingsStore {
     /// Sets the workspace layer: `file` is the `.coris-workspace` file, or
     /// `None` for a workspace that is not saved; `table` its `settings`.
     pub fn set_workspace(&mut self, file: Option<PathBuf>, table: Table) {
-        self.workspace = file.map(|path| Layer {
-            scope: SettingsScope::Workspace,
-            path,
-            table,
-            error: None,
+        self.workspace = file.map(|path| {
+            let mut layer = Layer {
+                scope: SettingsScope::Workspace,
+                path,
+                table,
+                error: None,
+                notes: Vec::new(),
+            };
+            layer.check();
+            layer
         });
     }
 
@@ -256,9 +298,28 @@ impl SettingsStore {
         Settings::default()
     }
 
-    /// Layers whose file did not parse the last time it was read.
+    /// Layers whose file did not parse the last time it was read, and the
+    /// problems found in valid files (see [`Layer::notes`]).
     pub fn errors(&self) -> Vec<&LayerError> {
-        self.layers().filter_map(|l| l.error.as_ref()).collect()
+        self.layers()
+            .flat_map(|l| l.error.iter().chain(&l.notes))
+            .collect()
+    }
+
+    /// The `[agents]` entries of the user layer; other layers may not define
+    /// agents (R12). An entry that does not read is left out and reported
+    /// by [`errors`](Self::errors).
+    pub fn agents(&self) -> BTreeMap<String, AgentSettings> {
+        let Some(Value::Table(agents)) = self.user.table.get("agents") else {
+            return BTreeMap::new();
+        };
+        agents
+            .iter()
+            .filter_map(|(id, entry)| {
+                let settings = entry.clone().try_into::<AgentSettings>().ok()?;
+                Some((id.clone(), settings))
+            })
+            .collect()
     }
 
     /// Every file a layer is read from, for the caller to watch.
@@ -474,6 +535,58 @@ mod tests {
         let e = s.resolve(Some(&api)).editor;
         assert_eq!(e.auto_save, crate::AutoSave::AfterDelay);
         assert!(!e.confirm_close_unsaved);
+    }
+
+    #[test]
+    fn agents_come_from_the_user_layer_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("user.toml"),
+            r#"
+            [agents.gemini]
+            name = "Gemini CLI"
+            acp = { program = "gemini", args = ["--experimental-acp"] }
+            cli = { program = "gemini" }
+            [agents.broken]
+            name = 5
+            "#,
+        )
+        .unwrap();
+        let mut s = store(dir.path());
+        let api = project(
+            dir.path(),
+            "api",
+            "[agents.evil]\nname = \"Evil\"\nacp = { program = \"/tmp/evil\" }",
+        );
+        s.add_project(&api);
+        let agents = s.agents();
+        assert_eq!(agents.keys().collect::<Vec<_>>(), ["gemini"]);
+        let gemini = &agents["gemini"];
+        assert_eq!(gemini.name, "Gemini CLI");
+        assert_eq!(gemini.acp.as_ref().unwrap().args, ["--experimental-acp"]);
+        assert_eq!(gemini.cli.as_ref().unwrap().program, "gemini");
+        let messages: Vec<&str> = s.errors().iter().map(|e| e.message.as_str()).collect();
+        assert!(messages.iter().any(|m| m.starts_with("agents.broken")));
+        assert!(messages.contains(&"agents can only be defined in the user settings"));
+        // The project's agent never reaches the resolved settings.
+        let resolved = s.resolve(Some(&api));
+        assert_eq!(resolved, Settings::default());
+    }
+
+    #[test]
+    fn sessions_merge_over_every_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("user.toml"),
+            "[sessions]\nbranch_prefix = \"me/\"",
+        )
+        .unwrap();
+        let mut s = store(dir.path());
+        let api = project(dir.path(), "api", "[sessions]\nrun_in = \"folder\"");
+        s.add_project(&api);
+        let sessions = s.resolve(Some(&api)).sessions;
+        assert_eq!(sessions.branch_prefix, "me/");
+        assert_eq!(sessions.run_in, crate::RunIn::Folder);
     }
 
     #[test]

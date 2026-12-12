@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+coris_agent = { path = "crates/coris_agent" }
 coris_git = { path = "crates/coris_git" }
 coris_project = { path = "crates/coris_project" }
 coris_settings = { path = "crates/coris_settings" }
@@ -24,11 +25,14 @@ coris_workspace = { path = "crates/coris_workspace" }
 gpui-kit = { version = "0.13", features = ["tree-sitter", "tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown", "tree-sitter-yaml", "tree-sitter-bash", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-html", "tree-sitter-css", "tree-sitter-go", "tree-sitter-c", "tree-sitter-cpp"] }
 
 # Core
+# ACP v1 client SDK. No features: Coris spawns adapters itself and bridges
+# their pipes to the SDK's `Lines` transport, so no async runtime is pulled in.
+agent-client-protocol = "5.9"
 futures = "0.3"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 notify = "9"
-nix = { version = "0.28", default-features = false, features = ["user"] }
+nix = { version = "0.28", default-features = false, features = ["user", "signal"] }
 portable-pty = "0.9"
 alacritty_terminal = { version = "0.26", default-features = false }
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }

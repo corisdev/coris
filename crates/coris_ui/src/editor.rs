@@ -165,7 +165,6 @@ impl Editors {
     }
 
     /// The text of a buffer.
-    #[cfg(test)]
     pub fn text(&self, id: DocId, cx: &gpui_kit::App) -> Option<String> {
         self.doc(id).map(|d| d.state.read(cx).value().to_string())
     }
@@ -512,6 +511,24 @@ impl Editors {
                 }
             }
         }
+    }
+
+    /// Writes an agent's text through an open buffer (027 R4): one edit
+    /// the user can undo, then saved. The error is a message for the user.
+    pub fn write_through(
+        &mut self,
+        id: DocId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(doc) = self.doc(id) else {
+            return Err("the file is not open".into());
+        };
+        let state = doc.state.clone();
+        let text: SharedString = text.into();
+        state.update(cx, |state, cx| state.replace_all(text, window, cx));
+        self.save(id, cx)
     }
 
     /// Replaces the buffer by what is on disk. A changed buffer keeps its

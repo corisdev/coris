@@ -152,13 +152,26 @@ impl Shell {
             .resolve(roots.first().map(PathBuf::as_path))
             .terminal;
         let command = spawn_command(&settings, &roots, active_file.as_deref());
+        self.open_terminal_with(command, window, cx);
+    }
+
+    /// Opens a terminal tab running `command` and shows it; `None` when the
+    /// program could not start (the user was told).
+    pub(crate) fn open_terminal_with(
+        &mut self,
+        command: SpawnCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalPane>> {
+        self.select_center(CenterTab::Terminal, cx);
+        self.terminals.started_once = true;
         let factory = self.terminals.factory.clone();
         let pane = match TerminalPane::start(&factory, command, window, cx) {
             Ok(pane) => pane,
             Err(e) => {
                 window.push_notification(Notification::warning(e.to_string()), cx);
                 cx.notify();
-                return;
+                return None;
             }
         };
         let (id, label) = {
@@ -174,7 +187,7 @@ impl Shell {
         .detach();
         TerminalPane::focus_pane(&pane, window, cx);
         self.terminals.tabs.push(TerminalTab {
-            pane,
+            pane: pane.clone(),
             id,
             label: label.into(),
             busy: false,
@@ -185,6 +198,7 @@ impl Shell {
             .scroll_to_item(self.terminals.tabs.len() - 1);
         self.start_polling(window, cx);
         cx.notify();
+        Some(pane)
     }
 
     pub(crate) fn select_terminal(

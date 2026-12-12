@@ -6,9 +6,32 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The scripted fake agent (`testing`) and the `coris-fake-agent` binary.
+test-support = []
+
 [dependencies]
+agent-client-protocol.workspace = true
+coris_git.workspace = true
+futures.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "coris-fake-agent"
+path = "src/bin/coris-fake-agent.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "process"
+required-features = ["test-support"]
 
 [lints]
 workspace = true

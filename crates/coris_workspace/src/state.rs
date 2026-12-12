@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags, params};
 
 use crate::{Layout, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS layout (
 );
 CREATE TABLE IF NOT EXISTS trusted_folder (
   path TEXT PRIMARY KEY
+);
+-- Version 2: agent sessions, saved as opaque JSON (027 research R7).
+CREATE TABLE IF NOT EXISTS agent_session (
+  workspace_key TEXT NOT NULL,
+  id            TEXT NOT NULL,
+  position      INTEGER NOT NULL,
+  json          TEXT NOT NULL,
+  PRIMARY KEY (workspace_key, id)
 );
 ";
 
@@ -210,6 +218,40 @@ impl StateStore {
         Ok(())
     }
 
+    /// Saves one agent session of a workspace; the JSON is opaque here.
+    pub fn save_session(
+        &self,
+        key: &WorkspaceKey,
+        id: &str,
+        position: i64,
+        json: &str,
+    ) -> Result<(), StateError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO agent_session (workspace_key, id, position, json)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![key.as_str(), id, position, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, key: &WorkspaceKey, id: &str) -> Result<(), StateError> {
+        self.conn.execute(
+            "DELETE FROM agent_session WHERE workspace_key = ?1 AND id = ?2",
+            params![key.as_str(), id],
+        )?;
+        Ok(())
+    }
+
+    /// The workspace's sessions as `(id, json)`, in sidebar order.
+    pub fn load_sessions(&self, key: &WorkspaceKey) -> Result<Vec<(String, String)>, StateError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, json FROM agent_session WHERE workspace_key = ?1
+             ORDER BY position, id",
+        )?;
+        let rows = statement.query_map(params![key.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn trusted_folders(&self) -> Result<Vec<PathBuf>, StateError> {
         let mut statement = self
             .conn
@@ -247,14 +289,58 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 1);
-        for table in ["recent", "layout", "trusted_folder"] {
+        assert_eq!(version, 2);
+        for table in ["recent", "layout", "trusted_folder", "agent_session"] {
             store
                 .conn
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |_| Ok(()))
                 .unwrap();
         }
         assert!(!store.is_read_only());
+    }
+
+    #[test]
+    fn a_version_1_database_migrates_and_keeps_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE recent (key TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL,
+                   folder_count INTEGER NOT NULL, opened_at INTEGER NOT NULL);
+                 CREATE TABLE layout (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+                 CREATE TABLE trusted_folder (path TEXT PRIMARY KEY);
+                 INSERT INTO trusted_folder VALUES ('/kept');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(!store.is_read_only());
+        assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
+        let key = WorkspaceKey::folder(Path::new("/nowhere/a"));
+        store.save_session(&key, "s-1", 0, "{}").unwrap();
+        assert_eq!(store.load_sessions(&key).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sessions_round_trip_in_order_per_workspace() {
+        let store = StateStore::in_memory();
+        let a = WorkspaceKey::folder(Path::new("/nowhere/a"));
+        let b = WorkspaceKey::folder(Path::new("/nowhere/b"));
+        store.save_session(&a, "s-2", 1, "two").unwrap();
+        store.save_session(&a, "s-1", 0, "one").unwrap();
+        store.save_session(&b, "s-9", 0, "other").unwrap();
+        store.save_session(&a, "s-2", 1, "two again").unwrap();
+        assert_eq!(
+            store.load_sessions(&a).unwrap(),
+            [
+                ("s-1".to_owned(), "one".to_owned()),
+                ("s-2".to_owned(), "two again".to_owned())
+            ]
+        );
+        store.delete_session(&a, "s-1").unwrap();
+        assert_eq!(store.load_sessions(&a).unwrap().len(), 1);
+        assert_eq!(store.load_sessions(&b).unwrap()[0].1, "other");
     }
 
     #[test]

@@ -196,11 +196,14 @@ impl DiffTab {
                 match side {
                     DiffSide::Unstaged => format!("{name} (Working Tree)"),
                     DiffSide::Staged | DiffSide::Commit => format!("{name} (Index)"),
+                    DiffSide::Proposed => format!("{name} (Proposed)"),
                 }
             }
             DiffKey::Group { side, .. } => match side {
                 DiffSide::Unstaged => Group::Unstaged.title().to_owned(),
-                DiffSide::Staged | DiffSide::Commit => Group::Staged.title().to_owned(),
+                DiffSide::Staged | DiffSide::Commit | DiffSide::Proposed => {
+                    Group::Staged.title().to_owned()
+                }
             },
             DiffKey::Commit { id, .. } => format!("Commit {}", short(id)),
             DiffKey::CommitFile { id, path, .. } => {
@@ -391,7 +394,7 @@ fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<(Vec<FileDiff>, us
         DiffKey::Group { side, .. } => {
             let wanted = match side {
                 DiffSide::Unstaged => Group::Unstaged,
-                DiffSide::Staged | DiffSide::Commit => Group::Staged,
+                DiffSide::Staged | DiffSide::Commit | DiffSide::Proposed => Group::Staged,
             };
             let mut out = Vec::new();
             for change in repo.status()?.changes {
@@ -815,6 +818,7 @@ fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoEleme
         DiffSide::Unstaged => ("Index", "Working tree"),
         DiffSide::Staged => ("HEAD", "Index"),
         DiffSide::Commit => ("Parent", "Commit"),
+        DiffSide::Proposed => ("Before", "Agent"),
     };
     let cell = |id: &'static str| {
         div()
@@ -1072,8 +1076,8 @@ fn hunk_header(
                 cx,
             ));
         }
-        // A commit is read-only.
-        DiffSide::Commit => {}
+        // A commit and an agent's proposal are read-only.
+        DiffSide::Commit | DiffSide::Proposed => {}
     }
     let text = div()
         .flex_1()

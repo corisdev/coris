@@ -276,10 +276,22 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 
 ## Deviations from the design
 
-To be filled in during implementation.
-
 | Where | Design | Built | Why |
 |---|---|---|---|
+| Test fake | `Channel::duplex` in process | The in-process fake speaks over line pipes (`Lines`) | Same JSON-RPC path as the real process; no extra API surface |
+| Driver | Open and prompt as one step | `open_after` queues the prompt after the open or resume | Avoids a race when the process is still starting |
+| Settings | Errors as a separate list | `agents()` errors are reported through Layer notes | Reuses the existing banner path |
+| Saved session | Transcript only | `SavedSession` also holds the review store | Keep and Reject still work after a restart |
+| Events | As in data-model | `Notice::TurnEnded`, `SessionEvent::Connected` and `TurnStarted` added | The UI needs them for the turn summary and the elapsed timer |
+| Review | Review in a diff tab | Kept or rejected inline in the chat's turn summary, per hunk, file or turn | The diff tab for `Proposed` changes was not wired; inline covers the same choices |
+| Show full diff | Opens a diff tab | Expands the tool call's diff in place | Same reason |
+| ACP log | A tab | A dialog with the redacted log | Smaller change; the log is read rarely |
+| Saving | Written in the background | Written on the main thread after an 800 ms debounce | Saves are small; SQLite access stays on one thread |
+| Row menu | Rename | No Rename | Not needed for the done-when; left for later |
+| Editor | Gutter marks with ⌘Y/⌘N (T046) | Not built | Review is inline in the chat instead |
+| Split view | Sessions bound to split panes (T053) | Not built | Out of time; one chat panel at a time |
+| Idle stop | Only agents that can load | Idle processes stop after 30 min whatever the agent supports | Resume falls back to a new conversation with a notice |
+| Checks | T075 walkthrough, T076 shots | Not run | Need real agents and a manual pass |
 
 ## Success Criteria *(mandatory)*
 

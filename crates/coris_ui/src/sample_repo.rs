@@ -434,6 +434,22 @@ impl Repository for SampleRepository {
         Err(GitError::Unsupported)
     }
 
+    fn default_branch(&self) -> Result<Option<String>, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn worktrees(&self) -> Result<Vec<coris_git::WorktreeInfo>, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn add_worktree(&self, _path: &Path, _branch: &str, _base: &str) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn remove_worktree(&self, _path: &Path) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
     fn force_switch(&self, _branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
         Err(GitError::Unsupported)
     }
