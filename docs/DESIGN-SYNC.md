@@ -26,3 +26,10 @@ The design decides layout, sizes, colors, type, wording of labels, and which int
 It does not decide data models, crate boundaries or behavior under failure; those come from the
 spec and `docs/ARCHITECTURE.md`. Sample data in the screens (repository names, branch names,
 messages) is illustrative and is not a requirement.
+
+## Comparing the window with the design
+
+`crates/coris_ui/examples/shot.rs` renders the real main window off screen (macOS, Metal) and writes
+a PNG, so a view can be put next to its design screen without screen-recording permissions:
+
+    cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes]

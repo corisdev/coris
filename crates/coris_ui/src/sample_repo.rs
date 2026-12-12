@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
     ChangeKind, CommitId, FileChange, GitError, Head, RefDetail, RefEntry, RefKind, RepoStatus,
-    Repository,
+    Repository, StashScope,
 };
 
 use crate::sample::{SampleRef, SampleRepo};
@@ -254,6 +254,44 @@ impl Repository for SampleRepository {
             .collect())
     }
 
+    fn stash(&self, scope: StashScope) -> Result<(), GitError> {
+        self.write(None, |s| {
+            let changes = &mut s.status.changes;
+            if changes.iter().any(|c| c.kind == ChangeKind::Conflicted) {
+                return Err(GitError::Command(
+                    "error: could not write index\nsample: files need merge".into(),
+                ));
+            }
+            let before = changes.len();
+            match scope {
+                StashScope::All => changes.clear(),
+                StashScope::Staged => changes.retain(|c| !c.staged),
+            }
+            if changes.len() == before {
+                return Ok(());
+            }
+            // The new entry is stash@{0}; the others move down one.
+            let stashes = s.refs.iter_mut().filter(|r| r.kind == RefKind::Stash);
+            for (n, entry) in (1..).zip(stashes) {
+                entry.name = format!("stash@{{{n}}}");
+            }
+            s.refs.insert(
+                0,
+                RefEntry {
+                    kind: RefKind::Stash,
+                    name: "stash@{0}".into(),
+                    current: false,
+                    detail: RefDetail {
+                        message: Some(format!("WIP on {}", s.status.head.label())),
+                        time: Some(now()),
+                        ..RefDetail::default()
+                    },
+                },
+            );
+            Ok(())
+        })
+    }
+
     fn sync(&self) -> Result<(), GitError> {
         self.write(None, |s| match &s.status.head {
             Head::Detached { .. } => Err(GitError::Command("fatal: not on a branch".into())),
@@ -362,6 +400,54 @@ mod tests {
             sides(&repo, "tests/refund.rs"),
             vec![(ChangeKind::Untracked, false)]
         );
+    }
+
+    #[test]
+    fn stash_puts_changes_away_and_lists_the_entry_first() {
+        // api has a conflict: git refuses to stash.
+        assert!(api().stash(StashScope::All).is_err());
+        let repo = SampleRepository::from_status(RepoStatus {
+            head: Head::Branch {
+                name: "topic".into(),
+                upstream: None,
+            },
+            changes: vec![
+                FileChange::new("a.rs", ChangeKind::Modified, true),
+                FileChange::new("b.rs", ChangeKind::Modified, false),
+            ],
+        });
+        repo.stash(StashScope::Staged).unwrap();
+        assert_eq!(sides(&repo, "a.rs"), vec![]);
+        assert_eq!(sides(&repo, "b.rs"), vec![(ChangeKind::Modified, false)]);
+        repo.stash(StashScope::All).unwrap();
+        assert!(repo.status().unwrap().changes.is_empty());
+        let names: Vec<_> = repo
+            .refs(RefKind::Stash)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, ["stash@{0}", "stash@{1}"]);
+        // Nothing left: no new entry.
+        repo.stash(StashScope::All).unwrap();
+        assert_eq!(repo.refs(RefKind::Stash).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unstage_all_and_discard_all_act_on_their_group() {
+        let repo = api();
+        repo.unstage_all().unwrap();
+        assert!(!repo.status().unwrap().changes.iter().any(|c| c.staged));
+        repo.discard_all().unwrap();
+        // The conflict stays; everything else is gone.
+        let left: Vec<_> = repo
+            .status()
+            .unwrap()
+            .changes
+            .into_iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(left, [ChangeKind::Conflicted]);
     }
 
     #[test]

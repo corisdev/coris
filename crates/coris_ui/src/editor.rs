@@ -5,18 +5,25 @@
 //! `coris_project::doc`; this entity only holds the open buffers and drives
 //! those functions.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use coris_project::doc::{
     self, DiskState, DiskVersion, OpenError, SavedMark, TextFormat, check_disk, language_for,
     read_text, write_text,
 };
+use coris_project::search::Matcher;
 use coris_settings::AutoSave;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
+use gpui_kit::component::input::{
+    Editor, EditorState, InputEvent, LineDecoration, LineDecorationCollection,
+    LineDecorationProvider, Position, TextDecoration, TextDecorationCollection,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, relative,
 };
@@ -64,7 +71,52 @@ pub struct OpenDoc {
     pending_line: Option<u32>,
     save_failed: bool,
     autosave: Option<Task<()>>,
-    _subscription: Subscription,
+    /// The matches of the last search opened in this file.
+    found: Option<Found>,
+    /// The cursor when last seen, to re-render the status bar on a move.
+    cursor: Position,
+    _subscriptions: [Subscription; 2],
+}
+
+/// The highlights of a search in one file (`specs/010-search`, R7).
+struct Found {
+    text: TextDecorationCollection,
+    line: LineDecorationCollection,
+    current: usize,
+}
+
+/// Paints the row of the current match.
+struct CurrentRow(usize);
+
+impl LineDecorationProvider for CurrentRow {
+    fn line_decorations(&self, rows: Range<usize>, _: &App) -> Vec<LineDecoration> {
+        if rows.contains(&self.0) {
+            vec![LineDecoration::new(self.0).with_background(color(theme::ELEVATED).into())]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// Byte offset of a zero-based line and character column, both clamped.
+pub fn offset_of(text: &str, line: u32, column: u32) -> usize {
+    let mut start = 0;
+    for _ in 0..line {
+        match text[start..].find('\n') {
+            Some(at) => start += at + 1,
+            None => break,
+        }
+    }
+    let end = text[start..].find('\n').map_or(text.len(), |at| start + at);
+    text[start..end]
+        .char_indices()
+        .nth(column as usize)
+        .map_or(end, |(at, _)| start + at)
+}
+
+/// Zero-based row of a byte offset.
+fn row_of(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].matches('\n').count()
 }
 
 pub struct Editors {
@@ -156,6 +208,15 @@ impl Editors {
             window,
             move |this, _, event: &InputEvent, window, cx| this.on_input(id, event, window, cx),
         );
+        let moves = cx.observe(&state, move |this, state, cx| {
+            let cursor = state.read(cx).cursor_position();
+            if let Some(doc) = this.doc_mut(id)
+                && doc.cursor != cursor
+            {
+                doc.cursor = cursor;
+                cx.notify();
+            }
+        });
         self.docs.push(OpenDoc {
             id,
             path: path.to_path_buf(),
@@ -169,7 +230,9 @@ impl Editors {
             pending_line: None,
             save_failed: false,
             autosave: None,
-            _subscription: subscription,
+            found: None,
+            cursor: Position::new(0, 0),
+            _subscriptions: [subscription, moves],
         });
         cx.emit(EditorsEvent::Changed);
         cx.notify();
@@ -192,6 +255,105 @@ impl Editors {
             Some(line) => state.set_cursor_position(Position::new(line, 0), window, cx),
             None => state.focus(window, cx),
         });
+    }
+
+    /// Highlights every match of `matcher` in the file and puts the cursor
+    /// on the match at `line` and `column` (clamped to the text).
+    pub fn show_match(
+        &mut self,
+        id: DocId,
+        matcher: &Matcher,
+        line: u32,
+        column: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id) else { return };
+        let state = doc.state.clone();
+        let text = state.read(cx).value().to_string();
+        let ranges = matcher.ranges(&text);
+        let offset = offset_of(&text, line, column);
+        let current = ranges
+            .iter()
+            .position(|r| r.end > offset)
+            .unwrap_or(ranges.len().saturating_sub(1));
+        let style = HighlightStyle {
+            background_color: Some(color(theme::MATCH_HIGHLIGHT).into()),
+            color: Some(color(theme::FOREGROUND_BRIGHT).into()),
+            ..HighlightStyle::default()
+        };
+        let decorations = ranges
+            .iter()
+            .map(|r| TextDecoration::new(r.clone(), style))
+            .collect();
+        let row = ranges
+            .get(current)
+            .map_or(row_of(&text, offset), |r| row_of(&text, r.start));
+        let found = match self.doc_mut(id).and_then(|d| d.found.take()) {
+            Some(found) => {
+                found.text.set(decorations, cx);
+                found.line.set_provider(Rc::new(CurrentRow(row)), cx);
+                Found { current, ..found }
+            }
+            None => state.update(cx, |state, cx| Found {
+                text: state.create_decorations_collection(decorations, cx),
+                line: state.create_line_decorations_collection(Rc::new(CurrentRow(row)), cx),
+                current,
+            }),
+        };
+        if let Some(doc) = self.doc_mut(id) {
+            doc.found = Some(found);
+            doc.pending_line = None;
+        }
+        let position = Position::new(
+            row_of(&text, offset) as u32,
+            text[..offset]
+                .rsplit('\n')
+                .next()
+                .map_or(0, |l| l.chars().count()) as u32,
+        );
+        state.update(cx, |state, cx| {
+            state.set_cursor_position(position, window, cx)
+        });
+        cx.notify();
+    }
+
+    /// Removes the search highlights from every file.
+    pub fn clear_matches(&mut self, cx: &mut Context<Self>) {
+        for doc in &mut self.docs {
+            if let Some(found) = doc.found.take() {
+                found.text.clear(cx);
+                found.line.clear(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Match K of N" for the file, while it has highlights.
+    pub fn match_counter(&self, id: DocId, cx: &App) -> Option<(usize, usize)> {
+        let found = self.doc(id)?.found.as_ref()?;
+        let total = found.text.get_ranges(cx).len();
+        (total > 0).then(|| (found.current.min(total - 1) + 1, total))
+    }
+
+    /// Keeps the current match's row painted as edits move it.
+    fn follow_current(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        let Some(found) = &doc.found else { return };
+        let ranges = found.text.get_ranges(cx);
+        let Some(range) = ranges.get(found.current.min(ranges.len().saturating_sub(1))) else {
+            found.line.clear(cx);
+            return;
+        };
+        let text = doc.state.read(cx).value();
+        let row = row_of(&text, range.start);
+        found.line.set_provider(Rc::new(CurrentRow(row)), cx);
+    }
+
+    /// The cursor of the file as "Ln L, Col C", one-based.
+    pub fn position(&self, id: DocId, cx: &App) -> Option<(u32, u32)> {
+        let position = self.doc(id)?.state.read(cx).cursor_position();
+        Some((position.line + 1, position.character + 1))
     }
 
     pub fn close(&mut self, id: DocId, cx: &mut Context<Self>) {
@@ -240,6 +402,7 @@ impl Editors {
         if flipped {
             cx.emit(EditorsEvent::Changed);
         }
+        self.follow_current(id, cx);
         cx.notify();
     }
 
@@ -478,6 +641,8 @@ pub struct FileView {
     pub crumbs: Vec<String>,
     pub state: Entity<EditorState>,
     pub notice: Option<Notice>,
+    /// "Match K of N", while the file has search highlights.
+    pub counter: Option<(usize, usize)>,
 }
 
 /// The id of a center tab's element.
@@ -516,7 +681,17 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
             div().child(part.clone())
         });
     }
-    let crumbs = crumbs.test_support();
+    let crumbs = crumbs
+        .when_some(view.counter, |this, (current, total)| {
+            this.child(div().flex_1()).child(
+                div()
+                    .id("match-counter")
+                    .aria_label(format!("Match {current} of {total}"))
+                    .child(format!("Match {current} of {total}"))
+                    .test_support(),
+            )
+        })
+        .test_support();
 
     let notice = view.notice.map(|notice| {
         let text = match notice {
@@ -700,19 +875,10 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_double_click_opens_a_tab_and_the_same_file_opens_once(cx: &mut TestAppContext) {
+    fn a_click_opens_a_tab_and_the_same_file_opens_once(cx: &mut TestAppContext) {
         let o = open_proj(cx, sample);
         assert!(!present(cx, o.window, "center-tab-file-1"));
         click(cx, o.window, "files-row-proj-main.rs");
-        assert!(
-            !present(cx, o.window, "center-tab-file-1"),
-            "one click selects"
-        );
-        with(cx, o.window, |w, cx| {
-            w.double_click("files-row-proj-main.rs", cx)
-        });
-        cx.run_until_parked();
-        with(cx, o.window, |_, _| {});
         assert!(present(cx, o.window, "center-tab-file-1"));
         assert!(present(cx, o.window, "file-view"));
         assert!(present(cx, o.window, "path-bar"));
@@ -721,7 +887,7 @@ mod tests {
         });
         assert_eq!(buffer(cx, &o, 1), "fn main() {}\n");
 
-        open(cx, &o, "main.rs");
+        click(cx, o.window, "files-row-proj-main.rs");
         assert_eq!(tab_count(cx, &o), 1);
         open(cx, &o, "other.rs");
         assert_eq!(tab_count(cx, &o), 2);
@@ -733,17 +899,21 @@ mod tests {
     ) {
         let o = open_proj(cx, sample);
         click(cx, o.window, "files-row-proj-main.rs");
-        with(cx, o.window, |window, cx| window.press("enter", cx));
-        cx.run_until_parked();
-        with(cx, o.window, |_, _| {});
         assert_eq!(tab_count(cx, &o), 1);
-
         cx.update_window(o.window.into(), |_, window, cx| {
             window.dispatch_action(Box::new(crate::editing::CloseTab), cx)
         })
         .unwrap();
         cx.run_until_parked();
         assert_eq!(tab_count(cx, &o), 0);
+
+        // The row is still selected: Enter in the list opens it again.
+        let focus = cx.update(|cx| o.shell.read(cx).files.read(cx).focus.clone());
+        with(cx, o.window, |window, cx| window.focus(&focus, cx));
+        with(cx, o.window, |window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        assert_eq!(tab_count(cx, &o), 1);
     }
 
     #[gpui_kit::test]

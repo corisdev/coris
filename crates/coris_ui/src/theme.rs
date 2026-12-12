@@ -57,6 +57,8 @@ pub const APPROVAL_BORDER: u32 = 0x7d6347;
 pub const ADDED_BACKGROUND: u32 = 0x2f3a33;
 /// Tinted rows: a removed line, or a line with an error.
 pub const REMOVED_BACKGROUND: u32 = 0x3d2f35;
+/// Background of a search match, with `FOREGROUND_BRIGHT` text (`Search.dc.html`).
+pub const MATCH_HIGHLIGHT: u32 = 0x5c4a2a;
 
 pub const UI_FONT: &str = "Inter";
 pub const MONO_FONT: &str = "JetBrains Mono";
@@ -147,10 +149,30 @@ pub const TERMINAL_CURSOR_HEIGHT: f32 = 16.;
 pub const PATH_BAR_HEIGHT: f32 = 28.;
 pub const GUTTER_WIDTH: f32 = 34.;
 pub const PROBLEMS_HEADING_HEIGHT: f32 = 24.;
-/// File tree: indent per level, and where directories and files start.
-pub const TREE_INDENT: f32 = 16.;
-pub const TREE_DIR_INSET: f32 = 8.;
-pub const TREE_FILE_INSET: f32 = 14.;
+/// The right sidebar (`Main.dc.html` @ `fc62caf`): the view's title row, the
+/// icon bar at the bottom and one of its icon buttons.
+pub const SIDEBAR_TITLE_HEIGHT: f32 = 35.;
+pub const SIDEBAR_ICON_BAR_HEIGHT: f32 = 36.;
+pub const SIDEBAR_ICON_BUTTON_WIDTH: f32 = 32.;
+pub const SIDEBAR_ICON_SIZE: f32 = 17.;
+/// The count badge on the Source Control icon.
+pub const SIDEBAR_BADGE_SIZE: f32 = 14.;
+pub const TEXT_SIDEBAR_BADGE: f32 = 9.5;
+/// Section headers of a view ("Changes", "Repositories").
+pub const SECTION_HEADER_HEIGHT: f32 = 22.;
+/// Trees of the right sidebar: row height, indent per level, where depth 0
+/// starts, the twisty's box and the icons.
+pub const TREE_ROW_HEIGHT: f32 = 22.;
+pub const TREE_INDENT: f32 = 8.;
+pub const TREE_INSET: f32 = 4.;
+pub const TREE_TWISTY_SIZE: f32 = 16.;
+pub const TREE_CHEVRON_SIZE: f32 = 14.;
+pub const TREE_ICON_SIZE: f32 = 16.;
+/// The indent guides and the dot on a folder holding changes.
+pub const INDENT_GUIDE: u32 = 0x323842;
+pub const CHANGE_DOT_OPACITY: f32 = 0.7;
+/// A search match line: where its text starts.
+pub const SEARCH_LINE_INSET: f32 = 48.;
 /// The change list: where a file row's name starts, and the status letter's column.
 pub const CHANGE_ROW_INSET: f32 = 34.;
 pub const CHANGE_STATUS_WIDTH: f32 = 12.;
@@ -163,14 +185,18 @@ pub const ICON_BUTTON_SIZE_SMALL: f32 = 22.;
 pub const ICON_SIZE_SMALL: f32 = 15.;
 /// The ref panel below the changes: its height, its square tabs, and the
 /// insets of an item and of the "No branches" line.
-pub const REF_PANEL_HEIGHT: f32 = 312.;
-pub const REF_TAB_SIZE: f32 = 32.;
+pub const REF_PANEL_HEIGHT: f32 = 296.;
+pub const REF_TAB_SIZE: f32 = 30.;
 pub const REF_ITEM_INSET: f32 = 30.;
 pub const REF_EMPTY_INSET: f32 = 49.;
 /// The column of the current branch's check mark.
 pub const REF_CHECK_WIDTH: f32 = 13.;
-/// The branch name in a repository header, in the code font.
+/// The branch name in a repository header, in the code font, and the
+/// branch and sync icons beside it.
 pub const TEXT_BRANCH: f32 = 11.5;
+pub const BRANCH_ICON_SIZE: f32 = 13.;
+/// A repository's header row in the Changes section.
+pub const REPO_HEADER_HEIGHT: f32 = 24.;
 /// A disabled button: the same colors, faded. Not in the design.
 pub const DISABLED_OPACITY: f32 = 0.5;
 /// Dialogs (`Dialogs.dc.html`): width, and width with the error details open.
@@ -224,3 +250,18 @@ pub const MENU_PADDING: f32 = 5.;
 pub const MENU_ITEM_HEIGHT: f32 = 28.;
 /// Not in the design: where the workspace menu opens, below the chip.
 pub const WORKSPACE_MENU_LEFT: f32 = 96.;
+
+/// The Search view (`Main.dc.html` @ `fc62caf`): the search and replace
+/// fields (`.si`), the include and exclude fields, the toggles in them
+/// (`.sb`) and an active toggle's fill, the Toggle Replace and Toggle Search
+/// Details buttons, the labels over the include and exclude fields, the
+/// field column's left inset and the summary's.
+pub const SEARCH_INPUT_HEIGHT: f32 = 26.;
+pub const SEARCH_DETAIL_INPUT_HEIGHT: f32 = 24.;
+pub const SEARCH_TOGGLE_SIZE: f32 = 20.;
+pub const SEARCH_TOGGLE_ON: u32 = 0x2d3b4d;
+pub const SEARCH_REPLACE_TOGGLE_WIDTH: f32 = 16.;
+pub const SEARCH_DETAILS_HEIGHT: f32 = 16.;
+pub const SEARCH_LABEL_HEIGHT: f32 = 13.;
+pub const SEARCH_DETAILS_INSET: f32 = 20.;
+pub const RADIUS_FIELD: f32 = 3.;

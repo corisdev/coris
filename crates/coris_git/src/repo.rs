@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 
 use crate::status::git_error;
 use crate::{
-    ChangeKind, CommitId, GitError, Group, Head, RefEntry, RefKind, RepoStatus, Repository, refs,
-    status,
+    ChangeKind, CommitId, GitError, Group, Head, RefEntry, RefKind, RepoStatus, Repository,
+    StashScope, refs, status,
 };
 
 /// A repository on disk. Holds no open handle: every call opens it again, so
@@ -100,6 +100,25 @@ impl GitRepository {
         all.push("--".into());
         all.push(path.as_os_str().to_owned());
         self.run_git(&all, None).map(drop)
+    }
+
+    /// The paths of one group, NUL-separated for `--pathspec-from-file`, and
+    /// the untracked ones among them.
+    fn group_paths(&self, wanted: Group) -> Result<(Vec<u8>, Vec<PathBuf>), GitError> {
+        let mut paths: Vec<u8> = Vec::new();
+        let mut untracked = Vec::new();
+        for change in self.status()?.changes {
+            if crate::group(&change) != wanted {
+                continue;
+            }
+            if change.kind == ChangeKind::Untracked {
+                untracked.push(change.path);
+            } else {
+                paths.extend_from_slice(change.path.as_os_str().as_encoded_bytes());
+                paths.push(0);
+            }
+        }
+        Ok((paths, untracked))
     }
 
     fn head_is_unborn(&self) -> Result<bool, GitError> {
@@ -192,6 +211,57 @@ impl Repository for GitRepository {
         } else {
             self.run_on_path(&["restore"], path)
         }
+    }
+
+    fn unstage_all(&self) -> Result<(), GitError> {
+        let (paths, _) = self.group_paths(Group::Staged)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let args: &[&str] = if self.head_is_unborn()? {
+            &[
+                "rm",
+                "--cached",
+                "-q",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ]
+        } else {
+            &[
+                "restore",
+                "--staged",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ]
+        };
+        self.run_git(args, Some(&paths)).map(drop)
+    }
+
+    fn discard_all(&self) -> Result<(), GitError> {
+        let (tracked, untracked) = self.group_paths(Group::Unstaged)?;
+        if !tracked.is_empty() {
+            self.run_git(
+                &["restore", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                Some(&tracked),
+            )?;
+        }
+        if !untracked.is_empty() {
+            let mut args: Vec<OsString> = ["clean", "-f", "-q", "--"]
+                .iter()
+                .map(OsString::from)
+                .collect();
+            args.extend(untracked.into_iter().map(PathBuf::into_os_string));
+            self.run_git(&args, None)?;
+        }
+        Ok(())
+    }
+
+    fn stash(&self, scope: StashScope) -> Result<(), GitError> {
+        let args: &[&str] = match scope {
+            StashScope::All => &["stash", "push", "-q", "--include-untracked"],
+            StashScope::Staged => &["stash", "push", "-q", "--staged"],
+        };
+        self.run_git(args, None).map(drop)
     }
 
     fn commit(&self, message: &str) -> Result<CommitId, GitError> {

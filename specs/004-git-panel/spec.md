@@ -8,7 +8,7 @@
 
 **Input**: The Changes tab of the right sidebar: one collapsible block per repository (commit message, Commit button, Merge Changes / Staged Changes / Changes groups, list or tree view, stage and unstage per file), and below it a panel with Branches / Remotes / Stashes / Tags tabs and a Refresh button, each listing by folder. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`
+**Design reference**: `corisdev/coris-design` @ `fc62caf`
 
 **Screens**: `screens/Main.dc.html` (Changes tab), `screens/SourceControl.dc.html` (right sidebar), `screens/Dialogs.dc.html` (discard confirmation and error dialogs)
 
@@ -35,6 +35,8 @@ This feature is delivered in two parts that can ship separately.
 - Q: What does Sync do when the current branch has no upstream, or HEAD is detached? → A: Sync is disabled, with a tooltip giving the reason ("No upstream branch" or "Not on a branch"); when there is nothing to pull or push, Sync runs and ends without a message.
 - Q: The first time the user stages, commits, discards or syncs in a newly opened repository, does Coris ask before git runs code the repository supplies (hooks, `core.fsmonitor`, filters in `.git/config`)? → A: Yes, when the folder is not trusted: a warning dialog asks first, and "Trust and continue" saves the folder as trusted in the trusted folders of `015-settings-permissions`, kept in the user's data (never in a file inside the folder), so it is asked once per folder.
 - Q: Do Discard (with its destructive dialog) and the error dialog belong to Part A, on sample data, or to Part B? → A: Part A: both run on the sample repository, which can be made to fail so the error dialog can be tested; User Story 5 keeps their behavior on real repositories.
+- Q: Which actions does a change row show? (asked by the user after design `fc62caf`) → A: At rest only the status letter. While the pointer is on the row, all of its actions show: Open file, Discard changes (rows in Changes only) and the row's `+`, `−` or `↗`.
+- Q: What does a single click on a change row do? → A: It opens the compare (diff) view of that file, from `005-git-graph`. Until that view exists the click only selects the row; wire it up when `005` builds the diff pane.
 - Q: Should the spec mention fetch, when there is no Fetch button or operation? → A: No: fetch is removed; Sync's pull already brings remote changes in, and a Fetch action waits for the More menu's design.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -49,12 +51,14 @@ A developer opens the Changes tab and sees one block per repository in the works
 
 **Acceptance Scenarios**:
 
-1. **Given** a workspace with several repositories, **When** the Changes tab renders, **Then** each repository has a header row 26 high showing a collapse arrow, a repository icon, the folder name in `foreground-bright` weight 600, and the current branch in the code font in `muted`, with a trailing `*` when the repository has changes, staged or not.
-2. **Given** a repository header, **When** the user clicks the arrow or the name, **Then** the block collapses to its header, and clicking again expands it.
+1. **Given** a workspace with several repositories, **When** the Source Control view renders, **Then** it has a 35-high title row "Source Control" with View as List, View as Tree, Refresh and "Views and More Actions" (…), then a collapsible "Changes" section header (22 high), then one block per repository.
+1. **Given** a repository, **When** its header renders, **Then** the row is 24 high and shows a chevron, a repository icon and the folder name in `foreground-bright` weight 600 on the left; on the right the current branch (branch icon, code font 11.5, `muted`, with a trailing `*` when the repository has changes, staged or not), Synchronize (sync icon, followed by the counts to pull and push, "0↓ 1↑"), Commit (✓), View Git Graph and More Actions (…).
+2. **Given** a repository header, **When** the user clicks the chevron or the name, **Then** the block collapses to its header, with a count badge of its changed files after the name, and clicking again expands it.
 3. **Given** an expanded block, **When** it renders, **Then** it shows the commit message field, the Commit button, then the groups Merge Changes (only when there are conflicts), Staged Changes and Changes, each with a count badge on the right.
 4. **Given** a changed file row (22 high), **When** it renders, **Then** it shows the file name colored by status (added, untracked and renamed in `success`, modified in `warning`, deleted in `danger`, conflicted shown with `!`; the design draws only added, untracked, modified and conflicted) and its status letter right-aligned.
-5. **Given** a repository with no changes, **When** its header renders, **Then** it shows "No changes" in place of the toolbar and has no expanded content.
-6. **Given** the Changes tab label, **When** it renders, **Then** it carries a chip with the total number of changed files across repositories.
+5. **Given** a repository with no changes, **When** its header renders, **Then** it shows the branch and the header actions like any other repository, and has no expanded content.
+6. **Given** the Source Control button of the right sidebar's icon bar, **When** it renders, **Then** it carries a badge with the total number of changed files across repositories.
+7. **Given** the "Changes" section header, **When** the user clicks it, **Then** the repository blocks hide, and clicking again shows them.
 
 ---
 
@@ -70,8 +74,14 @@ The developer picks which files go into the next commit by staging and unstaging
 
 1. **Given** a file in Changes, **When** the user presses its `+` (label "Stage <file>"), **Then** the file moves to Staged Changes and both group counts update.
 2. **Given** a file in Staged Changes, **When** the user presses its `−` (label "Unstage <file>"), **Then** it moves back to Changes.
-3. **Given** a repository block, **When** the user presses "Stage all" in its header, **Then** every file in Changes moves to Staged Changes.
-4. **Given** the selected file row, **When** it renders, **Then** it has the `selected` background and shows "Open file" before its action button, and, for a row in Changes only, "Discard changes" between them; a selected row in Staged Changes or Merge Changes has no Discard.
+3. **Given** a group header, **When** it renders, **Then** it shows its chevron, title and count badge; **When** the pointer is on it, **Then** its actions show, as in VS Code (Code Review is left out): on Changes, Stash All Changes, View Changes, Discard All Changes and Stage All Changes (`+`); on Staged Changes, Stash Staged, View Staged Changes and Unstage All Changes (`−`); Merge Changes has none.
+8. **Given** the Changes group, **When** the user presses Stage All Changes, **Then** every file in Changes moves to Staged Changes; Unstage All Changes on Staged Changes moves every staged file back.
+9. **Given** the Changes group, **When** the user presses Discard All Changes, **Then** the destructive dialog opens titled "Discard changes in N files?" with the file names and "Discard N files"; on confirm every change of the group is discarded (new files are deleted), on Cancel nothing changes.
+10. **Given** a repository without conflicts, **When** the user presses Stash All Changes, **Then** all its changes, untracked files included, go into a new stash (`stash@{0}` in the Stashes tab); Stash Staged stashes only the staged changes and keeps the rest. With a conflict git refuses and the error dialog opens.
+11. **Given** View Changes or View Staged Changes, **When** it renders, **Then** it is faded with "not available yet": it opens the multi-file diff of `005-git-graph`, to be wired there.
+12. **Given** a directory row in tree view, **When** it renders, **Then** it shows the open folder icon of its last segment and a dot in the letters' column, as VS Code marks a folder holding changes.
+4. **Given** a file row, **When** it renders, **Then** it shows only its status letter after the name; **When** the pointer is on it, **Then** "Open file", "Discard changes" (rows in Changes only) and its `+`, `−` or `↗` show before the letter. A row in Staged Changes or Merge Changes has no Discard.
+7. **Given** a file row, **When** the user clicks it once, **Then** it is selected (`selected` background) and the compare view of `005-git-graph` opens for that file. Until `005` builds the diff pane the click only selects (see Clarifications).
 5. **Given** a file in Merge Changes, **When** it renders, **Then** its action is `↗` (label "Resolve <file>") instead of `+`, and pressing it opens the 3-way merge view of `005-git-graph`.
 6. **Given** a selected row in Changes, **When** the user presses "Discard changes", **Then** the destructive dialog described in User Story 5, scenario 4 opens; Cancel leaves the file, "Discard 1 file" removes it from Changes.
 
@@ -90,7 +100,7 @@ The developer types a message and commits what is staged in one repository.
 1. **Given** an expanded block, **When** it renders, **Then** the commit message field is 28 high on `sunken` with a `border-strong` outline, and its placeholder reads `Message (Ctrl+Enter to commit on "<branch>")`.
 2. **Given** staged files and no conflicts, **When** the Commit button renders, **Then** it is 26 high on `primary` and reads "Commit N staged"; with nothing staged it reads "Commit" and is disabled.
 3. **Given** a repository with conflicts, **When** the Commit button renders, **Then** it reads "Resolve conflicts first" and does not commit.
-4. **Given** a message and staged files, **When** the user presses Commit or Ctrl+Enter in the field, **Then** the staged files are committed on the current branch, the field is cleared, and the staged group empties.
+4. **Given** a message and staged files, **When** the user presses Commit, the Commit (✓) action of the repository header, or Ctrl+Enter in the field, **Then** the staged files are committed on the current branch, the field is cleared, and the staged group empties.
 5. **Given** nothing staged, **When** the user presses Commit or Ctrl+Enter, **Then** nothing happens: the button is disabled.
 6. **Given** the agent-colored button at the end of the message field (label "Ask the agent to write the message"), **When** it renders, **Then** it uses the `agent` color. Its effect is part of Part B.
 7. **Given** staged files and an empty message (or only spaces), **When** the user presses Commit or Ctrl+Enter, **Then** nothing is committed and the message field gets focus.
@@ -109,8 +119,8 @@ The developer views changes as a flat list or grouped by directory, and looks up
 
 1. **Given** tree view, **When** the changes render, **Then** files are grouped under directory rows ("src / routes") indented 34, with files under them indented 50; files at the root are indented 34.
 2. **Given** list view, **When** the changes render, **Then** each file is indented 34 and followed by its directory as a hint in `muted`.
-3. **Given** the "View as list" and "View as tree" buttons, **When** one is active, **Then** its icon uses `primary` and the other `muted`.
-4. **Given** the ref panel (312 high, below the changes, with a `border` divider), **When** it renders, **Then** its 32-high header has four icon tabs (Branches, Remotes, Stashes, Tags), the active tab's title in upper case, and a Refresh button on the right.
+3. **Given** the "View as List" and "View as Tree" buttons of the title row, **When** one is active, **Then** its icon uses `primary` and the other `muted`.
+4. **Given** the Repositories section (296 high, below the changes, with a `border` divider), **When** it renders, **Then** it starts with a collapsible "Repositories" section header (22 high), then a 30-high row with four 30×30 icon tabs (Branches, Remotes, Stashes, Tags), the active tab's title in upper case, and a Refresh button on the right; clicking the section header folds the section to its header.
 5. **Given** a ref tab, **When** the user selects it, **Then** the icon turns `foreground-bright` with a 2 px `primary` underline, and the list shows that kind of ref grouped by repository, each repository row with its item count.
 6. **Given** a repository row in the ref list, **When** the user clicks it, **Then** its items collapse or expand.
 7. **Given** a repository with no refs of the active kind, **When** it is expanded, **Then** it shows "No branches", "No remotes", "No stashes" or "No tags" in `subtle`.
@@ -162,7 +172,9 @@ The developer works in a real workspace and the panel reflects the repositories 
 - **FR-005**: The user MUST be able to switch the change list between list and tree view; the choice applies to all repositories.
 - **FR-006**: The ref panel MUST offer Branches, Remotes, Stashes and Tags, each grouped by repository with collapsible repository rows and an empty-state line.
 - **FR-007**: Colors, sizes and fonts MUST come from `crates/coris_ui/src/theme.rs`; sample content MUST come from `crates/coris_ui/src/sample.rs`, as in `003-main-shell`.
-- **FR-008**: The "More", "More commit actions" (▾) and "Open file" buttons render; their menus and targets are not designed and have no effect in this feature.
+- **FR-008**: "Views and More Actions" (…) of the title row, "More Actions", "More commit actions" (▾), "Open file", the branch in the header ("Checkout branch") and "View Git Graph" render; their menus and targets are not designed or not built yet and have no effect in this feature. "Views and More Actions" and "View Git Graph" are drawn faded with "not available yet" in their tooltips.
+- **FR-020**: Refresh in the title row MUST read the status and the refs of every repository again.
+- **FR-021**: The Changes and Staged Changes group headers MUST offer, while hovered, Stash All Changes / Stash Staged, Discard All Changes (confirmed with the destructive dialog), Stage All Changes / Unstage All Changes through `coris_git` (`unstage_all`, `discard_all`, `stash`), and View Changes / View Staged Changes drawn faded until `005-git-graph`.
 - **FR-016**: "Discard changes" MUST be offered only on rows in Changes and MUST ask for confirmation with the destructive dialog of `Dialogs.dc.html` (`013-dialogs`) before changing the file.
 - **FR-018**: Failed repository operations, sample or real, MUST be reported with the error dialog of `Dialogs.dc.html` (`013-dialogs`), with git's output under Details.
 
@@ -199,7 +211,11 @@ Filled in during implementation from the code and the window tests; the visual w
 | Tree view, order | `Cargo.lock` after the `src / …` directories | root files first, then directories | data-model.md `Row` rule; one order for every group |
 | Renamed file color | not drawn | `SUCCESS` | contracts/ui-git-panel.md, Colors |
 | Commit button, disabled | not drawn | same colors at `DISABLED_OPACITY` 0.5 | the design draws only the enabled button |
-| Icons | hand-drawn SVG paths | the nearest lucide icons of `gpui-kit` (`BookMarked`, `RefreshCw`, `Undo2`, `Inbox`, …) | the pinned icon set; no custom SVG assets in Part A |
+| Icons | Lucide-style SVG paths | VS Code's codicons (`assets/icons/codicons`, CC BY 4.0): `repo`, `git-branch`, `sync`, `check`, `type-hierarchy-sub` for the graph, `go-to-file`, `discard`, `add`, `remove`, `archive` for stashes, … | the user asked for the VS Code icons; see `assets/icons/README.md` |
+| Change rows | name only | a file icon of the Material Icon Theme before the name | the user asked for Material file icons in the sidebar, as in the Explorer |
+| Stage all | not drawn (was in the repository header before `fc62caf`) | `+` "Stage All Changes" on the Changes group header, as in VS Code | the header lost the action in `fc62caf`; staging everything is FR-003 |
+| Header branch, protected | a lock before `main` in `infra` | the branch icon | `coris_git` has no notion of a protected branch |
+| Synchronize counts | always "0↓ 1↑" | shown while the Branches tab is listed, from the current branch's ahead and behind; the icon alone otherwise | the counts come from the branch list (`RefEntry.detail`), which is read per tab |
 | Change list | — | plain rows in a scrolling column, not `uniform_list` (research R4) | rows have mixed heights per block (header 26, commit area, rows 22); a workspace's change count stays in the hundreds |
 | Dialogs | static boxes | the library's dialog: overlay, entrance motion, its focus ring; Details closed until opened (width 440, 520 open) | `Dialogs.dc.html` says Details is collapsible and the width grows when open |
 | Discard dialog | "Discard changes in 3 files?" | one file at a time ("Discard changes in 1 file?") | Discard is per row (FR-016) |
@@ -209,7 +225,7 @@ Filled in during implementation from the code and the window tests; the visual w
 ### Measurable Outcomes
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- **SC-002**: At 1440×900 with the sample data, the Changes tab matches `Main.dc.html` in row heights (26 for repository headers, 22 for groups and files), the commit field (28) and button (26), and the ref panel (312, header 32), within 1 px.
+- **SC-002**: At 1440×900 with the sample data, the Source Control view matches `Main.dc.html` in row heights (35 for the title row, 22 for section headers, 24 for repository headers, 22 for groups and files), the commit field (28) and button (26), and the Repositories section (296, tab row 30), within 1 px.
 - **SC-003**: Window tests show that staging, unstaging, list and tree view, ref tabs and collapsing work with the sample data.
 - **SC-004** (Part B): A user stages two files and commits them in under 30 seconds without leaving the app.
 - **SC-005** (Part B): A change made on disk appears in the panel within 1 second.

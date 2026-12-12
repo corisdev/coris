@@ -102,7 +102,7 @@ pub fn render(workspace: &Workspace, names: &[String], cx: &mut Context<Shell>) 
         .into_any_element()
 }
 
-fn item(
+pub(crate) fn item(
     id: &str,
     label: &str,
     enabled: bool,

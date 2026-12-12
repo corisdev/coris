@@ -155,6 +155,7 @@ impl Shell {
         self.files
             .update(cx, |files, cx| files.sync(workspace, settings, cx));
         self.sync_settings_watches();
+        self.sync_search(cx);
         cx.notify();
     }
 
@@ -218,6 +219,7 @@ impl Shell {
             let settings = &self.settings;
             self.files
                 .update(cx, |files, cx| files.apply_settings(settings, cx));
+            self.sync_search(cx);
         }
         cx.notify();
     }

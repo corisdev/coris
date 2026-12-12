@@ -48,8 +48,9 @@ impl Boot {
         boot
     }
 
-    /// A start over `workspace` with settings and state of their own, for tests.
-    #[cfg(test)]
+    /// A start over `workspace` with settings and state of their own, for
+    /// tests and screenshots.
+    #[cfg(any(test, feature = "visual-test"))]
     pub fn for_test(workspace: Workspace, user_dir: &Path) -> Self {
         let mut boot = Self {
             workspace: Workspace::default(),

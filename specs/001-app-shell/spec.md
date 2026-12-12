@@ -8,7 +8,7 @@
 
 **Input**: Milestone M1 of `docs/ARCHITECTURE.md`: multi-folder workspace, file tree, layered settings and the saved window layout, fed into the Files tab of the right sidebar that `003-main-shell` drew with sample data. Rewritten on 2026-12-12 against the design: the first draft (written before the design) asked for a generic left/bottom/right dock with the explorer on the left and for settings edited only as files; the design instead fixes the columns of `003-main-shell`, puts Files in the right sidebar, opens workspaces from Welcome (`009-welcome`) and edits settings in Settings (`007-settings`, `014-settings-general`).
 
-**Design reference**: `corisdev/coris-design` @ `caee77e`
+**Design reference**: `corisdev/coris-design` @ `fc62caf`
 
 **Screens**: `screens/Main.dc.html` (Files tab, workspace chip in the title bar), `screens/SettingsGeneral.dc.html` ("Hide ignored files")
 
@@ -55,13 +55,16 @@ A developer starts Coris on a project folder and sees its files in the Files tab
 
 **Acceptance Scenarios**:
 
-1. **Given** Coris is started with a folder path, **When** the window shows, **Then** the Files tab lists that folder as one root row (bold, with ▾) and its children below it, directories before files, each group sorted by name, case-insensitively, using the row sizes and insets of `003-main-shell`.
-2. **Given** an open folder, **When** the user clicks a collapsed directory, **Then** its arrow turns to ▾ and its children appear one level deeper; clicking it again collapses it. A root row collapses and expands its folder the same way.
+1. **Given** Coris is started with a folder path, **When** the window shows, **Then** the Explorer view of the right sidebar has a 35-high title row (the workspace or folder name, then New File, New Folder, Refresh Explorer, Collapse Folders in Explorer and More Actions) and lists that folder as one root row (chevron, root folder icon, name in `foreground-bright` weight 600) with its children below it, directories before files, each group sorted by name, case-insensitively. Rows are 22 high, each level indented 8 more with a 1 px indent guide, and carry a file or folder icon of the Material Icon Theme chosen by file name, extension or folder name (open and closed folders differ).
+2. **Given** an open folder, **When** the user clicks a collapsed directory, **Then** its chevron turns down and its children appear one level deeper; clicking it again collapses it. A root row collapses and expands its folder the same way.
 3. **Given** a folder whose `.gitignore` excludes `target/`, **When** "Hide ignored files" is on (the default), **Then** `target` is not listed; **When** it is off for this folder, **Then** `target` is listed in `muted`.
 4. **Given** an open folder, **When** a file or directory is created, renamed or deleted outside Coris inside an expanded directory, **Then** Files reflects it within 1 second without user action; expansion and selection of unaffected entries are kept.
 5. **Given** a file row, **When** the user clicks it, **Then** the row is selected (`selected` background); opening the file in the center is M2.
 6. **Given** a folder that is a git repository, **When** Files lists a changed file, **Then** the row shows its status letter and color as in `003-main-shell`, from `coris_git` (`004-git-panel`); a folder that is not a repository shows no letters.
 7. **Given** each root row, **When** it renders, **Then** its LSP chip shows "LSP on" or "LSP off" from the folder's resolved `lsp.enabled` setting; switching it stays out of scope (M2).
+8. **Given** a selected entry, **When** the user presses New File or New Folder, **Then** a name field opens in the tree in the selected folder (or the folder of the selected file, or the first folder); Enter creates the file or folder (a name with `/` creates the folders on the way), selects it and opens a new file in the editor; Escape or leaving the field creates nothing. A name that is empty, leaves the folder, or is already taken keeps the field open with the reason under it in `danger`; nothing is ever overwritten.
+9. **Given** an expanded tree, **When** the user presses Collapse Folders in Explorer, **Then** every folder and root collapses; Refresh Explorer reads every expanded directory again.
+10. **Given** a directory holding changed files, **When** it renders, **Then** its name takes the color of its most important change (conflicted, then modified, then deleted, then added) and it shows a dot after the name.
 
 ---
 
@@ -75,7 +78,7 @@ A developer whose work spans several repositories adds them all to one workspace
 
 **Acceptance Scenarios**:
 
-1. **Given** a workspace with one folder, **When** the user presses "+ Add folder to workspace" and picks a second folder in the system folder picker, **Then** Files shows both as separate root rows, in the order added, and the title bar chip reads "<workspace name> workspace · 2 folders ▾".
+1. **Given** a workspace with one folder, **When** the user picks "Add folder to workspace…" in the More Actions (…) menu of the Explorer title row and picks a second folder in the system folder picker, **Then** Files shows both as separate root rows, in the order added, and the title bar chip reads "<workspace name> workspace · 2 folders ▾".
 2. **Given** a workspace with two folders, **When** the user picks it under "Remove folder" in the workspace chip menu, **Then** its root row disappears and nothing on disk is deleted.
 3. **Given** a workspace with folders, **When** the user picks "Save workspace as…" in the workspace chip menu and chooses a file, **Then** a `.coris-workspace` file is written with the folders in order, paths relative to the file where the folder lies under the file's directory and absolute otherwise; opening that file later restores the same folders in the same order.
 4. **Given** a workspace file that lists a folder which no longer exists, **When** it is opened, **Then** the other folders load and the missing one shows as a root row in `muted` with "Folder not found" and no children.
@@ -133,7 +136,7 @@ A developer sets a preference for themselves, and a folder overrides it for that
 ### Functional Requirements
 
 - **FR-001**: Users MUST be able to open a folder as a new workspace (from the command line in this feature; from Welcome in `009-welcome`).
-- **FR-002**: Users MUST be able to add folders to and remove folders from the open workspace, from "+ Add folder to workspace" and from the workspace chip menu; adding a folder already in it MUST be refused with a message.
+- **FR-002**: Users MUST be able to add folders to and remove folders from the open workspace, from the Explorer's More Actions menu and from the workspace chip menu; adding a folder already in it MUST be refused with a message.
 - **FR-003**: The system MUST save a workspace to a `.coris-workspace` file and reopen it from that file, keeping folder order and display names.
 - **FR-004**: The system MUST keep a list of recently opened workspaces and single folders, newest first, in SQLite in the user data directory, and offer it to `009-welcome`.
 - **FR-005**: Files MUST show each workspace folder as a root row with its tree below, reading a directory's children only when it is expanded.
@@ -183,7 +186,9 @@ Filled in during implementation.
 | Where | Design | Built | Why |
 |---|---|---|---|
 | Title bar workspace chip | Chip with ▾, no menu drawn | Opens the workspace menu (Clarifications 2026-12-12): 240 wide, `elevated`, `border-strong`, radius 8 as `Menus.dc.html`; rows 28 high and its position under the chip are ours | Remove folder and Save workspace as… need a place; ask the design to draw it. |
-| Files, space above a root row and above "+ Add folder to workspace" | 6 extra above each | Dropped | The list is a `uniform_list` (research R1), which needs every row the same height. |
+| Explorer, More Actions (…) | No menu drawn | A menu with "Add folder to workspace…" and "Save workspace as…", styled as the workspace menu | The design moves Add folder to this button (`fc62caf`) without drawing the menu. |
+| Explorer, New File and New Folder field | Not drawn | A 20-high field in the tree with a `primary` outline (`danger` with an error), the reason on the row below | VS Code's inline field; the design has the buttons only. |
+| Icons | Lucide-style SVG paths | VS Code's codicons for actions and twisties, the Material Icon Theme for files and folders (`assets/icons/README.md`) | The user asked for these icon sets. |
 | Files, agent chip on file rows, LSP chip action | "agent" chip on agent-created files; chip toggles the server | Not drawn; chip shows the state only | Agents are M6, the switch is M2 (spec Scope). |
 | Files, selected row | Row of the file open in the editor | Row last clicked | No editor before M2. |
 | Window banner | `Notifications.dc.html` window banner, informational and warning variants | Warning variant only (`3b372d`, 34 high) | Only warnings exist so far. |
