@@ -210,6 +210,19 @@ mod tests {
     }
 
     #[test]
+    fn editor_keys_can_be_written_to_a_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        s.write(Scope::User, "editor.auto_save", "on_focus_change".into())
+            .unwrap();
+        s.write(Scope::User, "editor.confirm_close_unsaved", false.into())
+            .unwrap();
+        let e = s.resolve(None).editor;
+        assert_eq!(e.auto_save, crate::AutoSave::OnFocusChange);
+        assert!(!e.confirm_close_unsaved);
+    }
+
+    #[test]
     fn a_missing_file_and_its_folder_are_created() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());

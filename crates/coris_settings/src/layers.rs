@@ -424,6 +424,27 @@ mod tests {
     }
 
     #[test]
+    fn editor_defaults_and_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = project(dir.path(), "api", "");
+        let mut s = SettingsStore::new(dir.path().join("user.toml"));
+        s.add_project(&api);
+        let e = s.resolve(Some(&api)).editor;
+        assert_eq!(e.auto_save, crate::AutoSave::Off);
+        assert!(e.confirm_close_unsaved);
+
+        let api = project(
+            dir.path(),
+            "web",
+            "[editor]\nauto_save = \"after_delay\"\nconfirm_close_unsaved = false",
+        );
+        s.add_project(&api);
+        let e = s.resolve(Some(&api)).editor;
+        assert_eq!(e.auto_save, crate::AutoSave::AfterDelay);
+        assert!(!e.confirm_close_unsaved);
+    }
+
+    #[test]
     fn json_and_toml_tables_convert_both_ways() {
         let json = serde_json::json!({
             "s": "text", "n": 3, "f": 1.5, "b": true,

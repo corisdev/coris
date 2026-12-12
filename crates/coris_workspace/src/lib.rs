@@ -180,6 +180,17 @@ pub enum LayoutTab {
     Search,
 }
 
+/// One file open in the editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTab {
+    /// The folder root, as in [`Layout::selected`].
+    pub root: String,
+    /// The file, relative to that root.
+    pub path: PathBuf,
+    /// Zero-based line of the cursor.
+    pub line: u32,
+}
+
 /// What the window looked like when a workspace was last closed. Fields of
 /// later features are kept when it is saved again.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -190,6 +201,11 @@ pub struct Layout {
     /// folder root itself is the empty path.
     pub expanded: Vec<(String, PathBuf)>,
     pub selected: Option<(String, PathBuf)>,
+    /// File tabs of the center column, in order.
+    pub open_tabs: Vec<OpenTab>,
+    /// Index into `open_tabs` of the active file tab; `None` when Chat or
+    /// Terminal was active.
+    pub active_tab: Option<usize>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -313,5 +329,43 @@ mod tests {
         assert_eq!(layout.right_tab, LayoutTab::Changes);
         let again = serde_json::to_value(&layout).unwrap();
         assert_eq!(again["split"]["panes"], 2);
+    }
+
+    #[test]
+    fn open_tabs_round_trip_and_old_layouts_load_empty() {
+        let layout = Layout {
+            open_tabs: vec![OpenTab {
+                root: "/p".into(),
+                path: "src/main.rs".into(),
+                line: 7,
+            }],
+            active_tab: Some(0),
+            ..Layout::default()
+        };
+        let json = serde_json::to_string(&layout).unwrap();
+        let back: Layout = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, layout);
+
+        let old: Layout = serde_json::from_str(r#"{ "right_tab": "files", "x": 1 }"#).unwrap();
+        assert!(old.open_tabs.is_empty());
+        assert_eq!(old.active_tab, None);
+        assert_eq!(serde_json::to_value(&old).unwrap()["x"], 1);
+    }
+
+    #[test]
+    fn open_tabs_survive_the_state_store() {
+        let store = StateStore::in_memory();
+        let key = WorkspaceKey::folder(Path::new("/tmp"));
+        let layout = Layout {
+            open_tabs: vec![OpenTab {
+                root: "/p".into(),
+                path: "a.rs".into(),
+                line: 1,
+            }],
+            active_tab: Some(0),
+            ..Layout::default()
+        };
+        store.save_layout(&key, &layout).unwrap();
+        assert_eq!(store.load_layout(&key).unwrap(), Some(layout));
     }
 }

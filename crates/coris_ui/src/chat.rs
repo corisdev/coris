@@ -3,25 +3,29 @@
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, StyledText, TestSupportExt as _, div,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
+use crate::editor::{self, FileView, TabInfo, file_view};
 use crate::sample;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot, heading};
+use crate::widgets::{Fonts, chip, dot};
 use crate::{CenterTab, RightTab, Shell, composer};
 
 pub fn render(
     tab: CenterTab,
+    tabs: &[TabInfo],
+    scroll: &ScrollHandle,
+    file: Option<&FileView>,
     input: &Entity<InputState>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
-    let content: AnyElement = match tab {
-        CenterTab::Chat => chat(input, cx).into_any_element(),
-        CenterTab::Terminal => terminal(cx).into_any_element(),
-        CenterTab::File => file(cx).into_any_element(),
+    let content: AnyElement = match (tab, file) {
+        (CenterTab::Terminal, _) => terminal(cx).into_any_element(),
+        (CenterTab::File(_), Some(view)) => file_view(view, cx),
+        _ => chat(input, cx).into_any_element(),
     };
     div()
         .id("center")
@@ -29,13 +33,26 @@ pub fn render(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(tab_bar(tab, cx))
+        .child(tab_bar(tab, tabs, scroll, cx))
         .child(content)
         .test_support()
 }
 
-fn tab_bar(active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
-    let (status, status_color) = sample::OPEN_FILE_STATUS;
+fn tab_bar(
+    active: CenterTab,
+    tabs: &[TabInfo],
+    scroll: &ScrollHandle,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let mut files = div()
+        .id("file-tabs")
+        .min_w_0()
+        .flex()
+        .overflow_x_scroll()
+        .track_scroll(scroll);
+    for tab in tabs {
+        files = files.child(file_tab(tab, active, cx));
+    }
     div()
         .h(size(theme::TAB_BAR_HEIGHT))
         .flex_shrink_0()
@@ -55,15 +72,11 @@ fn tab_bar(active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
                 .child("Terminal")
                 .test_support(),
         )
-        .child(
-            center_tab(CenterTab::File, active, cx)
-                .child(sample::OPEN_FILE)
-                .child(div().text_color(color(status_color)).child(status))
-                .test_support(),
-        )
+        .child(files)
         .child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .px(size(theme::SPACE_14))
                 .border_r_1()
@@ -75,12 +88,80 @@ fn tab_bar(active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
         .child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap(size(theme::SPACE_12))
                 .px(size(theme::SPACE_14))
                 .text_color(color(theme::MUTED))
                 .child("Split right")
                 .child("+"),
+        )
+}
+
+/// The tab of an open file: its name, a dot while it has unsaved changes,
+/// and a close mark.
+fn file_tab(tab: &TabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
+    let id = tab.id;
+    let is_active = active == CenterTab::File(id);
+    div()
+        .relative()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .pl(size(theme::SPACE_14))
+        .pr(size(theme::SPACE_10))
+        .border_r_1()
+        .border_color(color(theme::BORDER))
+        .text_color(color(if is_active {
+            theme::FOREGROUND_BRIGHT
+        } else {
+            theme::MUTED
+        }))
+        .when(is_active, |this| {
+            this.bg(color(theme::BACKGROUND)).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(size(theme::INDICATOR_THICKNESS))
+                    .bg(color(theme::PRIMARY)),
+            )
+        })
+        .child(
+            div()
+                .id(ElementId::Name(
+                    editor::center_tab_id(CenterTab::File(id)).into(),
+                ))
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .cursor_pointer()
+                .child(tab.label.clone())
+                .when(tab.modified, |this| {
+                    this.child(
+                        dot(theme::WARNING, theme::DOT_SIZE)
+                            .id(ElementId::Name(format!("tab-dot-{}", id.0).into()))
+                            .test_support(),
+                    )
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select_doc(id, window, cx)
+                }))
+                .test_support(),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("close-tab-{}", id.0).into()))
+                .cursor_pointer()
+                .text_color(color(theme::MUTED))
+                .child("\u{d7}")
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.request_close(id, window, cx)
+                }))
+                .test_support(),
         )
 }
 
@@ -92,7 +173,7 @@ fn center_tab(
 ) -> gpui_kit::Stateful<Div> {
     let is_active = tab == active;
     div()
-        .id(ElementId::Name(format!("center-tab-{tab:?}").into()))
+        .id(ElementId::Name(editor::center_tab_id(tab).into()))
         .relative()
         .flex()
         .items_center()
@@ -170,13 +251,9 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
             .child(div().flex_1())
             .child(div().text_color(color(theme::SUCCESS)).child(*added));
         if index == last {
-            // The last edit opens the file, as in the design.
-            row = row
-                .cursor_pointer()
-                .child(div().text_color(color(theme::MUTED)).child("Open"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.select_center(CenterTab::File, cx)
-                }));
+            // The design opens the file from here; the sample path is not
+            // a real file, so the link is only drawn.
+            row = row.child(div().text_color(color(theme::MUTED)).child("Open"));
         }
         tools = tools.child(row);
     }
@@ -419,199 +496,4 @@ fn terminal_line(line: &'static str) -> impl IntoElement {
     } else {
         row.child(line)
     }
-}
-
-fn file(cx: &mut Context<Shell>) -> impl IntoElement {
-    let mono = Fonts::mono(cx);
-    let mut crumbs = div()
-        .h(size(theme::PATH_BAR_HEIGHT))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(size(theme::SPACE_6))
-        .px(size(theme::SPACE_16))
-        .text_size(size(theme::TEXT_SM))
-        .text_color(color(theme::MUTED));
-    for (index, part) in sample::OPEN_FILE_PATH.iter().enumerate() {
-        if index > 0 {
-            crumbs = crumbs.child("›");
-        }
-        crumbs = crumbs.child(if *part == sample::OPEN_FILE {
-            div()
-                .text_color(color(theme::FOREGROUND_BRIGHT))
-                .child(*part)
-        } else {
-            div().child(*part)
-        });
-    }
-    crumbs = crumbs
-        .child(div().flex_1())
-        .child("Green bar: lines the agent added");
-
-    let mut code = div()
-        .flex_1()
-        .min_h_0()
-        .overflow_hidden()
-        .py(size(theme::SPACE_6))
-        .font_family(mono)
-        .text_size(size(theme::TEXT_BASE));
-    let (error_line, error_message) = sample::ERROR_LINE;
-    for (index, line) in sample::CODE_LINES.iter().enumerate() {
-        let number = index + 1;
-        let is_comment = line.trim_start().starts_with("//");
-        code = code.child(
-            div()
-                .relative()
-                .h(size(theme::LINE_HEIGHT_CODE))
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .when(number == error_line, |this| {
-                    this.bg(color(theme::REMOVED_BACKGROUND))
-                })
-                .when(number >= sample::AGENT_LINES_FROM, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(size(theme::AGENT_LINE_BAR_WIDTH))
-                            .bg(color(theme::SUCCESS)),
-                    )
-                })
-                .child(
-                    div()
-                        .w(size(theme::GUTTER_WIDTH))
-                        .mr(size(theme::SPACE_18))
-                        .flex()
-                        .justify_end()
-                        .text_color(color(theme::LINE_NUMBER))
-                        .child(number.to_string()),
-                )
-                .child(if is_comment {
-                    div()
-                        .italic()
-                        .text_color(color(theme::COMMENT))
-                        .child(*line)
-                } else {
-                    div().child(highlight(line))
-                })
-                .when(number == error_line, |this| {
-                    this.child(
-                        div()
-                            .ml(size(theme::SPACE_24))
-                            .text_size(size(theme::TEXT_SM))
-                            .text_color(color(theme::DANGER))
-                            .child(error_message),
-                    )
-                }),
-        );
-    }
-
-    let mut problems = div()
-        .flex_shrink_0()
-        .border_t_1()
-        .border_color(color(theme::BORDER))
-        .bg(color(theme::PANEL))
-        .py(size(theme::SPACE_8))
-        .px(size(theme::SPACE_16))
-        .flex()
-        .flex_col()
-        .gap(size(theme::SPACE_2))
-        .child(
-            div()
-                .h(size(theme::PROBLEMS_HEADING_HEIGHT))
-                .flex()
-                .items_center()
-                .child(heading(format!("PROBLEMS · {}", sample::PROBLEMS.len()))),
-        );
-    for (index, problem) in sample::PROBLEMS.iter().enumerate() {
-        let (mark, token) = if problem.error {
-            ("●", theme::DANGER)
-        } else {
-            ("▲", theme::WARNING)
-        };
-        problems = problems.child(
-            div()
-                .h(size(theme::ROW_HEIGHT))
-                .flex()
-                .items_center()
-                .gap(size(theme::SPACE_6))
-                .whitespace_nowrap()
-                .child(div().text_color(color(token)).child(mark))
-                .child(problem.message)
-                .child(
-                    div()
-                        .text_color(color(theme::MUTED))
-                        .child(problem.location),
-                )
-                .when(index == 0, |this| {
-                    this.child(div().flex_1()).child(
-                        chip()
-                            .id("send-to-agent")
-                            .cursor_pointer()
-                            .child("Send to agent")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.select_center(CenterTab::Chat, cx)
-                            })),
-                    )
-                }),
-        );
-    }
-
-    div()
-        .id("file-view")
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .child(crumbs)
-        .child(code)
-        .child(problems)
-        .test_support()
-}
-
-const KEYWORDS: &[&str] = &["use", "pub", "async", "fn", "let", "await"];
-const TYPES: &[&str] = &["u64", "Order", "RefundRequest"];
-
-/// A small Rust highlighter for the sample file: keywords, types and the
-/// names of called or defined functions, in the design's colors.
-fn highlight(line: &'static str) -> StyledText {
-    let mut highlights = Vec::new();
-    let bytes = line.as_bytes();
-    let mut start = None;
-    for index in 0..=bytes.len() {
-        let is_word =
-            index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_');
-        match (start, is_word) {
-            (None, true) => start = Some(index),
-            (Some(from), false) => {
-                let word = &line[from..index];
-                let token = if KEYWORDS.contains(&word) {
-                    Some(theme::PURPLE)
-                } else if TYPES.contains(&word) {
-                    Some(theme::WARNING)
-                } else if bytes.get(index) == Some(&b'(')
-                    && word.starts_with(|c: char| c.is_ascii_lowercase())
-                {
-                    Some(theme::PRIMARY)
-                } else {
-                    None
-                };
-                if let Some(token) = token {
-                    highlights.push((
-                        from..index,
-                        HighlightStyle {
-                            color: Some(color(token).into()),
-                            ..Default::default()
-                        },
-                    ));
-                }
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    StyledText::new(line).with_highlights(highlights)
 }

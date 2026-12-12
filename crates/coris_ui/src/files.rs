@@ -20,8 +20,8 @@ use coris_settings::SettingsStore;
 use coris_workspace::{Layout, Project, ProjectId, Workspace};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, ElementId, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AnyElement, ClickEvent, Context, Div, ElementId, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, uniform_list,
 };
 
@@ -39,6 +39,8 @@ pub enum FilesEvent {
     AddFolder,
     /// The user opened, closed or selected something: the layout changed.
     Changed,
+    /// A file was double-clicked, or Enter was pressed on it.
+    Open(PathBuf),
 }
 
 impl EventEmitter<FilesEvent> for FilesPanel {}
@@ -106,6 +108,7 @@ pub struct FilesPanel {
     selected: Option<(ProjectId, PathBuf)>,
     lines: Vec<Line>,
     watcher: Option<SharedWatcher>,
+    focus: FocusHandle,
 }
 
 impl FilesPanel {
@@ -120,6 +123,7 @@ impl FilesPanel {
             selected: None,
             lines: Vec::new(),
             watcher,
+            focus: cx.focus_handle(),
         };
         panel.sync(workspace, settings, cx);
         panel
@@ -359,6 +363,16 @@ impl FilesPanel {
         cx.notify();
     }
 
+    /// Opens the selected row when it is a file.
+    pub fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some((root, rel)) = self.selected() {
+            let path = root.join(rel);
+            if path.is_file() {
+                cx.emit(FilesEvent::Open(path));
+            }
+        }
+    }
+
     pub fn select(&mut self, ix: usize, rel: &Path, cx: &mut Context<Self>) {
         self.selected = Some((self.projects[ix].id, rel.to_path_buf()));
         cx.emit(FilesEvent::Changed);
@@ -583,9 +597,13 @@ impl FilesPanel {
                 .when(letter.is_none() && tree_row.ignored, |this| {
                     this.text_color(color(theme::MUTED))
                 })
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.select(ix, &path, cx)),
-                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.select(ix, &path, cx);
+                    window.focus(&this.focus, cx);
+                    if event.click_count() >= 2 {
+                        this.open_selected(cx);
+                    }
+                }))
                 // Long names end in an ellipsis instead of pushing the letter out.
                 .child(
                     div()
@@ -642,6 +660,12 @@ impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("files-view")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter" {
+                    this.open_selected(cx);
+                }
+            }))
             .flex_1()
             .min_h_0()
             .pt(size(theme::SPACE_6))
@@ -791,25 +815,23 @@ pub(crate) mod tests {
         click(cx, o.window, "files-row-proj-src");
         write(&o.proj(), "src/new.rs", "");
         assert!(!present(cx, o.window, "files-row-proj-src/new.rs"));
-        let (shell, src) = (o.shell.clone(), o.proj().join("src"));
-        cx.update(|cx| {
-            shell.update(cx, |shell, cx| {
-                shell.on_fs_event(FsEvent::DirChanged(src), cx)
-            })
-        });
-        cx.run_until_parked();
+        crate::tests::deliver(
+            cx,
+            o.window,
+            &o.shell,
+            FsEvent::DirChanged(o.proj().join("src")),
+        );
         assert!(present(cx, o.window, "files-row-proj-src/new.rs"));
         // What was open stays open.
         assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
 
         std::fs::remove_file(o.proj().join("src/main.rs")).unwrap();
-        let (shell, src) = (o.shell.clone(), o.proj().join("src"));
-        cx.update(|cx| {
-            shell.update(cx, |shell, cx| {
-                shell.on_fs_event(FsEvent::DirChanged(src), cx)
-            })
-        });
-        cx.run_until_parked();
+        crate::tests::deliver(
+            cx,
+            o.window,
+            &o.shell,
+            FsEvent::DirChanged(o.proj().join("src")),
+        );
         assert!(!present(cx, o.window, "files-row-proj-src/main.rs"));
     }
 

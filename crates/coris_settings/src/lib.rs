@@ -37,6 +37,7 @@ pub enum SettingsScope {
 pub struct Settings {
     pub lsp: LspSettings,
     pub files: FilesSettings,
+    pub editor: EditorSettings,
     pub startup: StartupSettings,
 }
 
@@ -50,6 +51,35 @@ pub struct FilesSettings {
 impl Default for FilesSettings {
     fn default() -> Self {
         Self { hide_ignored: true }
+    }
+}
+
+/// When the editor writes a changed file by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSave {
+    #[default]
+    Off,
+    /// One second after the last edit.
+    AfterDelay,
+    /// When the buffer or the window loses focus.
+    OnFocusChange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorSettings {
+    pub auto_save: AutoSave,
+    /// Ask before closing a tab with unsaved changes.
+    pub confirm_close_unsaved: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            auto_save: AutoSave::Off,
+            confirm_close_unsaved: true,
+        }
     }
 }
 

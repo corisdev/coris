@@ -2,6 +2,7 @@
 //! save, and remember the layout (`specs/001-app-shell`).
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use coris_project::FsEvent;
 use coris_workspace::{
@@ -12,7 +13,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::{Context, PathPromptOptions, Window};
 
 use crate::startup::{self, open_path};
-use crate::{RightTab, Shell};
+use crate::{CenterTab, RightTab, Shell};
 
 fn tab_to_layout(tab: RightTab) -> LayoutTab {
     match tab {
@@ -71,6 +72,33 @@ impl Shell {
         }
     }
 
+    /// Removes a folder after asking about its changed files.
+    pub(crate) fn request_remove_folder(
+        &mut self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let docs = self
+            .workspace
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| self.docs_under(&p.root, cx))
+            .unwrap_or_default();
+        self.resolve_unsaved(
+            docs.clone(),
+            Rc::new(move |this, _, cx| {
+                for doc in &docs {
+                    this.close_doc(*doc, cx);
+                }
+                this.remove_folder(id, cx);
+            }),
+            window,
+            cx,
+        );
+    }
+
     pub(crate) fn remove_folder(&mut self, id: ProjectId, cx: &mut Context<Self>) {
         if let Some(project) = self.workspace.remove_folder(id) {
             self.settings.remove_project(&project.root);
@@ -103,14 +131,23 @@ impl Shell {
     }
 
     /// Replaces the open workspace by `workspace`, after saving the layout.
-    pub(crate) fn open_workspace(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
+    pub(crate) fn open_workspace(
+        &mut self,
+        workspace: Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.save_layout(cx);
+        self.editors.update(cx, |editors, cx| editors.close_all(cx));
+        self.center = CenterTab::Chat;
+        self.previous = CenterTab::Chat;
         let old = std::mem::replace(&mut self.workspace, workspace);
         startup::adopt(&mut self.settings, &self.state, &old, &self.workspace);
         self.files.update(cx, |files, _| files.clear());
         self.sync_files(cx);
-        self.apply_saved_layout(cx);
+        self.apply_saved_layout(window, cx);
         self.sync_settings_watches();
+        self.sync_editor_settings(cx);
     }
 
     fn sync_files(&mut self, cx: &mut Context<Self>) {
@@ -134,11 +171,12 @@ impl Shell {
             .unwrap_or_default();
         layout.right_tab = tab_to_layout(self.right);
         self.files.read(cx).save_into(&mut layout);
+        self.save_open_tabs(&mut layout, cx);
         let _ = self.state.save_layout(&key, &layout);
     }
 
     /// Applies the layout saved for the open workspace, if there is one.
-    pub(crate) fn apply_saved_layout(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn apply_saved_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.workspace.key() else {
             return;
         };
@@ -148,6 +186,7 @@ impl Shell {
         self.right = tab_from_layout(layout.right_tab);
         self.files
             .update(cx, |files, cx| files.restore(&layout, cx));
+        self.restore_open_tabs(&layout, window, cx);
         cx.notify();
     }
 
@@ -273,10 +312,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match open_path(path) {
-            Ok(workspace) => self.open_workspace(workspace, cx),
-            Err(message) => window.push_notification(Notification::warning(message), cx),
-        }
+        let path = path.to_path_buf();
+        let docs = self.editors.read(cx).docs().iter().map(|d| d.id).collect();
+        self.resolve_unsaved(
+            docs,
+            Rc::new(move |this, window, cx| match open_path(&path) {
+                Ok(workspace) => this.open_workspace(workspace, window, cx),
+                Err(message) => window.push_notification(Notification::warning(message), cx),
+            }),
+            window,
+            cx,
+        );
     }
 }
 
@@ -443,8 +489,8 @@ mod tests {
         click(cx, o.window, "right-tab-Changes");
 
         let proj = o.proj();
-        with_shell(cx, &o, |s, _, cx| {
-            s.open_workspace(Workspace::single(proj.clone()), cx)
+        with_shell(cx, &o, |s, w, cx| {
+            s.open_workspace(Workspace::single(proj.clone()), w, cx)
         });
         cx.update(|cx| assert_eq!(o.shell.read(cx).right, crate::RightTab::Changes));
         click(cx, o.window, "right-tab-Files");
@@ -460,8 +506,8 @@ mod tests {
         // A directory that is gone is dropped; the rest is restored.
         std::fs::remove_dir_all(o.proj().join("src/routes")).unwrap();
         let proj = o.proj();
-        with_shell(cx, &o, |s, _, cx| {
-            s.open_workspace(Workspace::single(proj.clone()), cx)
+        with_shell(cx, &o, |s, w, cx| {
+            s.open_workspace(Workspace::single(proj.clone()), w, cx)
         });
         assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
         assert!(!present(cx, o.window, "files-row-proj-src/routes"));
@@ -491,16 +537,14 @@ mod tests {
         let coris_dir = std::fs::canonicalize(&proj).unwrap().join(".coris");
         write(&proj, ".coris/settings.toml", "[lsp]\nenabled = = false\n");
         let event = FsEvent::DirChanged(coris_dir.clone());
-        cx.update(|cx| shell.update(cx, |s, cx| s.on_fs_event(event, cx)));
-        cx.run_until_parked();
+        crate::tests::deliver(cx, window, &shell, event);
         assert!(present(cx, window, "banner-settings"));
         assert_eq!(lsp(cx, "proj"), Some(true));
 
         // Fixing it applies the new value and removes the banner.
         write(&proj, ".coris/settings.toml", "[lsp]\nenabled = false\n");
         let event = FsEvent::DirChanged(coris_dir);
-        cx.update(|cx| shell.update(cx, |s, cx| s.on_fs_event(event, cx)));
-        cx.run_until_parked();
+        crate::tests::deliver(cx, window, &shell, event);
         assert!(!present(cx, window, "banner-settings"));
         assert_eq!(lsp(cx, "proj"), Some(false));
         with(cx, window, |_, _| {});
