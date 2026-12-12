@@ -15,6 +15,8 @@ pub struct Boot {
     pub watch: bool,
     /// Things that went wrong while starting, for a banner.
     pub notices: Vec<String>,
+    /// Where Coris installs agent adapters (`027` R12).
+    pub agents_dir: PathBuf,
 }
 
 impl Boot {
@@ -43,6 +45,7 @@ impl Boot {
             state,
             watch: true,
             notices,
+            agents_dir: user_data_dir().join("agents"),
         };
         boot.adopt(workspace);
         boot
@@ -58,6 +61,7 @@ impl Boot {
             state: StateStore::in_memory(),
             watch: false,
             notices: Vec::new(),
+            agents_dir: user_dir.join("agents"),
         };
         boot.adopt(workspace);
         boot

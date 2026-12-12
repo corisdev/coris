@@ -18,12 +18,13 @@ mod repo;
 mod rules;
 mod status;
 mod tree;
+mod worktree;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use branch::{is_valid_branch_name, is_valid_tag_name};
-pub use diff::hunk_patch;
+pub use diff::{diff_texts, hunk_patch};
 pub use graph::GraphWalker;
 pub use lanes::{LaneRow, LaneState, STASH_COLOR};
 pub use rebase::{
@@ -312,6 +313,8 @@ pub enum DiffSide {
     Staged,
     /// A commit against its first parent (the empty tree for a root commit).
     Commit,
+    /// An agent's edit, proposed or under review: two texts, not git objects.
+    Proposed,
 }
 
 impl DiffSide {
@@ -539,6 +542,28 @@ pub trait Repository: Send + Sync {
     fn continue_rebase(&self) -> Result<RebaseOutcome, GitError>;
     /// `git rebase --abort`: the branch as it was before the start.
     fn abort_rebase(&self) -> Result<(), GitError>;
+    /// The branch new work starts from (`027`): `origin/HEAD`, else `main`
+    /// or `master`, else the current branch.
+    fn default_branch(&self) -> Result<Option<String>, GitError>;
+    /// The main working tree, then the linked worktrees.
+    fn worktrees(&self) -> Result<Vec<WorktreeInfo>, GitError>;
+    /// `git worktree add -b <branch> <path> <base>`. The name must be valid
+    /// and free, the directory absent or empty. On failure, a branch git
+    /// created is deleted again (FR-013).
+    fn add_worktree(&self, path: &Path, branch: &str, base: &str) -> Result<(), GitError>;
+    /// `git worktree remove`, refused while the worktree has changes. The
+    /// branch is kept (FR-014).
+    fn remove_worktree(&self, path: &Path) -> Result<(), GitError>;
+}
+
+/// One working tree of a repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    pub path: PathBuf,
+    /// `None` when HEAD is detached.
+    pub branch: Option<String>,
+    pub head: CommitId,
+    pub locked: bool,
 }
 
 /// Whether a commit is the user's own, by the repository's `user.email`.

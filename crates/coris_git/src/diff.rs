@@ -38,7 +38,7 @@ pub(crate) fn read(
             repo.diff_tree_to_index(tree.as_ref(), Some(&index), Some(&mut options))
                 .map_err(git_error)?
         }
-        DiffSide::Commit => {
+        DiffSide::Commit | DiffSide::Proposed => {
             return Err(GitError::Command(
                 "fatal: a commit's diff is read with commit_diffs".into(),
             ));
@@ -160,7 +160,7 @@ pub(crate) fn convert(
                     .then(|| index_text(repo, &new_path))
                     .flatten(),
             ),
-            DiffSide::Commit => match trees {
+            DiffSide::Commit | DiffSide::Proposed => match trees {
                 Some((old, new)) => (
                     (!new_file)
                         .then(|| old.and_then(|t| tree_text(repo, t, &old_name)))
@@ -176,64 +176,10 @@ pub(crate) fn convert(
     let old_offsets = old_text.as_deref().map(line_ranges).unwrap_or_default();
     let new_offsets = new_text.as_deref().map(line_ranges).unwrap_or_default();
 
-    let mut hunks = Vec::new();
-    let (mut added, mut removed) = (0, 0);
-    if !binary && let Some(patch) = patch {
-        for h in 0..patch.num_hunks() {
-            let (info, count) = patch.hunk(h).map_err(git_error)?;
-            let mut lines: Vec<DiffLine> = Vec::with_capacity(count);
-            for l in 0..count {
-                let line = patch.line_in_hunk(h, l).map_err(git_error)?;
-                let origin = line.origin();
-                if matches!(origin, '=' | '>' | '<') {
-                    if let Some(last) = lines.last_mut() {
-                        last.no_newline = true;
-                    }
-                    continue;
-                }
-                let kind = match origin {
-                    '+' => LineKind::Added,
-                    '-' => LineKind::Removed,
-                    ' ' => LineKind::Context,
-                    _ => continue,
-                };
-                match kind {
-                    LineKind::Added => added += 1,
-                    LineKind::Removed => removed += 1,
-                    LineKind::Context => {}
-                }
-                let text = String::from_utf8_lossy(line.content());
-                let text = text.strip_suffix('\n').unwrap_or(&text);
-                let text = text.strip_suffix('\r').unwrap_or(text).to_owned();
-                let old_no = line.old_lineno();
-                let new_no = line.new_lineno();
-                let range = |offsets: &[std::ops::Range<usize>], no: Option<u32>| {
-                    no.and_then(|n| offsets.get(n as usize - 1).cloned())
-                };
-                lines.push(DiffLine {
-                    kind,
-                    old_no,
-                    new_no,
-                    text,
-                    no_newline: false,
-                    old_range: range(&old_offsets, old_no),
-                    new_range: range(&new_offsets, new_no),
-                });
-            }
-            let header = String::from_utf8_lossy(info.header())
-                .trim_end_matches(['\n', '\r'])
-                .to_owned();
-            hunks.push(Hunk {
-                index: h,
-                old_start: info.old_start(),
-                old_lines: info.old_lines(),
-                new_start: info.new_start(),
-                new_lines: info.new_lines(),
-                header,
-                lines,
-            });
-        }
-    }
+    let (hunks, added, removed) = match patch {
+        Some(patch) if !binary => hunks(&patch, &old_offsets, &new_offsets)?,
+        _ => (Vec::new(), 0, 0),
+    };
 
     Ok(FileDiff {
         path: new_path,
@@ -251,6 +197,116 @@ pub(crate) fn convert(
         old_mode,
         new_mode,
     })
+}
+
+/// The hunks of `patch`, with the line counts, the line numbers and the byte
+/// ranges of each line in the texts the offsets come from.
+fn hunks(
+    patch: &Patch,
+    old_offsets: &[std::ops::Range<usize>],
+    new_offsets: &[std::ops::Range<usize>],
+) -> Result<(Vec<Hunk>, usize, usize), GitError> {
+    let mut hunks = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    for h in 0..patch.num_hunks() {
+        let (info, count) = patch.hunk(h).map_err(git_error)?;
+        let mut lines: Vec<DiffLine> = Vec::with_capacity(count);
+        for l in 0..count {
+            let line = patch.line_in_hunk(h, l).map_err(git_error)?;
+            let origin = line.origin();
+            if matches!(origin, '=' | '>' | '<') {
+                if let Some(last) = lines.last_mut() {
+                    last.no_newline = true;
+                }
+                continue;
+            }
+            let kind = match origin {
+                '+' => LineKind::Added,
+                '-' => LineKind::Removed,
+                ' ' => LineKind::Context,
+                _ => continue,
+            };
+            match kind {
+                LineKind::Added => added += 1,
+                LineKind::Removed => removed += 1,
+                LineKind::Context => {}
+            }
+            let text = String::from_utf8_lossy(line.content());
+            let text = text.strip_suffix('\n').unwrap_or(&text);
+            let text = text.strip_suffix('\r').unwrap_or(text).to_owned();
+            let old_no = line.old_lineno();
+            let new_no = line.new_lineno();
+            let range = |offsets: &[std::ops::Range<usize>], no: Option<u32>| {
+                no.and_then(|n| offsets.get(n as usize - 1).cloned())
+            };
+            lines.push(DiffLine {
+                kind,
+                old_no,
+                new_no,
+                text,
+                no_newline: false,
+                old_range: range(old_offsets, old_no),
+                new_range: range(new_offsets, new_no),
+            });
+        }
+        let header = String::from_utf8_lossy(info.header())
+            .trim_end_matches(['\n', '\r'])
+            .to_owned();
+        hunks.push(Hunk {
+            index: h,
+            old_start: info.old_start(),
+            old_lines: info.old_lines(),
+            new_start: info.new_start(),
+            new_lines: info.new_lines(),
+            header,
+            lines,
+        });
+    }
+    Ok((hunks, added, removed))
+}
+
+/// The diff between two texts of one file, as an agent proposes or made it
+/// (research R10). `None` is an absent file: a creation or a deletion.
+pub fn diff_texts(path: &Path, old: Option<&str>, new: Option<&str>) -> FileDiff {
+    let mut options = DiffOptions::new();
+    options.context_lines(3);
+    let status = match (old, new) {
+        (None, Some(_)) => ChangeKind::Added,
+        (Some(_), None) => ChangeKind::Deleted,
+        _ => ChangeKind::Modified,
+    };
+    let old_bytes = old.unwrap_or_default().as_bytes();
+    let new_bytes = new.unwrap_or_default().as_bytes();
+    let patch = Patch::from_buffers(
+        old_bytes,
+        old.map(|_| path),
+        new_bytes,
+        new.map(|_| path),
+        Some(&mut options),
+    )
+    .ok();
+    let old_offsets = old.map(line_ranges).unwrap_or_default();
+    let new_offsets = new.map(line_ranges).unwrap_or_default();
+    let (hunks, added, removed) = patch
+        .as_ref()
+        .and_then(|p| hunks(p, &old_offsets, &new_offsets).ok())
+        .unwrap_or_default();
+    FileDiff {
+        path: path.to_path_buf(),
+        old_path: None,
+        side: DiffSide::Proposed,
+        status,
+        binary: false,
+        hunks,
+        old_text: old.map(str::to_owned),
+        new_text: new.map(str::to_owned),
+        added,
+        removed,
+        new_file: old.is_none(),
+        deleted_file: new.is_none(),
+        old_mode: if old.is_some() { 0o100644 } else { 0 },
+        new_mode: if new.is_some() { 0o100644 } else { 0 },
+    }
 }
 
 fn empty(path: &Path, side: DiffSide) -> FileDiff {
@@ -370,7 +426,55 @@ fn has_cr(diff: &FileDiff, line: &DiffLine) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::line_ranges;
+    use super::{diff_texts, line_ranges};
+    use crate::{ChangeKind, DiffSide, LineKind};
+    use std::path::Path;
+
+    #[test]
+    fn diff_texts_of_a_created_file() {
+        let d = diff_texts(Path::new("/w/a.txt"), None, Some("one\ntwo\n"));
+        assert_eq!(d.side, DiffSide::Proposed);
+        assert_eq!(d.status, ChangeKind::Added);
+        assert!(d.new_file);
+        assert_eq!((d.added, d.removed), (2, 0));
+        assert_eq!(d.hunks.len(), 1);
+    }
+
+    #[test]
+    fn diff_texts_of_a_deleted_file() {
+        let d = diff_texts(Path::new("a.txt"), Some("one\n"), None);
+        assert_eq!(d.status, ChangeKind::Deleted);
+        assert!(d.deleted_file);
+        assert_eq!((d.added, d.removed), (0, 1));
+    }
+
+    #[test]
+    fn diff_texts_of_a_modified_file_keeps_ranges() {
+        let old = "a\nb\nc\n";
+        let new = "a\nB\nc\n";
+        let d = diff_texts(Path::new("f"), Some(old), Some(new));
+        assert_eq!((d.added, d.removed), (1, 1));
+        let added = d.hunks[0]
+            .lines
+            .iter()
+            .find(|l| l.kind == LineKind::Added)
+            .unwrap();
+        assert_eq!(&new[added.new_range.clone().unwrap()], "B");
+    }
+
+    #[test]
+    fn diff_texts_of_equal_texts_is_empty() {
+        let d = diff_texts(Path::new("f"), Some("same\n"), Some("same\n"));
+        assert!(d.hunks.is_empty());
+        assert_eq!((d.added, d.removed), (0, 0));
+    }
+
+    #[test]
+    fn diff_texts_with_crlf_drops_the_cr_from_lines() {
+        let d = diff_texts(Path::new("f"), Some("a\r\nb\r\n"), Some("a\r\nc\r\n"));
+        let texts: Vec<&str> = d.hunks[0].lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "c"]);
+    }
 
     #[test]
     fn line_ranges_skip_line_endings() {

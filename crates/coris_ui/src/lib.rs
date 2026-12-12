@@ -9,6 +9,7 @@
 //! and a status bar. Until the features behind them exist, the regions show
 //! the placeholder data in [`sample`]; only tab selection works.
 
+mod agent_sessions;
 mod assets;
 mod banner;
 mod branch_picker;
@@ -22,6 +23,7 @@ mod files;
 mod git_panel;
 mod graph_view;
 mod icons;
+mod new_session;
 mod rebase_view;
 mod right_sidebar;
 mod sample;
@@ -57,7 +59,6 @@ use coris_workspace::{StateStore, Workspace};
 use futures::StreamExt as _;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::input::InputState;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -187,7 +188,12 @@ pub struct Shell {
     /// Directories watched for the open files.
     doc_watched: BTreeSet<PathBuf>,
     right: RightTab,
-    composer: Entity<InputState>,
+    /// Agent sessions (`027`).
+    agents: Entity<agent_sessions::AgentSessions>,
+    /// The session whose row menu is open.
+    session_menu: Option<coris_agent::SessionId>,
+    /// The debounced save of changed sessions.
+    save_task: Option<gpui_kit::Task<()>>,
     git: Entity<GitPanel>,
     files: Entity<FilesPanel>,
     search: Entity<SearchPanel>,
@@ -204,7 +210,14 @@ pub struct Shell {
 
 impl Shell {
     fn new(boot: Boot, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let agent = sample::selected_session().agent;
+        let agents = cx.new(|_| {
+            agent_sessions::AgentSessions::new(
+                boot.settings.agents(),
+                Self::initial_agent_env(),
+                boot.agents_dir.clone(),
+            )
+        });
+        Self::init_agents(&agents, window, cx);
         let watcher = boot.watch.then(|| Self::watch(window, cx)).flatten();
         let files =
             cx.new(|cx| FilesPanel::new(&boot.workspace, &boot.settings, watcher.clone(), cx));
@@ -286,7 +299,9 @@ impl Shell {
             tab_scroll: ScrollHandle::new(),
             doc_watched: BTreeSet::new(),
             right: RightTab::Files,
-            composer: cx.new(|cx| InputState::new(window, cx).placeholder(format!("Ask {agent}"))),
+            agents,
+            session_menu: None,
+            save_task: None,
             git: cx.new(|cx| GitPanel::new(Vec::new(), window, cx)),
             files,
             search,
@@ -353,6 +368,7 @@ impl Shell {
         shell.sync_search(cx);
         shell.sync_git(window, cx);
         shell.apply_saved_layout(window, cx);
+        shell.restore_sessions(window, cx);
         shell
     }
 
@@ -402,6 +418,11 @@ impl Shell {
     ) {
         self.reload_settings_in(&event, cx);
         self.sync_editor_settings(cx);
+        let agents = self.settings.agents();
+        self.agents.update(cx, |a, cx| {
+            a.set_user_agents(agents);
+            cx.notify();
+        });
         if let FsEvent::DirChanged(dir) = &event {
             self.editors
                 .update(cx, |editors, cx| editors.on_dir_changed(dir, window, cx));
@@ -507,14 +528,19 @@ impl Render for Shell {
             .text_color(color(theme::FOREGROUND))
             .font_family(fonts.ui)
             .text_size(size(theme::TEXT_BASE))
-            .child(title_bar::render(&self.mark, &self.workspace, cx))
-            .children(self.banner().as_ref().map(banner::render))
+            .child(title_bar::render(
+                &self.mark,
+                &self.workspace,
+                &self.agents,
+                cx,
+            ))
+            .children(self.banner(cx).as_ref().map(banner::render))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(sessions::render(cx))
+                    .child(sessions::render(self, cx))
                     .child(chat::render(
                         self.center,
                         &tabs,
@@ -525,8 +551,8 @@ impl Render for Shell {
                         rebase_body,
                         &self.tab_scroll,
                         file.as_ref(),
-                        &self.composer,
                         &self.terminals,
+                        &self.agents,
                         cx,
                     ))
                     .child(right_sidebar::render(
@@ -541,6 +567,7 @@ impl Render for Shell {
                 self.cursor_position(cx),
                 graph_status,
                 rebase_status,
+                &self.agents,
                 cx,
             ))
             .when(self.menu_open, |this| {
@@ -588,7 +615,7 @@ impl Shell {
 
     /// The banner under the title bar, if one is due: a settings file that
     /// does not parse, else something that went wrong at start.
-    fn banner(&self) -> Option<banner::Banner> {
+    fn banner(&self, cx: &App) -> Option<banner::Banner> {
         if let Some(error) = self.settings.errors().first() {
             let place = if error.line == 0 {
                 error.path.display().to_string()
@@ -598,6 +625,12 @@ impl Shell {
             return Some(banner::Banner {
                 id: "banner-settings",
                 text: format!("Settings not applied: {place} {}", error.message),
+            });
+        }
+        if let Some(error) = self.agents.read(cx).registry_errors.first() {
+            return Some(banner::Banner {
+                id: "banner-agents",
+                text: format!("Agent not added: {error}"),
             });
         }
         self.notices.first().map(|text| banner::Banner {
@@ -780,16 +813,5 @@ pub(crate) mod tests {
         })
         .unwrap();
         cx.update(|cx| assert_eq!(shell.read(cx).right, RightTab::Files));
-    }
-
-    #[gpui_kit::test]
-    fn show_changes_opens_the_changes_tab(cx: &mut TestAppContext) {
-        let (window, _) = open(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT);
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-            window.click("show-changes", cx);
-            assert!(window.try_find("changes-view").is_some());
-        })
-        .unwrap();
     }
 }

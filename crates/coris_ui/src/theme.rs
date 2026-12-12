@@ -298,6 +298,35 @@ pub const TEXT_TITLE: f32 = 16.;
 pub const LINE_HEIGHT_MESSAGE: f32 = 22.;
 pub const LINE_HEIGHT_CODE: f32 = 21.;
 
+// Agent sessions (027, research R15). Colours reuse the tokens above.
+
+/// The collapsed "Thought for Ns ›" line.
+pub const THOUGHT_ROW_HEIGHT: f32 = 24.;
+/// One plan item.
+pub const PLAN_ROW_HEIGHT: f32 = 24.;
+/// A tool call row (`CARD_ROW_HEIGHT` is the same height).
+pub const TOOL_ROW_HEIGHT: f32 = 32.;
+/// Lines of an inline diff under an edit call before "Show full diff".
+pub const INLINE_DIFF_LINES: usize = 12;
+/// Lines of tool output before "Show all".
+pub const TOOL_OUTPUT_LINES: usize = 200;
+/// The notice boxes (stopped, disconnected, failure).
+pub const NOTICE_PADDING: f32 = 10.;
+/// The number hint on a permission button.
+pub const NUMBER_HINT_SIZE: f32 = 16.;
+/// The "↓ New messages" pill.
+pub const NEW_MESSAGES_PILL_HEIGHT: f32 = 26.;
+/// Expanding and collapsing fade, in milliseconds.
+pub const FADE_MS: u64 = 120;
+/// The streaming caret.
+pub const CARET_WIDTH: f32 = 7.;
+/// The review tab's hunk header.
+pub const REVIEW_HUNK_HEADER_HEIGHT: f32 = 28.;
+/// The New session dialog.
+pub const NEW_SESSION_WIDTH: f32 = 560.;
+/// An agent card in the New session dialog.
+pub const AGENT_CARD_HEIGHT: f32 = 56.;
+
 pub fn color(token: u32) -> Rgba {
     rgb(token)
 }

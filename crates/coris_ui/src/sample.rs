@@ -3,124 +3,10 @@
 //! The shell is laid out before the features behind it exist, so its panels
 //! show this fixed data. Each item is replaced by the milestone that builds
 //! the real thing: the editor in M2, the terminal in M3,
-//! changes in M4 and agent sessions in M6.
+//! changes in M4. Agent sessions are real since M6 (`027`).
 
 #[cfg(test)]
 use coris_git::ChangeKind;
-
-/// One folder of the workspace.
-pub struct Folder {
-    pub name: &'static str,
-    pub language: &'static str,
-}
-
-pub const FOLDERS: &[Folder] = &[
-    Folder {
-        name: "api",
-        language: "Rust",
-    },
-    Folder {
-        name: "web",
-        language: "TypeScript",
-    },
-    Folder {
-        name: "infra",
-        language: "Terraform",
-    },
-];
-
-/// What a session is doing, shown at the end of its row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionState {
-    /// Waiting for the user to allow or deny a tool call.
-    NeedsApproval,
-    /// Working; the label is how long it has run.
-    Running(&'static str),
-    Done,
-}
-
-pub struct Session {
-    pub folder: &'static str,
-    pub title: &'static str,
-    pub agent: &'static str,
-    /// Branch the session works on, if it has its own.
-    pub branch: Option<&'static str>,
-    /// Shown instead of the branch, for example "merged into main".
-    pub note: Option<(&'static str, &'static str)>,
-    pub added: u32,
-    pub removed: u32,
-    pub own_worktree: bool,
-    pub state: SessionState,
-    pub selected: bool,
-}
-
-pub const SESSIONS: &[Session] = &[
-    Session {
-        folder: "api",
-        title: "Add refund endpoint",
-        agent: "Claude Code",
-        branch: Some("agent/refund"),
-        note: None,
-        added: 51,
-        removed: 0,
-        own_worktree: true,
-        state: SessionState::NeedsApproval,
-        selected: true,
-    },
-    Session {
-        folder: "api",
-        title: "Upgrade axum to 0.9",
-        agent: "Claude Code",
-        branch: None,
-        note: Some(("merged into", "main")),
-        added: 0,
-        removed: 0,
-        own_worktree: false,
-        state: SessionState::Done,
-        selected: false,
-    },
-    Session {
-        folder: "web",
-        title: "Fix flaky cart test",
-        agent: "Codex",
-        branch: Some("agent/cart-test"),
-        note: None,
-        added: 6,
-        removed: 2,
-        own_worktree: true,
-        state: SessionState::Running("4m"),
-        selected: false,
-    },
-];
-
-/// The session shown in the center column.
-pub fn selected_session() -> &'static Session {
-    SESSIONS.iter().find(|s| s.selected).unwrap_or(&SESSIONS[0])
-}
-
-/// Sessions whose agent has not finished.
-pub fn running_count() -> usize {
-    SESSIONS
-        .iter()
-        .filter(|s| s.state != SessionState::Done)
-        .count()
-}
-
-pub fn approval_count() -> usize {
-    SESSIONS
-        .iter()
-        .filter(|s| s.state == SessionState::NeedsApproval)
-        .count()
-}
-
-/// Agents known to the workspace, in the order the sidebar lists them.
-pub const AGENTS: &[&str] = &["Claude Code", "Codex", "Gemini CLI"];
-
-pub const MODEL_NAME: &str = "Opus 5.5";
-pub const MODEL_EFFORT: &str = "Medium";
-pub const PERMISSION_MODE: &str = "Auto";
-/// File attached to the composer.
-pub const ATTACHED_FILE: &str = "orders.rs";
 
 #[cfg(test)]
 /// One repository of the workspace, for the git panel (`004-git-panel`).
@@ -303,21 +189,6 @@ pub const REPOS: &[SampleRepo] = &[
 /// The row selected when the window opens: repository and path.
 pub const SELECTED_CHANGE: (&str, &str) = ("api", "src/models.rs");
 
-pub const USER_PROMPT: &str =
-    "Add POST /orders/:id/refund. Support partial refunds and cover it with tests.";
-pub const AGENT_REPLY: &str =
-    "I'll add the handler next to get_order and put the payment call in a new routes/payments.rs.";
-pub const TOOL_CALLS: &[(&str, &str, &str)] = &[
-    ("Read", "routes/orders.rs", ""),
-    ("Create", "routes/payments.rs", "+42"),
-    ("Edit", "routes/orders.rs", "+9"),
-];
-pub const PENDING_COMMAND: &str = "cargo test -p api refund";
-/// Permission buttons of the pending command, the first one primary.
-pub const PERMISSION_CHOICES: &[&str] = &["Allow once", "Always allow cargo test", "Deny"];
-/// Files changed by the session so far: count, lines added, lines removed.
-pub const CHANGE_SUMMARY: (u32, u32, u32) = (2, 51, 0);
-
 /// Diagnostics counted in the status bar: true for an error, false for a
 /// warning. The list itself arrives with the language server spec.
 pub const PROBLEMS: &[Problem] = &[Problem { error: true }, Problem { error: false }];
@@ -330,29 +201,3 @@ pub struct Problem {
 pub const AHEAD_BEHIND: (u32, u32) = (1, 0);
 pub const LSP_STATUS: &str = "rust-analyzer on for api";
 pub const AGENT_PROTOCOL: &str = "ACP";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exactly_one_session_is_selected() {
-        assert_eq!(SESSIONS.iter().filter(|s| s.selected).count(), 1);
-        assert_eq!(selected_session().title, "Add refund endpoint");
-    }
-
-    #[test]
-    fn title_bar_counts_match_the_design() {
-        assert_eq!(running_count(), 2);
-        assert_eq!(approval_count(), 1);
-    }
-
-    #[test]
-    fn every_session_belongs_to_a_workspace_folder() {
-        assert!(
-            SESSIONS
-                .iter()
-                .all(|s| FOLDERS.iter().any(|f| f.name == s.folder))
-        );
-    }
-}

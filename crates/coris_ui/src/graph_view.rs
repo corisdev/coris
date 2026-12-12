@@ -3178,9 +3178,11 @@ mod tests {
     fn the_shortcut_and_the_status_bar_show_the_tab(cx: &mut TestAppContext) {
         let o = open_proj(cx, forked);
         assert!(!present(cx, o.window, "graph-view"));
-        let composer = cx.update(|cx| o.shell.read(cx).composer.clone());
+        // A focused input inside the window, as the composer was.
+        click(cx, o.window, "right-tab-Search");
+        let input = cx.update(|cx| o.shell.read(cx).search.read(cx).input.clone());
         with(cx, o.window, |window, cx| {
-            composer.update(cx, |composer, cx| composer.focus(window, cx))
+            input.update(cx, |input, cx| input.focus(window, cx))
         });
         with(cx, o.window, |window, cx| window.press("ctrl-shift-g", cx));
         cx.run_until_parked();
@@ -3188,9 +3190,6 @@ mod tests {
         click(cx, o.window, "center-tab-Chat");
         assert!(!present(cx, o.window, "graph-view"));
         click(cx, o.window, "status-branch");
-        assert!(present(cx, o.window, "graph-view"));
-        click(cx, o.window, "center-tab-Chat");
-        click(cx, o.window, "review-diff");
         assert!(present(cx, o.window, "graph-view"));
     }
 

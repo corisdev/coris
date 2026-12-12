@@ -15,11 +15,12 @@ mod write;
 use std::collections::BTreeMap;
 
 pub use layers::{Layer, LayerError, SettingsStore, json_to_table, table_to_json};
+
 pub use write::{Scope, SettingsError};
 
 /// Dotted keys (and whole sections) that only the user layer may set. A
 /// workspace or project layer that sets one is ignored.
-pub const USER_ONLY: &[&str] = &["startup", "terminal"];
+pub const USER_ONLY: &[&str] = &["startup", "terminal", "agents"];
 
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +41,59 @@ pub struct Settings {
     pub editor: EditorSettings,
     pub startup: StartupSettings,
     pub terminal: TerminalSettings,
+    pub sessions: SessionSettings,
+}
+
+/// Where a new session works by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunIn {
+    /// A new git worktree on its own branch.
+    #[default]
+    Worktree,
+    /// The folder itself.
+    Folder,
+}
+
+/// Defaults of the New session dialog (`014`), from every layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionSettings {
+    pub default_agent: String,
+    pub run_in: RunIn,
+    /// `~` is the home directory.
+    pub worktree_location: String,
+    pub branch_prefix: String,
+}
+
+impl Default for SessionSettings {
+    fn default() -> Self {
+        Self {
+            default_agent: "claude-code".into(),
+            run_in: RunIn::Worktree,
+            worktree_location: "~/.coris/worktrees".into(),
+            branch_prefix: "agent/".into(),
+        }
+    }
+}
+
+/// A command line in an agent entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandSettings {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// One `[agents.<id>]` entry. User only: an agent entry is a command Coris
+/// runs (research R12).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    pub name: String,
+    pub acp: Option<CommandSettings>,
+    pub cli: Option<CommandSettings>,
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +215,17 @@ mod tests {
         let settings: Settings = toml::from_str("[startup]\nopen = \"welcome\"").unwrap();
         assert_eq!(settings.startup.open, StartupOpen::Welcome);
         assert!(toml::from_str::<Settings>("[startup]\nopen = \"nowhere\"").is_err());
+    }
+
+    #[test]
+    fn sessions_have_the_014_defaults() {
+        let settings: Settings = toml::from_str("").unwrap();
+        assert_eq!(settings.sessions.default_agent, "claude-code");
+        assert_eq!(settings.sessions.run_in, RunIn::Worktree);
+        assert_eq!(settings.sessions.worktree_location, "~/.coris/worktrees");
+        assert_eq!(settings.sessions.branch_prefix, "agent/");
+        let folder: Settings = toml::from_str("[sessions]\nrun_in = \"folder\"").unwrap();
+        assert_eq!(folder.sessions.run_in, RunIn::Folder);
     }
 
     #[test]

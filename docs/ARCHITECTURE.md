@@ -21,7 +21,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
                         coris_project
                         coris_git
                         coris_terminal
-                        coris_agent
+                        coris_agent ─────► coris_git
 ```
 
 | Crate | Responsibility | GPUI |
@@ -34,7 +34,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, ACP sessions, permission decisions, worktrees. | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permissions, the review store, saved sessions, worktree naming. | no |
 
 ## Dependencies
 
@@ -55,7 +55,7 @@ added by the milestone that first uses it.
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
-| Agents | `agent-client-protocol` 5 | M6 |
+| Agents | `agent-client-protocol` 5.9, no features, only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in
 `rust-toolchain.toml`.
@@ -140,18 +140,39 @@ The 3-way merge view is a separate spec.
 
 ### Agents
 
+Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
+
 - **Registry.** An agent is `{ id, name, acp command, cli command, env }`.
-  Claude Code and Codex are built in (`coris_agent::builtin_agents`); users add
-  others in settings.
-- **ACP sessions.** The agent's ACP adapter runs as a subprocess speaking
-  JSON-RPC on stdio. The chat panel streams messages and tool calls, asks the
-  user for permission decisions, and shows proposed edits as diffs to accept
-  or reject. Several sessions run in parallel, each bound to one project.
+  Claude Code and Codex are built in (`coris_agent::builtin_agents`) with a
+  pinned npm adapter each; users add others under `[agents]` in the user
+  settings only. Commands are found by file checks: Coris's own install
+  under `<data>/agents/<id>`, then the login `PATH`, then the pinned package
+  through `npx`. Install runs the pinned `npm install` on the user's click.
+- **Login environment.** `coris_terminal::login_environment` asks the login
+  shell once (in the home directory, 2 s limit) for `PATH` and the locale,
+  so agents started from the Dock find `node` and their CLIs.
+- **One process per agent.** Each agent's adapter runs once per window,
+  speaking ACP on stdio; all its sessions share it. A driver thread per
+  process owns the connection and the transcript, and sends
+  `(change, entry)` events the UI mirrors, a batch per frame. A crash
+  disconnects only that agent's sessions; the next message restarts the
+  process and resumes them (`session/load`, else `session/resume`).
+- **Permissions.** Requests are answered only by the user's choice among the
+  agent's own options, or as cancelled. Nothing is approved automatically.
+- **Review after the write.** Agents write at once (through the editor's
+  buffer when the file is open, else the disk). Every change is recorded in
+  the session's review store, from `fs/write_text_file` or from snapshots of
+  edit tool calls, and kept or rejected per hunk, file or turn.
+- **Worktrees.** `coris_git` creates and removes worktrees through the `git`
+  CLI after the folder's trust check; `coris_agent` only names the branch
+  and the directory.
+- **Saved sessions.** Transcripts and review stores are saved as JSON in the
+  state database and listed at once on the next start, without contacting
+  an agent.
 - **Terminal.** Any agent's CLI can also run in an embedded terminal, for
   features only its own interface has. This also works when an adapter breaks.
-- **Isolation.** A session can run in its own `git worktree`, so parallel
-  agents do not overwrite each other's work.
-- **Credentials.** Coris stores none. Each agent's CLI handles its own login.
+- **Credentials.** Coris stores none. Each agent's CLI handles its own login;
+  the protocol log is redacted and kept in memory only.
 
 ## Milestones
 
@@ -163,7 +184,7 @@ The 3-way merge view is a separate spec.
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
 | M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; 3-way merge split off) | smooth on a repository of 100,000 commits |
-| M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees | Claude Code and Codex run side by side |
+| M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
 | M7 | Command palette, keymap, themes, packaging for macOS and Linux | installable builds |
 
 The terminal comes before ACP because it gives a working agent at the lowest

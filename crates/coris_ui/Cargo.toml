@@ -11,6 +11,7 @@ publish.workspace = true
 visual-test = ["gpui-kit/test-support", "dep:image"]
 
 [dependencies]
+coris_agent.workspace = true
 coris_git.workspace = true
 coris_project.workspace = true
 coris_settings.workspace = true
@@ -25,6 +26,7 @@ serde_json.workspace = true
 workspace = true
 
 [dev-dependencies]
+coris_agent = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The same pinned crate with its headless window harness, for window tests.
 gpui-kit = { workspace = true, features = ["test-support"] }

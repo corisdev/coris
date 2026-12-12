@@ -144,6 +144,111 @@ pub fn quit_with_terminals(count: usize, on_confirm: Action, window: &mut Window
     );
 }
 
+/// "Quit Coris? N agent sessions are running and will be stopped." (`027`
+/// US5.6).
+pub fn quit_with_agents(count: usize, on_confirm: Action, window: &mut Window, cx: &mut App) {
+    let consequence = if count == 1 {
+        "1 agent session is running and will be stopped.".to_string()
+    } else {
+        format!("{count} agent sessions are running and will be stopped.")
+    };
+    destructive(
+        Destructive {
+            title: "Quit Coris?".into(),
+            names: Vec::new(),
+            consequence: consequence.into(),
+            confirm: "Quit".into(),
+            on_confirm,
+        },
+        window,
+        cx,
+    );
+}
+
+/// An agent's permission request for a session no pane shows (`013`,
+/// `027` US3.6): Open session, Deny, Allow once.
+pub struct AgentPermission {
+    pub title: SharedString,
+    /// The command or the file, in the code font.
+    pub detail: Option<SharedString>,
+    pub on_open: Action,
+    pub on_deny: Option<Action>,
+    pub on_allow: Option<Action>,
+}
+
+pub fn agent_permission(d: AgentPermission, window: &mut Window, cx: &mut App) {
+    let AgentPermission {
+        title,
+        detail,
+        on_open,
+        on_deny,
+        on_allow,
+    } = d;
+    let open_focus = cx.focus_handle();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_6))
+            .children(detail.clone().map(|text| {
+                div()
+                    .py(size(theme::SPACE_6))
+                    .px(size(theme::SPACE_10))
+                    .rounded(size(theme::RADIUS_BUTTON))
+                    .bg(color(theme::SUNKEN))
+                    .font_family(Fonts::mono(cx))
+                    .child(text)
+            }));
+        let (open, deny, allow) = (on_open.clone(), on_deny.clone(), on_allow.clone());
+        let mut footer = vec![
+            button(
+                "dialog-open-session",
+                "Open session".into(),
+                theme::ELEVATED,
+            )
+            .text_color(color(theme::FOREGROUND_BRIGHT))
+            .border_color(color(theme::BORDER_STRONG))
+            .track_focus(&open_focus)
+            .on_click(move |_: &ClickEvent, window, cx| {
+                window.close_dialog(cx);
+                open(window, cx);
+            })
+            .into_any_element(),
+        ];
+        if let Some(deny) = deny {
+            footer.push(
+                button("dialog-deny", "Deny".into(), theme::ELEVATED)
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .border_color(color(theme::BORDER_STRONG))
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        window.close_dialog(cx);
+                        deny(window, cx);
+                    })
+                    .into_any_element(),
+            );
+        }
+        if let Some(allow) = allow {
+            footer.push(
+                button("dialog-allow", "Allow once".into(), theme::AGENT)
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        window.close_dialog(cx);
+                        allow(window, cx);
+                    })
+                    .into_any_element(),
+            );
+        }
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Warning,
+            title.clone(),
+            body.into_any_element(),
+            footer,
+        )
+        .on_ok(|_, _, _| true)
+    });
+}
+
 /// The warning before git first writes in a folder that is not trusted:
 /// "Trust and continue" runs `on_confirm`; Cancel is the default.
 pub fn trust_git(folder: SharedString, on_confirm: Action, window: &mut Window, cx: &mut App) {

@@ -84,7 +84,7 @@ enum Row {
 type At = (usize, usize, usize);
 
 pub struct SearchPanel {
-    input: Entity<InputState>,
+    pub(crate) input: Entity<InputState>,
     match_case: bool,
     whole_word: bool,
     regex: bool,

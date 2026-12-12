@@ -1,0 +1,1128 @@
+//! A scripted fake agent for tests, built from the same SDK (research R3).
+//!
+//! A [`Script`] lists, per prompt text, the steps the agent plays: text
+//! chunks, thoughts, plans, tool calls, permission requests with a branch
+//! per answer, file reads and writes, edits written behind Coris's back,
+//! waiting for a cancel, and exits. It runs in process through
+//! [`AgentProcess::in_process`](crate::AgentProcess::in_process), or as the
+//! `coris-fake-agent` binary over stdio.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    AgentCapabilities, AuthMethod, AuthMethodAgent, AuthenticateRequest, AuthenticateResponse,
+    CancelNotification, Content, ContentBlock, ContentChunk, CurrentModeUpdate, Diff,
+    InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
+    NewSessionRequest, NewSessionResponse, PermissionOption as AcpOption,
+    PermissionOptionKind as AcpOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+    PromptRequest, PromptResponse, ReadTextFileRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
+    SessionConfigOption, SessionConfigSelectOption, SessionMode, SessionModeState,
+    SessionNotification, SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
+    StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall, ToolCallContent,
+    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ToolKind as AcpToolKind, WriteTextFileRequest,
+};
+use agent_client_protocol::{Client, Lines};
+use futures::StreamExt as _;
+use futures::channel::{mpsc, oneshot};
+use serde::{Deserialize, Serialize};
+
+use crate::conversation::{PermissionOptionKind, PlanStatus, ToolKind, ToolStatus};
+use crate::process::{Pipes, TrafficLog};
+
+/// One step the fake agent plays during a prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    /// Agent text chunks, with a message id.
+    Say {
+        id: Option<String>,
+        chunks: Vec<String>,
+    },
+    Think {
+        chunks: Vec<String>,
+    },
+    Plan {
+        items: Vec<(String, PlanStatus)>,
+    },
+    /// A `tool_call` (an upsert when the id is known).
+    Tool {
+        id: String,
+        kind: ToolKind,
+        title: String,
+        status: ToolStatus,
+        locations: Vec<PathBuf>,
+        command: Option<String>,
+        output: Vec<String>,
+        /// `(path, old text, new text)`.
+        diff: Option<(PathBuf, Option<String>, String)>,
+    },
+    /// A `tool_call_update`.
+    Update {
+        id: String,
+        status: Option<ToolStatus>,
+        output: Option<Vec<String>>,
+    },
+    /// A permission request; after the answer, the steps of the branch for
+    /// the chosen option's kind (`None`: cancelled).
+    AskPermission {
+        tool_call: String,
+        title: String,
+        kind: ToolKind,
+        command: Option<String>,
+        diff: Option<(PathBuf, Option<String>, String)>,
+        options: Vec<(String, String, PermissionOptionKind)>,
+        branches: Vec<(Option<PermissionOptionKind>, Vec<Step>)>,
+    },
+    /// `fs/read_text_file`; the agent then says "read: <text>" or
+    /// "read error: <message>".
+    Read {
+        path: PathBuf,
+        line: Option<u32>,
+        limit: Option<u32>,
+    },
+    /// `fs/write_text_file`; the agent then says "write ok" or
+    /// "write error: <message>".
+    Write {
+        path: PathBuf,
+        text: String,
+    },
+    /// An edit tool call that writes the disk itself, not through Coris.
+    EditBehindBack {
+        tool_call: String,
+        path: PathBuf,
+        text: String,
+    },
+    /// Waits until the turn is cancelled; the turn then ends Cancelled.
+    WaitCancel,
+    /// Waits until the turn is cancelled, then answers with an "aborted"
+    /// error instead of a cancelled stop reason.
+    AbortError,
+    Stderr(String),
+    /// A line that is not JSON.
+    Garbage(String),
+    /// The agent exits with this code (in process: closes its output).
+    Exit(i32),
+    Sleep(u64),
+}
+
+impl Step {
+    pub fn say(id: &str, chunks: &[&str]) -> Step {
+        Step::Say {
+            id: (!id.is_empty()).then(|| id.to_owned()),
+            chunks: chunks.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    pub fn think(chunks: &[&str]) -> Step {
+        Step::Think {
+            chunks: chunks.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    pub fn plan(items: &[(&str, PlanStatus)]) -> Step {
+        Step::Plan {
+            items: items.iter().map(|(t, s)| (t.to_string(), *s)).collect(),
+        }
+    }
+
+    pub fn tool(id: &str, kind: ToolKind, title: &str, status: ToolStatus) -> Step {
+        Step::Tool {
+            id: id.into(),
+            kind,
+            title: title.into(),
+            status,
+            locations: Vec::new(),
+            command: None,
+            output: Vec::new(),
+            diff: None,
+        }
+    }
+
+    /// A tool step's locations.
+    pub fn locations(mut self, paths: Vec<PathBuf>) -> Step {
+        if let Step::Tool { locations, .. } = &mut self {
+            *locations = paths;
+        }
+        self
+    }
+
+    /// A tool step's text output.
+    pub fn output(mut self, lines: &[&str]) -> Step {
+        if let Step::Tool { output, .. } = &mut self {
+            *output = lines.iter().map(|l| l.to_string()).collect();
+        }
+        self
+    }
+
+    /// A tool step's command.
+    pub fn command(mut self, text: &str) -> Step {
+        if let Step::Tool { command, .. } = &mut self {
+            *command = Some(text.to_owned());
+        }
+        self
+    }
+
+    /// A tool step's diff.
+    pub fn diff(mut self, path: PathBuf, old: Option<&str>, new: &str) -> Step {
+        if let Step::Tool { diff, .. } = &mut self {
+            *diff = Some((path, old.map(str::to_owned), new.to_owned()));
+        }
+        self
+    }
+
+    pub fn update(id: &str, status: Option<ToolStatus>, output: Option<&[&str]>) -> Step {
+        Step::Update {
+            id: id.into(),
+            status,
+            output: output.map(|o| o.iter().map(|s| s.to_string()).collect()),
+        }
+    }
+
+    /// A command permission with the usual three options: `allow`,
+    /// `always` and `deny`.
+    pub fn ask_command(tool_call: &str, command: &str) -> Step {
+        Step::AskPermission {
+            tool_call: tool_call.into(),
+            title: format!("Run {command}"),
+            kind: ToolKind::Run,
+            command: Some(command.into()),
+            diff: None,
+            options: vec![
+                (
+                    "allow".into(),
+                    "Allow once".into(),
+                    PermissionOptionKind::AllowOnce,
+                ),
+                (
+                    "always".into(),
+                    format!("Always allow {command}"),
+                    PermissionOptionKind::AllowAlways,
+                ),
+                (
+                    "deny".into(),
+                    "Deny".into(),
+                    PermissionOptionKind::RejectOnce,
+                ),
+            ],
+            branches: Vec::new(),
+        }
+    }
+
+    /// Adds the steps played after an answer of `kind` (`None`: cancelled).
+    pub fn then_on(mut self, kind: Option<PermissionOptionKind>, steps: Vec<Step>) -> Step {
+        if let Step::AskPermission { branches, .. } = &mut self {
+            branches.push((kind, steps));
+        }
+        self
+    }
+}
+
+/// What the fake agent plays.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Script {
+    /// Steps per prompt text; `*` matches any prompt.
+    pub prompts: Vec<(String, Vec<Step>)>,
+    /// Offers `session/load`; replays `replay` on load.
+    pub load: bool,
+    pub replay: Vec<Step>,
+    /// Offers `session/resume`.
+    pub resume: bool,
+    /// `session/load` fails.
+    pub load_fails: bool,
+    /// The protocol version `initialize` answers with.
+    pub protocol_version: Option<u16>,
+    /// `session/new` answers `auth_required` until `authenticate` succeeds.
+    pub login: bool,
+    /// Steps played before answering `session/new` (updates for a session
+    /// id the client does not know yet).
+    pub before_new: Vec<Step>,
+    /// `(id, name)` modes, the first current.
+    pub modes: Vec<(String, String)>,
+    /// Model choices `(value, name)`, the first current.
+    pub models: Vec<(String, String)>,
+    /// Exits when no turn ran for this long, like an idle agent (`--idle-secs`).
+    pub idle_secs: Option<u64>,
+    #[serde(skip)]
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Script {
+    pub fn new() -> Self {
+        Script::default()
+    }
+
+    pub fn on_prompt(mut self, text: &str, steps: Vec<Step>) -> Self {
+        self.prompts.push((text.to_owned(), steps));
+        self
+    }
+
+    pub fn supports_load(mut self, load: bool, replay: Vec<Step>) -> Self {
+        self.load = load;
+        self.replay = replay;
+        self
+    }
+
+    /// The calls the fake received, such as `session/prompt:<text>`, for
+    /// checks like FR-018.
+    pub fn calls(&self) -> Vec<String> {
+        self.log.lock().expect("script log").clone()
+    }
+
+    fn record(&self, call: String) {
+        self.log.lock().expect("script log").push(call);
+    }
+
+    fn steps(&self, prompt: &str) -> Vec<Step> {
+        self.prompts
+            .iter()
+            .find(|(p, _)| p == prompt)
+            .or_else(|| self.prompts.iter().find(|(p, _)| p == "*"))
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn to_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(self).map_err(std::io::Error::other)?,
+        )
+    }
+
+    pub fn from_file(path: &std::path::Path) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        serde_json::from_str(&text).map_err(std::io::Error::other)
+    }
+
+    /// The `demo` script of quickstart §2: streamed text, a thought, a plan,
+    /// a read, an edit asking permission with a diff, a command asking
+    /// permission, an edit written behind Coris's back, and a wait.
+    pub fn demo(dir: &std::path::Path) -> Self {
+        let readme = dir.join("README.md");
+        let notes = dir.join("NOTES.md");
+        let edit = (
+            readme.clone(),
+            Some("# Project\n".to_owned()),
+            "# Project\n\nEdited by the fake agent.\n".to_owned(),
+        );
+        Script::new()
+            .on_prompt(
+                "wait",
+                vec![Step::say("w", &["Waiting… "]), Step::WaitCancel],
+            )
+            .on_prompt(
+                "*",
+                vec![
+                    Step::think(&["Looking at the ", "project first."]),
+                    Step::plan(&[
+                        ("Read the README", PlanStatus::InProgress),
+                        ("Edit it", PlanStatus::Pending),
+                    ]),
+                    Step::say("m1", &["Hello! ", "I will read ", "the README."]),
+                    Step::tool("t1", ToolKind::Read, "Read README.md", ToolStatus::Running)
+                        .locations(vec![readme.clone()]),
+                    Step::Read {
+                        path: readme.clone(),
+                        line: None,
+                        limit: None,
+                    },
+                    Step::update("t1", Some(ToolStatus::Completed), None),
+                    Step::plan(&[
+                        ("Read the README", PlanStatus::Done),
+                        ("Edit it", PlanStatus::InProgress),
+                    ]),
+                    Step::AskPermission {
+                        tool_call: "t2".into(),
+                        title: "Edit README.md".into(),
+                        kind: ToolKind::Edit,
+                        command: None,
+                        diff: Some(edit.clone()),
+                        options: vec![
+                            (
+                                "accept".into(),
+                                "Accept".into(),
+                                PermissionOptionKind::AllowOnce,
+                            ),
+                            (
+                                "reject".into(),
+                                "Reject".into(),
+                                PermissionOptionKind::RejectOnce,
+                            ),
+                        ],
+                        branches: vec![(
+                            Some(PermissionOptionKind::AllowOnce),
+                            vec![Step::Write {
+                                path: readme.clone(),
+                                text: edit.2.clone(),
+                            }],
+                        )],
+                    },
+                    Step::update("t2", Some(ToolStatus::Completed), None),
+                    Step::ask_command("t3", "ls").then_on(
+                        Some(PermissionOptionKind::AllowOnce),
+                        vec![
+                            Step::tool("t3", ToolKind::Run, "ls", ToolStatus::Completed)
+                                .output(&["README.md"])
+                                .command("ls"),
+                        ],
+                    ),
+                    Step::EditBehindBack {
+                        tool_call: "t4".into(),
+                        path: notes,
+                        text: "Notes written by the agent itself.\n".into(),
+                    },
+                    Step::plan(&[
+                        ("Read the README", PlanStatus::Done),
+                        ("Edit it", PlanStatus::Done),
+                    ]),
+                    Step::say("m2", &["Done."]),
+                ],
+            )
+    }
+}
+
+/// The fake's ends of its line channels, and how it exits.
+struct Wire {
+    incoming: mpsc::UnboundedReceiver<String>,
+    outgoing: Arc<Mutex<Option<mpsc::UnboundedSender<std::io::Result<String>>>>>,
+    exit: Arc<dyn Fn(i32) + Send + Sync>,
+    stderr: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+/// Runs the fake in this process; returns the client's pipes.
+pub(crate) fn serve_in_process(script: Script, log: TrafficLog) -> Pipes {
+    let (client_out, fake_in) = mpsc::unbounded::<String>();
+    let (fake_out, client_in) = mpsc::unbounded::<std::io::Result<String>>();
+    let outgoing = Arc::new(Mutex::new(Some(fake_out)));
+    let closer = outgoing.clone();
+    let err_log = log.clone();
+    // The client's lines pass through the log on the way in and out.
+    let (logged_out, mut to_fake) = mpsc::unbounded::<String>();
+    let (logged_in_tx, logged_in) = mpsc::unbounded::<std::io::Result<String>>();
+    let (fake_in_tx, fake_in_rx) = (client_out, fake_in);
+    let in_log = log.clone();
+    std::thread::Builder::new()
+        .name("coris-fake-wire".into())
+        .spawn(move || {
+            futures::executor::block_on(async move {
+                let mut client_in = client_in;
+                loop {
+                    futures::select! {
+                        line = to_fake.next() => match line {
+                            Some(line) => {
+                                in_log.push("→", &line);
+                                let _ = fake_in_tx.unbounded_send(line);
+                            }
+                            None => break,
+                        },
+                        line = client_in.next() => match line {
+                            Some(line) => {
+                                if let Ok(l) = &line {
+                                    in_log.push("←", l);
+                                }
+                                let _ = logged_in_tx.unbounded_send(line);
+                            }
+                            None => break,
+                        },
+                    }
+                }
+            });
+        })
+        .expect("spawn the fake wire");
+    serve(
+        script,
+        Wire {
+            incoming: fake_in_rx,
+            outgoing,
+            exit: Arc::new(move |_| {
+                closer.lock().expect("wire lock").take();
+            }),
+            stderr: Arc::new(move |line| err_log.push("!", line)),
+        },
+    );
+    Pipes {
+        outgoing: logged_out,
+        incoming: logged_in,
+    }
+}
+
+/// Runs the fake over this process's stdin and stdout (`coris-fake-agent`).
+pub fn serve_stdio(script: Script) {
+    let (tx, incoming) = mpsc::unbounded::<String>();
+    std::thread::spawn(move || {
+        use std::io::BufRead as _;
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.unbounded_send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let (out, mut lines) = mpsc::unbounded::<std::io::Result<String>>();
+    let writer = std::thread::spawn(move || {
+        use std::io::Write as _;
+        futures::executor::block_on(async move {
+            let mut stdout = std::io::stdout();
+            while let Some(Ok(line)) = lines.next().await {
+                if writeln!(stdout, "{line}")
+                    .and_then(|()| stdout.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    });
+    let done = serve(
+        script,
+        Wire {
+            incoming,
+            outgoing: Arc::new(Mutex::new(Some(out))),
+            exit: Arc::new(|code| std::process::exit(code)),
+            stderr: Arc::new(|line| eprintln!("{line}")),
+        },
+    );
+    let _ = done.join();
+    let _ = writer.join();
+}
+
+/// One session's cancel signal.
+#[derive(Default)]
+struct CancelSignal {
+    cancelled: bool,
+    waiters: Vec<oneshot::Sender<()>>,
+}
+
+#[derive(Clone)]
+struct Fake {
+    script: Script,
+    cancels: Arc<Mutex<HashMap<String, CancelSignal>>>,
+    authenticated: Arc<Mutex<bool>>,
+    next_session: Arc<AtomicU64>,
+    /// Unix millis of the last turn's end, for the idle exit.
+    last_turn: Arc<AtomicU64>,
+    turns: Arc<AtomicU64>,
+    wire: WireHandles,
+}
+
+#[derive(Clone)]
+struct WireHandles {
+    outgoing: Arc<Mutex<Option<mpsc::UnboundedSender<std::io::Result<String>>>>>,
+    exit: Arc<dyn Fn(i32) + Send + Sync>,
+    stderr: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+fn serve(script: Script, wire: Wire) -> std::thread::JoinHandle<()> {
+    let Wire {
+        incoming,
+        outgoing,
+        exit,
+        stderr,
+    } = wire;
+    let fake = Fake {
+        script,
+        cancels: Arc::default(),
+        authenticated: Arc::default(),
+        next_session: Arc::default(),
+        last_turn: Arc::new(AtomicU64::new(crate::now_millis())),
+        turns: Arc::default(),
+        wire: WireHandles {
+            outgoing: outgoing.clone(),
+            exit,
+            stderr,
+        },
+    };
+    let sink_side = outgoing;
+    let sink = futures::sink::unfold((), move |(), line: String| {
+        let sink_side = sink_side.clone();
+        async move {
+            let guard = sink_side.lock().expect("wire lock");
+            match guard.as_ref() {
+                Some(tx) => tx
+                    .unbounded_send(Ok(line))
+                    .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+                None => Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+            }
+        }
+    });
+    let transport = Lines::new(Box::pin(sink), incoming.map(Ok));
+    if let Some(secs) = fake.script.idle_secs {
+        let f = fake.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let idle = crate::now_millis().saturating_sub(f.last_turn.load(Ordering::Relaxed));
+                if f.turns.load(Ordering::Relaxed) == 0 && idle >= secs * 1000 {
+                    (f.wire.exit)(0);
+                    return;
+                }
+            }
+        });
+    }
+    std::thread::Builder::new()
+        .name("coris-fake-agent".into())
+        .spawn(move || {
+            let _ = futures::executor::block_on(run_fake(fake, transport));
+        })
+        .expect("spawn the fake agent")
+}
+
+async fn run_fake(
+    fake: Fake,
+    transport: impl agent_client_protocol::ConnectTo<agent_client_protocol::Agent> + 'static,
+) -> Result<(), agent_client_protocol::Error> {
+    let (f1, f2, f3, f4, f5, f6, f7, f8, f9) = (
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+        fake.clone(),
+        fake,
+    );
+    agent_client_protocol::Agent
+        .v1()
+        .name("coris-fake-agent")
+        .on_receive_request(
+            async move |r: InitializeRequest, responder, _cx| {
+                f1.script.record("initialize".into());
+                let _ = r;
+                if let Some(version) = f1.script.protocol_version.filter(|v| *v != 1) {
+                    // Past the SDK, which speaks v1 only: a raw answer.
+                    let id = serde_json::to_value(responder.id()).unwrap_or_default();
+                    let line = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": version, "agentCapabilities": {}, "authMethods": [] }
+                    });
+                    if let Some(tx) = f1.wire.outgoing.lock().expect("wire lock").as_ref() {
+                        let _ = tx.unbounded_send(Ok(line.to_string()));
+                    }
+                    drop(responder);
+                    return Ok(());
+                }
+                let version = ProtocolVersion::V1;
+                let mut session = SessionCapabilities::new();
+                if f1.script.resume {
+                    session = session.resume(SessionResumeCapabilities::new());
+                }
+                let mut response = InitializeResponse::new(version).agent_capabilities(
+                    AgentCapabilities::new()
+                        .load_session(f1.script.load)
+                        .session_capabilities(session),
+                );
+                if f1.script.login {
+                    response = response.auth_methods(vec![AuthMethod::Agent(
+                        AuthMethodAgent::new("fake-login", "Log in to Fake"),
+                    )]);
+                }
+                responder.respond(response)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_r: AuthenticateRequest, responder, _cx| {
+                f2.script.record("authenticate".into());
+                *f2.authenticated.lock().expect("auth lock") = true;
+                responder.respond(AuthenticateResponse::new())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_r: NewSessionRequest, responder, cx| {
+                f3.script.record("session/new".into());
+                if f3.script.login && !*f3.authenticated.lock().expect("auth lock") {
+                    return responder.respond_with_error(
+                        agent_client_protocol::Error::auth_required().data("Log in to Fake first"),
+                    );
+                }
+                let n = f3.next_session.fetch_add(1, Ordering::Relaxed) + 1;
+                let id = format!("fake-{n}");
+                let f = f3.clone();
+                let sid = id.clone();
+                let early = f3.script.before_new.clone();
+                let cx2 = cx.clone();
+                cx.spawn(async move {
+                    let cx = cx2;
+                    for step in &early {
+                        f.play_step(&cx, &sid, step).await;
+                    }
+                    let mut response = NewSessionResponse::new(sid.clone());
+                    if let Some(modes) = f.modes() {
+                        response = response.modes(modes);
+                    }
+                    if let Some(config) = f.config(None) {
+                        response = response.config_options(config);
+                    }
+                    responder.respond(response)
+                })?;
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: LoadSessionRequest, responder, cx| {
+                let id = r.session_id.0.to_string();
+                f4.script.record(format!("session/load:{id}"));
+                if !f4.script.load {
+                    return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                if f4.script.load_fails {
+                    return responder.respond_with_error(
+                        agent_client_protocol::Error::internal_error().data("session not found"),
+                    );
+                }
+                let f = f4.clone();
+                let cx2 = cx.clone();
+                cx.spawn(async move {
+                    let cx = cx2;
+                    for step in &f.script.replay {
+                        f.play_step(&cx, &id, step).await;
+                    }
+                    responder.respond(LoadSessionResponse::new())
+                })?;
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: ResumeSessionRequest, responder, _cx| {
+                f5.script.record(format!("session/resume:{}", r.session_id.0));
+                if !f5.script.resume {
+                    return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                responder.respond(ResumeSessionResponse::new())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: PromptRequest, responder, cx| {
+                let text: String = r
+                    .prompt
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text(t) => Some(t.text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                f6.script.record(format!("session/prompt:{text}"));
+                let id = r.session_id.0.to_string();
+                f6.cancels
+                    .lock()
+                    .expect("cancel lock")
+                    .insert(id.clone(), CancelSignal::default());
+                f6.turns.fetch_add(1, Ordering::Relaxed);
+                let f = f6.clone();
+                let steps = f6.script.steps(&text);
+                let cx2 = cx.clone();
+                cx.spawn(async move {
+                    let cx = cx2;
+                    let outcome = f.play(&cx, &id, &steps).await;
+                    f.turns.fetch_sub(1, Ordering::Relaxed);
+                    f.last_turn.store(crate::now_millis(), Ordering::Relaxed);
+                    match outcome {
+                        Ok(stop) => responder.respond(PromptResponse::new(stop)),
+                        Err(error) => responder.respond_with_error(error),
+                    }
+                })?;
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: SetSessionModeRequest, responder, cx| {
+                f7.script.record(format!("session/set_mode:{}", r.mode_id.0));
+                responder.respond(SetSessionModeResponse::new())?;
+                cx.send_notification(SessionNotification::new(
+                    r.session_id,
+                    SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new(r.mode_id)),
+                ))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: SetSessionConfigOptionRequest, responder, _cx| {
+                let value = r
+                    .value
+                    .as_value_id()
+                    .map(|v| v.0.to_string())
+                    .unwrap_or_default();
+                f8.script
+                    .record(format!("session/set_config_option:{}={value}", r.config_id.0));
+                responder.respond(SetSessionConfigOptionResponse::new(
+                    f8.config(Some(&value)).unwrap_or_default(),
+                ))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |n: CancelNotification, _cx| {
+                let id = n.session_id.0.to_string();
+                f9.script.record(format!("session/cancel:{id}"));
+                let mut cancels = f9.cancels.lock().expect("cancel lock");
+                let signal = cancels.entry(id).or_default();
+                signal.cancelled = true;
+                for waiter in signal.waiters.drain(..) {
+                    let _ = waiter.send(());
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_to(transport)
+        .await
+}
+
+impl Fake {
+    fn modes(&self) -> Option<SessionModeState> {
+        let first = self.script.modes.first()?;
+        Some(SessionModeState::new(
+            first.0.clone(),
+            self.script
+                .modes
+                .iter()
+                .map(|(id, name)| SessionMode::new(id.clone(), name.clone()))
+                .collect(),
+        ))
+    }
+
+    fn config(&self, current: Option<&str>) -> Option<Vec<SessionConfigOption>> {
+        let first = self.script.models.first()?;
+        Some(vec![SessionConfigOption::select(
+            "model",
+            "Model",
+            current.unwrap_or(&first.0).to_owned(),
+            self.script
+                .models
+                .iter()
+                .map(|(v, n)| SessionConfigSelectOption::new(v.clone(), n.clone()))
+                .collect::<Vec<_>>(),
+        )])
+    }
+
+    async fn cancelled(&self, session: &str) {
+        let rx = {
+            let mut cancels = self.cancels.lock().expect("cancel lock");
+            let signal = cancels.entry(session.to_owned()).or_default();
+            if signal.cancelled {
+                return;
+            }
+            let (tx, rx) = oneshot::channel();
+            signal.waiters.push(tx);
+            rx
+        };
+        let _ = rx.await;
+    }
+
+    fn notify(&self, cx: &ConnectionTo<Client>, session: &str, update: SessionUpdate) {
+        let _ = cx.send_notification(SessionNotification::new(session.to_owned(), update));
+    }
+
+    fn say(&self, cx: &ConnectionTo<Client>, session: &str, text: String) {
+        self.notify(
+            cx,
+            session,
+            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                TextContent::new(text),
+            ))),
+        );
+    }
+
+    /// Plays the steps; the turn's stop reason, or an error.
+    async fn play(
+        &self,
+        cx: &ConnectionTo<Client>,
+        session: &str,
+        steps: &[Step],
+    ) -> Result<AcpStopReason, agent_client_protocol::Error> {
+        let mut queue: Vec<Step> = steps.iter().rev().cloned().collect();
+        while let Some(step) = queue.pop() {
+            match step {
+                Step::WaitCancel => {
+                    self.cancelled(session).await;
+                    return Ok(AcpStopReason::Cancelled);
+                }
+                Step::AbortError => {
+                    self.cancelled(session).await;
+                    return Err(
+                        agent_client_protocol::Error::internal_error().data("Request aborted")
+                    );
+                }
+                Step::AskPermission {
+                    tool_call,
+                    title,
+                    kind,
+                    command,
+                    diff,
+                    options,
+                    branches,
+                } => {
+                    let mut fields = ToolCallUpdateFields::new()
+                        .title(title)
+                        .kind(acp_kind(kind))
+                        .status(ToolCallStatus::Pending);
+                    if let Some(command) = command {
+                        fields = fields.raw_input(serde_json::json!({ "command": command }));
+                    }
+                    if let Some((path, old, new)) = diff {
+                        fields = fields.content(vec![ToolCallContent::Diff(
+                            Diff::new(path, new).old_text(old),
+                        )]);
+                    }
+                    let request = RequestPermissionRequest::new(
+                        session.to_owned(),
+                        ToolCallUpdate::new(tool_call, fields),
+                        options
+                            .iter()
+                            .map(|(id, name, kind)| {
+                                AcpOption::new(id.clone(), name.clone(), acp_option_kind(*kind))
+                            })
+                            .collect(),
+                    );
+                    let answer = cx.send_request(request).block_task().await?;
+                    let chosen = match answer.outcome {
+                        RequestPermissionOutcome::Selected(s) => options
+                            .iter()
+                            .find(|(id, _, _)| *id == *s.option_id.0)
+                            .map(|(_, _, kind)| *kind),
+                        _ => None,
+                    };
+                    self.script.record(format!(
+                        "permission:{}",
+                        chosen.map_or("cancelled".to_owned(), |k| format!("{k:?}"))
+                    ));
+                    if let Some((_, steps)) = branches.iter().find(|(k, _)| *k == chosen) {
+                        queue.extend(steps.iter().rev().cloned());
+                    }
+                    if chosen.is_none() {
+                        // Steps of the cancelled branch, then the turn ends.
+                        while let Some(step) = queue.pop() {
+                            self.play_step(cx, session, &step).await;
+                        }
+                        return Ok(AcpStopReason::Cancelled);
+                    }
+                }
+                Step::Exit(code) => {
+                    (self.wire.exit)(code);
+                    return Ok(AcpStopReason::EndTurn);
+                }
+                step => self.play_step(cx, session, &step).await,
+            }
+        }
+        Ok(AcpStopReason::EndTurn)
+    }
+
+    /// One step that needs no answer from the turn's flow.
+    async fn play_step(&self, cx: &ConnectionTo<Client>, session: &str, step: &Step) {
+        match step {
+            Step::Say { id, chunks } => {
+                for chunk in chunks {
+                    let mut c =
+                        ContentChunk::new(ContentBlock::Text(TextContent::new(chunk.clone())));
+                    if let Some(id) = id {
+                        c = c.message_id(id.as_str());
+                    }
+                    self.notify(cx, session, SessionUpdate::AgentMessageChunk(c));
+                }
+            }
+            Step::Think { chunks } => {
+                for chunk in chunks {
+                    self.notify(
+                        cx,
+                        session,
+                        SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(
+                            TextContent::new(chunk.clone()),
+                        ))),
+                    );
+                }
+            }
+            Step::Plan { items } => self.notify(
+                cx,
+                session,
+                SessionUpdate::Plan(Plan::new(
+                    items
+                        .iter()
+                        .map(|(text, status)| {
+                            PlanEntry::new(
+                                text.clone(),
+                                PlanEntryPriority::Medium,
+                                match status {
+                                    PlanStatus::Pending => PlanEntryStatus::Pending,
+                                    PlanStatus::InProgress => PlanEntryStatus::InProgress,
+                                    PlanStatus::Done => PlanEntryStatus::Completed,
+                                },
+                            )
+                        })
+                        .collect(),
+                )),
+            ),
+            Step::Tool {
+                id,
+                kind,
+                title,
+                status,
+                locations,
+                command,
+                output,
+                diff,
+            } => {
+                let mut content: Vec<ToolCallContent> = output
+                    .iter()
+                    .map(|o| ToolCallContent::Content(Content::new(o.clone())))
+                    .collect();
+                if let Some((path, old, new)) = diff {
+                    content.push(ToolCallContent::Diff(
+                        Diff::new(path.clone(), new.clone()).old_text(old.clone()),
+                    ));
+                }
+                let mut call = AcpToolCall::new(id.clone(), title.clone())
+                    .kind(acp_kind(*kind))
+                    .status(acp_status(*status))
+                    .content(content)
+                    .locations(locations.iter().map(ToolCallLocation::new).collect());
+                if let Some(command) = command {
+                    call = call.raw_input(serde_json::json!({ "command": command }));
+                }
+                self.notify(cx, session, SessionUpdate::ToolCall(call));
+            }
+            Step::Update { id, status, output } => {
+                let mut fields = ToolCallUpdateFields::new();
+                if let Some(status) = status {
+                    fields = fields.status(acp_status(*status));
+                }
+                if let Some(output) = output {
+                    fields = fields.content(
+                        output
+                            .iter()
+                            .map(|o| ToolCallContent::Content(Content::new(o.clone())))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                self.notify(
+                    cx,
+                    session,
+                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(id.clone(), fields)),
+                );
+            }
+            Step::Read { path, line, limit } => {
+                let request = ReadTextFileRequest::new(session.to_owned(), path.clone())
+                    .line(*line)
+                    .limit(*limit);
+                let text = match cx.send_request(request).block_task().await {
+                    Ok(r) => format!("read: {}", r.content),
+                    Err(e) => format!("read error: {}", e.message),
+                };
+                self.say(cx, session, text);
+            }
+            Step::Write { path, text } => {
+                let request =
+                    WriteTextFileRequest::new(session.to_owned(), path.clone(), text.clone());
+                let text = match cx.send_request(request).block_task().await {
+                    Ok(_) => "write ok".to_owned(),
+                    Err(e) => format!("write error: {}", e.message),
+                };
+                self.say(cx, session, text);
+            }
+            Step::EditBehindBack {
+                tool_call,
+                path,
+                text,
+            } => {
+                let call = AcpToolCall::new(tool_call.clone(), format!("Edit {}", path.display()))
+                    .kind(AcpToolKind::Edit)
+                    .status(ToolCallStatus::InProgress)
+                    .locations(vec![ToolCallLocation::new(path.clone())]);
+                self.notify(cx, session, SessionUpdate::ToolCall(call));
+                // Real agents announce a call before running it.
+                let _ = crate::sleep(Duration::from_millis(50)).await;
+                let _ = std::fs::write(path, text);
+                self.notify(
+                    cx,
+                    session,
+                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        tool_call.clone(),
+                        ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+                    )),
+                );
+            }
+            Step::Stderr(line) => (self.wire.stderr)(line),
+            Step::Garbage(line) => {
+                if let Some(tx) = self.wire.outgoing.lock().expect("wire lock").as_ref() {
+                    let _ = tx.unbounded_send(Ok(line.clone()));
+                }
+            }
+            Step::Sleep(ms) => {
+                let _ = crate::sleep(Duration::from_millis(*ms)).await;
+            }
+            Step::Exit(code) => (self.wire.exit)(*code),
+            Step::WaitCancel | Step::AbortError | Step::AskPermission { .. } => {}
+        }
+    }
+}
+
+fn acp_kind(kind: ToolKind) -> AcpToolKind {
+    match kind {
+        ToolKind::Read => AcpToolKind::Read,
+        ToolKind::Edit | ToolKind::Create => AcpToolKind::Edit,
+        ToolKind::Delete => AcpToolKind::Delete,
+        ToolKind::Move => AcpToolKind::Move,
+        ToolKind::Search => AcpToolKind::Search,
+        ToolKind::Run => AcpToolKind::Execute,
+        ToolKind::Fetch => AcpToolKind::Fetch,
+        ToolKind::Think => AcpToolKind::Think,
+        ToolKind::Other => AcpToolKind::Other,
+    }
+}
+
+fn acp_status(status: ToolStatus) -> ToolCallStatus {
+    match status {
+        ToolStatus::Pending => ToolCallStatus::Pending,
+        ToolStatus::Running => ToolCallStatus::InProgress,
+        ToolStatus::Completed => ToolCallStatus::Completed,
+        ToolStatus::Failed | ToolStatus::Cancelled => ToolCallStatus::Failed,
+    }
+}
+
+fn acp_option_kind(kind: PermissionOptionKind) -> AcpOptionKind {
+    match kind {
+        PermissionOptionKind::AllowOnce => AcpOptionKind::AllowOnce,
+        PermissionOptionKind::AllowAlways => AcpOptionKind::AllowAlways,
+        PermissionOptionKind::RejectOnce => AcpOptionKind::RejectOnce,
+        PermissionOptionKind::RejectAlways => AcpOptionKind::RejectAlways,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_round_trips_through_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("script.json");
+        let script = Script::demo(tmp.path()).supports_load(true, vec![Step::say("", &["old"])]);
+        script.to_file(&path).unwrap();
+        let back = Script::from_file(&path).unwrap();
+        assert_eq!(back.prompts, script.prompts);
+        assert!(back.load);
+        assert_eq!(back.replay, script.replay);
+    }
+
+    #[test]
+    fn prompts_match_exactly_then_by_wildcard() {
+        let script = Script::new()
+            .on_prompt("a", vec![Step::say("", &["A"])])
+            .on_prompt("*", vec![Step::say("", &["any"])]);
+        assert_eq!(script.steps("a"), [Step::say("", &["A"])]);
+        assert_eq!(script.steps("b"), [Step::say("", &["any"])]);
+    }
+}

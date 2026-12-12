@@ -5,24 +5,27 @@ use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    ClickEvent, Context, Image, InteractiveElement as _, IntoElement, ParentElement as _,
+    ClickEvent, Context, Entity, Image, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, img,
 };
 
 use coris_workspace::Workspace;
 
 use crate::Shell;
-use crate::sample;
+use crate::agent_sessions::AgentSessions;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, icon};
 
 pub fn render(
     mark: &Arc<Image>,
     workspace: &Workspace,
+    agents: &Entity<AgentSessions>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
-    let running = sample::running_count();
-    let approvals = sample::approval_count();
+    let (running, approvals) = {
+        let agents = agents.read(cx);
+        (agents.running_count(), agents.approval_count())
+    };
     TitleBar::new()
         .h(size(theme::TITLE_BAR_HEIGHT))
         .bg(color(theme::PANEL))
@@ -82,14 +85,22 @@ pub fn render(
                 )
                 .child(
                     chip()
+                        .id("running-counter")
                         .child(dot(theme::AGENT, theme::DOT_SIZE))
-                        .child(format!("{running} agents running")),
+                        .child(format!("{running} agents running"))
+                        .test_support(),
                 )
                 .child(
                     chip()
+                        .id("approval-counter")
+                        .cursor_pointer()
                         .border_color(color(theme::APPROVAL_BORDER))
                         .text_color(color(theme::AGENT))
-                        .child(format!("{approvals} needs approval")),
+                        .child(format!("{approvals} needs approval"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.select_oldest_waiting(window, cx)
+                        }))
+                        .test_support(),
                 )
                 .child(icon(
                     gpui_kit::assets::IconName::Settings,

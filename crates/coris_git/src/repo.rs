@@ -12,7 +12,7 @@ use crate::{
     BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileDiff, GitError, GraphOptions,
     Group, Head, PlannedCommit, RebaseOutcome, RebasePlan, RebaseTodo, RefEntry, RefKind,
     RepoStatus, Repository, ResetMode, StashApplied, StashRef, StashScope, StopReason,
-    SwitchOutcome, branch, diff, rebase, refs, status,
+    SwitchOutcome, WorktreeInfo, branch, diff, rebase, refs, status, worktree,
 };
 
 /// A repository on disk. Holds no open handle: every call opens it again, so
@@ -905,6 +905,59 @@ impl Repository for GitRepository {
         }
         self.run_switch(branch, true)?;
         Ok(SwitchOutcome::Switched)
+    }
+
+    fn default_branch(&self) -> Result<Option<String>, GitError> {
+        worktree::default_branch(&self.repo()?)
+    }
+
+    fn worktrees(&self) -> Result<Vec<WorktreeInfo>, GitError> {
+        worktree::list(&self.repo()?)
+    }
+
+    fn add_worktree(&self, path: &Path, branch: &str, base: &str) -> Result<(), GitError> {
+        let repo = self.repo()?;
+        worktree::check_add(&repo, path, branch, base)?;
+        let args = [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("-q"),
+            OsStr::new("-b"),
+            OsStr::new(branch),
+            path.as_os_str(),
+            OsStr::new(base),
+        ];
+        if let Err(error) = self.run_git(&args, None) {
+            if worktree::branch_exists(&repo, branch) {
+                // The directory was absent or empty before: what is there
+                // now is git's half-made worktree.
+                let remove = [
+                    OsStr::new("worktree"),
+                    OsStr::new("remove"),
+                    OsStr::new("--force"),
+                    path.as_os_str(),
+                ];
+                let _ = self.run_git(&remove, None);
+                let _ = self.run_git(&["worktree", "prune"], None);
+                let _ = self.run_git(&["branch", "-D", branch], None);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn remove_worktree(&self, path: &Path) -> Result<(), GitError> {
+        if !worktree::is_clean(path)? {
+            return Err(GitError::Command(
+                "the worktree has changes; commit or discard them first".into(),
+            ));
+        }
+        let args = [
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            path.as_os_str(),
+        ];
+        self.run_git(&args, None).map(drop)
     }
 }
 

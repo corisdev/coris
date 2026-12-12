@@ -18,9 +18,17 @@ pub fn render(
     position: Option<(u32, u32)>,
     graph: Option<GraphStatus>,
     rebase: Option<String>,
+    agents: &gpui_kit::Entity<crate::agent_sessions::AgentSessions>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
-    let session = sample::selected_session();
+    let (agent_name, session_branch) = {
+        let agents = agents.read(cx);
+        let selected = agents.selected();
+        (
+            selected.map(|s| s.info.agent_name.clone()),
+            selected.and_then(|s| s.info.workdir.branch().map(str::to_owned)),
+        )
+    };
     let errors = sample::PROBLEMS.iter().filter(|p| p.error).count();
     let warnings = sample::PROBLEMS.len() - errors;
     let (ahead, behind) = sample::AHEAD_BEHIND;
@@ -30,7 +38,7 @@ pub fn render(
             g.counts.map(|(a, b)| format!("\u{2191}{a} \u{2193}{b}")),
         ),
         None => (
-            session.branch.unwrap_or("main").to_owned(),
+            session_branch.unwrap_or_else(|| "main".to_owned()),
             Some(format!("\u{2191}{ahead} \u{2193}{behind}")),
         ),
     };
@@ -123,10 +131,6 @@ pub fn render(
                 .child(dot(theme::SUCCESS, theme::DOT_SIZE))
                 .child(sample::LSP_STATUS),
         )
-        .child(format!(
-            "{} \u{b7} {}",
-            session.agent,
-            sample::AGENT_PROTOCOL
-        ))
+        .children(agent_name.map(|agent| format!("{agent} \u{b7} {}", sample::AGENT_PROTOCOL)))
         .test_support()
 }
