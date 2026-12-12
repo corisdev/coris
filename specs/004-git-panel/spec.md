@@ -190,10 +190,19 @@ Hunk staging and the diff view (`005-git-graph`), the 3-way merge view (`005-git
 
 ## Deviations from the design
 
-To be filled in during implementation.
+Filled in during implementation from the code and the window tests; the visual walk at 1440×900
+(T057) is still to do and may add rows.
 
 | Where | Design | Built | Why |
 |---|---|---|---|
+| `web` header, Sync | enabled | disabled, tooltip "No upstream branch" | the sample's `agent/cart-test` has no upstream (as its ref line "12 min ago" says); FR-017 disables Sync then |
+| Tree view, order | `Cargo.lock` after the `src / …` directories | root files first, then directories | data-model.md `Row` rule; one order for every group |
+| Renamed file color | not drawn | `SUCCESS` | contracts/ui-git-panel.md, Colors |
+| Commit button, disabled | not drawn | same colors at `DISABLED_OPACITY` 0.5 | the design draws only the enabled button |
+| Icons | hand-drawn SVG paths | the nearest lucide icons of `gpui-kit` (`BookMarked`, `RefreshCw`, `Undo2`, `Inbox`, …) | the pinned icon set; no custom SVG assets in Part A |
+| Change list | — | plain rows in a scrolling column, not `uniform_list` (research R4) | rows have mixed heights per block (header 26, commit area, rows 22); a workspace's change count stays in the hundreds |
+| Dialogs | static boxes | the library's dialog: overlay, entrance motion, its focus ring; Details closed until opened (width 440, 520 open) | `Dialogs.dc.html` says Details is collapsible and the width grows when open |
+| Discard dialog | "Discard changes in 3 files?" | one file at a time ("Discard changes in 1 file?") | Discard is per row (FR-016) |
 
 ## Success Criteria *(mandatory)*
 

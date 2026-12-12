@@ -154,6 +154,33 @@ pub const TREE_FILE_INSET: f32 = 14.;
 /// The change list: where a file row's name starts, and the status letter's column.
 pub const CHANGE_ROW_INSET: f32 = 34.;
 pub const CHANGE_STATUS_WIDTH: f32 = 12.;
+/// The git panel: where a group header starts, and a file under a directory in tree view.
+pub const GIT_GROUP_INSET: f32 = 20.;
+pub const GIT_NESTED_INSET: f32 = 50.;
+/// Square icon buttons in the git panel's rows and headers.
+pub const ICON_BUTTON_SIZE_SMALL: f32 = 22.;
+/// Icons inside small icon buttons.
+pub const ICON_SIZE_SMALL: f32 = 15.;
+/// The ref panel below the changes: its height, its square tabs, and the
+/// insets of an item and of the "No branches" line.
+pub const REF_PANEL_HEIGHT: f32 = 312.;
+pub const REF_TAB_SIZE: f32 = 32.;
+pub const REF_ITEM_INSET: f32 = 30.;
+pub const REF_EMPTY_INSET: f32 = 49.;
+/// The column of the current branch's check mark.
+pub const REF_CHECK_WIDTH: f32 = 13.;
+/// The branch name in a repository header, in the code font.
+pub const TEXT_BRANCH: f32 = 11.5;
+/// A disabled button: the same colors, faded. Not in the design.
+pub const DISABLED_OPACITY: f32 = 0.5;
+/// Dialogs (`Dialogs.dc.html`): width, and width with the error details open.
+pub const DIALOG_WIDTH: f32 = 440.;
+pub const DIALOG_WIDTH_WIDE: f32 = 520.;
+/// The circle holding a dialog's level icon, and the icon in it.
+pub const DIALOG_ICON_SIZE: f32 = 32.;
+pub const DIALOG_ICON_GLYPH: f32 = 18.;
+pub const RADIUS_DIALOG: f32 = 12.;
+pub const TEXT_DIALOG_TITLE: f32 = 15.;
 
 // Corner radii.
 pub const RADIUS_CHIP: f32 = 4.;

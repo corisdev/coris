@@ -51,7 +51,8 @@ and pressing it focuses the field.
 
 `rows(changes, view) -> Vec<Row>` builds the flat list drawn for one block:
 
-- `GroupHeader { group, count }`: Merge only when its count is above 0; Staged and Changes always.
+- `GroupHeader { group, count }`: Merge and Staged only when their count is above 0, Changes
+  always (the design's `web` block has no Staged header when nothing is staged).
 - List view: `File { change, depth: 0, hint: Some(dir) }` under each header, in path order.
 - Tree view: for each directory, in first-seen order, `Dir { label: "a / b", depth: 0 }` then
   `File { depth: 1, hint: None }`; files at the root come first with `depth: 0`.

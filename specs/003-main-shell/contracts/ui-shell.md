@@ -33,6 +33,10 @@ and `format!("right-tab-{:?}")` of the enum variant, so renaming a variant chang
 In-content links that select tabs: `tool-call-<index>` "Open" → `file-view`; `show-changes` →
 `changes-view`; `send-to-agent` → `chat-view`. `new-session` renders and does nothing.
 
+The contents of `changes-view` (the git panel) are specified in
+`specs/004-git-panel/contracts/ui-git-panel.md`; the `right-tab-Changes` chip counts changed paths
+across repositories, one per path.
+
 ## Layout rules
 
 - Chat messages sit in a column of at most `CHAT_MAX_WIDTH` 760, centered in `center`.

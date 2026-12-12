@@ -5,6 +5,8 @@
 //! the real thing: the file tree in M1, the editor in M2, the terminal in M3,
 //! changes in M4 and agent sessions in M6.
 
+use coris_git::ChangeKind;
+
 use crate::theme;
 
 pub const WORKSPACE_NAME: &str = "shop-platform";
@@ -209,58 +211,176 @@ pub const API_TREE: &[TreeRow] = &[
 /// Contents of the `web` folder.
 pub const WEB_TREE: &[TreeRow] = &[dir(1, "src", false), file(1, "package.json")];
 
-pub struct Change {
+/// One repository of the workspace, for the git panel (`004-git-panel`).
+/// The design's `Main.dc.html` Changes tab: `api` open with six changes,
+/// `web` closed with one, `infra` clean.
+pub struct SampleRepo {
     pub name: &'static str,
-    pub dir: &'static str,
-    pub status: &'static str,
-    pub color: u32,
+    pub branch: &'static str,
+    pub upstream: Option<&'static str>,
+    /// Open in the Changes tab when the window opens.
+    pub expanded: bool,
+    pub changes: &'static [SampleChange],
+    pub branches: &'static [SampleRef],
+    pub remotes: &'static [SampleRef],
+    pub stashes: &'static [SampleRef],
+    pub tags: &'static [SampleRef],
+}
+
+pub struct SampleChange {
+    pub path: &'static str,
+    pub kind: ChangeKind,
     pub staged: bool,
 }
 
-pub const CHANGES: &[Change] = &[
-    Change {
-        name: "mod.rs",
-        dir: "src/routes",
-        status: "M",
-        color: theme::WARNING,
-        staged: false,
+/// A branch, remote, stash or tag. Fields that do not apply stay empty.
+pub struct SampleRef {
+    pub name: &'static str,
+    pub current: bool,
+    /// Created by an agent: drawn with the agent dot.
+    pub agent: bool,
+    pub upstream: Option<&'static str>,
+    pub ahead: usize,
+    pub merged: bool,
+    pub url: Option<&'static str>,
+    pub message: Option<&'static str>,
+    /// Seconds before now.
+    pub age: Option<i64>,
+}
+
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+const fn r(name: &'static str) -> SampleRef {
+    SampleRef {
+        name,
+        current: false,
+        agent: false,
+        upstream: None,
+        ahead: 0,
+        merged: false,
+        url: None,
+        message: None,
+        age: None,
+    }
+}
+
+const fn change(path: &'static str, kind: ChangeKind, staged: bool) -> SampleChange {
+    SampleChange { path, kind, staged }
+}
+
+pub const REPOS: &[SampleRepo] = &[
+    SampleRepo {
+        name: "api",
+        branch: "agent/refund",
+        upstream: Some("origin/agent/refund"),
+        expanded: true,
+        changes: &[
+            change("src/routes/mod.rs", ChangeKind::Conflicted, false),
+            change("src/routes/payments.rs", ChangeKind::Added, true),
+            change("src/routes/orders.rs", ChangeKind::Modified, true),
+            change("src/models.rs", ChangeKind::Modified, false),
+            change("tests/refund.rs", ChangeKind::Untracked, false),
+            change("Cargo.lock", ChangeKind::Modified, false),
+        ],
+        branches: &[
+            SampleRef {
+                current: true,
+                agent: true,
+                upstream: Some("origin/agent/refund"),
+                ahead: 1,
+                age: Some(2 * MINUTE),
+                ..r("agent/refund")
+            },
+            SampleRef {
+                upstream: Some("origin/main"),
+                age: Some(HOUR),
+                ..r("main")
+            },
+            SampleRef {
+                agent: true,
+                merged: true,
+                age: Some(2 * DAY),
+                ..r("agent/axum-upgrade")
+            },
+        ],
+        remotes: &[SampleRef {
+            url: Some("github.com/acme/shop-api"),
+            ..r("origin")
+        }],
+        stashes: &[SampleRef {
+            message: Some("WIP on agent/refund"),
+            age: Some(3 * HOUR),
+            ..r("stash@{0}")
+        }],
+        tags: &[
+            SampleRef {
+                age: Some(3 * DAY),
+                ..r("v1.4.0")
+            },
+            SampleRef {
+                age: Some(21 * DAY),
+                ..r("v1.3.2")
+            },
+        ],
     },
-    Change {
-        name: "payments.rs",
-        dir: "src/routes",
-        status: "A",
-        color: theme::SUCCESS,
-        staged: true,
+    SampleRepo {
+        name: "web",
+        branch: "agent/cart-test",
+        upstream: None,
+        expanded: false,
+        changes: &[change(
+            "src/cart/total.test.ts",
+            ChangeKind::Modified,
+            false,
+        )],
+        branches: &[
+            SampleRef {
+                current: true,
+                agent: true,
+                age: Some(12 * MINUTE),
+                ..r("agent/cart-test")
+            },
+            SampleRef {
+                upstream: Some("origin/main"),
+                age: Some(3 * HOUR),
+                ..r("main")
+            },
+        ],
+        remotes: &[SampleRef {
+            url: Some("github.com/acme/shop-web"),
+            ..r("origin")
+        }],
+        stashes: &[],
+        tags: &[SampleRef {
+            age: Some(7 * DAY),
+            ..r("v2.0.1")
+        }],
     },
-    Change {
-        name: "orders.rs",
-        dir: "src/routes",
-        status: "M",
-        color: theme::WARNING,
-        staged: true,
-    },
-    Change {
-        name: "models.rs",
-        dir: "src",
-        status: "M",
-        color: theme::WARNING,
-        staged: false,
-    },
-    Change {
-        name: "refund.rs",
-        dir: "tests",
-        status: "U",
-        color: theme::SUCCESS,
-        staged: false,
-    },
-    Change {
-        name: "Cargo.lock",
-        dir: "",
-        status: "M",
-        color: theme::WARNING,
-        staged: false,
+    SampleRepo {
+        name: "infra",
+        branch: "main",
+        upstream: Some("origin/main"),
+        expanded: false,
+        changes: &[],
+        branches: &[SampleRef {
+            current: true,
+            upstream: Some("origin/main"),
+            age: Some(2 * DAY),
+            ..r("main")
+        }],
+        remotes: &[SampleRef {
+            url: Some("github.com/acme/shop-infra"),
+            ..r("origin")
+        }],
+        stashes: &[],
+        tags: &[],
     },
 ];
+
+/// The row selected when the window opens: repository and path.
+pub const SELECTED_CHANGE: (&str, &str) = ("api", "src/models.rs");
 
 pub const USER_PROMPT: &str =
     "Add POST /orders/:id/refund. Support partial refunds and cover it with tests.";
