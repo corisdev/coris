@@ -200,7 +200,13 @@ fn a_crash_mid_turn_disconnects_and_the_next_process_continues() {
 
     // Reconnect: a new process loads the agent's session and continues.
     let (process, mut events) = AgentProcess::start(spawn("fake", FAKE, &args, tmp.path()));
-    process.open_after(id.clone(), tmp.path().to_path_buf(), Some(agent_id), 1);
+    process.open_after(
+        id.clone(),
+        tmp.path().to_path_buf(),
+        Some(agent_id),
+        1,
+        false,
+    );
     until(&mut events, state_is(&id, SessionState::Idle));
     process.prompt(&id, "again".into());
     let seen = until(&mut events, state_is(&id, SessionState::Idle));

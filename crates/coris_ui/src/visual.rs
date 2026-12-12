@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode]|new-session]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -236,12 +236,53 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.run_until_parked();
             waited += 1;
         }
-        // `chat=model` and `chat=mode` open that composer popup.
+        // `chat=model`, `chat=mode` and `chat=usage` open that popup; the
+        // usage shown is the design's sample, as the demo reports none.
+        // `chat=history` opens the session history.
         let popup = match query {
             "model" => Some(crate::composer::ComposerMenu::Model),
             "mode" => Some(crate::composer::ComposerMenu::Mode),
+            "usage" => Some(crate::composer::ComposerMenu::Usage),
             _ => None,
         };
+        if query == "usage" {
+            cx.update(|cx| {
+                agents.update(cx, |a, _| {
+                    if let Some(s) = a.session_mut(&id) {
+                        s.info.usage = coris_agent::SessionUsage {
+                            context: Some((29_000, 200_000)),
+                            tokens: Some((184_000, 12_000)),
+                            cost: Some("$0.84".into()),
+                            spent: Some((84, "USD".into())),
+                        };
+                    }
+                })
+            });
+        }
+        // `chat=agents` opens the fake agent's usage popover.
+        if query == "agents" {
+            cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_agent_usage("fake", cx)));
+        }
+        // `chat=long` fills the composer past its height cap.
+        if query == "long" {
+            let composer = cx.update(|cx| agents.read(cx).session(&id).map(|s| s.composer.clone()));
+            if let Some(composer) = composer {
+                let text = (1..=60)
+                    .map(|n| format!("line {n}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                cx.update_window(window.into(), |_, window, cx| {
+                    composer.update(cx, |c, cx| c.set_value(text, window, cx))
+                })
+                .expect("the window is open");
+            }
+        }
+        if query == "history" {
+            cx.update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.toggle_history(window, cx))
+            })
+            .expect("the window is open");
+        }
         if let Some(popup) = popup {
             cx.update(|cx| {
                 shell.update(cx, |shell, cx| shell.toggle_composer_menu(&id, popup, cx))

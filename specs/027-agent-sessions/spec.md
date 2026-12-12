@@ -8,7 +8,7 @@
 
 **Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
 
-**Design reference**: `corisdev/coris-design` @ `c31c1b2` (composer popups; was `26e4c8c`)
+**Design reference**: `corisdev/coris-design` @ `ec65498` (agent usage in the sidebar; was `ab12363`, `33b7fe5`, `4ec2942`, `c31c1b2`, before that `26e4c8c`)
 
 **Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
 
@@ -20,6 +20,11 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 - Q: Are past sessions restored when Coris starts again? → A: Restored and resumed: listed with their chats; resumed with the agent when it can load a past conversation, otherwise read-only with a new conversation offered (User Story 5, scenarios 7 to 9; FR-008a).
 - Q: Do the rules of Settings › Permissions decide requests in this milestone? → A: No; every request asks the user, and applying the rules stays with `015-settings-permissions` Part B (FR-011).
+
+### Session 2026-12-12 (design `4ec2942`: session history and usage)
+
+- Q: Where does the history popover take its sessions from? → A: Coris's own saved sessions always (at once, nothing started), plus the sessions an agent lists with `session/list` when its process is already running; Coris never starts an adapter only to list (User Story 7; FR-020).
+- Q: What does "Remove from list" do once there is a history? → A: It is renamed "Delete session" and still deletes the session and its saved chat; a new "Close session" takes a session out of the sidebar and keeps it saved and in the history (User Story 7, scenarios 12 to 14).
 
 ### Session 2026-12-12 (after comparing Zed and Athas)
 
@@ -45,12 +50,14 @@ Layout, sizes, colors and wording follow those specs and the screens above; this
 Where the screens above do not decide, the chat follows the interaction patterns of Claude Code for VS Code, built with Coris's own tokens and type (no other product's branding or assets):
 
 - Quiet, document-like transcript: the user's message in a soft bubble, the agent's reply as plain Markdown without a frame, generous line height, code blocks with a copy button.
-- Each tool call is one compact line (verb, target, result), expandable in place; consecutive calls stack without extra chrome; a running call shows a subtle spinner, never a progress bar.
-- Edits show a small inline diff right under their line, with `+n −m`; the full diff opens in a tab.
+- The agent's turn sits on a timeline (`33b7fe5`): a thin line on the left with a dot per entry (grey for text, green for a finished group of tool calls, red when one failed, a spinner while one runs).
+- Consecutive tool calls are one summary line ("Read 2 files, created a file +51 › · 1 failed"), collapsed; open, each call is a compact row (verb, target, result) that opens its output or diff in place; a running group shows its latest action.
+- Edits show `+n −m` on the summary line and on their row; their diff opens under the row.
 - Reasoning is a single muted "Thought for <n>s" line, collapsed.
 - The plan is a checklist that ticks off in place.
 - Permission requests appear inline at the bottom of the transcript, with the choices as buttons and as number keys (1, 2, 3), Escape to deny.
 - Streaming text grows smoothly with a caret at its end; the view follows the bottom until the user scrolls up.
+- While a turn runs, one status line closes the transcript (`ab12363`): a spinner and what the agent does, then the elapsed time and "Esc to interrupt".
 - The composer is one rounded field with its controls inside it; Escape stops a turn.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -91,12 +98,13 @@ The developer sees each tool call the agent makes, what it touched and how it en
 
 **Acceptance Scenarios**:
 
-1. **Given** the agent starts a tool call, **When** it arrives, **Then** a row in the tool call card (as in `Main.dc.html`) shows its state, its verb (Read, Edit, Create, Delete, Move, Search, Run, Fetch, Think, Other), its title and its target path or command, in the order the calls were made.
-2. **Given** a tool call's state changes, **When** the update arrives, **Then** the row changes in place: a spinner while pending or running, "✓" in `success` when completed, "✕" in `danger` when failed.
+1. **Given** the agent starts a tool call, **When** it arrives, **Then** it joins its group's summary line on the timeline (`Main.dc.html` @ `33b7fe5`): the kinds of the group's calls in the order they first came, with counts ("Read 2 files, ran a command"), the lines added and removed, and "· <n> failed"; while a call runs the line reads "<Verb>ing <target>…" (with "waiting for your approval" when the session waits) and the dot is a spinner. Opening the line lists each call as a row with its state, its verb (Read, Edit, Create, Delete, Move, Search, Run, Fetch, Think, Tool), and its target path or command, in the order the calls were made.
+2. **Given** a tool call's state changes, **When** the update arrives, **Then** its row and its group's line change in place: on the row "◌" while pending or running, "✓" in `success` when completed, "✕" in `danger` and "failed" when failed; the group's dot is green once every call finished, red when one failed.
 3. **Given** a tool call that changed a file, **When** it completes, **Then** its row shows the lines added (and removed) and "Open", which opens the file in an editor tab (`018-editor`); a file inside the session's folder or worktree opens there.
-4. **Given** a tool call with output (a command's output, a search result), **When** the user clicks its row, **Then** the row expands to show the output in the code font, cut after 200 lines with "Show all".
-5. **Given** several consecutive tool calls, **When** they render, **Then** they share one card, as in the design; text from the agent between them starts a new card.
+4. **Given** a tool call with output or a diff, **When** the user clicks its row, **Then** the output (code font) or the diff (added lines in `success`, removed in `danger`) opens under the row, cut after 200 lines with "… <n> more lines".
+5. **Given** several consecutive tool calls, **When** they render, **Then** they share one summary line, collapsed by default; text from the agent between them starts a new group, drawn as plain text with a grey dot. Thoughts and the plan (a card of checkboxes) sit on the timeline without a dot; a decided permission request stays on it as its outcome line, a pending one is the card under it.
 6. **Given** the files the session changed, **When** the turn ends, **Then** a summary under the last card reads "<n> files changed +<added> −<removed>" with "Show changes", which opens the Changes tab on the session's folder or worktree. Once User Story 3a is built, the summary offers Review, Keep all and Reject all in place of Show changes.
+7. **Given** a running turn, **When** neither the agent's text is streaming in nor a permission card waits, **Then** a status line closes the transcript (`Main.dc.html` @ `ab12363`): on the left a spinner and one verb per turn in the manner of Claude Code's spinner ("Percolating…", "Pondering…"), kept while tool calls run, since their group line already says what runs; on the right the elapsed time and "Esc to interrupt", which also stops the turn on click. Under the system's reduce motion setting the spinner stands still. It is gone once the turn ends.
 
 ---
 
@@ -201,6 +209,35 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 4. **Given** a chat session, **When** the user chooses "Open in terminal" from its menu, **Then** the agent's CLI opens in a terminal tab in the same directory.
 5. **Given** an invalid agent entry (no name, neither command), **When** settings load, **Then** it is skipped and the problem is reported where settings errors are reported; the other agents still load.
 
+---
+
+### User Story 7 - Find a past session and see what a session uses (Priority: P3)
+
+The developer reopens an older session from a history list, including one the agent knows from its own CLI, and checks how much of the context window and how many tokens a session has used.
+
+**Why this priority**: Convenience on top of the sidebar; every session is already listed there.
+
+**Independent Test**: With the fake agent running and listing two sessions of the folder, open the history button: the folder's Coris sessions and the agent's two sessions appear newest first; open one of the agent's, it loads with its past messages; open the usage button of a session whose agent reported usage: Context and Usage show the reported numbers.
+
+**Acceptance Scenarios**:
+
+1. **Given** the sessions sidebar, **When** it renders, **Then** its header holds the SESSIONS label and two icon buttons, history and + (New session), in place of the "+ New session" chip.
+2. **Given** the history button, **When** the user presses it, **Then** a popover opens under it with the tabs "This folder" and "Workspace", a search field and the sessions newest first, each row with a dot when the session is running (`success`) or waits for approval (`agent`, the approval color), its title, its agent (and its folder on the Workspace tab) and its age ("now", "4m", "1h", "yesterday", "3d", "2w"); the footer explains the tab and that opening resumes the session.
+3. **Given** "This folder", **When** it lists, **Then** it holds the sessions of the folder of the selected session (else the first folder of the workspace); "Workspace" holds those of every folder.
+4. **Given** an agent whose process runs and that offers `session/list`, **When** the popover opens, **Then** Coris asks that agent for its sessions in each listed folder and adds those Coris does not already have, titled as the agent titles them ("Untitled session" otherwise); agents whose process is not running are not started.
+5. **Given** the search field, **When** the user types, **Then** only rows whose title, agent or folder contain the text (case ignored) stay; "No sessions match" when none does.
+6. **Given** a row of a Coris session, **When** the user clicks it, **Then** the popover closes and that session is selected, as a click on its sidebar row does.
+7. **Given** a row of an agent's session, **When** the user clicks it, **Then** it becomes a Coris session under its folder, selected, and opens with its agent: with `session/load` the agent's replay of the past conversation is shown in the chat; when the agent can only resume, the conversation continues without the past messages; when it can do neither, the chat says so and offers a new conversation (User Story 5, scenario 8).
+8. **Given** Escape or a click beside the popover, **When** it is open, **Then** it closes.
+9. **Given** a chat session, **When** its header renders, **Then** a usage button (gauge) follows the chips; it opens a popover with ENVIRONMENT (the folder's name and the working directory, and for a worktree the branch with "from <base> · own worktree"), CONTEXT ("About <n> tokens", "of <size> · <p>%" and a bar) and USAGE · THIS SESSION (Input tokens, Output tokens, Cost "reported by <agent>").
+10. **Given** an agent that does not report context, tokens or cost, **When** the popover renders, **Then** that section or row is left out; ENVIRONMENT is always shown.
+11. **Given** usage the agent reported, **When** the session is saved and restored, **Then** the popover shows the last reported numbers.
+12. **Given** a session not in the middle of a turn, **When** the user chooses "Close session" from its menu or the × that shows when the pointer is over its row, **Then** the session is ended with its agent if it was still open, leaves the sidebar, stays saved, and the newest session left in the sidebar is selected; a session with a running turn offers neither.
+13. **Given** a closed session, **When** the user opens it from the history, **Then** it comes back to the sidebar, selected; it stays closed across restarts until then.
+14. **Given** an ended session, **When** the user chooses "Delete session" (formerly "Remove from list"), **Then** the session and its saved chat are deleted and it is no longer in the history.
+15. **Given** the sessions sidebar, **When** it renders, **Then** its foot holds "AGENTS · USAGE" and one row per agent (`Main.dc.html` @ `ec65498`): a dot (`agent` while one of its sessions runs a turn, `success` when installed, `subtle` when not), its name, and either "Not installed" or, when the agent reports quota, a 44-wide meter and the percentage of its tightest limit, blue below 70%, yellow from 70%, red from 90%. An agent that reports no quota (for example one billed by API key) shows no meter.
+16. **Given** an agent's row, **When** the user clicks it, **Then** a usage popover opens above the section with one tab per agent, Refresh and Close. PLAN LIMITS lists each meter the agent reports, in its own words, with a bar, "<p>% used" and "Resets in <time>"; IN CORIS · LAST 24 HOURS shows the agent's sessions Coris started in the last day, their input and output tokens and their cost when the agent reports it; the footer says when the limits were last reported. A tab of an agent that is not installed says "<agent> is not installed". Refresh and opening a tab ask a running agent again; no agent is started for it (constitution III). Escape, Close or a click beside it closes the popover.
+
 ### Edge Cases
 
 - The agent sends a message, tool call or plan update for a session that has ended: it is ignored.
@@ -257,6 +294,12 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 - **FR-018**: Coris MUST NOT spend agent tokens on its own behalf: no extra prompts for titles, branch names or summaries, no context attached to a prompt beyond what the user typed or attached, and no replay of past messages to the agent; restored chats are shown from Coris's own saved copy.
 - **FR-019**: The chat MUST follow the Look and feel section where the screens do not decide.
 
+**History and usage**
+
+- **FR-020**: The history MUST list Coris's saved sessions without contacting an agent, and MAY add sessions an agent lists with `session/list` only from a process that is already running; opening the history MUST NOT start an adapter (constitution III).
+- **FR-021**: Usage MUST be shown as the agent reports it (`usage_update` for the context window and cost, the prompt response's usage for tokens) and MUST NOT be estimated by Coris; what is not reported is not shown.
+- **FR-022**: Plan limits MUST come only from the agent over ACP's `quota` capability (`quota/status` and `quota/status_update`), shown as the agent reports them; Coris MUST NOT read an agent's account or credentials to get them, and MUST NOT start an agent to refresh them.
+
 ### Key Entities
 
 - **Agent**: id, name, ACP command, CLI command, environment, installed state (`docs/ARCHITECTURE.md`, Agents).
@@ -275,7 +318,8 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 - Removing a worktree automatically after its branch is merged ("Remove worktree after merge", `014-settings-general`).
 - Agents' own terminals requested over the protocol (Zed and Athas offer them): an agent runs its commands itself and reports their output in its tool calls; lending it a Coris terminal is a later spec.
 - Undoing a permission decision: the protocol cannot take a decision back.
-- Model and effort settings beyond what the agent offers; usage and cost display.
+- Model and effort settings beyond what the agent offers.
+- Usage limits and quotas across sessions; the usage popover shows one session's own report.
 - The `006-new-session` Part A as a separate step: the dialog is built once, with real data.
 
 ## Deviations from the design
@@ -288,20 +332,34 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 | Saved session | Transcript only | `SavedSession` also holds the review store | Keep and Reject still work after a restart |
 | Events | As in data-model | `Notice::TurnEnded`, `SessionEvent::Connected` and `TurnStarted` added | The UI needs them for the turn summary and the elapsed timer |
 | Review | Review in a diff tab | Kept or rejected inline in the chat's turn summary, per hunk, file or turn | The diff tab for `Proposed` changes was not wired; inline covers the same choices |
-| Show full diff | Opens a diff tab | Expands the tool call's diff in place | Same reason |
+| Show full diff | Opens a diff tab | The diff opens under the tool call's row (`33b7fe5`) | Same reason |
 | ACP log | A tab | A dialog with the redacted log | Smaller change; the log is read rarely |
 | Saving | Written in the background | Written on the main thread after an 800 ms debounce | Saves are small; SQLite access stays on one thread |
 | Row menu | Rename | No Rename | Not needed for the done-when; left for later |
+| Row (`4ec2942`) | No close button | A × over the row's top right on hover, and "Close session" in the menu | Asked for by the user; the design has no way to take a session out of the sidebar without deleting it |
 | Editor | Keep / Reject next to each agent hunk, ⌘Y / ⌘N | Agent hunks are marked in the gutter and tinted; one bar above the text, "Agent change K of N" with Keep ⌘Y and Reject ⌘N, acts on the hunk at or after the cursor. On Linux the keys are Ctrl+Shift+Y / Ctrl+Shift+N | One bar instead of buttons on each hunk; Ctrl+Y is Redo outside macOS |
 | Split view | Sessions bound to split panes (T053) | Not built | Blocked: `011-split-view` has a spec only, and the spec leaves the split itself to it. "Split right" in the tab bar is still a label |
 | Idle stop | Only agents that can load | Idle processes stop after 30 min whatever the agent supports | Resume falls back to a new conversation with a notice |
 | Permission card | "Claude Code wants to run a command" | Title "<agent> wants to run a command" / "<agent> wants to edit a file" with the command or the path relative to the session's folder; other kinds keep the agent's title | As the design; the edit's diff is in the tool card just above |
 | New session dialog | 600 wide | 560 wide (`NEW_SESSION_WIDTH`); its height follows the content and the worktree row reads "Branch … from <base> ▾" | Width chosen in T005; base is cycled by click, not a list |
-| Sidebar | AGENTS section under the sessions | Not shown; agents are picked in the New session dialog | Not in this spec's stories |
+| Agents in the sidebar (`ec65498`) | "+ Add" next to AGENTS · USAGE | No "+ Add" | Agents are added in the user settings (US6); there is no Settings page to open yet |
+| Agent usage (`ec65498`) | Plan name ("Subscription") on PLAN LIMITS | Left out | ACP's quota reports no plan name |
+| Agent usage (`ec65498`) | "Resets Mon 09:00", "In Coris · today" | Always relative ("Resets in 4 d 12 h"), and "In Coris · last 24 hours" | Coris has no time zone data; a local clock would need a new dependency |
+| Agent usage (`ec65498`) | Limits named "Current session", "Weekly · Fable" | Named as the agent reports them, after their pool's name when there are several pools ("Plan usage · 5-hour limit", "Fable weekly") | The design's rule: show limits in the agent's own terms |
+| Agent usage (`ec65498`) | Limits shown at any time | Only after the agent ran in this Coris session; the last snapshot stays until Coris quits | Quota comes over ACP from a running agent, which Coris does not start on its own |
 | Shots (T076) | — | `shot` gained `chat`, `chat=review` and `new-session`, served by `coris-fake-agent`; compared with `Main.dc.html` and `NewSession.dc.html` | The choice hints, the close button, "1 agent running" and "1 line" were fixed after the comparison |
 | Checks | T075 walkthrough | Walked through by the user with Claude Code; Codex side by side and the SC-003–006 / SC-010 measurements not recorded | Codex is not installed on the reference machine. §1 gates and the fake-agent paths of §2–§4 are covered by the window and process tests |
 | Composer "+" menu (`c31c1b2`) | "+" opens Attach file, Mention file, Browse the web | No "+" or Commands button | Attaching and mentioning files are out of scope for this milestone (Out of scope); a later spec |
 | Model menu (`c31c1b2`) | Effort slider and an Ultracode switch | Effort only when the agent offers a thought-level option; no Ultracode | Coris shows only what the agent offers over ACP (Out of scope: model settings beyond that) |
+| Timeline (`33b7fe5`) | A run's result on the group line ("3 passed", "exit 101") | The line count, or "failed" | ACP reports no exit code or test summary; Coris does not parse output |
+| Timeline (`33b7fe5`) | Plan item in progress drawn like a pending one | Its checkbox has an `agent`-colored border | Shows which item the agent is on |
+| Timeline (`33b7fe5`) | Permission card removed once decided | The outcome line ("Run ls · Allowed once") stays on the timeline | The decision stays visible in the transcript |
+| Usage popover (`4ec2942`) | Context bar split into Tool results and Messages | One bar segment for the whole context | ACP's `usage_update` reports only the tokens in use and the window size; the split is not reported, so it is left out as the changelog allows |
+| Usage popover (`4ec2942`) | Branch row for every session | Branch row only for worktree sessions | A session in the folder itself has no branch or base of its own |
+| Shots | — | `shot … chat=history` and `chat=usage` (the latter with the design's sample usage, as the fake reports none there); compared with `Main.dc.html` @ `4ec2942` | |
+| History (`4ec2942`) | Age of last activity | Age since the session was created (Coris sessions) or the agent's last activity (listed ones) | Coris keeps no last-activity time for its sessions |
+| Status line (`ab12363`) | Last item inside the scrolling transcript | Pinned under the transcript, above the composer, in the transcript's column | The transcript is a virtualised list of entries; at the bottom it looks the same |
+| Status line (`ab12363`) | Hidden while agent text is streaming in | Hidden while the agent's text is the last entry (its caret shows) | ACP does not say when a message is complete |
 | Mode menu (`c31c1b2`) | "· workspace default" on one mode, a dot on the button when it differs, "Defaults in Settings" link | None of the three | Workspace defaults for modes belong to `015-settings-permissions`; there is no Settings window to link to yet |
 
 ## Success Criteria *(mandatory)*

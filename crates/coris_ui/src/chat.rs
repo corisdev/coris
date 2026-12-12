@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use coris_agent::{
     Entry, FileReview, HunkState, Notice, PermissionKind, PermissionOptionKind, PermissionRequest,
-    PermissionState, PlanStatus, SessionId, SessionState, ToolCall, ToolStatus,
+    PermissionState, PlanStatus, SessionId, SessionState, ToolCall, ToolGroup, ToolStatus,
 };
 use coris_git::LineKind;
 use gpui_kit::component::input::TextareaState;
@@ -14,7 +14,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    WeakEntity, Window, div, list,
+    WeakEntity, Window, canvas, deferred, div, list, px,
 };
 
 use crate::agent_sessions::AgentSessions;
@@ -328,6 +328,35 @@ struct Item {
     review: Vec<FileReview>,
     outcome: Option<String>,
     workdir: PathBuf,
+    /// On the timeline: whether the entries before and after are too.
+    timeline: Option<(bool, bool)>,
+    /// For a tool call: its place in its group.
+    group: Option<GroupPlace>,
+    /// The session waits for a permission decision.
+    waiting: bool,
+}
+
+/// Where a tool call sits in its run of consecutive tool calls.
+enum GroupPlace {
+    /// The first call draws the group's line, and its own row when open.
+    First {
+        group: ToolGroup,
+        calls: Vec<ToolCall>,
+        open: bool,
+    },
+    /// Another call: its row when the group is open, else nothing.
+    Member { last: bool },
+}
+
+/// Entries drawn on the timeline (`Main.dc.html` @ `33b7fe5`); a decided
+/// permission request stays on it as its outcome line, a pending one is
+/// the card under it.
+fn on_timeline(entry: &Entry) -> bool {
+    match entry {
+        Entry::Agent { .. } | Entry::Thought { .. } | Entry::Plan { .. } | Entry::Tool(_) => true,
+        Entry::Permission(request) => request.state != PermissionState::Pending,
+        _ => false,
+    }
 }
 
 /// A click handler that runs `f` on the shell.
@@ -364,10 +393,11 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 s.menu,
                 a.still_starting.contains(&s.info.agent_id)
                     && s.info.state == SessionState::Starting,
+                status(s),
             )
         })
     };
-    let Some((info, composer, list_state, menu, still_starting)) = data else {
+    let Some((info, composer, list_state, menu, still_starting, status)) = data else {
         return div()
             .id("chat-view")
             .flex_1()
@@ -412,6 +442,7 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
             .child(chip().font_family(mono.clone()).child(branch.to_owned()))
             .child(chip().child("own worktree"));
     }
+    chips = chips.child(usage_button(&info, menu, &mono, cx));
 
     let weak_agents = agents.downgrade();
     let shell = cx.entity().downgrade();
@@ -430,6 +461,47 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 }
                 _ => (Vec::new(), None),
             };
+            let is_tool = |i: usize| matches!(entries.get(i), Some(Entry::Tool(_)));
+            let group = matches!(entry, Entry::Tool(_)).then(|| {
+                let first = (0..ix)
+                    .rev()
+                    .take_while(|&i| is_tool(i))
+                    .last()
+                    .unwrap_or(ix);
+                let open = s.groups.contains(&first);
+                if first == ix {
+                    let calls: Vec<ToolCall> = entries[ix..]
+                        .iter()
+                        .map_while(|e| match e {
+                            Entry::Tool(c) => Some(c.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    let group = ToolGroup::of(&calls.iter().collect::<Vec<_>>());
+                    (GroupPlace::First { group, calls, open }, true)
+                } else {
+                    (
+                        GroupPlace::Member {
+                            last: !is_tool(ix + 1),
+                        },
+                        open,
+                    )
+                }
+            });
+            // A closed group's other calls draw nothing.
+            let (group, shown) = match group {
+                Some((place, shown)) => (Some(place), shown),
+                None => (None, true),
+            };
+            if !shown {
+                return None;
+            }
+            let timeline = on_timeline(&entry).then(|| {
+                (
+                    ix > 0 && entries.get(ix - 1).is_some_and(on_timeline),
+                    entries.get(ix + 1).is_some_and(on_timeline),
+                )
+            });
             Some(Item {
                 entry,
                 expanded: s.expanded.contains(&ix),
@@ -438,22 +510,51 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 review,
                 outcome,
                 workdir: s.info.workdir.dir().to_path_buf(),
+                timeline,
+                group,
+                waiting: s.info.state == SessionState::NeedsApproval,
             })
         });
         match item {
-            Some(item) => div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(size(theme::CHAT_MAX_WIDTH))
-                        .px(size(theme::SPACE_24))
-                        .py(size(theme::SPACE_6))
-                        .child(entry_element(ix, item, &item_shell, &sid, &item_mono)),
-                )
-                .into_any_element(),
+            Some(item) => {
+                // The rows of an open group sit together, without the gap.
+                let (top, bottom) = match &item.group {
+                    Some(GroupPlace::First { open: true, .. }) => (theme::SPACE_6, 0.),
+                    Some(GroupPlace::Member { last }) => {
+                        (0., if *last { theme::SPACE_6 } else { 0. })
+                    }
+                    _ => (theme::SPACE_6, theme::SPACE_6),
+                };
+                let timeline = item.timeline;
+                let dot = timeline_dot(&item);
+                let element = entry_element(ix, item, &item_shell, &sid, &item_mono);
+                let inner = match timeline {
+                    Some((above, below)) => div()
+                        .flex()
+                        .child(timeline_rail(above, below, top, bottom, dot))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pt(size(top))
+                                .pb(size(bottom))
+                                .child(element),
+                        ),
+                    None => div().pt(size(top)).pb(size(bottom)).child(element),
+                };
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(size(theme::CHAT_MAX_WIDTH))
+                            .px(size(theme::SPACE_24))
+                            .child(inner),
+                    )
+                    .into_any_element()
+            }
             None => div().into_any_element(),
         }
     })
@@ -541,6 +642,9 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 })
                 .test_support(),
         )
+        .when_some(status, |this, since| {
+            this.child(status_line(since, &info.id, cx))
+        })
         .when(still_starting, |this| {
             let id = info.id.clone();
             this.child(
@@ -574,6 +678,427 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
             )
         })
         .child(composer::render(&info, &composer, menu, cx))
+        .child(composer_cap(&agents, &info.id, &composer))
+        .test_support()
+        .into_any_element()
+}
+
+/// Measures the chat as it paints and caps the composer at the whole rows
+/// that fit in its share of the height, so the field follows a resize and
+/// scrolls inside once its text reaches the cap.
+fn composer_cap(
+    agents: &Entity<AgentSessions>,
+    id: &SessionId,
+    composer: &Entity<TextareaState>,
+) -> impl IntoElement {
+    let agents = agents.downgrade();
+    let id = id.clone();
+    let composer = composer.clone();
+    canvas(
+        move |bounds, _, cx| {
+            let (Some(agents), Some(line)) = (agents.upgrade(), composer.read(cx).line_height())
+            else {
+                return;
+            };
+            if line <= px(0.) {
+                return;
+            }
+            let fit: f32 = bounds.size.height * theme::COMPOSER_MAX_SHARE / line;
+            let rows = (fit.floor() as usize).max(theme::COMPOSER_MIN_ROWS);
+            if agents.read(cx).session(&id).map(|s| s.composer_rows) == Some(rows) {
+                return;
+            }
+            // A notify raised while painting is lost; apply it after the frame.
+            cx.defer(move |cx| {
+                agents.update(cx, |a, _| {
+                    if let Some(s) = a.session_mut(&id) {
+                        s.composer_rows = rows;
+                    }
+                });
+                composer.update(cx, |c, cx| {
+                    c.set_auto_grow(theme::COMPOSER_MIN_ROWS, rows, cx)
+                });
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Tokens as the usage popover writes them: "950", "29k", "1.2M".
+fn compact_tokens(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{}k", (n + 500) / 1_000),
+        _ => {
+            let tenths = (n + 50_000) / 100_000;
+            if tenths.is_multiple_of(10) {
+                format!("{}M", tenths / 10)
+            } else {
+                format!("{}.{}M", tenths / 10, tenths % 10)
+            }
+        }
+    }
+}
+
+/// The usage button after the header's chips and, when open, its popover
+/// (US7.9–11): what the session works in, and what the agent reported.
+fn usage_button(
+    info: &coris_agent::SessionInfo,
+    menu: Option<composer::ComposerMenu>,
+    mono: &SharedString,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let open = menu == Some(composer::ComposerMenu::Usage);
+    let toggle = info.id.clone();
+    let heading = |text: &'static str| {
+        div()
+            .mb(size(theme::SPACE_6))
+            .text_size(size(theme::TEXT_XS))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color(theme::MUTED))
+            .child(text)
+    };
+    let section = |first: bool| {
+        div()
+            .pt(size(theme::SPACE_12))
+            .px(size(theme::SPACE_14))
+            .pb(size(theme::SPACE_10))
+            .when(!first, |d| {
+                d.border_t_1().border_color(color(theme::BORDER_STRONG))
+            })
+    };
+    let env_row = |glyph: IconName, name: String, detail: String| {
+        div()
+            .h(size(theme::ROW_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .whitespace_nowrap()
+            .child(icon(glyph, theme::BRANCH_ICON_SIZE, theme::MUTED))
+            .child(
+                div()
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono.clone())
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child(detail),
+            )
+    };
+    let value_row = |label: &'static str, note: Option<String>, value: String| {
+        div()
+            .h(size(theme::ROW_HEIGHT_COMPACT + theme::SPACE_2))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .child(div().flex_1().child(label))
+            .children(note.map(|n| {
+                div()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child(n)
+            }))
+            .child(
+                div()
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(value),
+            )
+    };
+    let popover = open.then(|| {
+        let folder = info
+            .folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dir = info.workdir.dir().display().to_string();
+        let dir = match std::env::var("HOME") {
+            Ok(home) if !home.is_empty() && dir.starts_with(&home) => {
+                format!("~{}", &dir[home.len()..])
+            }
+            _ => dir,
+        };
+        let mut env = section(true).child(heading("ENVIRONMENT")).child(env_row(
+            IconName::Folder,
+            folder,
+            dir,
+        ));
+        if let coris_agent::SessionWorkdir::Worktree { branch, base, .. } = &info.workdir {
+            env = env.child(env_row(
+                IconName::GitBranch,
+                branch.clone(),
+                format!("from {base} \u{b7} own worktree"),
+            ));
+        }
+        let usage = &info.usage;
+        let context = usage.context.map(|(used, window)| {
+            let share = if window == 0 {
+                0.
+            } else {
+                (used as f32 / window as f32).min(1.)
+            };
+            section(false)
+                .child(heading("CONTEXT"))
+                .child(
+                    div()
+                        .mb(size(theme::SPACE_8))
+                        .flex()
+                        .items_baseline()
+                        .gap(size(theme::SPACE_6))
+                        .child(
+                            div()
+                                .id("usage-context")
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(theme::FOREGROUND_BRIGHT))
+                                .child(format!("About {} tokens", compact_tokens(used)))
+                                .test_support(),
+                        )
+                        .child(
+                            div()
+                                .text_size(size(theme::TEXT_SM))
+                                .text_color(color(theme::MUTED))
+                                .child(format!(
+                                    "of {} \u{b7} {}%",
+                                    compact_tokens(window),
+                                    (share * 100.).round()
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(size(theme::USAGE_BAR_HEIGHT))
+                        .rounded(size(theme::USAGE_BAR_HEIGHT / 2.))
+                        .overflow_hidden()
+                        .bg(color(theme::SUNKEN))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui_kit::relative(share))
+                                .bg(color(theme::PRIMARY)),
+                        ),
+                )
+        });
+        let spent = (usage.tokens.is_some() || usage.cost.is_some()).then(|| {
+            let mut s = section(false).child(heading("USAGE \u{b7} THIS SESSION"));
+            if let Some((input, output)) = usage.tokens {
+                s = s
+                    .child(value_row("Input tokens", None, compact_tokens(input)))
+                    .child(value_row("Output tokens", None, compact_tokens(output)));
+            }
+            if let Some(cost) = &usage.cost {
+                s = s.child(value_row(
+                    "Cost",
+                    Some(format!("reported by {}", info.agent_name)),
+                    cost.clone(),
+                ));
+            }
+            s
+        });
+        deferred(
+            div()
+                .id("usage-popover")
+                .absolute()
+                .right_0()
+                .top(size(theme::USAGE_TOP))
+                .w(size(theme::USAGE_WIDTH))
+                .flex()
+                .flex_col()
+                .rounded(size(theme::RADIUS_POPOVER))
+                .border_1()
+                .border_color(color(theme::BORDER_STRONG))
+                .bg(color(theme::ELEVATED))
+                .shadow_lg()
+                .occlude()
+                .text_size(size(theme::TEXT_BASE))
+                .text_color(color(theme::FOREGROUND))
+                .child(env)
+                .children(context)
+                .children(spent)
+                .test_support(),
+        )
+    });
+    div()
+        .relative()
+        .flex()
+        .child(
+            div()
+                .id("session-usage")
+                .w(size(theme::USAGE_BUTTON_WIDTH))
+                .h(size(theme::USAGE_BUTTON_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_ICON_BUTTON))
+                .cursor_pointer()
+                .when(open, |b| b.bg(color(theme::ELEVATED)))
+                .hover(|b| b.bg(color(theme::ELEVATED)))
+                .child(icon(
+                    IconName::Gauge,
+                    theme::ICON_SIZE_SMALL,
+                    if open {
+                        theme::FOREGROUND_BRIGHT
+                    } else {
+                        theme::MUTED
+                    },
+                ))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_composer_menu(&toggle, composer::ComposerMenu::Usage, cx)
+                }))
+                .test_support(),
+        )
+        .children(popover)
+        .into_any_element()
+}
+
+/// What the status line under the transcript says (`Main.dc.html` @
+/// `ab12363`): one verb per turn, as Claude Code's spinner does, also while
+/// a tool call runs (its group line names that work).
+const STATUS_VERBS: [&str; 40] = [
+    "Accomplishing",
+    "Baking",
+    "Brewing",
+    "Calculating",
+    "Cerebrating",
+    "Churning",
+    "Coalescing",
+    "Cogitating",
+    "Computing",
+    "Conjuring",
+    "Considering",
+    "Cooking",
+    "Crafting",
+    "Crunching",
+    "Deliberating",
+    "Determining",
+    "Forging",
+    "Generating",
+    "Hatching",
+    "Ideating",
+    "Inferring",
+    "Manifesting",
+    "Marinating",
+    "Mulling",
+    "Musing",
+    "Noodling",
+    "Percolating",
+    "Pondering",
+    "Processing",
+    "Puttering",
+    "Ruminating",
+    "Simmering",
+    "Spinning",
+    "Stewing",
+    "Synthesizing",
+    "Thinking",
+    "Tinkering",
+    "Transmuting",
+    "Vibing",
+    "Working",
+];
+
+/// The turn's verb: fixed for the turn, different from turn to turn.
+fn status_verb(since: std::time::Instant) -> &'static str {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    since.hash(&mut h);
+    STATUS_VERBS[h.finish() as usize % STATUS_VERBS.len()]
+}
+
+/// The status line while a turn runs; none while the agent's text streams
+/// in (its caret shows the work) or while a permission card waits.
+fn status(s: &crate::agent_sessions::SessionView) -> Option<std::time::Instant> {
+    let since = s.running_since?;
+    let entries = s.conversation.entries();
+    if s.info.state != SessionState::Running || matches!(entries.last(), Some(Entry::Agent { .. }))
+    {
+        return None;
+    }
+    Some(since)
+}
+
+fn status_line(since: std::time::Instant, id: &SessionId, cx: &mut Context<Shell>) -> AnyElement {
+    let still = cx.reduce_motion();
+    let ring = icon(
+        IconName::LoaderCircle,
+        theme::TIMELINE_SPINNER,
+        theme::AGENT,
+    );
+    let spinner = if still {
+        ring.into_any_element()
+    } else {
+        gpui_kit::AnimationExt::with_animation(
+            ring,
+            "status-spinner",
+            gpui_kit::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+            |svg, delta| {
+                svg.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::percentage(
+                    delta,
+                )))
+            },
+        )
+        .into_any_element()
+    };
+    let text = format!("{}\u{2026}", status_verb(since));
+    let activity = div()
+        .id("status-verb")
+        .aria_label(text.clone())
+        .child(text)
+        .min_w_0()
+        .truncate()
+        .test_support();
+    let stop = id.clone();
+    div()
+        .id("chat-status")
+        .w_full()
+        .max_w(size(theme::CHAT_MAX_WIDTH))
+        .px(size(theme::SPACE_24))
+        .pb(size(theme::SPACE_8))
+        .child(
+            div()
+                .h(size(theme::STATUS_LINE_HEIGHT))
+                .ml(size(-theme::TIMELINE_SPINNER_OFFSET))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .whitespace_nowrap()
+                .text_size(size(theme::TEXT_BASE))
+                .text_color(color(theme::MUTED))
+                .child(
+                    div()
+                        .mr(size(theme::STATUS_SPINNER_GAP))
+                        .flex()
+                        .child(spinner),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(color(theme::FOREGROUND))
+                        .child(activity),
+                )
+                .child(div().flex_1())
+                .child(crate::agent_sessions::elapsed(since))
+                .child("\u{b7}")
+                .child(
+                    div()
+                        .id("status-stop")
+                        .flex()
+                        .items_center()
+                        .gap(size(theme::SPACE_5))
+                        .cursor_pointer()
+                        .child(composer::keycap("Esc").text_color(color(theme::FOREGROUND)))
+                        .child("to interrupt")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.agents.read(cx).cancel(&stop);
+                        }))
+                        .test_support(),
+                ),
+        )
         .test_support()
         .into_any_element()
 }
@@ -591,6 +1116,91 @@ fn notice_box(id: &'static str, border: u32) -> Stateful<Div> {
         .gap(size(theme::SPACE_8))
         .text_size(size(theme::TEXT_BASE))
         .border_color(color(border))
+}
+
+/// What marks an entry on the timeline: a dot of a color, the spinner of
+/// a running group, or nothing (thoughts, plans, an open group's rows).
+enum Mark {
+    Dot(u32),
+    Spinner,
+    None,
+}
+
+fn timeline_dot(item: &Item) -> Mark {
+    match (&item.entry, &item.group) {
+        (Entry::Agent { .. }, _) => Mark::Dot(theme::SUBTLE),
+        (_, Some(GroupPlace::First { group, calls, .. })) => {
+            if group.running.is_some() {
+                Mark::Spinner
+            } else if group.failed > 0 {
+                Mark::Dot(theme::DANGER)
+            } else if calls.iter().all(|c| c.status == ToolStatus::Cancelled) {
+                Mark::Dot(theme::SUBTLE)
+            } else {
+                Mark::Dot(theme::SUCCESS)
+            }
+        }
+        _ => Mark::None,
+    }
+}
+
+/// The left column of a timeline entry: its part of the line, and its mark
+/// on the entry's first line.
+fn timeline_rail(above: bool, below: bool, top: f32, bottom: f32, mark: Mark) -> Div {
+    let mark_top = top + theme::TIMELINE_DOT_TOP;
+    div()
+        .relative()
+        .w(size(theme::TIMELINE_INSET))
+        .flex_shrink_0()
+        .child(
+            div()
+                .absolute()
+                .left(size(theme::TIMELINE_LINE_X))
+                .w(size(1.))
+                .top(size(if above { 0. } else { mark_top }))
+                .bottom(size(if below {
+                    0.
+                } else {
+                    bottom + theme::TIMELINE_LINE_END
+                }))
+                .bg(color(theme::BORDER_STRONG)),
+        )
+        .map(|rail| match mark {
+            Mark::Dot(token) => rail.child(
+                div()
+                    .absolute()
+                    .left(size(-theme::TIMELINE_RING))
+                    .top(size(mark_top - theme::TIMELINE_RING))
+                    .size(size(theme::DOT_SIZE + 2. * theme::TIMELINE_RING))
+                    .rounded_full()
+                    .border(size(theme::TIMELINE_RING))
+                    .border_color(color(theme::BACKGROUND))
+                    .bg(color(token)),
+            ),
+            Mark::Spinner => rail.child(
+                div()
+                    .absolute()
+                    .left(size(-theme::TIMELINE_SPINNER_OFFSET))
+                    .top(size(mark_top - theme::TIMELINE_SPINNER_OFFSET))
+                    .bg(color(theme::BACKGROUND))
+                    .rounded_full()
+                    .child(gpui_kit::AnimationExt::with_animation(
+                        icon(
+                            IconName::LoaderCircle,
+                            theme::TIMELINE_SPINNER,
+                            theme::AGENT,
+                        ),
+                        "timeline-spinner",
+                        gpui_kit::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                        |svg, delta| {
+                            svg.with_transformation(gpui_kit::Transformation::rotate(
+                                gpui_kit::percentage(delta),
+                            ))
+                        },
+                    )),
+            ),
+            Mark::None => rail,
+        })
 }
 
 fn entry_element(
@@ -644,19 +1254,15 @@ fn entry_element(
                 .child(
                     div()
                         .id(eid("thought", ix))
-                        .h(size(theme::THOUGHT_ROW_HEIGHT))
+                        .min_h(size(theme::TIMELINE_LINE_HEIGHT))
                         .flex()
                         .items_center()
+                        .gap(size(theme::SPACE_6))
                         .cursor_pointer()
+                        .text_size(size(theme::TEXT_BASE))
                         .text_color(color(theme::MUTED))
-                        .child(format!(
-                            "Thought for {secs}s {}",
-                            if item.expanded {
-                                "\u{2304}"
-                            } else {
-                                "\u{203a}"
-                            }
-                        ))
+                        .child(format!("Thought for {secs}s"))
+                        .child(chevron(item.expanded))
                         .on_click(act(shell, move |this, _, cx| {
                             this.toggle_entry(&sid, ix, cx)
                         }))
@@ -675,23 +1281,57 @@ fn entry_element(
                 .into_any_element()
         }
         Entry::Plan { items } => {
-            let mut plan = div().id(eid("entry", ix)).flex().flex_col();
+            // A card of checkboxes (`Main.dc.html` @ `33b7fe5`).
+            let mut plan = div()
+                .id(eid("entry", ix))
+                .flex()
+                .flex_col()
+                .py(size(theme::SPACE_8))
+                .px(size(theme::SPACE_12))
+                .border_1()
+                .border_color(color(theme::BORDER_STRONG))
+                .rounded(size(theme::RADIUS_CARD))
+                .text_size(size(theme::TEXT_BASE))
+                .line_height(size(theme::TIMELINE_LINE_HEIGHT));
             for (n, p) in items.iter().enumerate() {
-                let (glyph, done) = match p.status {
-                    PlanStatus::Pending => ("\u{25cb}", false),
-                    PlanStatus::InProgress => ("\u{25d0}", false),
-                    PlanStatus::Done => ("\u{2713}", true),
-                };
+                let done = p.status == PlanStatus::Done;
+                let current = p.status == PlanStatus::InProgress;
                 plan = plan.child(
                     div()
                         .id(ElementId::Name(format!("plan-{ix}-{n}").into()))
-                        .h(size(theme::PLAN_ROW_HEIGHT))
                         .flex()
                         .items_center()
                         .gap(size(theme::SPACE_8))
-                        .when(done, |r| r.text_color(color(theme::MUTED)).line_through())
-                        .child(glyph)
-                        .child(p.text.clone())
+                        .text_color(color(if done {
+                            theme::MUTED
+                        } else {
+                            theme::FOREGROUND_BRIGHT
+                        }))
+                        .child(
+                            div()
+                                .size(size(theme::PLAN_CHECKBOX))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(size(theme::RADIUS_CHECKBOX))
+                                .border(size(theme::PLAN_CHECKBOX_BORDER))
+                                .border_color(color(if done {
+                                    theme::SUCCESS
+                                } else if current {
+                                    theme::AGENT
+                                } else {
+                                    theme::SUBTLE
+                                }))
+                                .when(done, |b| {
+                                    b.bg(color(theme::SUCCESS))
+                                        .text_color(color(theme::PANEL))
+                                        .text_size(size(theme::TEXT_PLAN_TICK))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("\u{2713}")
+                                }),
+                        )
+                        .child(div().when(done, |t| t.line_through()).child(p.text.clone()))
                         .test_support(),
                 );
             }
@@ -704,7 +1344,155 @@ fn entry_element(
     }
 }
 
+/// A tool call: the group's line on its first call, and the call's row
+/// when the group is open (`Main.dc.html` @ `33b7fe5`).
 fn tool_element(
+    ix: usize,
+    call: &ToolCall,
+    item: &Item,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+    mono: &SharedString,
+) -> AnyElement {
+    match &item.group {
+        Some(GroupPlace::First { group, calls, open }) => {
+            let mut frame = div()
+                .id(eid("entry", ix))
+                .flex()
+                .flex_col()
+                .child(group_line(ix, group, calls, *open, item, shell, sid, mono));
+            if *open {
+                frame = frame.child(
+                    div()
+                        .mt(size(theme::SPACE_4))
+                        .child(tool_row(ix, call, item, shell, sid, mono)),
+                );
+            }
+            frame.test_support().into_any_element()
+        }
+        _ => div()
+            .id(eid("entry", ix))
+            .child(tool_row(ix, call, item, shell, sid, mono))
+            .test_support()
+            .into_any_element(),
+    }
+}
+
+/// What a tool call names: its command, else its path inside the
+/// session's folder, else its title.
+fn tool_target(call: &ToolCall, workdir: &Path) -> String {
+    match (&call.command, call.targets().first()) {
+        (Some(command), _) => command.clone(),
+        (None, Some(path)) => path
+            .strip_prefix(workdir)
+            .unwrap_or(path)
+            .display()
+            .to_string(),
+        (None, None) => call.title.clone(),
+    }
+}
+
+/// "+51 −3" as two colored spans.
+fn line_counts(added: usize, removed: usize) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    if added > 0 {
+        out.push(
+            div()
+                .text_color(color(theme::SUCCESS))
+                .child(format!("+{added}"))
+                .into_any_element(),
+        );
+    }
+    if removed > 0 {
+        out.push(
+            div()
+                .text_color(color(theme::DANGER))
+                .child(format!("\u{2212}{removed}"))
+                .into_any_element(),
+        );
+    }
+    out
+}
+
+fn chevron(open: bool) -> AnyElement {
+    icon(
+        if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        },
+        theme::TIMELINE_CHEVRON,
+        theme::MUTED,
+    )
+    .into_any_element()
+}
+
+/// The group's one line: what its calls did, or the latest running one.
+#[allow(clippy::too_many_arguments)]
+fn group_line(
+    ix: usize,
+    group: &ToolGroup,
+    calls: &[ToolCall],
+    open: bool,
+    item: &Item,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+    mono: &SharedString,
+) -> AnyElement {
+    let sid = sid.clone();
+    let mut line = div()
+        .id(eid("tool-group", ix))
+        .min_h(size(theme::TIMELINE_LINE_HEIGHT))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_size(size(theme::TEXT_BASE))
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .on_click(act(shell, move |this, _, cx| {
+            this.toggle_group(&sid, ix, cx)
+        }));
+    match group.running.and_then(|i| calls.get(i)) {
+        Some(running) => {
+            line = line
+                .child(running.kind.verb_ing())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone())
+                        .child(format!("{}\u{2026}", tool_target(running, &item.workdir))),
+                )
+                .when(item.waiting, |l| {
+                    l.child(
+                        div()
+                            .text_color(color(theme::MUTED))
+                            .child("waiting for your approval"),
+                    )
+                });
+        }
+        None => {
+            line = line
+                .child(div().min_w_0().truncate().child(group.summary.clone()))
+                .children(line_counts(group.added, group.removed))
+                .when(group.failed > 0, |l| {
+                    l.child(div().text_color(color(theme::MUTED)).child("\u{b7}"))
+                        .child(
+                            div()
+                                .id(eid("tool-group-failed", ix))
+                                .text_color(color(theme::DANGER))
+                                .child(format!("{} failed", group.failed))
+                                .test_support(),
+                        )
+                });
+        }
+    }
+    line.child(chevron(open)).test_support().into_any_element()
+}
+
+/// One call of an open group; a click opens its output or diff in place.
+fn tool_row(
     ix: usize,
     call: &ToolCall,
     item: &Item,
@@ -719,41 +1507,60 @@ fn tool_element(
         ToolStatus::Cancelled => ("\u{2013}", theme::MUTED),
     };
     let target_path = call.targets().into_iter().next();
-    let target = match (&call.command, &target_path) {
-        (Some(command), _) => command.clone(),
-        (None, Some(path)) => path
-            .strip_prefix(&item.workdir)
-            .unwrap_or(path)
-            .display()
-            .to_string(),
-        (None, None) => call.title.clone(),
-    };
-    let result = if call.added > 0 || call.removed > 0 {
-        Some(format!("+{} \u{2212}{}", call.added, call.removed))
+    let has_body = !call.output.is_empty() || !call.diffs.is_empty();
+    let result: Option<AnyElement> = if call.added > 0 || call.removed > 0 {
+        Some(
+            div()
+                .flex()
+                .gap(size(theme::SPACE_4))
+                .children(line_counts(call.added, call.removed))
+                .into_any_element(),
+        )
+    } else if call.status == ToolStatus::Failed {
+        Some(
+            div()
+                .text_color(color(theme::DANGER))
+                .child("failed")
+                .into_any_element(),
+        )
     } else if !call.output.is_empty() && call.status.is_finished() {
         let lines: usize = call.output.iter().map(|o| o.lines().count()).sum();
-        Some(if lines == 1 {
-            "1 line".to_owned()
-        } else {
-            format!("{lines} lines")
-        })
+        Some(
+            div()
+                .text_color(color(theme::MUTED))
+                .child(if lines == 1 {
+                    "1 line".to_owned()
+                } else {
+                    format!("{lines} lines")
+                })
+                .into_any_element(),
+        )
     } else {
         None
     };
     let sid_toggle = sid.clone();
     let row = div()
         .id(eid("tool", ix))
-        .h(size(theme::TOOL_ROW_HEIGHT))
-        .px(size(theme::SPACE_12))
+        .h(size(theme::TIMELINE_ROW_HEIGHT))
+        .px(size(theme::SPACE_6))
         .flex()
         .items_center()
-        .gap(size(theme::SPACE_6))
+        .gap(size(theme::SPACE_8))
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
         .whitespace_nowrap()
-        .cursor_pointer()
         .text_size(size(theme::TEXT_BASE))
+        .when(has_body, |r| {
+            r.cursor_pointer()
+                .hover(|r| r.bg(color(theme::ELEVATED)))
+                .on_click(act(shell, move |this, _, cx| {
+                    this.toggle_entry(&sid_toggle, ix, cx)
+                }))
+        })
         .child(
             div()
                 .id(eid("tool-status", ix))
+                .w(size(theme::SPACE_12))
+                .flex_shrink_0()
                 .text_color(color(token))
                 .child(glyph)
                 .test_support(),
@@ -765,13 +1572,19 @@ fn tool_element(
                 .truncate()
                 .font_family(mono.clone())
                 .text_color(color(theme::MUTED))
-                .child(target),
+                .child(tool_target(call, &item.workdir)),
         )
         .child(div().flex_1())
-        .children(result.map(|r| div().text_color(color(theme::MUTED)).child(r)))
+        .children(result)
         .when_some(target_path.filter(|p| p.is_file()), |row, path| {
             row.child(
-                link(eid("tool-open", ix), "Open")
+                div()
+                    .id(eid("tool-open", ix))
+                    .ml(size(theme::SPACE_6))
+                    .cursor_pointer()
+                    .text_color(color(theme::MUTED))
+                    .hover(|l| l.text_color(color(theme::FOREGROUND_BRIGHT)))
+                    .child("Open")
                     .on_click({
                         let shell = shell.clone();
                         move |_, window, cx| {
@@ -785,100 +1598,88 @@ fn tool_element(
                     .test_support(),
             )
         })
-        .on_click(act(shell, move |this, _, cx| {
-            this.toggle_entry(&sid_toggle, ix, cx)
-        }))
+        .when(has_body, |r| r.child(chevron(item.expanded)))
         .test_support();
-    let mut frame = div()
-        .id(eid("entry", ix))
-        .flex()
-        .flex_col()
-        .border_1()
-        .border_color(color(theme::BORDER))
-        .rounded(size(theme::RADIUS_CARD))
-        .overflow_hidden()
-        .child(row);
-    if item.expanded && !call.output.is_empty() {
+    let mut frame = div().flex().flex_col().child(row);
+    if !item.expanded {
+        return frame.into_any_element();
+    }
+    // The body: a sunken block of code-font lines, cut after
+    // `TOOL_OUTPUT_LINES`.
+    let block = |id: ElementId| {
+        div()
+            .id(id)
+            .mt(size(theme::SPACE_2))
+            .mb(size(theme::SPACE_6))
+            .ml(size(theme::TIMELINE_BODY_INSET))
+            .py(size(theme::SPACE_6))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(size(theme::RADIUS_BUTTON))
+            .bg(color(theme::SUNKEN))
+            .font_family(mono.clone())
+            .text_size(size(theme::TEXT_SM))
+            .line_height(size(theme::TIMELINE_CODE_LINE_HEIGHT))
+    };
+    let code_line = |text: String, token: u32, bg: Option<u32>| {
+        div()
+            .px(size(theme::SPACE_10))
+            .whitespace_nowrap()
+            .text_color(color(token))
+            .when_some(bg, |d, bg| d.bg(color(bg)))
+            .child(text)
+    };
+    let more = |n: usize| {
+        div()
+            .px(size(theme::SPACE_10))
+            .text_color(color(theme::MUTED))
+            .child(format!("\u{2026} {n} more lines"))
+    };
+    if !call.output.is_empty() {
         let text = call.output.join("\n");
         let lines: Vec<&str> = text.lines().collect();
         let shown = lines.len().min(theme::TOOL_OUTPUT_LINES);
         frame = frame.child(
-            div()
-                .id(eid("tool-output", ix))
-                .px(size(theme::SPACE_12))
-                .py(size(theme::SPACE_6))
-                .bg(color(theme::SUNKEN))
-                .font_family(mono.clone())
-                .text_size(size(theme::TEXT_SM))
-                .child(lines[..shown].join("\n"))
-                .when(lines.len() > shown, |o| {
-                    o.child(
-                        div()
-                            .text_color(color(theme::MUTED))
-                            .child(format!("\u{2026} {} more lines", lines.len() - shown)),
-                    )
-                })
+            block(eid("tool-output", ix))
+                .children(
+                    lines[..shown]
+                        .iter()
+                        .map(|l| code_line((*l).to_owned(), theme::MUTED, None)),
+                )
+                .when(lines.len() > shown, |b| b.child(more(lines.len() - shown)))
                 .test_support(),
         );
     }
-    // The inline diff of an edit, up to 12 lines; all of it once expanded.
     for (n, diff) in call.diffs.iter().enumerate() {
         let file =
             coris_git::diff_texts(&diff.path, diff.old_text.as_deref(), Some(&diff.new_text));
-        let mut lines: Vec<(LineKind, String)> = Vec::new();
-        for hunk in &file.hunks {
-            for line in &hunk.lines {
-                lines.push((line.kind, line.text.clone()));
-            }
-        }
-        let limit = if item.expanded {
-            lines.len()
-        } else {
-            lines.len().min(theme::INLINE_DIFF_LINES)
-        };
-        let mut block = div()
-            .id(ElementId::Name(format!("tool-diff-{ix}-{n}").into()))
-            .flex()
-            .flex_col()
-            .font_family(mono.clone())
-            .text_size(size(theme::TEXT_SM))
-            .border_t_1()
-            .border_color(color(theme::BORDER));
-        for (kind, text) in &lines[..limit] {
-            let (mark, bg) = match kind {
-                LineKind::Added => ("+", Some(theme::ADDED_BACKGROUND)),
-                LineKind::Removed => ("-", Some(theme::REMOVED_BACKGROUND)),
-                LineKind::Context => (" ", None),
-            };
-            block = block.child(
-                div()
-                    .px(size(theme::SPACE_12))
-                    .whitespace_nowrap()
-                    .when_some(bg, |d, bg| d.bg(color(bg)))
-                    .child(format!("{mark} {text}")),
-            );
-        }
-        if lines.len() > limit {
-            let sid = sid.clone();
-            block = block.child(
-                div()
-                    .px(size(theme::SPACE_12))
-                    .py(size(theme::SPACE_4))
-                    .child(
-                        link(
-                            ElementId::Name(format!("tool-full-diff-{ix}-{n}").into()),
-                            "Show full diff",
-                        )
-                        .on_click(act(shell, move |this, _, cx| {
-                            this.toggle_entry(&sid, ix, cx)
-                        }))
-                        .test_support(),
+        let lines: Vec<(LineKind, String)> = file
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter().map(|l| (l.kind, l.text.clone())))
+            .collect();
+        let shown = lines.len().min(theme::TOOL_OUTPUT_LINES);
+        frame = frame.child(
+            block(ElementId::Name(format!("tool-diff-{ix}-{n}").into()))
+                .children(lines[..shown].iter().map(|(kind, text)| match kind {
+                    LineKind::Added => code_line(
+                        format!("+{text}"),
+                        theme::SUCCESS,
+                        Some(theme::TIMELINE_ADDED),
                     ),
-            );
-        }
-        frame = frame.child(block.test_support());
+                    LineKind::Removed => code_line(
+                        format!("-{text}"),
+                        theme::DANGER,
+                        Some(theme::TIMELINE_REMOVED),
+                    ),
+                    LineKind::Context => code_line(format!(" {text}"), theme::MUTED, None),
+                }))
+                .when(lines.len() > shown, |b| b.child(more(lines.len() - shown)))
+                .test_support(),
+        );
     }
-    frame.test_support().into_any_element()
+    frame.into_any_element()
 }
 
 /// "Allowed once", "Always allowed", "Denied", "Cancelled".
@@ -1377,6 +2178,24 @@ fn summary_element(
 
 impl Shell {
     /// Expands or collapses a thought, a tool call or a review.
+    /// Opens or closes the tool call group starting at `first`; its rows
+    /// are measured again.
+    pub(crate) fn toggle_group(&mut self, id: &SessionId, first: usize, cx: &mut Context<Self>) {
+        self.agents.update(cx, |a, cx| {
+            if let Some(s) = a.session_mut(id) {
+                if !s.groups.remove(&first) {
+                    s.groups.insert(first);
+                }
+                let end = s.conversation.entries()[first..]
+                    .iter()
+                    .position(|e| !matches!(e, Entry::Tool(_)))
+                    .map_or(s.conversation.entries().len(), |n| first + n);
+                s.list.splice(first..end, end - first);
+            }
+            cx.notify();
+        });
+    }
+
     pub(crate) fn toggle_entry(&mut self, id: &SessionId, ix: usize, cx: &mut Context<Self>) {
         self.agents.update(cx, |a, cx| {
             if let Some(s) = a.session_mut(id) {
@@ -1582,5 +2401,19 @@ impl Shell {
             a.mark_dirty(id);
             cx.notify();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compact_tokens;
+
+    #[test]
+    fn tokens_read_as_in_the_design() {
+        assert_eq!(compact_tokens(950), "950");
+        assert_eq!(compact_tokens(29_400), "29k");
+        assert_eq!(compact_tokens(184_000), "184k");
+        assert_eq!(compact_tokens(1_000_000), "1M");
+        assert_eq!(compact_tokens(1_250_000), "1.3M");
     }
 }

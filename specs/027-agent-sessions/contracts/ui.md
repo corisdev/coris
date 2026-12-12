@@ -11,7 +11,7 @@ Layout, sizes and wording come from the specs named in [spec.md](../spec.md) (`0
   - the state at the end: a spinner and the elapsed time for Running, the Approve chip for Needs approval, "Starting…", "Idle", "Done", or "Failed" in `danger`.
   - A small hollow dot marks a session whose agent process is stopped; it reconnects on demand.
 - **Click** selects the session.
-- **Menu** (right-click or "⋯"): Rename, Open in terminal, Show ACP log, End session (live sessions), Reconnect (disconnected), Retry (Failed), Remove worktree (ended worktree sessions), Remove from list (ended).
+- **Menu** (right-click or "⋯"): Rename, Open in terminal, Show ACP log, End session (live sessions), Reconnect (disconnected), Retry (Failed), Remove worktree (ended worktree sessions), Close session (no turn running; out of the sidebar, kept in the history), Delete session (ended). A × on hover closes the session too.
 - **"+ New session"** opens the dialog.
 
 ## Title bar and status bar
@@ -35,6 +35,12 @@ Built to `006-new-session` and `NewSession.dc.html`:
 - **TASK**: multi-line. ⌘/Ctrl+⏎ starts.
 - **Start session**: validation messages appear under the branch field. Worktree creation runs in the background. The dialog closes once the session exists.
 
+## Agents and usage (`agent_usage.rs`)
+
+- At the foot of the sessions sidebar (`Main.dc.html` @ `ec65498`): "AGENTS · USAGE", then a 26-high row per registry agent: a 7 dot, the name, and "Not installed" or a 44×4 meter and the percentage (30 wide, `TEXT_SM`) of the tightest limit the agent reports. Blue (`primary`) below 70%, `warning` from 70%, `danger` from 90%; the percentage is `muted` below 70%.
+- A click opens the usage popover above the section (380 wide): agent tabs, Refresh and Close; PLAN LIMITS (name, "<p>% used", bar, "Resets in …"); IN CORIS · LAST 24 HOURS (Sessions, Tokens "in … · out …", Cost "reported by the agent"); a footer with when the limits were reported. Escape, Close or a click beside it closes it.
+- Quota comes from `AgentEvent::Quota` (ACP `quota/status` at start and on Refresh, and `quota/status_update`); nothing starts an agent.
+
 ## Chat (`chat.rs`)
 
 A virtualised `gpui::list`, max 760 wide, centred. The entries follow R15:
@@ -51,6 +57,7 @@ A virtualised `gpui::list`, max 760 wide, centred. The entries follow R15:
 | Turn summary | "<n> files changed +a −r · Review · Keep all · Reject all"; after a decision, "Kept" / "Rejected 2 of 5 hunks" |
 | Notices | "Stopped by you"; "Still starting… · Cancel"; "Disconnected: <hint> · Reconnect"; failure box with the hint, "Show output", Retry and Open in terminal; "Login needed" with the agent's methods (a terminal method opens a terminal tab); "Cannot continue this conversation · Start new conversation"; "New conversation" divider |
 
+- **Status line** (`Main.dc.html` @ `ab12363`): under the transcript while a turn runs, 24 high, `TEXT_BASE` in `muted`: the spinner (11, `agent`), one verb per turn in `foreground`, picked from a Claude Code style list and kept while tool calls run (their group line says what runs), then on the right the elapsed time, "·" and an "Esc" keycap with "to interrupt" (a click stops the turn). Hidden while the last entry is the agent's text and in Needs approval. Reduce motion: a still spinner.
 - The view follows the bottom while the user is at the bottom. Scrolling up stops it, and a "↓ New messages" pill returns to the end.
 - Expanding and collapsing fades over 120 ms, and nothing jumps while text streams.
 - Number keys, ⏎ and Esc act on the oldest pending request when the composer is empty (US3.8).
@@ -65,6 +72,7 @@ A virtualised `gpui::list`, max 760 wide, centred. The entries follow R15:
 
 - One rounded field, with the controls on its bottom row inside it. The placeholder is "Ask <agent name>".
 - ⏎ sends and ⇧⏎ adds a newline.
+- The field starts at 2 rows and grows with its text up to the whole rows that fit in 35% of the chat's height, then scrolls inside; the cap is measured as the chat paints, so it follows the window as it is resized, and the field shrinks back as text is removed or sent.
 - Disabled with a reason in Starting ("Starting…"), Done (resumable: "Send a message to continue") and Failed.
 - Send becomes Stop while a turn runs, and Esc in an empty composer stops it.
 - **Agent**: the session's agent, fixed. **Model**: the agent's model option (category `model`), hidden when absent; the button shows the model and the effort. **Mode**: the agent's modes, with a mode that skips permissions confirmed once.

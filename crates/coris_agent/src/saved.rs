@@ -84,6 +84,13 @@ mod tests {
             changes: ChangeTally::default(),
             modes: Default::default(),
             config: vec![],
+            usage: crate::SessionUsage {
+                context: Some((29_000, 200_000)),
+                tokens: Some((184_000, 12_000)),
+                cost: Some("$0.84".into()),
+                spent: Some((84, "USD".into())),
+            },
+            closed: true,
         }
     }
 

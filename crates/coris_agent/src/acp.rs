@@ -12,15 +12,16 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities,
-    ContentBlock, FileSystemCapabilities, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-    PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus, PlanUpdateContent,
-    PromptRequest, ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
-    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigOptionValue, SessionConfigSelectOptions, SessionModeState, SessionNotification,
-    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    StopReason as AcpStopReason, TextContent, ToolCallContent, ToolCallStatus,
-    ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
+    ContentBlock, FileSystemCapabilities, InitializeRequest, ListSessionsRequest,
+    LoadSessionRequest, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry,
+    PlanEntryStatus, PlanUpdateContent, PromptRequest, QuotaStatusRequest,
+    QuotaStatusUpdateNotification, ReadTextFileRequest, ReadTextFileResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
+    SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionModeRequest, StopReason as AcpStopReason, TextContent, ToolCallContent,
+    ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
@@ -32,13 +33,19 @@ use crate::conversation::{
     ProposedDiff, ToolCallFields, ToolKind, ToolStatus, Update,
 };
 use crate::process::Pipes;
-use crate::{AgentError, ConfigChoice, ConfigKind, ConfigValue, ModeChoice, SessionModes};
+use crate::{
+    AgentError, ConfigChoice, ConfigKind, ConfigValue, ListedSession, ModeChoice, QuotaMeter,
+    QuotaPool, SessionModes,
+};
 
 /// What the agent offered in `initialize`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AgentInfo {
     pub load_session: bool,
     pub resume_session: bool,
+    pub list_sessions: bool,
+    /// `quota/status` and `quota/status_update` (FR-022).
+    pub quota: bool,
     pub login_methods: Vec<LoginMethod>,
 }
 
@@ -130,6 +137,20 @@ pub(crate) enum AgentUpdate {
     Conversation(Update),
     Mode(String),
     Config(Vec<ConfigChoice>),
+    /// `usage_update`: tokens in the context window, its size, and the cost
+    /// as an amount and a currency.
+    Usage {
+        context: (u64, u64),
+        cost: Option<(f64, String)>,
+    },
+}
+
+/// How a turn ended, and the session's input and output tokens when the
+/// agent reports them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Prompted {
+    pub stop: StopReason,
+    pub tokens: Option<(u64, u64)>,
 }
 
 pub(crate) type Reply<T> = Box<dyn FnOnce(T) + Send>;
@@ -163,6 +184,8 @@ pub(crate) enum Incoming {
         content: String,
         reply: Reply<Result<(), FsError>>,
     },
+    /// `quota/status_update`: the agent's whole quota snapshot.
+    Quota(Vec<QuotaPool>),
 }
 
 /// The client's side of one connection.
@@ -183,7 +206,8 @@ pub(crate) async fn connect<R>(
         incoming: lines,
     } = pipes;
     let transport = Lines::new(outgoing.sink_map_err(std::io::Error::other), lines);
-    let (updates, permissions, reads, writes) = (
+    let (updates, permissions, reads, writes, quotas) = (
+        incoming.clone(),
         incoming.clone(),
         incoming.clone(),
         incoming.clone(),
@@ -200,6 +224,13 @@ pub(crate) async fn connect<R>(
                         update,
                     });
                 }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |n: QuotaStatusUpdateNotification, _cx| {
+                let _ = quotas.unbounded_send(Incoming::Quota(quota_pools(n.pools)));
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -333,6 +364,8 @@ impl Conn {
         Ok(AgentInfo {
             load_session: caps.load_session,
             resume_session: caps.session_capabilities.resume.is_some(),
+            list_sessions: caps.session_capabilities.list.is_some(),
+            quota: caps.quota.is_some(),
             login_methods: response
                 .auth_methods
                 .into_iter()
@@ -403,7 +436,7 @@ impl Conn {
         &self,
         session: &str,
         text: String,
-    ) -> BoxFuture<'static, Result<StopReason, AcpError>> {
+    ) -> BoxFuture<'static, Result<Prompted, AcpError>> {
         let sent = self
             .cx
             .send_request(PromptRequest::new(
@@ -413,7 +446,8 @@ impl Conn {
             .block_task();
         async move {
             let r = sent.await.map_err(acp_error)?;
-            Ok(match r.stop_reason {
+            let tokens = r.usage.map(|u| (u.input_tokens, u.output_tokens));
+            let stop = match r.stop_reason {
                 AcpStopReason::EndTurn => StopReason::EndTurn,
                 AcpStopReason::Cancelled => StopReason::Cancelled,
                 AcpStopReason::MaxTokens => {
@@ -424,7 +458,54 @@ impl Conn {
                 }
                 AcpStopReason::Refusal => StopReason::Other("the agent refused".into()),
                 _ => StopReason::Other("the turn ended".into()),
-            })
+            };
+            Ok(Prompted { stop, tokens })
+        }
+        .boxed()
+    }
+
+    /// `quota/status`: the agent's quota snapshot (FR-022).
+    pub fn quota_status(&self) -> BoxFuture<'static, Result<Vec<QuotaPool>, AcpError>> {
+        let cx = self.cx.clone();
+        async move {
+            let r = cx
+                .send_request(QuotaStatusRequest::new())
+                .block_task()
+                .await
+                .map_err(acp_error)?;
+            Ok(quota_pools(r.pools))
+        }
+        .boxed()
+    }
+
+    /// `session/list` in `cwd`, following the agent's pages up to
+    /// [`LIST_PAGES`].
+    pub fn list_sessions(
+        &self,
+        cwd: PathBuf,
+    ) -> BoxFuture<'static, Result<Vec<ListedSession>, AcpError>> {
+        let cx = self.cx.clone();
+        async move {
+            let mut listed = Vec::new();
+            let mut cursor = None;
+            for _ in 0..LIST_PAGES {
+                let r = cx
+                    .send_request(ListSessionsRequest::new().cwd(cwd.clone()).cursor(cursor))
+                    .block_task()
+                    .await
+                    .map_err(acp_error)?;
+                listed.extend(r.sessions.into_iter().map(|s| ListedSession {
+                    agent_session_id: s.session_id.0.to_string(),
+                    cwd: s.cwd,
+                    title: s.title.filter(|t| !t.trim().is_empty()),
+                    updated_at: s.updated_at.as_deref().and_then(iso_millis),
+                }));
+                cursor = r.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            Ok(listed)
         }
         .boxed()
     }
@@ -482,6 +563,72 @@ impl Conn {
         let cx = self.cx.clone();
         async move { cx.incoming_closed().await }.boxed()
     }
+}
+
+/// Pages of `session/list` read at most: enough for a history popover.
+const LIST_PAGES: usize = 5;
+
+/// Unix milliseconds of an ISO 8601 / RFC 3339 time such as
+/// `2026-12-12T16:22:28.123Z` or `…+07:00`; `None` when it does not parse.
+fn quota_pools(pools: Vec<agent_client_protocol::v1::schema::QuotaPool>) -> Vec<QuotaPool> {
+    pools
+        .into_iter()
+        .map(|p| QuotaPool {
+            label: p.label.filter(|l| !l.trim().is_empty()),
+            meters: p
+                .meters
+                .into_iter()
+                .map(|m| QuotaMeter {
+                    label: m.label.filter(|l| !l.trim().is_empty()),
+                    used_percent: m
+                        .used_percent
+                        .filter(|v| v.is_finite() && *v >= 0.)
+                        .map(|v| v.round() as u32),
+                    resets_at: m.resets_at.as_deref().and_then(iso_millis),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn iso_millis(text: &str) -> Option<u64> {
+    let (date, rest) = text.trim().split_once(['T', ' '])?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let zone_at = rest.find(['Z', 'z', '+', '-']).unwrap_or(rest.len());
+    let (clock, zone) = rest.split_at(zone_at);
+    let mut c = clock.split(':');
+    let (h, min) = (
+        c.next()?.parse::<i64>().ok()?,
+        c.next()?.parse::<i64>().ok()?,
+    );
+    let secs: f64 = c.next().unwrap_or("0").parse().ok()?;
+    let offset = match zone.chars().next() {
+        Some(sign @ ('+' | '-')) => {
+            let digits = &zone[1..];
+            let (oh, om) = digits
+                .split_once(':')
+                .unwrap_or(digits.split_at(digits.len().min(2)));
+            let om = if om.is_empty() {
+                0
+            } else {
+                om.parse::<i64>().ok()?
+            };
+            let minutes = oh.parse::<i64>().ok()? * 60 + om;
+            if sign == '+' { minutes } else { -minutes }
+        }
+        _ => 0,
+    };
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let millis =
+        (days * 86_400 + h * 3_600 + (min - offset) * 60) * 1000 + (secs * 1000.0).round() as i64;
+    u64::try_from(millis).ok()
 }
 
 fn login_method(method: AuthMethod) -> LoginMethod {
@@ -637,6 +784,10 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
         SessionUpdate::PlanRemoved(_) => AgentUpdate::Conversation(Update::PlanRemoved),
         SessionUpdate::CurrentModeUpdate(m) => AgentUpdate::Mode(m.current_mode_id.0.to_string()),
         SessionUpdate::ConfigOptionUpdate(c) => AgentUpdate::Config(config(c.config_options)),
+        SessionUpdate::UsageUpdate(u) => AgentUpdate::Usage {
+            context: (u.used, u.size),
+            cost: u.cost.map(|c| (c.amount, c.currency)),
+        },
         _ => return None,
     })
 }
@@ -738,5 +889,29 @@ fn permission_kind(r: &RequestPermissionRequest) -> PermissionKind {
         Some(AcpToolKind::Edit | AcpToolKind::Delete | AcpToolKind::Move) => PermissionKind::Edit,
         _ if has_diff => PermissionKind::Edit,
         _ => PermissionKind::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_times_read_as_unix_millis() {
+        assert_eq!(iso_millis("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(iso_millis("2026-12-12T16:22:28Z"), Some(1_797_092_548_000));
+        assert_eq!(
+            iso_millis("2026-12-12T16:22:28.250Z"),
+            Some(1_797_092_548_250)
+        );
+        assert_eq!(
+            iso_millis("2026-12-12T23:22:28+07:00"),
+            Some(1_797_092_548_000)
+        );
+        assert_eq!(
+            iso_millis("2026-12-12T15:22:28-0100"),
+            Some(1_797_092_548_000)
+        );
+        assert_eq!(iso_millis("yesterday"), None);
     }
 }

@@ -104,6 +104,43 @@ impl ToolKind {
         }
     }
 
+    /// The verb while the call runs: "Running cargo test…".
+    pub fn verb_ing(self) -> &'static str {
+        match self {
+            ToolKind::Read => "Reading",
+            ToolKind::Edit => "Editing",
+            ToolKind::Create => "Creating",
+            ToolKind::Delete => "Deleting",
+            ToolKind::Move => "Moving",
+            ToolKind::Search => "Searching",
+            ToolKind::Run => "Running",
+            ToolKind::Fetch => "Fetching",
+            ToolKind::Think => "Thinking",
+            ToolKind::Other => "Working",
+        }
+    }
+
+    /// The past phrase for `n` calls: "read a file", "ran 2 commands".
+    fn done_phrase(self, n: usize) -> String {
+        let (verb, one, many) = match self {
+            ToolKind::Read => ("read", "a file", "files"),
+            ToolKind::Edit => ("edited", "a file", "files"),
+            ToolKind::Create => ("created", "a file", "files"),
+            ToolKind::Delete => ("deleted", "a file", "files"),
+            ToolKind::Move => ("moved", "a file", "files"),
+            ToolKind::Search => ("searched", "once", "times"),
+            ToolKind::Run => ("ran", "a command", "commands"),
+            ToolKind::Fetch => ("fetched", "a page", "pages"),
+            ToolKind::Think => ("thought", "once", "times"),
+            ToolKind::Other => ("used", "a tool", "tools"),
+        };
+        if n == 1 {
+            format!("{verb} {one}")
+        } else {
+            format!("{verb} {n} {many}")
+        }
+    }
+
     /// The call changes files, so its targets are snapshotted (R5).
     pub fn changes_files(self) -> bool {
         matches!(
@@ -156,6 +193,50 @@ pub struct ToolCall {
     /// Unix milliseconds.
     pub started_at: u64,
     pub ended_at: Option<u64>,
+}
+
+/// The one line consecutive tool calls are drawn as (`Main.dc.html` @
+/// `33b7fe5`): "Read 2 files, created a file", the lines they added and
+/// removed, how many failed, and the latest call still running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolGroup {
+    pub summary: String,
+    pub added: usize,
+    pub removed: usize,
+    pub failed: usize,
+    /// Index in the group of the latest call not finished.
+    pub running: Option<usize>,
+}
+
+impl ToolGroup {
+    /// Kinds in the order they first appear, each with its count.
+    pub fn of(calls: &[&ToolCall]) -> ToolGroup {
+        let mut kinds: Vec<(ToolKind, usize)> = Vec::new();
+        for call in calls {
+            match kinds.iter_mut().find(|(k, _)| *k == call.kind) {
+                Some((_, n)) => *n += 1,
+                None => kinds.push((call.kind, 1)),
+            }
+        }
+        let mut summary = kinds
+            .iter()
+            .map(|(k, n)| k.done_phrase(*n))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if let Some(first) = summary.get(..1) {
+            summary = first.to_uppercase() + &summary[1..];
+        }
+        ToolGroup {
+            summary,
+            added: calls.iter().map(|c| c.added).sum(),
+            removed: calls.iter().map(|c| c.removed).sum(),
+            failed: calls
+                .iter()
+                .filter(|c| c.status == ToolStatus::Failed)
+                .count(),
+            running: calls.iter().rposition(|c| !c.status.is_finished()),
+        }
+    }
 }
 
 impl ToolCall {
@@ -621,6 +702,52 @@ impl Conversation {
             }
         }
         changes
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    fn call(kind: ToolKind, status: ToolStatus, added: usize) -> ToolCall {
+        ToolCall {
+            id: String::new(),
+            kind,
+            title: String::new(),
+            status,
+            locations: Vec::new(),
+            command: None,
+            output: Vec::new(),
+            diffs: Vec::new(),
+            added,
+            removed: 0,
+            started_at: 0,
+            ended_at: None,
+        }
+    }
+
+    #[test]
+    fn a_group_reads_as_in_the_design() {
+        let done = ToolStatus::Completed;
+        let calls = [
+            call(ToolKind::Read, done, 0),
+            call(ToolKind::Read, done, 0),
+            call(ToolKind::Create, done, 42),
+            call(ToolKind::Edit, done, 9),
+        ];
+        let group = ToolGroup::of(&calls.iter().collect::<Vec<_>>());
+        assert_eq!(group.summary, "Read 2 files, created a file, edited a file");
+        assert_eq!((group.added, group.failed, group.running), (51, 0, None));
+
+        let calls = [
+            call(ToolKind::Create, done, 58),
+            call(ToolKind::Run, done, 0),
+            call(ToolKind::Run, ToolStatus::Failed, 0),
+            call(ToolKind::Run, ToolStatus::Running, 0),
+        ];
+        let group = ToolGroup::of(&calls.iter().collect::<Vec<_>>());
+        assert_eq!(group.summary, "Created a file, ran 3 commands");
+        assert_eq!((group.failed, group.running), (1, Some(3)));
     }
 }
 

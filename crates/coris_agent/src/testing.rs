@@ -17,18 +17,21 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, AuthenticateRequest, AuthenticateResponse,
-    CancelNotification, Content, ContentBlock, ContentChunk, CurrentModeUpdate, Diff,
-    InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
-    NewSessionRequest, NewSessionResponse, PermissionOption as AcpOption,
-    PermissionOptionKind as AcpOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-    PromptRequest, PromptResponse, ReadTextFileRequest, RequestPermissionOutcome,
+    CancelNotification, Content, ContentBlock, ContentChunk, Cost, CurrentModeUpdate, Diff,
+    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
+    LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
+    PermissionOption as AcpOption, PermissionOptionKind as AcpOptionKind, Plan, PlanEntry,
+    PlanEntryPriority, PlanEntryStatus, PromptRequest, PromptResponse, QuotaCapabilities,
+    QuotaMeter as AcpMeter, QuotaPool as AcpPool, QuotaStatusRequest, QuotaStatusResponse,
+    QuotaStatusUpdateNotification, ReadTextFileRequest, RequestPermissionOutcome,
     RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode,
-    SessionModeState, SessionNotification, SessionResumeCapabilities, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall,
-    ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
-    ToolKind as AcpToolKind, WriteTextFileRequest,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
+    SessionInfo as AcpSessionInfo, SessionListCapabilities, SessionMode, SessionModeState,
+    SessionNotification, SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
+    StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall, ToolCallContent,
+    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ToolKind as AcpToolKind, Usage, UsageUpdate, WriteTextFileRequest,
 };
 use agent_client_protocol::{Client, Lines};
 use futures::StreamExt as _;
@@ -105,6 +108,15 @@ pub enum Step {
     /// Waits until the turn is cancelled, then answers with an "aborted"
     /// error instead of a cancelled stop reason.
     AbortError,
+    /// A `usage_update`: tokens in context, the window, and a cost in
+    /// cents of USD.
+    Usage {
+        used: u64,
+        size: u64,
+        cost_cents: Option<u64>,
+    },
+    /// A `quota/status_update` with these pools.
+    Quota(Vec<FakePool>),
     Stderr(String),
     /// A line that is not JSON.
     Garbage(String),
@@ -254,8 +266,65 @@ pub struct Script {
     pub efforts: Vec<(String, String)>,
     /// Exits when no turn ran for this long, like an idle agent (`--idle-secs`).
     pub idle_secs: Option<u64>,
+    /// Offers `session/list` with these `(id, cwd, title, updated_at)`
+    /// sessions; `session/list` with a cwd returns those in it.
+    #[serde(default)]
+    pub listed: Vec<(String, PathBuf, String, String)>,
+    /// The session's `(input, output)` tokens in each prompt response.
+    #[serde(default)]
+    pub turn_usage: Option<(u64, u64)>,
+    /// Offers `quota` and answers `quota/status` with these pools.
+    #[serde(default)]
+    pub quota: Option<Vec<FakePool>>,
     #[serde(skip)]
     log: Arc<Mutex<Vec<String>>>,
+}
+
+/// A quota pool the fake reports: its label and its meters `(label,
+/// percent used, seconds to the reset)`.
+pub type FakePool = (String, Vec<(String, u32, Option<u64>)>);
+
+fn acp_pools(pools: &[FakePool]) -> Vec<AcpPool> {
+    let now = crate::now_millis();
+    pools
+        .iter()
+        .enumerate()
+        .map(|(i, (label, meters))| {
+            let meters = meters
+                .iter()
+                .enumerate()
+                .map(|(j, (label, used, resets_in))| {
+                    AcpMeter::new(format!("m{j}"))
+                        .label(label.clone())
+                        .used_percent(f64::from(*used))
+                        .resets_at(resets_in.map(|s| rfc3339(now + s * 1000)))
+                })
+                .collect();
+            AcpPool::new(format!("p{i}"), meters).label(label.clone())
+        })
+        .collect()
+}
+
+/// Unix milliseconds as an RFC 3339 UTC time, to the second.
+fn rfc3339(millis: u64) -> String {
+    let secs = millis / 1000;
+    let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
 }
 
 impl Script {
@@ -405,6 +474,19 @@ impl Script {
         script.efforts = [("low", "Low"), ("medium", "Medium"), ("high", "High")]
             .map(|(v, n)| (v.to_owned(), n.to_owned()))
             .to_vec();
+        script.quota = Some(vec![
+            (
+                "Plan usage".into(),
+                vec![
+                    ("5-hour limit".into(), 38, Some(8_040)),
+                    ("Weekly limit".into(), 61, Some(388_800)),
+                ],
+            ),
+            (
+                "Big weekly".into(),
+                vec![("Weekly limit".into(), 82, Some(388_800))],
+            ),
+        ]);
         script
     }
 }
@@ -602,7 +684,9 @@ async fn run_fake(
     fake: Fake,
     transport: impl agent_client_protocol::ConnectTo<agent_client_protocol::Agent> + 'static,
 ) -> Result<(), agent_client_protocol::Error> {
-    let (f1, f2, f3, f4, f5, f6, f7, f8, f9) = (
+    let fq = fake.clone();
+    let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) = (
+        fake.clone(),
         fake.clone(),
         fake.clone(),
         fake.clone(),
@@ -639,11 +723,16 @@ async fn run_fake(
                 if f1.script.resume {
                     session = session.resume(SessionResumeCapabilities::new());
                 }
-                let mut response = InitializeResponse::new(version).agent_capabilities(
-                    AgentCapabilities::new()
-                        .load_session(f1.script.load)
-                        .session_capabilities(session),
-                );
+                if !f1.script.listed.is_empty() {
+                    session = session.list(SessionListCapabilities::new());
+                }
+                let mut capabilities = AgentCapabilities::new()
+                    .load_session(f1.script.load)
+                    .session_capabilities(session);
+                if f1.script.quota.is_some() {
+                    capabilities = capabilities.quota(QuotaCapabilities::new());
+                }
+                let mut response = InitializeResponse::new(version).agent_capabilities(capabilities);
                 if f1.script.login {
                     response = response.auth_methods(vec![AuthMethod::Agent(
                         AuthMethodAgent::new("fake-login", "Log in to Fake"),
@@ -753,8 +842,12 @@ async fn run_fake(
                     let outcome = f.play(&cx, &id, &steps).await;
                     f.turns.fetch_sub(1, Ordering::Relaxed);
                     f.last_turn.store(crate::now_millis(), Ordering::Relaxed);
+                    let usage = f
+                        .script
+                        .turn_usage
+                        .map(|(input, output)| Usage::new(input + output, input, output));
                     match outcome {
-                        Ok(stop) => responder.respond(PromptResponse::new(stop)),
+                        Ok(stop) => responder.respond(PromptResponse::new(stop).usage(usage)),
                         Err(error) => responder.respond_with_error(error),
                     }
                 })?;
@@ -789,6 +882,32 @@ async fn run_fake(
                 responder.respond(SetSessionConfigOptionResponse::new(
                     f8.config().unwrap_or_default(),
                 ))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: ListSessionsRequest, responder, _cx| {
+                f10.script.record("session/list".into());
+                let sessions = f10
+                    .script
+                    .listed
+                    .iter()
+                    .filter(|(_, cwd, _, _)| r.cwd.as_ref().is_none_or(|c| c == cwd))
+                    .map(|(id, cwd, title, at)| {
+                        AcpSessionInfo::new(id.clone(), cwd.clone())
+                            .title(title.clone())
+                            .updated_at(at.clone())
+                    })
+                    .collect();
+                responder.respond(ListSessionsResponse::new(sessions))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_r: QuotaStatusRequest, responder, _cx| {
+                fq.script.record("quota/status".into());
+                let pools = fq.script.quota.as_deref().map(acp_pools).unwrap_or_default();
+                responder.respond(QuotaStatusResponse::new(pools))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -1102,6 +1221,18 @@ impl Fake {
                         ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
                     )),
                 );
+            }
+            Step::Usage {
+                used,
+                size,
+                cost_cents,
+            } => {
+                let update = UsageUpdate::new(*used, *size)
+                    .cost(cost_cents.map(|c| Cost::new(c as f64 / 100.0, "USD")));
+                self.notify(cx, session, SessionUpdate::UsageUpdate(update));
+            }
+            Step::Quota(pools) => {
+                let _ = cx.send_notification(QuotaStatusUpdateNotification::new(acp_pools(pools)));
             }
             Step::Stderr(line) => (self.wire.stderr)(line),
             Step::Garbage(line) => {
