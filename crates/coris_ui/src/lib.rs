@@ -10,31 +10,48 @@
 //! the placeholder data in [`sample`]; only tab selection works.
 
 mod assets;
+mod banner;
 mod chat;
 mod composer;
 mod dialog;
+mod files;
 mod git_panel;
 mod git_refs;
 mod right_sidebar;
 mod sample;
 mod sample_repo;
 mod sessions;
+mod startup;
 mod status_bar;
 mod theme;
 mod title_bar;
 mod widgets;
+mod workspace_actions;
+mod workspace_menu;
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
+
+use coris_project::{FsEvent, Watcher};
+use coris_settings::SettingsStore;
+use coris_workspace::{StateStore, Workspace};
+use futures::StreamExt as _;
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, Image, ImageFormat, IntoElement,
     ParentElement as _, Render, Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, point,
 };
 
+use crate::files::{FilesEvent, FilesPanel, SharedWatcher};
 use crate::git_panel::GitPanel;
+use crate::startup::Boot;
 use crate::theme::{color, size};
 use crate::widgets::Fonts;
 
@@ -57,8 +74,9 @@ pub enum RightTab {
     Search,
 }
 
-/// Starts the application and blocks until it quits.
-pub fn run() {
+/// Starts the application and blocks until it quits. `path` is a folder or a
+/// workspace file to open.
+pub fn run(path: Option<PathBuf>) {
     gpui_kit::application()
         .with_assets(assets::Assets)
         .run(|cx| {
@@ -66,7 +84,7 @@ pub fn run() {
             Fonts::install(cx);
             apply_theme(cx);
             git_panel::init(cx);
-            open_main_window(cx);
+            open_main_window(Boot::open(path), cx);
         });
 }
 
@@ -90,7 +108,7 @@ fn apply_theme(cx: &mut App) {
     });
 }
 
-fn open_main_window(cx: &mut App) {
+fn open_main_window(boot: Boot, cx: &mut App) {
     let bounds = Bounds::centered(
         None,
         gpui_kit::size(size(theme::WINDOW_WIDTH), size(theme::WINDOW_HEIGHT)),
@@ -114,7 +132,7 @@ fn open_main_window(cx: &mut App) {
         ..TitleBar::window_options()
     };
     gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| Shell::new(window, cx))
+        cx.new(|cx| Shell::new(boot, window, cx))
     })
     .detach_and_log_err(cx);
 }
@@ -125,22 +143,106 @@ pub struct Shell {
     right: RightTab,
     composer: Entity<InputState>,
     git: Entity<GitPanel>,
+    files: Entity<FilesPanel>,
     mark: Arc<Image>,
+    workspace: Workspace,
+    settings: SettingsStore,
+    state: StateStore,
+    watcher: Option<SharedWatcher>,
+    /// Directories watched for changes to settings files.
+    settings_watched: BTreeSet<PathBuf>,
+    notices: Vec<String>,
+    menu_open: bool,
 }
 
 impl Shell {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(boot: Boot, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let agent = sample::selected_session().agent;
-        Self {
+        let watcher = boot.watch.then(|| Self::watch(cx)).flatten();
+        let files =
+            cx.new(|cx| FilesPanel::new(&boot.workspace, &boot.settings, watcher.clone(), cx));
+        cx.subscribe_in(
+            &files,
+            window,
+            |this, _, event: &FilesEvent, window, cx| match event {
+                FilesEvent::AddFolder => this.pick_folder_to_add(window, cx),
+                FilesEvent::Changed => this.save_layout(cx),
+            },
+        )
+        .detach();
+        let mut shell = Self {
             center: CenterTab::Chat,
             right: RightTab::Files,
             composer: cx.new(|cx| InputState::new(window, cx).placeholder(format!("Ask {agent}"))),
             git: cx.new(|cx| GitPanel::sample(window, cx)),
+            files,
             mark: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
                 assets::MARK_SVG.to_vec(),
             )),
+            workspace: boot.workspace,
+            settings: boot.settings,
+            state: boot.state,
+            watcher,
+            settings_watched: BTreeSet::new(),
+            notices: boot.notices,
+            menu_open: false,
+        };
+        shell.sync_settings_watches();
+        shell.apply_saved_layout(cx);
+        shell
+    }
+
+    /// Starts the file watcher; its events arrive in [`Shell::on_fs_event`].
+    fn watch(cx: &mut Context<Self>) -> Option<SharedWatcher> {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let watcher = Watcher::new(move |event| {
+            let _ = tx.unbounded_send(event);
+        })
+        .ok()?;
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                if this
+                    .update(cx, |this, cx| this.on_fs_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Some(Rc::new(RefCell::new(watcher)))
+    }
+
+    pub(crate) fn on_fs_event(&mut self, event: FsEvent, cx: &mut Context<Self>) {
+        self.reload_settings_in(&event, cx);
+        self.files
+            .update(cx, |files, cx| files.on_fs_event(event, cx));
+    }
+
+    /// Watches the folders that hold settings files, so an edit applies at once.
+    /// Returns the directories newly watched.
+    pub(crate) fn sync_settings_watches(&mut self) -> Vec<PathBuf> {
+        let Some(watcher) = self.watcher.clone() else {
+            return Vec::new();
+        };
+        let wanted: BTreeSet<PathBuf> = self
+            .settings
+            .watched_files()
+            .iter()
+            .filter_map(|file| file.parent().map(PathBuf::from))
+            .filter(|dir| dir.is_dir())
+            .collect();
+        let mut watcher = watcher.borrow_mut();
+        for dir in self.settings_watched.difference(&wanted) {
+            watcher.unwatch_dir(dir);
         }
+        let added: Vec<PathBuf> = wanted.difference(&self.settings_watched).cloned().collect();
+        for dir in &added {
+            let _ = watcher.watch_dir(dir);
+        }
+        self.settings_watched = wanted;
+        added
     }
 
     pub(crate) fn select_center(&mut self, tab: CenterTab, cx: &mut Context<Self>) {
@@ -150,6 +252,7 @@ impl Shell {
 
     pub(crate) fn select_right(&mut self, tab: RightTab, cx: &mut Context<Self>) {
         self.right = tab;
+        self.save_layout(cx);
         cx.notify();
     }
 }
@@ -162,11 +265,13 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .relative()
             .bg(color(theme::BACKGROUND))
             .text_color(color(theme::FOREGROUND))
             .font_family(fonts.ui)
             .text_size(size(theme::TEXT_BASE))
-            .child(title_bar::render(&self.mark, cx))
+            .child(title_bar::render(&self.mark, &self.workspace, cx))
+            .children(self.banner().as_ref().map(banner::render))
             .child(
                 div()
                     .flex_1()
@@ -174,9 +279,45 @@ impl Render for Shell {
                     .flex()
                     .child(sessions::render(cx))
                     .child(chat::render(self.center, &self.composer, cx))
-                    .child(right_sidebar::render(self.right, &self.git, cx)),
+                    .child(right_sidebar::render(
+                        self.right,
+                        &self.git,
+                        &self.files,
+                        cx,
+                    )),
             )
             .child(status_bar::render(cx))
+            .when(self.menu_open, |this| {
+                let names = self.menu_names();
+                this.child(workspace_menu::render(&self.workspace, &names, cx))
+            })
+    }
+}
+
+impl Shell {
+    /// The banner under the title bar, if one is due: a settings file that
+    /// does not parse, else something that went wrong at start.
+    fn banner(&self) -> Option<banner::Banner> {
+        if let Some(error) = self.settings.errors().first() {
+            let place = if error.line == 0 {
+                error.path.display().to_string()
+            } else {
+                format!("{}:{}:{}", error.path.display(), error.line, error.column)
+            };
+            return Some(banner::Banner {
+                id: "banner-settings",
+                text: format!("Settings not applied: {place} {}", error.message),
+            });
+        }
+        self.notices.first().map(|text| banner::Banner {
+            id: "banner-state",
+            text: text.clone(),
+        })
+    }
+
+    /// Folder names as Files shows them, for the menu's Remove items.
+    fn menu_names(&self) -> Vec<String> {
+        crate::git_panel::unique_names(self.workspace.projects.iter().map(|p| p.name.as_str()))
     }
 }
 
@@ -197,19 +338,33 @@ pub(crate) mod tests {
         });
     }
 
-    /// Opens the shell in a headless window of the given size.
+    /// Opens the shell, over no folder, in a headless window of the given size.
     pub(crate) fn open(
         cx: &mut TestAppContext,
         width: f32,
         height: f32,
     ) -> (WindowHandle<Root>, Entity<Shell>) {
+        let boot = Boot::for_test(Workspace::default(), &std::env::temp_dir());
+        open_boot(cx, width, height, boot)
+    }
+
+    /// Opens the shell over `boot` and lets the first reads finish.
+    pub(crate) fn open_boot(
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+        boot: Boot,
+    ) -> (WindowHandle<Root>, Entity<Shell>) {
         setup(cx);
         let mut shell = None;
+        let mut boot = Some(boot);
         let window = cx.open_window(gpui_kit::size(px(width), px(height)), |window, cx| {
-            let view = cx.new(|cx| Shell::new(window, cx));
+            let boot = boot.take().expect("the window builds once");
+            let view = cx.new(|cx| Shell::new(boot, window, cx));
             shell = Some(view.clone());
             Root::new(view, window, cx)
         });
+        cx.run_until_parked();
         (window, shell.expect("the window ran its builder"))
     }
 

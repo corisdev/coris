@@ -2,46 +2,31 @@
 //!
 //! The shell is laid out before the features behind it exist, so its panels
 //! show this fixed data. Each item is replaced by the milestone that builds
-//! the real thing: the file tree in M1, the editor in M2, the terminal in M3,
+//! the real thing: the editor in M2, the terminal in M3,
 //! changes in M4 and agent sessions in M6.
 
 use coris_git::ChangeKind;
 
 use crate::theme;
 
-pub const WORKSPACE_NAME: &str = "shop-platform";
-
 /// One folder of the workspace.
 pub struct Folder {
     pub name: &'static str,
     pub language: &'static str,
-    pub lsp_on: bool,
-    /// Expanded in the file tree.
-    pub expanded: bool,
-    pub tree: &'static [TreeRow],
 }
 
 pub const FOLDERS: &[Folder] = &[
     Folder {
         name: "api",
         language: "Rust",
-        lsp_on: true,
-        expanded: true,
-        tree: API_TREE,
     },
     Folder {
         name: "web",
         language: "TypeScript",
-        lsp_on: false,
-        expanded: true,
-        tree: WEB_TREE,
     },
     Folder {
         name: "infra",
         language: "Terraform",
-        lsp_on: false,
-        expanded: false,
-        tree: &[],
     },
 ];
 
@@ -137,79 +122,6 @@ pub const MODEL_EFFORT: &str = "Medium";
 pub const PERMISSION_MODE: &str = "Auto";
 /// File attached to the composer.
 pub const ATTACHED_FILE: &str = "orders.rs";
-
-pub struct TreeRow {
-    pub depth: u8,
-    pub name: &'static str,
-    /// `Some(expanded)` for a directory.
-    pub dir: Option<bool>,
-    /// Git status letter, if the file has one.
-    pub status: Option<(&'static str, u32)>,
-    /// Excluded by ignore rules; drawn dimmed.
-    pub ignored: bool,
-    /// Created by an agent in the current session.
-    pub by_agent: bool,
-    /// Open in the editor.
-    pub selected: bool,
-}
-
-const fn row(depth: u8, name: &'static str) -> TreeRow {
-    TreeRow {
-        depth,
-        name,
-        dir: None,
-        status: None,
-        ignored: false,
-        by_agent: false,
-        selected: false,
-    }
-}
-
-const fn dir(depth: u8, name: &'static str, expanded: bool) -> TreeRow {
-    TreeRow {
-        dir: Some(expanded),
-        ..row(depth, name)
-    }
-}
-
-const fn file(depth: u8, name: &'static str) -> TreeRow {
-    row(depth, name)
-}
-
-const fn changed(depth: u8, name: &'static str, status: &'static str, color: u32) -> TreeRow {
-    TreeRow {
-        status: Some((status, color)),
-        ..row(depth, name)
-    }
-}
-
-/// Contents of the `api` folder.
-pub const API_TREE: &[TreeRow] = &[
-    dir(1, "src", true),
-    dir(2, "routes", true),
-    TreeRow {
-        selected: true,
-        ..changed(3, "orders.rs", "M", theme::WARNING)
-    },
-    TreeRow {
-        by_agent: true,
-        ..changed(3, "payments.rs", "A", theme::SUCCESS)
-    },
-    file(3, "mod.rs"),
-    file(2, "main.rs"),
-    changed(2, "models.rs", "M", theme::WARNING),
-    dir(1, "tests", false),
-    dir(1, ".coris", true),
-    file(2, "settings.toml"),
-    TreeRow {
-        ignored: true,
-        ..dir(1, "target", false)
-    },
-    file(1, "Cargo.toml"),
-];
-
-/// Contents of the `web` folder.
-pub const WEB_TREE: &[TreeRow] = &[dir(1, "src", false), file(1, "package.json")];
 
 /// One repository of the workspace, for the git panel (`004-git-panel`).
 /// The design's `Main.dc.html` Changes tab: `api` open with six changes,

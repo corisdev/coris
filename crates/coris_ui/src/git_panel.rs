@@ -458,7 +458,7 @@ pub fn sync_tooltip(status: &RepoStatus) -> Option<&'static str> {
 }
 
 /// Folder names, the second and later of a shared name suffixed `-2`, `-3` ….
-fn unique_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub(crate) fn unique_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut seen: Vec<&str> = Vec::new();
     names
         .map(|name| {
@@ -527,7 +527,7 @@ fn group_slug(group: Group) -> &'static str {
     }
 }
 
-fn kind_color(kind: ChangeKind) -> u32 {
+pub(crate) fn kind_color(kind: ChangeKind) -> u32 {
     match kind {
         ChangeKind::Added | ChangeKind::Untracked | ChangeKind::Renamed => theme::SUCCESS,
         ChangeKind::Modified | ChangeKind::Conflicted => theme::WARNING,

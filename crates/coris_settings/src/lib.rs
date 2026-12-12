@@ -4,10 +4,22 @@
 //! ones: user (`~/.config/coris/settings.toml`), workspace (the `settings` key
 //! of the `.coris-workspace` file) and project (`<project>/.coris/settings.toml`).
 //!
-//! This crate owns the settings schema. Loading, merging and watching the
-//! files arrive with milestone M1.
+//! This crate owns the settings schema and the layers: [`SettingsStore`] reads
+//! the three files, merges them per key (the most specific layer wins),
+//! reloads a layer when its file changes, and writes one key to one layer
+//! without touching the rest of the file.
+
+mod layers;
+mod write;
 
 use std::collections::BTreeMap;
+
+pub use layers::{Layer, LayerError, SettingsStore, json_to_table, table_to_json};
+pub use write::{Scope, SettingsError};
+
+/// Dotted keys (and whole sections) that only the user layer may set. A
+/// workspace or project layer that sets one is ignored.
+pub const USER_ONLY: &[&str] = &["startup"];
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +36,38 @@ pub enum SettingsScope {
 #[serde(default)]
 pub struct Settings {
     pub lsp: LspSettings,
+    pub files: FilesSettings,
+    pub startup: StartupSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesSettings {
+    /// Leave entries matched by ignore rules out of Files and Search.
+    pub hide_ignored: bool,
+}
+
+impl Default for FilesSettings {
+    fn default() -> Self {
+        Self { hide_ignored: true }
+    }
+}
+
+/// What Coris opens when it starts without a path. User only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartupOpen {
+    /// The workspace that was open last.
+    #[default]
+    Last,
+    /// The Welcome screen.
+    Welcome,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartupSettings {
+    pub open: StartupOpen,
 }
 
 /// Language server settings for one project.
@@ -62,6 +106,20 @@ impl LspSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_and_startup_have_defaults() {
+        let settings: Settings = toml::from_str("").unwrap();
+        assert!(settings.files.hide_ignored);
+        assert_eq!(settings.startup.open, StartupOpen::Last);
+    }
+
+    #[test]
+    fn startup_open_parses_and_rejects_unknown_values() {
+        let settings: Settings = toml::from_str("[startup]\nopen = \"welcome\"").unwrap();
+        assert_eq!(settings.startup.open, StartupOpen::Welcome);
+        assert!(toml::from_str::<Settings>("[startup]\nopen = \"nowhere\"").is_err());
+    }
 
     #[test]
     fn lsp_is_off_by_default() {

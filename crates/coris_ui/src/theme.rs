@@ -212,3 +212,15 @@ pub fn color(token: u32) -> Rgba {
 pub fn size(token: f32) -> Pixels {
     px(token)
 }
+
+/// Window banner under the title bar (`Notifications.dc.html`).
+pub const BANNER_HEIGHT: f32 = 34.;
+pub const BANNER_WARNING: u32 = 0x3b372d;
+
+/// Dropdown menu (`Menus.dc.html`): 240 wide, 5 above and below the items.
+pub const MENU_WIDTH: f32 = 240.;
+pub const MENU_PADDING: f32 = 5.;
+/// Not in the design: the height of a menu row.
+pub const MENU_ITEM_HEIGHT: f32 = 28.;
+/// Not in the design: where the workspace menu opens, below the chip.
+pub const WORKSPACE_MENU_LEFT: f32 = 96.;
