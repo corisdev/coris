@@ -11,7 +11,7 @@ Layout, sizes and wording come from the specs named in [spec.md](../spec.md) (`0
   - the state at the end: a spinner and the elapsed time for Running, the Approve chip for Needs approval, "Starting…", "Idle", "Done", or "Failed" in `danger`.
   - A small hollow dot marks a session whose agent process is stopped; it reconnects on demand.
 - **Click** selects the session.
-- **Menu** (right-click or "⋯"): Rename, Open in terminal, Show ACP log, End session (live sessions), Reconnect (disconnected), Restart (Failed), Remove worktree (ended worktree sessions), Remove from list (ended).
+- **Menu** (right-click or "⋯"): Rename, Open in terminal, Show ACP log, End session (live sessions), Reconnect (disconnected), Retry (Failed), Remove worktree (ended worktree sessions), Remove from list (ended).
 - **"+ New session"** opens the dialog.
 
 ## Title bar and status bar

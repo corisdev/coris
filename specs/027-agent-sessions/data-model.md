@@ -37,7 +37,7 @@ Starting ──ready──► Idle ──prompt──► Running ──end_turn 
    │                 │                 │  ▲
    │                 │                 ▼  │ decided / cancelled
    │                 │           NeedsApproval
-   ├─error──► Failed ◄──── start failed / cannot resume
+   ├─error──► Failed ◄──── start failed (cannot resume gives a notice and a new conversation, R7)
    │      Running/NeedsApproval ──agent process crash──► Idle (connected = false, notice)
    │                 │
    └──── end ───────►Done ◄──── end (any live state)   ; Done/Failed ──resume / restart──► Starting

@@ -78,7 +78,7 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
 
   Unit-test both.
 - [ ] T012 [P] Add the `agent_session` table and the migration to schema version 2, with `save_session`, `delete_session` and `load_sessions` ordered by position, in `crates/coris_workspace/src/state.rs` (data-model.md `coris_workspace`). Unit-test the migration from v1, the round trip, and per-workspace isolation.
-- [ ] T013 [P] Add `login_environment()` to `crates/coris_terminal/src/shell.rs` and export it from `lib.rs`, per R13: login shell `-l -c 'env -0'`, 2 s timeout, no TTY, keeping PATH and locale; append the user bin directories that exist; fall back to the process environment; cache with `OnceLock`. Unit-test the parser and the PATH merge with a fake shell script.
+- [ ] T013 [P] Add `login_environment()` to `crates/coris_terminal/src/shell.rs` and export it from `lib.rs`, per R13: login shell `-l -c 'env -0'`, 2 s timeout, no TTY, keeping PATH and locale; append the user bin directories that exist; fall back to the process environment; cache with `OnceLock`. The shell runs with `current_dir($HOME)`, never in a workspace folder; a unit test checks the directory the fake shell script sees. Unit-test the parser and the PATH merge with a fake shell script.
 - [ ] T014 Implement the script model in `crates/coris_agent/src/testing.rs`: `Script`, its steps (contracts/core-api.md `testing::Script`), and `to_file`/`from_file` as JSON. Add an in-process fake agent built with `agent_client_protocol::Agent.v1()` that serves `initialize`, `session/new` and `session/prompt` by playing the steps, connected through `Channel::duplex()` (R3). The steps beyond text are added by the stories that need them.
 
 **Checkpoint**: `cargo test --workspace` passes, and the new types and settings exist. The UI is unchanged.
@@ -111,7 +111,8 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
   - one driver thread per process (`block_on`), the `AgentCommand`/`AgentEvent`/`SessionEvent` channels (data-model.md), and routing by ACP session id;
   - buffering of updates that arrive before `session/new` returns (R2);
   - the `SessionInfo.state` transitions of data-model.md;
-  - `Process(StillStarting)` after 20 s.
+  - `Process(StillStarting)` after 20 s;
+  - Cancel while starting runs the stop sequence and removes the sessions still in Starting, leaving no row behind (US1.11–12).
 - [ ] T019 [US1] Add the in-process tests in `crates/coris_agent/src/driver.rs` (`#[cfg(test)]`, using `testing`):
   - start emits Starting → Ready;
   - a prompt streams chunks, then a thought, then a plan, in order;
@@ -153,7 +154,8 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
   - a missing agent cannot be selected, and with none found Start is disabled;
   - Start adds a selected row in Starting, then streamed text and the Thought line appear;
   - an empty task gives Idle;
-  - the counters follow.
+  - the counters follow;
+  - Install on a missing built-in runs a stubbed install command (injected through `AgentProcesses`' test constructor), shows the progress line, then the error text on failure or a selectable card on success; no install runs without the click.
 
 **Checkpoint**: MVP. A real chat with one agent works end to end.
 
@@ -250,7 +252,7 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
 **Independent test**: Two fake sessions with New git worktree write different files. Each file exists only in its worktree, and the folder's `git status` is clean. This is the M6 done-when with real agents (SC-002).
 
 - [ ] T048 [P] [US4] Implement `suggest_branch`, `worktree_dir` and `expand_home` in `crates/coris_agent/src/worktree.rs` (R11), with no model call (FR-018). Unit tests: kebab case, the 40-character cut, `-2`/`-3` for taken names, `session-<n>` for an empty task, `/` mapped to `-` in the directory, `~` expanded.
-- [ ] T049 [P] [US4] Implement `default_branch`, `worktrees`, `add_worktree` and `remove_worktree` in a new `crates/coris_git/src/worktree.rs`, with `WorktreeInfo` and the trait methods in `crates/coris_git/src/lib.rs` and implementations in `crates/coris_git/src/repo.rs`, per contracts/core-api.md `coris_git`. Implement them as `Unsupported` in `crates/coris_ui/src/sample_repo.rs`.
+- [ ] T049 [P] [US4] Implement `default_branch`, `worktrees`, `add_worktree` and `remove_worktree` in a new `crates/coris_git/src/worktree.rs`, with `WorktreeInfo` and the trait methods in `crates/coris_git/src/lib.rs` and implementations in `crates/coris_git/src/repo.rs`, per contracts/core-api.md `coris_git`, returning data-model.md `WorktreeInfo` (`WorktreeInfo.path`, `WorktreeInfo.branch`, `WorktreeInfo.head`, `WorktreeInfo.locked`). Implement them as `Unsupported` in `crates/coris_ui/src/sample_repo.rs`.
 - [ ] T050 [US4] Integration tests in a new `crates/coris_git/tests/worktree.rs`, using `tests/common/mod.rs`:
   - add on a new branch from a base;
   - an existing branch refused;
@@ -261,7 +263,7 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
   - `default_branch` with and without `origin/HEAD`.
 - [ ] T051 [US4] Complete WHERE IT WORKS in `crates/coris_ui/src/new_session.rs`:
   - New git worktree, disabled for non-git folders;
-  - the branch field with the suggested name, and the base chip with local branches and the default branch preselected;
+  - the branch field with the name from `suggest_branch` using data-model.md `SessionSettings.branch_prefix`, the worktree under data-model.md `SessionSettings.worktree_location` through `worktree_dir`, and the base chip with local branches and the default branch preselected;
   - the warning about a shared working copy;
   - validation under the branch field;
   - on Start, the trust check, then `add_worktree` on the background executor, then the session opened in the worktree.
@@ -289,7 +291,8 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
 - [ ] T057 [US5] Implement crash handling in `crates/coris_agent/src/driver.rs`: on connection close or process exit, fail the pending requests and give every session with a live turn `Notice::Disconnected` with the stderr hint, `State(Idle)` and `connected = false` (data-model.md `SessionState`). Implement the idle clock (`idle_for`) and the `Process(Stopped { idle })` event.
 - [ ] T058 [US5] Implement resume in `crates/coris_agent/src/acp.rs` and `crates/coris_agent/src/driver.rs`, per R7:
   - `open` with `resume` tries `session/load` (replayed updates dropped until the response), then `session/resume`, then a new session with `Notice::CannotResume`;
-  - a failed load gives `Notice::ContextLost` and a new session.
+  - a failed load gives `Notice::ContextLost` and a new session;
+  - the agent's id is read from and written to data-model.md `SessionInfo.agent_session_id`.
 - [ ] T059 [P] [US5] Implement `SavedSession` in `crates/coris_agent/src/saved.rs` (data-model.md Saved session: pending permissions saved as Cancelled, no env and no stderr), with `from_json` refusing unknown versions. Unit tests for the round trip, the version check, and the absence of env values.
 - [ ] T060 [US5] Add the `wait_cancel`, `abort_error`, `exit`, `supports_load` (with replay) and `garbage` steps to `crates/coris_agent/src/testing.rs`, and tests in `crates/coris_agent/src/driver.rs`:
   - Stop;
@@ -314,7 +317,7 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
 - [ ] T063 [US5] Save and restore in `crates/coris_ui/src/agent_sessions.rs`:
   - save through `StateStore::save_session`, debounced to 800 ms on the background executor, at turn end, at Done/Failed, and at quit;
   - at start, load the workspace's sessions as Done and show them from the saved copy without contacting an agent (SC-011);
-  - the first message or Resume opens with `resume`;
+  - the first message or Resume opens with `resume`, taken from data-model.md `SessionInfo.agent_session_id`;
   - a missing worktree reads "worktree removed" (US5.7–9).
 - [ ] T064 [US5] Quit: in `Shell::begin_quit` (`crates/coris_ui/src/editing.rs`), when sessions are live, show the `013` confirmation "Quit Coris? <n> agent sessions are running and will be stopped." through `crates/coris_ui/src/dialog.rs`; on confirmation, save and shut down every `AgentProcess` (US5.6, FR-008).
 - [ ] T065 [US5] Window tests in `crates/coris_ui/src/agent_sessions.rs`:
@@ -357,9 +360,10 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
   - the dependencies table (`agent-client-protocol` in use);
   - the crate graph (`coris_ui → coris_agent → coris_git`);
   - the M6 row, done.
-- [ ] T075 Walk through `specs/027-agent-sessions/quickstart.md` §2–§4 with `coris-fake-agent`, and §5 with Claude Code and Codex side by side (SC-002; SC-003–006 timings; SC-010 memory with `ps`). Record in the Deviations table of `specs/027-agent-sessions/spec.md` how each adapter delivered edits (fs write or snapshot).
+- [ ] T075 Walk through `specs/027-agent-sessions/quickstart.md` §2–§4 with `coris-fake-agent`, and §5 with Claude Code and Codex side by side (SC-002; SC-003–006 timings, with SC-003 frame times measured through GPUI's frame timing while scrolling the fake's 2,000-entry script; SC-010 memory with `ps`). Record in the Deviations table of `specs/027-agent-sessions/spec.md` how each adapter delivered edits (fs write or snapshot).
 - [ ] T076 Compare the chat, the dialog and the review tab at 1440×900 with `Main.dc.html` and `NewSession.dc.html` using `cargo run -p coris_ui --features visual-test --example shot`, and against the R15 patterns. Fill the Deviations table in `specs/027-agent-sessions/spec.md`, including the plan.md entries that held.
-- [ ] T077 Run the gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (SC-001).
+- [ ] T077 Add a test in `crates/coris_agent/tests/boundary.rs` that scans `crates/coris_agent/src` and fails when `agent_client_protocol` appears outside `acp.rs`, `testing.rs` and `bin/coris-fake-agent.rs` (FR-016, Principle V).
+- [ ] T078 Run the gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (SC-001).
 
 ---
 
@@ -373,7 +377,7 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
 - **US4 (T048–T055)**: the core tasks T048–T050 can start right after Foundational. The UI tasks need US1.
 - **US5 (T056–T065)** after US1. T059 can start after Foundational. T063 needs T012.
 - **US6 (T066–T070)** after US1. T068 also needs the US5 notices.
-- **Polish (T071–T077)** last.
+- **Polish (T071–T078)** last; the gates (T078) run last.
 
 ## Parallel examples
 

@@ -188,7 +188,7 @@ The user's direction is to take whichever does it better, prefer what is faster 
 
 ## R13. Environment and variables agents start with
 
-- **Login `PATH`**: `coris_terminal::login_environment()` runs the resolved login shell once, as `<shell> -l -c 'env -0'` with a 2 s timeout and no TTY (Athas `exec_path`: 2 s, `-ilc`; we avoid `-i`, which can print or wait for input), and caches the result.
+- **Login `PATH`**: `coris_terminal::login_environment()` runs the resolved login shell once, in the home directory (never in a workspace folder, so no folder hook can run), as `<shell> -l -c 'env -0'` with a 2 s timeout and no TTY (Athas `exec_path`: 2 s, `-ilc`; we avoid `-i`, which can print or wait for input), and caches the result.
   - From it Coris takes **PATH** and the locale variables. Athas takes only PATH.
   - It appends the usual user bin directories that exist: `~/.local/bin`, `~/.volta/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin`, `/usr/local/bin`. This is Athas's list, minus `~/.cargo/bin`, which no agent needs.
   - On failure it falls back to Coris's own environment.

@@ -6,6 +6,14 @@
 
 **Status**: Draft
 
+**Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
+
+**Design reference**: `corisdev/coris-design` @ `26e4c8c`
+
+**Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
+
+See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
+
 ## Clarifications
 
 ### Session 2026-12-12
@@ -20,14 +28,6 @@ Direction from the user: take whichever of Zed's and Athas's ACP clients does it
 - Q: Are edits held until Accept, or written and reviewed afterwards? → A: Written when the agent writes them, then reviewed per hunk, per file or per turn with Keep / Reject, as Zed and Athas do; the agent's own permission request, with its diff, still comes before (User Story 3a; FR-010).
 - Q: One adapter process per session, or shared? → A: One process per agent, shared by all of that agent's sessions, as Zed does; an idle process is stopped and sessions reconnect on their next message (FR-004, SC-007, SC-010).
 - Q: How are built-in adapters found and started? → A: An adapter installed by Coris into its own data folder at a pinned version, else one on the search path, else a pinned `npx` fallback, as Athas does (FR-002, User Story 1 scenario 3).
-
-**Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
-
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`
-
-**Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
-
-See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 ## Relation to other specs
 
@@ -66,7 +66,7 @@ A developer opens New session, picks Claude Code and a folder, types a task and 
 **Acceptance Scenarios**:
 
 1. **Given** the main window, **When** the user presses "+ New session" or runs "New session" (Ctrl N), **Then** the New session dialog of `006-new-session` opens with the agents of the registry, the folders of the open workspace and the defaults of Settings › General.
-2. **Given** the AGENT section, **When** the dialog opens, **Then** each agent card says "Found on this computer" or "Not installed", decided by looking for its commands on the search path without running them.
+2. **Given** the AGENT section, **When** the dialog opens, **Then** each agent card says "Found on this computer", "Will be fetched on first start" (only `npx` found) or "Not installed", decided by looking for its commands on the search path without running them.
 3. **Given** an agent marked "Not installed", **When** the user looks at its card, **Then** the card is shown dimmed and cannot be selected, and its line names the command that was not found; a built-in agent's card also offers "Install", which, on the user's click, installs its adapter at the version Coris pins into Coris's data folder with the user's own `npm` and shows the progress; if no agent is found, Start session is disabled and the footer says "No agent found on this computer".
 4. **Given** Chat and "In the folder itself", **When** the user presses Start session, **Then** the dialog closes, the session appears selected under its folder in the sidebar with the state "Starting", and the agent's adapter starts in that folder.
 5. **Given** a task, **When** the agent is ready, **Then** the task is sent as the first message, shown as the user's message in the chat, and the session state becomes "Running".
@@ -96,13 +96,13 @@ The developer sees each tool call the agent makes, what it touched and how it en
 3. **Given** a tool call that changed a file, **When** it completes, **Then** its row shows the lines added (and removed) and "Open", which opens the file in an editor tab (`018-editor`); a file inside the session's folder or worktree opens there.
 4. **Given** a tool call with output (a command's output, a search result), **When** the user clicks its row, **Then** the row expands to show the output in the code font, cut after 200 lines with "Show all".
 5. **Given** several consecutive tool calls, **When** they render, **Then** they share one card, as in the design; text from the agent between them starts a new card.
-6. **Given** the files the session changed, **When** the turn ends, **Then** a summary under the last card reads "<n> files changed +<added> −<removed>" with "Show changes", which opens the Changes tab on the session's folder or worktree.
+6. **Given** the files the session changed, **When** the turn ends, **Then** a summary under the last card reads "<n> files changed +<added> −<removed>" with "Show changes", which opens the Changes tab on the session's folder or worktree. Once User Story 3a is built, the summary offers Review, Keep all and Reject all in place of Show changes.
 
 ---
 
 ### User Story 3 - Decide what the agent may do (Priority: P1)
 
-The agent asks before running a command or writing a file; the developer allows once, allows always, or denies. An edit shows its diff before it is written.
+The agent asks before running a command or writing a file; the developer allows once, allows always, or denies. A request about an edit shows the edit's diff; every edit, asked about or not, can be reviewed afterwards (User Story 3a).
 
 **Why this priority**: Constitution III: agents act only through the user's decisions. Without this the agent either cannot act or acts unchecked.
 
@@ -174,8 +174,8 @@ The developer stops a turn that goes the wrong way, gives new instructions, and 
 
 1. **Given** a running turn, **When** it runs, **Then** the composer's send button becomes Stop; pressing it, or Escape in an empty composer, cancels the turn.
 2. **Given** a cancel, **When** the agent confirms, **Then** the session becomes "Idle", running tool calls end as cancelled, pending permission requests read "Cancelled", and the chat shows "Stopped by you".
-3. **Given** an agent that does not stop within 10 seconds of a cancel, **When** the time passes, **Then** the chat offers "End session", which stops the adapter.
-4. **Given** a session, **When** the user chooses "End session" from its menu in the sidebar, **Then** the adapter is stopped, the session stays in the sidebar as "Done" with its chat readable, and its composer is disabled.
+3. **Given** an agent that does not stop within 10 seconds of a cancel, **When** the time passes, **Then** the turn is ended as cancelled (Coris stops waiting), and the chat offers "End session" in case the agent keeps working.
+4. **Given** a session, **When** the user chooses "End session" from its menu in the sidebar, **Then** the session is closed with the agent (its process keeps serving the agent's other sessions, and stops when none is left or when idle), the session stays in the sidebar as "Done" with its chat readable, and its composer is disabled.
 5. **Given** an agent process that exits unexpectedly, **When** this happens, **Then** every session of that agent stops its turn, the chat shows the reason and the last lines of the adapter's error output, and the next message (or "Reconnect") starts the process again and continues the conversation when the agent can load it, otherwise offers "Start new conversation"; sessions of other agents are not affected.
 6. **Given** Coris quits with sessions running, **When** the user quits, **Then** Coris asks for confirmation naming the number of running sessions, and on confirmation stops every adapter; worktrees and branches stay on disk.
 7. **Given** Coris starts again with the same workspace, **When** the window opens, **Then** the sessions of that workspace are listed again under their folders, each with its chat as it was when Coris quit, in the state "Done"; no adapter starts on its own (constitution III).
@@ -204,9 +204,9 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 ### Edge Cases
 
 - The agent sends a message, tool call or plan update for a session that has ended: it is ignored.
-- The agent writes something that is not a protocol message on its output: the session fails with "The agent sent something Coris cannot read" and the last lines of its error output; other sessions are not affected.
+- The agent writes something that is not a protocol message on its output: the line is skipped and kept in the ACP log; a session fails only when the connection itself breaks (User Story 5, scenario 5).
 - The agent asks Coris to read a file: Coris serves it only from inside the session's folder or worktree, and returns the editor's unsaved text when the file is open with changes; any other path is refused.
-- The agent asks Coris to write a file: it is written only inside the session's folder or worktree (anything else is refused), through the open editor buffer when the file is open so unsaved text is never lost silently, and recorded for review (User Story 3a).
+- The agent asks Coris to write a file: it is written only inside the session's folder or worktree (anything else is refused), through the open editor buffer when the file is open so unsaved text is never lost silently, and recorded for review (User Story 3a). When the open buffer has unsaved changes, the agent's text is applied to the buffer as one undoable edit and the buffer is saved, as Zed does; the user's unsaved edits are saved with it, and one Undo in the editor takes the agent's edit back.
 - Very long replies and tool outputs: the chat stays responsive; it renders only what is on screen.
 - Two sessions in the same folder without worktrees: allowed, with a warning in the dialog that they share the working copy.
 - The worktree location does not exist: it is created; if it cannot be, Start session reports the reason (User Story 4, scenario 3).
@@ -229,7 +229,7 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 - **FR-004**: All chat sessions of one agent MUST share that agent's adapter process; sessions MUST NOT share conversation state or decisions, and requests from the agent MUST be routed to the session they name. A failing agent process MUST NOT affect sessions of other agents.
 - **FR-005**: A session's state MUST be one of Starting, Idle, Running, Needs approval, Done, Failed, and the sidebar and title bar counters MUST follow it within one second.
 - **FR-006**: Messages, thoughts, plans and tool calls MUST appear in the chat as they arrive, in order.
-- **FR-007**: The user MUST be able to cancel a running turn and to end a session at any time.
+- **FR-007**: The user MUST be able to cancel a running turn and to end a session at any time. Ending a session MUST NOT end other sessions of the same agent.
 - **FR-008**: Quitting Coris MUST stop every adapter it started, after confirmation when any session is running.
 - **FR-008a**: Sessions and their conversations MUST be saved per workspace with the session state of `docs/ARCHITECTURE.md` (not in the workspace file), restored on the next start without starting any agent, and resumed only by the user's action; the saved conversation MUST NOT contain credentials or environment values.
 
@@ -287,7 +287,7 @@ To be filled in during implementation.
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; the agent crate's behavior is tested against a scripted fake agent, without network access or a real agent.
 - **SC-002**: Done-when of M6: Claude Code and Codex run at the same time on two worktrees of one repository, each completes a task that creates a file, and each file exists only in its own worktree while the folder's working copy is unchanged.
-- **SC-003**: The first text of a reply appears in the chat within 1 second of the agent sending it, and a chat with 2,000 entries scrolls without visible stutter.
+- **SC-003**: The first text of a reply appears in the chat within 1 second of the agent sending it, and scrolling a chat of 2,000 entries keeps every frame under 16 ms on the reference machine (Apple M-series, 1440×900).
 - **SC-004**: A permission decision reaches the agent within 1 second of the click, and in a test session no tool call that needed permission runs without a decision.
 - **SC-005**: Stop ends a turn of a well-behaved agent within 5 seconds.
 - **SC-006**: A user starts a worktree session from the dialog in under 30 seconds.
