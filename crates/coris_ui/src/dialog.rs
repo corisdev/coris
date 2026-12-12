@@ -132,6 +132,44 @@ pub fn quit_with_terminals(count: usize, on_confirm: Action, window: &mut Window
     );
 }
 
+/// The warning before git first writes in a folder that is not trusted:
+/// "Trust and continue" runs `on_confirm`; Cancel is the default.
+pub fn trust_git(folder: SharedString, on_confirm: Action, window: &mut Window, cx: &mut App) {
+    let cancel_focus = cx.focus_handle();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let body = div().child(
+            "Git runs this repository\u{2019}s hooks and the programs its config names, \
+             such as core.fsmonitor and filters. Only do this for folders you trust.",
+        );
+        let on_confirm = on_confirm.clone();
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            button(
+                "dialog-confirm",
+                "Trust and continue".into(),
+                theme::ELEVATED,
+            )
+            .text_color(color(theme::FOREGROUND_BRIGHT))
+            .border_color(color(theme::BORDER_STRONG))
+            .on_click(move |_: &ClickEvent, window, cx| {
+                window.close_dialog(cx);
+                on_confirm(window, cx);
+            })
+            .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Warning,
+            format!("Trust {folder} and run git?").into(),
+            body.into_any_element(),
+            footer,
+        )
+        // Enter confirms the dialog: here that is Cancel.
+        .on_ok(|_, _, _| true)
+    });
+}
+
 pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
     let SaveChanges {
         name,

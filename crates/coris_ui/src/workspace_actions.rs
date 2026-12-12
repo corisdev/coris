@@ -56,7 +56,7 @@ impl Shell {
                 {
                     self.settings.add_project(&project.root);
                 }
-                self.sync_files(cx);
+                self.sync_files(window, cx);
             }
             Err(WorkspaceError::DuplicateFolder(path)) => {
                 let name = path.file_name().map_or_else(
@@ -88,21 +88,26 @@ impl Shell {
             .unwrap_or_default();
         self.resolve_unsaved(
             docs.clone(),
-            Rc::new(move |this, _, cx| {
+            Rc::new(move |this, window, cx| {
                 for doc in &docs {
                     this.close_doc(*doc, cx);
                 }
-                this.remove_folder(id, cx);
+                this.remove_folder(id, window, cx);
             }),
             window,
             cx,
         );
     }
 
-    pub(crate) fn remove_folder(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+    pub(crate) fn remove_folder(
+        &mut self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(project) = self.workspace.remove_folder(id) {
             self.settings.remove_project(&project.root);
-            self.sync_files(cx);
+            self.sync_files(window, cx);
         }
     }
 
@@ -144,18 +149,19 @@ impl Shell {
         let old = std::mem::replace(&mut self.workspace, workspace);
         startup::adopt(&mut self.settings, &self.state, &old, &self.workspace);
         self.files.update(cx, |files, _| files.clear());
-        self.sync_files(cx);
+        self.sync_files(window, cx);
         self.apply_saved_layout(window, cx);
         self.sync_settings_watches();
         self.sync_editor_settings(cx);
     }
 
-    fn sync_files(&mut self, cx: &mut Context<Self>) {
+    fn sync_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (workspace, settings) = (&self.workspace, &self.settings);
         self.files
             .update(cx, |files, cx| files.sync(workspace, settings, cx));
         self.sync_settings_watches();
         self.sync_search(cx);
+        self.sync_git(window, cx);
         cx.notify();
     }
 
@@ -387,7 +393,7 @@ mod tests {
         let other = folder(o.dir.path(), "other");
         with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
         let id = cx.update(|cx| o.shell.read(cx).workspace.projects[1].id);
-        with_shell(cx, &o, |s, _, cx| s.remove_folder(id, cx));
+        with_shell(cx, &o, |s, w, cx| s.remove_folder(id, w, cx));
         assert_eq!(names(cx, &o), ["proj"]);
         assert!(!present(cx, o.window, "files-root-other"));
         assert!(other.is_dir());
@@ -595,5 +601,64 @@ mod tests {
         // The status was read: the untracked file has its letter.
         cx.update(|cx| assert!(o.shell.read(cx).files.read(cx).letter_count("proj") >= 1));
         assert!(!ran.exists(), "something from the repository was run");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status();
+        assert!(status.is_ok_and(|s| s.success()), "git {args:?}");
+    }
+
+    /// 004 Part B: the Changes tab lists the repositories of the workspace's
+    /// folders, asks before git first writes in an untrusted folder (FR-019)
+    /// and follows changes on disk (FR-010).
+    #[gpui_kit::test]
+    fn the_changes_tab_shows_real_repositories_and_asks_before_the_first_write(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open_proj(cx, |proj| {
+            git(proj, &["init", "-q"]);
+            write(proj, "new.rs", "fn main() {}\n");
+        });
+        let plain = folder(o.dir.path(), "plain");
+        with_shell(cx, &o, |s, w, cx| s.add_folder(plain.clone(), w, cx));
+        click(cx, o.window, "right-tab-Changes");
+        assert!(present(cx, o.window, "repo-proj"));
+        assert!(!present(cx, o.window, "repo-plain"), "not a repository");
+        // A repository with changes starts open.
+        assert!(present(cx, o.window, "file-proj-changes-new.rs"));
+
+        click(cx, o.window, "stage-proj-new.rs");
+        assert!(present(cx, o.window, "dialog"), "asks first");
+        click(cx, o.window, "dialog-cancel");
+        assert!(present(cx, o.window, "file-proj-changes-new.rs"));
+        let proj = o.proj();
+        let trusted = |cx: &mut TestAppContext| {
+            cx.update(|cx| o.shell.read(cx).state.is_trusted(&proj).unwrap())
+        };
+        assert!(!trusted(cx));
+
+        click(cx, o.window, "stage-proj-new.rs");
+        click(cx, o.window, "dialog-confirm");
+        assert!(present(cx, o.window, "file-proj-staged-new.rs"));
+        assert!(trusted(cx), "saved in the user's data");
+
+        // The folder is trusted now: no second question.
+        click(cx, o.window, "unstage-proj-new.rs");
+        assert!(!present(cx, o.window, "dialog"));
+        assert!(present(cx, o.window, "file-proj-changes-new.rs"));
+
+        write(&proj, "other.rs", "");
+        with_shell(cx, &o, |s, w, cx| {
+            s.on_fs_event(FsEvent::DirChanged(proj.clone()), w, cx)
+        });
+        assert!(present(cx, o.window, "file-proj-changes-other.rs"));
+
+        // Removing the folder removes its block.
+        let id = cx.update(|cx| o.shell.read(cx).workspace.projects[0].id);
+        with_shell(cx, &o, |s, w, cx| s.remove_folder(id, w, cx));
+        assert!(!present(cx, o.window, "repo-proj"));
     }
 }

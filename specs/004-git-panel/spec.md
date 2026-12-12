@@ -56,7 +56,7 @@ A developer opens the Changes tab and sees one block per repository in the works
 2. **Given** a repository header, **When** the user clicks the chevron or the name, **Then** the block collapses to its header, with a count badge of its changed files after the name, and clicking again expands it.
 3. **Given** an expanded block, **When** it renders, **Then** it shows the commit message field, the Commit button, then the groups Merge Changes (only when there are conflicts), Staged Changes and Changes, each with a count badge on the right.
 4. **Given** a changed file row (22 high), **When** it renders, **Then** it shows the file name colored by status (added, untracked and renamed in `success`, modified in `warning`, deleted in `danger`, conflicted shown with `!`; the design draws only added, untracked, modified and conflicted) and its status letter right-aligned.
-5. **Given** a repository with no changes, **When** its header renders, **Then** it shows the branch and the header actions like any other repository, and has no expanded content.
+5. **Given** a repository with no changes, **When** its header renders, **Then** it shows the branch and the header actions like any other repository, starts closed, and can still be opened: open, it shows the commit field and button and no groups, as in VS Code.
 6. **Given** the Source Control button of the right sidebar's icon bar, **When** it renders, **Then** it carries a badge with the total number of changed files across repositories.
 7. **Given** the "Changes" section header, **When** the user clicks it, **Then** the repository blocks hide, and clicking again shows them.
 
@@ -219,6 +219,9 @@ Filled in during implementation from the code and the window tests; the visual w
 | Change list | — | plain rows in a scrolling column, not `uniform_list` (research R4) | rows have mixed heights per block (header 26, commit area, rows 22); a workspace's change count stays in the hundreds |
 | Dialogs | static boxes | the library's dialog: overlay, entrance motion, its focus ring; Details closed until opened (width 440, 520 open) | `Dialogs.dc.html` says Details is collapsible and the width grows when open |
 | Discard dialog | "Discard changes in 3 files?" | one file at a time ("Discard changes in 1 file?") | Discard is per row (FR-016) |
+| Trust dialog (FR-019) | the warning level shows a "Trust this folder" check box and a neutral confirm | no check box: "Trust and continue" always trusts the folder; Cancel is the default | the clarification of 2026-12-12 asks once per folder, so the choice is the button itself |
+| Refresh on disk changes (FR-010) | — | the status is read again when a watched directory of the repository changes (the folder's root, its expanded directories, `.git`) and when the window comes to the front; a change in a directory that is not expanded in Files shows on the next focus or Refresh | the watcher is non-recursive (`coris_project::Watcher`, research of `001-app-shell`) |
+| Repositories shown | — | one block per repository among the workspace's folders; two folders in one repository give one block, named after the first | FR-001; a folder that is not a repository has no block |
 
 ## Success Criteria *(mandatory)*
 
