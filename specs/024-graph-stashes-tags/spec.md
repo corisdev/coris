@@ -36,7 +36,20 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 - **FR-001**: Stash rows and tag chips MUST follow the settings "Show stashes" and "Show tags" (`026-settings-git`); until that page exists both are on.
 - **FR-002**: Apply and Pop that conflict MUST leave the stash in place and report the conflict.
-- **FR-003**: Removing the Repositories section MUST NOT remove what it did: switching branches stays in the branch picker, and remotes move to Settings → Git (`026-settings-git`).
+- **FR-003**: Removing the Repositories section MUST NOT remove what it did: switching branches stays in the branch picker, and remote branches show in the graph's Branches list while Show Remote Branches is on; remote management (URLs, add, delete) moves to Settings → Git (`026-settings-git`) and is not shown in between.
+
+## Deviations from the design
+
+| Where | Design | Built | Why |
+|---|---|---|---|
+| Tags hint | "right-click a tag to delete or push it" | "Click a tag to jump to its commit. Right-click a commit to add a tag." | Pushing tags is out of scope, and deleting a tag is not in this spec. |
+| Repo list | The age column shows the language (Rust, TypeScript) | Empty | Coris detects no project language; the design's values are sample data. |
+| Stash details | "Stash · untracked files not included." | "included" or "not included"; the files list only tracked changes | Untracked files sit in the stash's third commit (research R8). |
+| Apply and Pop | Labels end in "…" | They run at once; only Drop asks | Same as Checkout… in `005`; the spec asks a confirmation for Drop only. |
+| Stash placement | `stash@{0}` at the top | Right above its base | It is the top when the stash was made on HEAD; otherwise it stays next to its base (research R2). |
+| Commit and stash menus | The full id (`menuHash`) heads the menu | No id line; the menu starts with its first entry | Asked by the user (2026-12-12), and the commit menu was fixed in `afbc994`; the id is in the details row and in Copy … Hash. |
+| Branches hint | "Tick the branches to draw. “Show All” draws…" | Starts at "“Show All” draws…" | The filter picks one branch (`005`); there are no ticks. |
+| Remotes | Removed with the Repositories section | Remote branches in the Branches list; remote management not shown until `026-settings-git` | FR-003 moves it to Settings → Git. |
 
 ## Out of scope
 
