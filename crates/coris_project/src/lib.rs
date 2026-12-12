@@ -1,11 +1,22 @@
-//! One project folder: its file tree, change notifications and file contents.
+//! One project folder: its file tree, ignore rules and change notifications.
 //!
-//! The file explorer and the editor read the tree through [`FileSystem`], so
-//! they can be tested against an in-memory implementation. The real
-//! implementation (`notify` for watching, `ignore` for `.gitignore` rules)
-//! arrives with milestone M1.
+//! The Files tab reads a folder through [`read_dir`], keeps what it has read
+//! in a [`FileTree`] (which knows nothing about the screen), and learns about
+//! changes on disk from a [`Watcher`]. Nothing here starts a process or runs
+//! anything from the folder.
 
-use std::path::{Path, PathBuf};
+mod ignore_rules;
+mod read;
+mod tree;
+mod watch;
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+pub use ignore_rules::IgnoreRules;
+pub use read::read_dir;
+pub use tree::{DirState, FileTree, RowKind, TreeRow};
+pub use watch::Watcher;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EntryKind {
@@ -14,23 +25,33 @@ pub enum EntryKind {
     Symlink,
 }
 
-/// One entry of a directory listing.
+/// One child of a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    /// Path relative to the project root.
-    pub path: PathBuf,
+    pub name: OsString,
     pub kind: EntryKind,
-    /// Excluded by `.gitignore` or similar; shown dimmed, skipped by search.
+    /// For a symlink, the kind of what it points to; `None` when it is
+    /// broken. Always `None` for other entries.
+    pub target: Option<EntryKind>,
+    /// Matched by ignore rules; shown dimmed, skipped by search.
     pub ignored: bool,
 }
 
-/// A change reported by the file watcher. Paths are relative to the project root.
+impl Entry {
+    /// A directory, or a symlink to one.
+    pub fn is_dir(&self) -> bool {
+        self.kind == EntryKind::Directory
+            || (self.kind == EntryKind::Symlink && self.target == Some(EntryKind::Directory))
+    }
+}
+
+/// A change reported by the watcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsEvent {
-    Created(PathBuf),
-    Modified(PathBuf),
-    Removed(PathBuf),
-    Renamed { from: PathBuf, to: PathBuf },
+    /// The children of this absolute directory may have changed.
+    DirChanged(PathBuf),
+    /// Events were lost; every expanded directory should be read again.
+    Error(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -43,22 +64,6 @@ pub enum ProjectError {
     },
     #[error("path is outside the project: {0}")]
     OutsideProject(PathBuf),
-}
-
-/// File access for one project. All paths are relative to the project root.
-pub trait FileSystem: Send + Sync {
-    /// Lists the direct children of `dir`, directories first.
-    fn read_dir(&self, dir: &Path) -> Result<Vec<Entry>, ProjectError>;
-    fn read_to_string(&self, path: &Path) -> Result<String, ProjectError>;
-    fn write(&self, path: &Path, contents: &str) -> Result<(), ProjectError>;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_system_is_object_safe() {
-        fn _takes(_: &dyn FileSystem) {}
-    }
+    #[error("cannot watch files: {0}")]
+    Watch(String),
 }

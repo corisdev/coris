@@ -2,15 +2,23 @@
 //!
 //! A window shows one [`Workspace`]: an ordered list of project folders, like
 //! a VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON
-//! file ([`WorkspaceFile`]).
+//! file. What is not shared with the people who open the same file (recent
+//! workspaces, each workspace's layout, trusted folders) lives in a SQLite
+//! database in the user data directory: [`StateStore`].
 //!
-//! Reading and writing the file, the recent-workspaces list and session
-//! state (open tabs, dock layout) arrive with milestone M1.
+//! Opening a workspace reads files and nothing else; nothing from a folder
+//! is run.
 
-use std::path::PathBuf;
+mod file;
+mod paths;
+mod state;
 
-use coris_settings::Settings;
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
+
+pub use paths::{user_config_dir, user_data_dir};
+pub use state::{RecentWorkspace, StateError, StateStore};
 
 /// File extension of a saved workspace.
 pub const WORKSPACE_FILE_EXTENSION: &str = "coris-workspace";
@@ -26,30 +34,45 @@ pub struct Project {
     pub root: PathBuf,
     /// Display name; defaults to the folder name.
     pub name: String,
+    /// The folder exists. A saved workspace keeps listing a folder that was
+    /// moved or deleted, shown as unavailable.
+    pub available: bool,
+}
+
+/// Identifies a workspace across runs: the workspace file, or the folder of
+/// a workspace that is one folder opened alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WorkspaceKey(String);
+
+impl WorkspaceKey {
+    pub fn file(path: &Path) -> Self {
+        Self(format!("file:{}", canonical(path).display()))
+    }
+
+    pub fn folder(path: &Path) -> Self {
+        Self(format!("folder:{}", canonical(path).display()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn from_stored(key: String) -> Self {
+        Self(key)
+    }
 }
 
 /// The set of projects open in one window.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Workspace {
+    /// The `.coris-workspace` file, if saved.
+    pub file: Option<PathBuf>,
     pub projects: Vec<Project>,
-    /// Workspace-level settings layer.
-    pub settings: Settings,
-}
-
-/// On-disk form of a workspace (`*.coris-workspace`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceFile {
-    pub folders: Vec<WorkspaceFolder>,
-    #[serde(default)]
-    pub settings: Settings,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceFolder {
-    /// Absolute, or relative to the workspace file.
-    pub path: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+    /// Workspace-level settings layer: the `settings` of the file.
+    pub settings: toml::Table,
+    /// Top-level keys of the file Coris does not know, kept on save.
+    pub(crate) extra: serde_json::Map<String, serde_json::Value>,
+    pub(crate) next_id: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -58,25 +81,237 @@ pub enum WorkspaceError {
     DuplicateFolder(PathBuf),
     #[error("not a folder: {0}")]
     NotAFolder(PathBuf),
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{path}:{line}:{column}: {message}")]
+    Parse {
+        path: PathBuf,
+        line: usize,
+        column: usize,
+        message: String,
+    },
+}
+
+/// The canonical form of `path`, or `path` itself when it does not exist.
+pub(crate) fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn folder_name(root: &Path) -> String {
+    root.file_name().map_or_else(
+        || root.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+impl Workspace {
+    /// A workspace of one folder, opened alone.
+    pub fn single(folder: PathBuf) -> Self {
+        let mut workspace = Self::default();
+        let _ = workspace.add_folder(folder);
+        workspace
+    }
+
+    /// The file's name without extension; else the first folder's name; else
+    /// "Untitled".
+    pub fn name(&self) -> String {
+        if let Some(stem) = self.file.as_ref().and_then(|f| f.file_stem()) {
+            return stem.to_string_lossy().into_owned();
+        }
+        self.projects
+            .first()
+            .map_or_else(|| "Untitled".into(), |p| p.name.clone())
+    }
+
+    /// Adds `folder` at the end. A folder inside another workspace folder is
+    /// allowed; the same folder twice is not.
+    pub fn add_folder(&mut self, folder: PathBuf) -> Result<ProjectId, WorkspaceError> {
+        if !folder.is_dir() {
+            return Err(WorkspaceError::NotAFolder(folder));
+        }
+        let root = canonical(&folder);
+        if self.projects.iter().any(|p| p.root == root) {
+            return Err(WorkspaceError::DuplicateFolder(root));
+        }
+        Ok(self.push(root, None))
+    }
+
+    pub(crate) fn push(&mut self, root: PathBuf, name: Option<String>) -> ProjectId {
+        let id = ProjectId(self.next_id);
+        self.next_id += 1;
+        self.projects.push(Project {
+            id,
+            name: name.unwrap_or_else(|| folder_name(&root)),
+            available: root.is_dir(),
+            root,
+        });
+        id
+    }
+
+    /// Removes a folder from the workspace. Nothing on disk is touched.
+    pub fn remove_folder(&mut self, id: ProjectId) -> Option<Project> {
+        let at = self.projects.iter().position(|p| p.id == id)?;
+        Some(self.projects.remove(at))
+    }
+
+    /// How this workspace is found again: its file, or its folder when it is
+    /// one folder opened alone. `None` for an unsaved workspace of several
+    /// folders, or of none.
+    pub fn key(&self) -> Option<WorkspaceKey> {
+        match (&self.file, self.projects.as_slice()) {
+            (Some(file), _) => Some(WorkspaceKey::file(file)),
+            (None, [only]) => Some(WorkspaceKey::folder(&only.root)),
+            _ => None,
+        }
+    }
+}
+
+/// How a layout names a tab of the right sidebar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutTab {
+    #[default]
+    Files,
+    Changes,
+    Search,
+}
+
+/// What the window looked like when a workspace was last closed. Fields of
+/// later features are kept when it is saved again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub right_tab: LayoutTab,
+    /// Expanded directories: (folder root, directory relative to it). The
+    /// folder root itself is the empty path.
+    pub expanded: Vec<(String, PathBuf)>,
+    pub selected: Option<(String, PathBuf)>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn workspace_file_parses_minimal_form() {
-        let file: WorkspaceFile = serde_json::from_str(
-            r#"{ "folders": [{ "path": "api" }, { "path": "/srv/web", "name": "Web" }] }"#,
-        )
-        .unwrap();
-        assert_eq!(file.folders.len(), 2);
-        assert_eq!(file.folders[1].name.as_deref(), Some("Web"));
-        assert!(!file.settings.lsp.enabled);
+    fn folders(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|n| {
+                let p = dir.join(n);
+                std::fs::create_dir_all(&p).unwrap();
+                p
+            })
+            .collect()
     }
 
     #[test]
     fn workspace_file_extension_is_coris_workspace() {
         assert_eq!(WORKSPACE_FILE_EXTENSION, "coris-workspace");
+    }
+
+    #[test]
+    fn a_single_folder_workspace_is_named_and_keyed_by_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = folders(dir.path(), &["api"]).remove(0);
+        let ws = Workspace::single(api.clone());
+        assert_eq!(ws.name(), "api");
+        assert_eq!(ws.projects.len(), 1);
+        assert!(ws.projects[0].available);
+        assert_eq!(ws.key(), Some(WorkspaceKey::folder(&api)));
+        assert!(ws.key().unwrap().as_str().starts_with("folder:"));
+    }
+
+    #[test]
+    fn an_empty_or_unsaved_multi_folder_workspace_has_no_key_and_is_untitled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::default();
+        assert_eq!(ws.name(), "Untitled");
+        assert_eq!(ws.key(), None);
+        for f in folders(dir.path(), &["a", "b"]) {
+            ws.add_folder(f).unwrap();
+        }
+        assert_eq!(ws.name(), "a");
+        assert_eq!(ws.key(), None);
+    }
+
+    #[test]
+    fn a_folder_can_be_added_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = folders(dir.path(), &["a", "b"]).try_into().unwrap();
+        let mut ws = Workspace::single(a.clone());
+        let id = ws.add_folder(b).unwrap();
+        assert_eq!(ws.projects.len(), 2);
+        assert_eq!(ws.projects[1].id, id);
+        // The same folder by another spelling is still a duplicate.
+        let again = a.join("..").join("a");
+        assert!(matches!(
+            ws.add_folder(again),
+            Err(WorkspaceError::DuplicateFolder(_))
+        ));
+        assert_eq!(ws.projects.len(), 2);
+    }
+
+    #[test]
+    fn something_that_is_not_a_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, "").unwrap();
+        let mut ws = Workspace::default();
+        assert!(matches!(
+            ws.add_folder(file),
+            Err(WorkspaceError::NotAFolder(_))
+        ));
+        assert!(matches!(
+            ws.add_folder(dir.path().join("missing")),
+            Err(WorkspaceError::NotAFolder(_))
+        ));
+    }
+
+    #[test]
+    fn a_folder_inside_another_workspace_folder_is_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = folders(dir.path(), &["outer"]).remove(0);
+        let inner = folders(&outer, &["inner"]).remove(0);
+        let mut ws = Workspace::single(outer);
+        ws.add_folder(inner).unwrap();
+        assert_eq!(ws.projects.len(), 2);
+    }
+
+    #[test]
+    fn removing_a_folder_touches_nothing_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = folders(dir.path(), &["a", "b"]).try_into().unwrap();
+        let mut ws = Workspace::single(a);
+        let id = ws.add_folder(b.clone()).unwrap();
+        let removed = ws.remove_folder(id).unwrap();
+        assert_eq!(removed.name, "b");
+        assert_eq!(ws.projects.len(), 1);
+        assert!(b.is_dir());
+        assert!(ws.remove_folder(id).is_none());
+    }
+
+    #[test]
+    fn ids_are_not_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b, c] = folders(dir.path(), &["a", "b", "c"]).try_into().unwrap();
+        let mut ws = Workspace::single(a);
+        let b_id = ws.add_folder(b).unwrap();
+        ws.remove_folder(b_id);
+        let c_id = ws.add_folder(c).unwrap();
+        assert_ne!(b_id, c_id);
+    }
+
+    #[test]
+    fn layout_keeps_fields_it_does_not_know() {
+        let layout: Layout =
+            serde_json::from_str(r#"{ "right_tab": "changes", "split": { "panes": 2 } }"#).unwrap();
+        assert_eq!(layout.right_tab, LayoutTab::Changes);
+        let again = serde_json::to_value(&layout).unwrap();
+        assert_eq!(again["split"]["panes"], 2);
     }
 }

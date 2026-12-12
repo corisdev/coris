@@ -1,29 +1,67 @@
-# Feature Specification: App shell, workspace and file explorer
+# Feature Specification: Workspace, Files tab and layered settings
 
 **Feature Branch**: `feat/001-app-shell`
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Implemented
 
-**Input**: Milestone M1 of `docs/ARCHITECTURE.md`: dock layout, multi-folder workspace, file explorer, settings.
+**Input**: Milestone M1 of `docs/ARCHITECTURE.md`: multi-folder workspace, file tree, layered settings and the saved window layout, fed into the Files tab of the right sidebar that `003-main-shell` drew with sample data. Rewritten on 2026-12-12 against the design: the first draft (written before the design) asked for a generic left/bottom/right dock with the explorer on the left and for settings edited only as files; the design instead fixes the columns of `003-main-shell`, puts Files in the right sidebar, opens workspaces from Welcome (`009-welcome`) and edits settings in Settings (`007-settings`, `014-settings-general`).
+
+**Design reference**: `corisdev/coris-design` @ `caee77e`
+
+**Screens**: `screens/Main.dc.html` (Files tab, workspace chip in the title bar), `screens/SettingsGeneral.dc.html` ("Hide ignored files")
+
+See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
+
+## Scope
+
+The interface of the Files tab already exists with sample data (`003-main-shell`). This feature replaces that sample data with real data and builds the core the other specs wait on:
+
+- `coris_project`: the file tree of one folder, ignore rules and the file watcher.
+- `coris_workspace`: the workspace (open, add and remove folders, save to and open from `.coris-workspace`), the recent workspaces list and the per-workspace layout, both in SQLite in the user data directory.
+- `coris_settings`: loading, merging and watching the user, workspace and project layers, and writing one value to one layer.
+
+What other specs build on top of it, and so is not part of this feature:
+
+| Built here | Used by |
+|---|---|
+| Open folder, open workspace file, recent list | Welcome buttons and RECENT list (`009-welcome`, Part B) |
+| Resolve and write settings per layer | Settings pages and scope chips (`007-settings`, `014`–`017`, Part B) |
+| Layout store per workspace | Split view restore (`011-split-view`, FR-010) |
+| File watcher | Git panel refresh on file changes (`004-git-panel`, Part B) |
+| Trusted folders saved in user data | First git write in an untrusted folder (`004-git-panel`, FR-019; `015-settings-permissions`) |
+
+Until `009-welcome` Part B lands, a workspace is opened from the command line (`coris <folder or .coris-workspace file>`) or from the workspace chip menu in the title bar.
+
+## Clarifications
+
+### Session 2026-12-12
+
+- Q: Where is the explorer? → A: In the Files tab of the right sidebar (320 wide), as the design draws it; there is no separate left explorer panel and no generic dock.
+- Q: Are ignored entries dimmed or hidden? → A: Settings › General "Hide ignored files" decides (`014-settings-general`), on by default: when on, ignored entries are left out of Files; when off, they are shown in `muted`, as the design draws `target`.
+- Q: Can the sidebars be resized? → A: No. The design gives fixed widths (264 and 320); resizing is not designed. "Layout" in this feature means what the design does let the user change: the active right tab, which Files folders and directories are expanded, the selected entry, and (once `011-split-view` lands) the split and whether the right sidebar is shown.
+- Q: Where are Remove folder and Save workspace as… offered? The design draws the title bar chip with ▾ but no menu. → A: The chip opens a menu (styled as the dropdowns of `Menus.dc.html`): "Open folder…", "Open workspace file…", "Add folder to workspace…", "Remove folder" with one item per folder, "Save workspace as…". This extends the design and is listed under Deviations until the design draws it.
 
 ## User Scenarios & Testing *(mandatory)*
 
-### User Story 1 - Open a folder and browse it (Priority: P1)
+### User Story 1 - Open a folder and browse it in Files (Priority: P1)
 
-A developer starts Coris, opens a project folder and sees its files in an explorer panel. They expand and collapse directories and can tell at a glance which entries git ignores.
+A developer starts Coris on a project folder and sees its files in the Files tab. They expand and collapse directories, and ignored files stay out of the way.
 
-**Why this priority**: Every later feature (editing, git, agents) acts on an open project. Nothing else is usable without it.
+**Why this priority**: Every later feature (editing, git, agents) acts on an open project. It is the milestone's "done when": a folder opens and its tree can be browsed.
 
-**Independent Test**: Open a folder containing nested directories and a `.gitignore`; the tree matches the folder on disk.
+**Independent Test**: Run `coris <folder>` on a folder with nested directories and a `.gitignore`; the Files tab matches the folder on disk.
 
 **Acceptance Scenarios**:
 
-1. **Given** Coris has no workspace open, **When** the user chooses "Open Folder" and picks a directory, **Then** the explorer shows that directory's children, directories before files, each group sorted by name.
-2. **Given** an open project, **When** the user expands a directory, **Then** its children appear, and collapsing hides them again.
-3. **Given** a project whose `.gitignore` excludes `target/`, **When** the explorer shows the root, **Then** `target/` is visibly dimmed.
-4. **Given** an open project, **When** a file is created, renamed or deleted outside Coris, **Then** the explorer reflects the change within 1 second without user action.
+1. **Given** Coris is started with a folder path, **When** the window shows, **Then** the Files tab lists that folder as one root row (bold, with ▾) and its children below it, directories before files, each group sorted by name, case-insensitively, using the row sizes and insets of `003-main-shell`.
+2. **Given** an open folder, **When** the user clicks a collapsed directory, **Then** its arrow turns to ▾ and its children appear one level deeper; clicking it again collapses it. A root row collapses and expands its folder the same way.
+3. **Given** a folder whose `.gitignore` excludes `target/`, **When** "Hide ignored files" is on (the default), **Then** `target` is not listed; **When** it is off for this folder, **Then** `target` is listed in `muted`.
+4. **Given** an open folder, **When** a file or directory is created, renamed or deleted outside Coris inside an expanded directory, **Then** Files reflects it within 1 second without user action; expansion and selection of unaffected entries are kept.
+5. **Given** a file row, **When** the user clicks it, **Then** the row is selected (`selected` background); opening the file in the center is M2.
+6. **Given** a folder that is a git repository, **When** Files lists a changed file, **Then** the row shows its status letter and color as in `003-main-shell`, from `coris_git` (`004-git-panel`); a folder that is not a repository shows no letters.
+7. **Given** each root row, **When** it renders, **Then** its LSP chip shows "LSP on" or "LSP off" from the folder's resolved `lsp.enabled` setting; switching it stays out of scope (M2).
 
 ---
 
@@ -31,98 +69,121 @@ A developer starts Coris, opens a project folder and sees its files in an explor
 
 A developer whose work spans several repositories adds them all to one workspace, saves it, and reopens it later with the same folders.
 
-**Why this priority**: Multi-root workspaces are a stated product requirement and shape how projects are identified everywhere else, so the model must exist before other panels are built on it.
+**Why this priority**: Multi-root workspaces are a stated product requirement and shape how projects are identified everywhere else (sessions, git, settings scopes).
 
-**Independent Test**: Add two folders, save the workspace to a file, quit, reopen the file; both folders are back in the same order.
+**Independent Test**: Add two folders, save the workspace to a file, quit, run `coris <file>`; both folders are back in the same order.
 
 **Acceptance Scenarios**:
 
-1. **Given** a workspace with one folder, **When** the user adds a second folder, **Then** the explorer shows both as separate top-level roots.
-2. **Given** a workspace with two folders, **When** the user removes one, **Then** it disappears from the explorer and nothing on disk is deleted.
-3. **Given** a workspace with folders, **When** the user saves it and later opens the saved `.coris-workspace` file, **Then** the same folders appear in the same order.
-4. **Given** a saved workspace that lists a folder which no longer exists, **When** it is opened, **Then** the other folders load and the missing one is shown as unavailable.
-5. **Given** the user adds a folder that is already in the workspace, **When** they confirm, **Then** no duplicate is added and they are told why.
+1. **Given** a workspace with one folder, **When** the user presses "+ Add folder to workspace" and picks a second folder in the system folder picker, **Then** Files shows both as separate root rows, in the order added, and the title bar chip reads "<workspace name> workspace · 2 folders ▾".
+2. **Given** a workspace with two folders, **When** the user picks it under "Remove folder" in the workspace chip menu, **Then** its root row disappears and nothing on disk is deleted.
+3. **Given** a workspace with folders, **When** the user picks "Save workspace as…" in the workspace chip menu and chooses a file, **Then** a `.coris-workspace` file is written with the folders in order, paths relative to the file where the folder lies under the file's directory and absolute otherwise; opening that file later restores the same folders in the same order.
+4. **Given** a workspace file that lists a folder which no longer exists, **When** it is opened, **Then** the other folders load and the missing one shows as a root row in `muted` with "Folder not found" and no children.
+5. **Given** the title bar workspace chip, **When** the user clicks it, **Then** it opens the workspace menu (see Clarifications); "Open folder…" and "Open workspace file…" replace the current workspace after saving its layout.
+6. **Given** the user picks a folder that is already in the workspace, **When** they confirm, **Then** no duplicate is added and a toast says "<folder> is already in this workspace" (`013-dialogs`).
+7. **Given** any workspace was opened, **When** it is opened, **Then** it moves to the top of the recent workspaces list (name, path, number of folders, time opened), which `009-welcome` shows.
 
 ---
 
-### User Story 3 - Arrange the window (Priority: P3)
+### User Story 3 - The window comes back as it was left (Priority: P3)
 
-A developer resizes the explorer, hides and shows it, and finds the window arranged the same way the next time they open the workspace.
+A developer quits with some directories expanded and the Changes tab active, and finds the window the same way when they reopen the workspace.
 
-**Why this priority**: The dock is the frame every later panel (editor, terminal, git, agents) plugs into, but a fixed layout would still be usable.
+**Why this priority**: Saves a few clicks per start; the window is usable without it.
 
-**Independent Test**: Resize and hide the explorer, quit, reopen the workspace; the layout is as it was left.
+**Independent Test**: Expand two directories, select a file, switch to Changes, quit, reopen the workspace; the same state shows.
 
 **Acceptance Scenarios**:
 
-1. **Given** the default layout, **When** the user drags the explorer's edge, **Then** the panel resizes and the centre area takes the remaining space.
-2. **Given** a visible explorer, **When** the user toggles it, **Then** it hides, and toggling again restores it at its previous size.
-3. **Given** a changed layout, **When** the user reopens the same workspace, **Then** panel sizes and visibility are restored.
+1. **Given** a changed layout, **When** the user reopens the same workspace, **Then** the active right tab, the expanded folders and directories, and the selected entry are restored.
+2. **Given** a restored layout naming a directory that no longer exists, **When** the workspace opens, **Then** that entry is dropped silently and the rest is restored.
+3. **Given** a folder opened without a workspace file, **When** it is reopened from the recent list or the command line, **Then** its layout is restored too (keyed by the folder path).
 
 ---
 
 ### User Story 4 - Settings apply in layers (Priority: P3)
 
-A developer sets a preference for themselves, and a project overrides it for that project only.
+A developer sets a preference for themselves, and a folder overrides it for that folder only.
 
-**Why this priority**: Later milestones (notably the per-project language server switch) depend on layered settings, but M1 itself has few settings to show.
+**Why this priority**: The Settings pages (`007`, `014`–`017`) and the per-folder language server switch (M2) cannot save anything without it.
 
-**Independent Test**: Set a value in user settings and a different value in one project's settings; that project resolves to its own value, every other project to the user's.
+**Independent Test**: Set `lsp.enabled = false` in the user file and `true` in one folder's `.coris/settings.toml`; that folder's chip reads "LSP on", every other folder's "LSP off".
 
 **Acceptance Scenarios**:
 
-1. **Given** a value in user settings only, **When** a project's settings are resolved, **Then** the user value applies.
-2. **Given** the same key in user, workspace and project settings, **When** resolved for that project, **Then** the project value wins; for another project in the workspace, the workspace value wins.
-3. **Given** a settings file is edited while Coris runs, **When** it is saved, **Then** the new values apply without restarting.
-4. **Given** a settings file with a syntax error, **When** it is loaded, **Then** the last valid values stay in effect and the user is shown where the error is.
+1. **Given** a value in user settings only, **When** a folder's settings are resolved, **Then** the user value applies.
+2. **Given** the same key in user, workspace and folder settings, **When** resolved for that folder, **Then** the folder value wins; for another folder of the workspace, the workspace value wins.
+3. **Given** a settings file is edited outside Coris while it runs, **When** it is saved, **Then** the new values apply within 1 second without restarting.
+4. **Given** a settings file with a syntax error, **When** it is loaded, **Then** the last valid values of that layer stay in effect and a banner names the file, line and column (`013-dialogs`, window banner).
+5. **Given** a setting marked "user only" (`014-settings-general`), **When** a workspace or folder layer sets it, **Then** it is ignored and the user value applies.
+6. **Given** a request to write one value to one layer, **When** it is written, **Then** only that key of that file changes; comments and other keys of a TOML file are kept.
 
 ### Edge Cases
 
-- A directory with tens of thousands of entries: the explorer stays responsive and does not load collapsed subdirectories.
-- A directory the user cannot read: shown as unreadable, the rest of the tree works.
-- Symlinks, including cycles: shown as symlinks and never followed endlessly.
-- A workspace folder that is nested inside another workspace folder: both are allowed and shown as separate roots.
-- The workspace file is moved: folders stored with relative paths still resolve.
+- A directory with tens of thousands of entries: Files stays responsive, rows are drawn only while visible, and collapsed subdirectories are not read.
+- A directory the user cannot read: its row shows "Cannot read" in `muted` when expanded; the rest of the tree works.
+- Symlinks, including cycles: listed as symlinks with the kind of their target; a symlinked directory expands, but a cycle back to an ancestor is never followed.
+- A workspace folder nested inside another workspace folder: both are allowed and shown as separate roots; the watcher reports a change once per root that contains it.
+- The workspace file is moved together with its folders: relative paths still resolve.
+- The user settings file does not exist: defaults apply; it is created on the first write.
+- A large burst of changes (a `cargo build`, a branch switch): Files refreshes at most once per 100 ms per directory and stays responsive.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: Users MUST be able to open a folder as a new workspace.
-- **FR-002**: Users MUST be able to add folders to and remove folders from the open workspace.
-- **FR-003**: The system MUST save a workspace to a `.coris-workspace` file and reopen it from that file.
-- **FR-004**: The system MUST keep a list of recently opened workspaces and offer it on start.
-- **FR-005**: The explorer MUST show each workspace folder as a tree, loading a directory's children only when it is expanded.
-- **FR-006**: The explorer MUST mark entries excluded by git ignore rules.
-- **FR-007**: The explorer MUST update when files change on disk.
-- **FR-008**: Opening a folder MUST NOT run any program or script from that folder.
-- **FR-009**: The window MUST provide a dock with left, bottom and right areas around a centre area, with resizable, hideable panels.
-- **FR-010**: The system MUST restore each workspace's layout when it is reopened.
-- **FR-011**: The system MUST resolve settings from user, workspace and project layers, the most specific layer winning per key.
-- **FR-012**: The system MUST reload settings when their files change, and keep the last valid values when a file is invalid.
+- **FR-001**: Users MUST be able to open a folder as a new workspace (from the command line in this feature; from Welcome in `009-welcome`).
+- **FR-002**: Users MUST be able to add folders to and remove folders from the open workspace, from "+ Add folder to workspace" and from the workspace chip menu; adding a folder already in it MUST be refused with a message.
+- **FR-003**: The system MUST save a workspace to a `.coris-workspace` file and reopen it from that file, keeping folder order and display names.
+- **FR-004**: The system MUST keep a list of recently opened workspaces and single folders, newest first, in SQLite in the user data directory, and offer it to `009-welcome`.
+- **FR-005**: Files MUST show each workspace folder as a root row with its tree below, reading a directory's children only when it is expanded.
+- **FR-006**: Files MUST apply git ignore rules (`.gitignore`, `.git/info/exclude`, the user's global excludes file) per "Hide ignored files": leave ignored entries out when on, show them in `muted` when off.
+- **FR-007**: Files MUST update when files change on disk, within 1 second.
+- **FR-008**: Opening a folder or a workspace file MUST NOT run any program or script from it (constitution III); reading `.coris/settings.toml` MUST NOT start a language server or anything else on its own.
+- **FR-009**: The system MUST save each workspace's layout (active right tab, expanded entries, selection) in SQLite, not in the workspace file, and restore it when the workspace is reopened.
+- **FR-010**: The system MUST resolve settings from user (`~/.config/coris/settings.toml`), workspace (the `settings` key of the workspace file) and folder (`<folder>/.coris/settings.toml`) layers, the most specific layer winning per key, and "user only" settings MUST come from the user layer alone.
+- **FR-011**: The system MUST reload settings when their files change, and keep the last valid values of a layer when its file is invalid, telling the user where the error is.
+- **FR-012**: The system MUST write a single value to a single layer without rewriting other keys or comments.
+- **FR-013**: The system MUST store the trusted folders list of `015-settings-permissions` in the user data directory, so `004-git-panel` can ask before the first write in an untrusted folder.
 
-Out of scope for this feature: opening or editing file contents (M2), creating, renaming or deleting files from the explorer (M2), terminal, git and agent panels (M3 to M6).
+Out of scope for this feature: opening or editing file contents (M2); creating, renaming or deleting files from Files (M2); the LSP switch (M2); the "agent" chip on file rows (M6); the Welcome screen and the Settings pages themselves (their own specs); resizable or collapsible sidebars (not in the design).
 
 ### Key Entities
 
-- **Workspace**: an ordered set of folders shown in one window, with its own settings layer and saved layout.
-- **Project**: one folder of a workspace; the unit that settings, language servers, git repositories and agent sessions attach to.
-- **Entry**: a file, directory or symlink inside a project, with its ignored state.
-- **Settings layer**: a set of values from one source (user, workspace or project).
+- **Workspace**: an ordered set of folders shown in one window, with its own settings layer; either saved in a `.coris-workspace` file or a single folder opened alone.
+- **Folder (project)**: one root of a workspace; the unit that settings, language servers, git repositories and agent sessions attach to.
+- **Entry**: a file, directory or symlink inside a folder, with its ignored state.
+- **Recent workspace**: path of the workspace file or folder, name, number of folders, time last opened.
+- **Layout**: per workspace, the active right tab, expanded entries and selection; later the split.
+- **Settings layer**: the values from one source (user, workspace or folder), with the file it was read from and its last parse error.
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
-- **SC-001**: From a cold start, a user opens a folder and sees its top-level entries in under 2 seconds for a project of 100,000 files.
-- **SC-002**: Expanding a directory of 10,000 entries shows them in under 500 ms, and scrolling stays smooth.
-- **SC-003**: A change made on disk appears in the explorer within 1 second.
+- **SC-001**: From a cold start, `coris <folder>` shows the folder's top-level entries in under 2 seconds for a project of 100,000 files.
+- **SC-002**: Expanding a directory of 10,000 entries shows them in under 500 ms, and scrolling Files stays smooth.
+- **SC-003**: A change made on disk appears in Files within 1 second.
 - **SC-004**: A saved workspace reopens with 100% of its folders, order and layout intact.
-- **SC-005**: Opening any folder starts zero child processes.
+- **SC-005**: Opening any folder or workspace file starts zero child processes.
+- **SC-006**: `coris_project`, `coris_workspace` and `coris_settings` have unit tests for listing, ignore rules, watcher events, the workspace file round trip, the recent list, layer merging and single-value writes, none of which need GPUI (constitution I and II).
 
 ## Assumptions
 
 - macOS and Linux only for this feature.
 - One workspace per window; multiple windows are not required yet.
-- The settings UI is the settings files themselves; a graphical settings editor comes later.
-- Git ignore state is derived from ignore files alone; no git repository access is needed in this feature.
+- The user data directory is `~/.local/share/coris` on Linux and `~/Library/Application Support/Coris` on macOS; the user settings file stays at `~/.config/coris/settings.toml` on both, as `docs/ARCHITECTURE.md` says.
+- The workspace name is the workspace file's name without extension, or the folder name for a single folder.
+- Ignore state is derived from ignore files alone; no git repository access is needed for it.
+
+## Deviations from the design
+
+Filled in during implementation.
+
+| Where | Design | Built | Why |
+|---|---|---|---|
+| Title bar workspace chip | Chip with ▾, no menu drawn | Opens the workspace menu (Clarifications 2026-12-12): 240 wide, `elevated`, `border-strong`, radius 8 as `Menus.dc.html`; rows 28 high and its position under the chip are ours | Remove folder and Save workspace as… need a place; ask the design to draw it. |
+| Files, space above a root row and above "+ Add folder to workspace" | 6 extra above each | Dropped | The list is a `uniform_list` (research R1), which needs every row the same height. |
+| Files, agent chip on file rows, LSP chip action | "agent" chip on agent-created files; chip toggles the server | Not drawn; chip shows the state only | Agents are M6, the switch is M2 (spec Scope). |
+| Files, selected row | Row of the file open in the editor | Row last clicked | No editor before M2. |
+| Window banner | `Notifications.dc.html` window banner, informational and warning variants | Warning variant only (`3b372d`, 34 high) | Only warnings exist so far. |

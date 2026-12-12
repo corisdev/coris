@@ -4,13 +4,23 @@
 use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{App, Image, IntoElement, ParentElement as _, Styled as _, div, img};
+use gpui_kit::{
+    ClickEvent, Context, Image, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, img,
+};
 
+use coris_workspace::Workspace;
+
+use crate::Shell;
 use crate::sample;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, icon};
 
-pub fn render(mark: &Arc<Image>, cx: &App) -> impl IntoElement {
+pub fn render(
+    mark: &Arc<Image>,
+    workspace: &Workspace,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
     let running = sample::running_count();
     let approvals = sample::approval_count();
     TitleBar::new()
@@ -35,12 +45,16 @@ pub fn render(mark: &Arc<Image>, cx: &App) -> impl IntoElement {
                         .h(size(theme::FIELD_HEIGHT))
                         .text_size(size(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
-                        .child(sample::WORKSPACE_NAME)
+                        .id("workspace-chip")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(cx)))
+                        .child(workspace.name())
                         .child(
                             div()
                                 .text_color(color(theme::MUTED))
-                                .child(format!("workspace · {} folders ▾", sample::FOLDERS.len())),
-                        ),
+                                .child(chip_text(workspace)),
+                        )
+                        .test_support(),
                 )
                 .child(
                     div().flex_1().min_w_0().flex().justify_center().child(
@@ -83,4 +97,13 @@ pub fn render(mark: &Arc<Image>, cx: &App) -> impl IntoElement {
                     theme::MUTED,
                 )),
         )
+}
+
+/// What follows the workspace's name in the chip.
+fn chip_text(workspace: &Workspace) -> String {
+    match workspace.projects.len() {
+        0 => "No folder open ▾".into(),
+        1 => "workspace · 1 folder ▾".into(),
+        n => format!("workspace · {n} folders ▾"),
+    }
 }

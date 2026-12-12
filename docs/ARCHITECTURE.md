@@ -45,10 +45,11 @@ added by the milestone that first uses it.
 | Area | Crate | Status |
 |---|---|---|
 | UI | `gpui-kit` 0.13 (pins and re-exports GPUI, `gpui-base`, `gpui-component`) | in use |
-| Settings, files | `serde`, `toml`, `serde_json` | in use |
+| Settings, files | `serde`, `toml`, `serde_json` (with `preserve_order`); `toml_edit` 0.25 to change one key and keep comments | in use |
 | UI tests | `gpui-kit` feature `test-support`, development only: headless windows for layout and interaction tests in `coris_ui` | in use |
-| File tree | `notify` 9, `ignore` 0.4 | M1 |
-| Session state | `rusqlite` 0.44 | M1 |
+| File tree | `notify` 9 (non-recursive watches on the directories shown), `ignore` 0.4 (gitignore matching) | in use |
+| Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout and trusted folders | in use |
+| UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
 | Text buffer | the `gpui-component` editor's own rope | M2 |
 | LSP | `lsp-types` 0.97 (the version `gpui-component` uses), own stdio client | M2 |
 | Terminal | `portable-pty` 0.9, `alacritty_terminal` 0.26 | M3 |
@@ -70,9 +71,11 @@ VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 { "folders": [{ "path": "api" }, { "path": "/srv/web", "name": "Web" }], "settings": {} }
 ```
 
-Recent workspaces and per-workspace layout (dock sizes, open tabs) are stored
+Recent workspaces and per-workspace layout (open tabs, expanded entries, split) are stored
 in SQLite in the user data directory, not in the workspace file, so the file
-can be committed and shared.
+can be committed and shared. Trusted folders are kept there too and never in a
+settings layer, so a repository or a copied dotfile cannot declare a folder
+trusted.
 
 ### Settings
 
@@ -131,7 +134,7 @@ cherry-pick, revert, branch and tag.
 | | Scope | Done when |
 |---|---|---|
 | M0 | Workspace of crates with their boundaries, empty window, CI, docs | **done** |
-| M1 | Dock layout, multi-folder workspace, file explorer, settings | a folder opens and its tree can be browsed |
+| M1 | Multi-folder workspace, Files tab, layered settings, saved layout | a folder opens and its tree can be browsed (**done**) |
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync | a full commit without leaving the app |

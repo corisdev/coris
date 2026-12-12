@@ -1,0 +1,553 @@
+//! What the shell does with the workspace: open, add and remove folders,
+//! save, and remember the layout (`specs/001-app-shell`).
+
+use std::path::{Path, PathBuf};
+
+use coris_project::FsEvent;
+use coris_workspace::{
+    Layout, LayoutTab, ProjectId, WORKSPACE_FILE_EXTENSION, Workspace, WorkspaceError,
+};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{Context, PathPromptOptions, Window};
+
+use crate::startup::{self, open_path};
+use crate::{RightTab, Shell};
+
+fn tab_to_layout(tab: RightTab) -> LayoutTab {
+    match tab {
+        RightTab::Files => LayoutTab::Files,
+        RightTab::Changes => LayoutTab::Changes,
+        RightTab::Search => LayoutTab::Search,
+    }
+}
+
+fn tab_from_layout(tab: LayoutTab) -> RightTab {
+    match tab {
+        LayoutTab::Files => RightTab::Files,
+        LayoutTab::Changes => RightTab::Changes,
+        LayoutTab::Search => RightTab::Search,
+    }
+}
+
+impl Shell {
+    pub(crate) fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_open = !self.menu_open;
+        cx.notify();
+    }
+
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        cx.notify();
+    }
+
+    /// Adds `folder` to the workspace, or says why it cannot be.
+    pub(crate) fn add_folder(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.workspace.add_folder(folder.clone()) {
+            Ok(id) => {
+                if let Some(project) = self.workspace.projects.iter().find(|p| p.id == id)
+                    && project.available
+                {
+                    self.settings.add_project(&project.root);
+                }
+                self.sync_files(cx);
+            }
+            Err(WorkspaceError::DuplicateFolder(path)) => {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into(),
+                );
+                window.push_notification(
+                    Notification::warning(format!("{name} is already in this workspace")),
+                    cx,
+                );
+            }
+            Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+        }
+    }
+
+    pub(crate) fn remove_folder(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        if let Some(project) = self.workspace.remove_folder(id) {
+            self.settings.remove_project(&project.root);
+            self.sync_files(cx);
+        }
+    }
+
+    /// Saves the workspace to `path` (`.coris-workspace` is added when the
+    /// name has no extension).
+    pub(crate) fn save_workspace_as(
+        &mut self,
+        mut path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if path.extension().is_none() {
+            path.set_extension(WORKSPACE_FILE_EXTENSION);
+        }
+        match self.workspace.save_as(&path) {
+            Ok(()) => {
+                self.settings
+                    .set_workspace(self.workspace.file.clone(), self.workspace.settings.clone());
+                let _ = startup::touch_recent(&self.state, &self.workspace);
+                self.save_layout(cx);
+                self.sync_settings_watches();
+                cx.notify();
+            }
+            Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+        }
+    }
+
+    /// Replaces the open workspace by `workspace`, after saving the layout.
+    pub(crate) fn open_workspace(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
+        self.save_layout(cx);
+        let old = std::mem::replace(&mut self.workspace, workspace);
+        startup::adopt(&mut self.settings, &self.state, &old, &self.workspace);
+        self.files.update(cx, |files, _| files.clear());
+        self.sync_files(cx);
+        self.apply_saved_layout(cx);
+        self.sync_settings_watches();
+    }
+
+    fn sync_files(&mut self, cx: &mut Context<Self>) {
+        let (workspace, settings) = (&self.workspace, &self.settings);
+        self.files
+            .update(cx, |files, cx| files.sync(workspace, settings, cx));
+        self.sync_settings_watches();
+        cx.notify();
+    }
+
+    /// Writes the layout of the open workspace to the state database.
+    pub(crate) fn save_layout(&self, cx: &Context<Self>) {
+        let Some(key) = self.workspace.key() else {
+            return;
+        };
+        let mut layout: Layout = self
+            .state
+            .load_layout(&key)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        layout.right_tab = tab_to_layout(self.right);
+        self.files.read(cx).save_into(&mut layout);
+        let _ = self.state.save_layout(&key, &layout);
+    }
+
+    /// Applies the layout saved for the open workspace, if there is one.
+    pub(crate) fn apply_saved_layout(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.workspace.key() else {
+            return;
+        };
+        let Ok(Some(layout)) = self.state.load_layout(&key) else {
+            return;
+        };
+        self.right = tab_from_layout(layout.right_tab);
+        self.files
+            .update(cx, |files, cx| files.restore(&layout, cx));
+        cx.notify();
+    }
+
+    /// A settings file may have changed: reload what is in `dir`.
+    pub(crate) fn reload_settings_in(&mut self, event: &FsEvent, cx: &mut Context<Self>) {
+        let FsEvent::DirChanged(dir) = event else {
+            return;
+        };
+        let files: Vec<PathBuf> = self
+            .settings
+            .watched_files()
+            .into_iter()
+            .filter(|file| file.parent() == Some(dir.as_path()))
+            .collect();
+        let mut changed = false;
+        for file in files {
+            changed |= self.settings.reload(&file);
+        }
+        // A `.coris` folder may have appeared.
+        let appeared = self.sync_settings_watches();
+        for dir in appeared {
+            for file in self.settings.watched_files() {
+                if file.parent() == Some(dir.as_path()) {
+                    changed |= self.settings.reload(&file);
+                }
+            }
+        }
+        if changed {
+            let settings = &self.settings;
+            self.files
+                .update(cx, |files, cx| files.apply_settings(settings, cx));
+        }
+        cx.notify();
+    }
+
+    // The pickers: each hands its result to a method above.
+
+    pub(crate) fn pick_folder_to_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_directory(window, cx, |this, path, window, cx| {
+            this.add_folder(path, window, cx)
+        });
+    }
+
+    pub(crate) fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_directory(window, cx, |this, path, window, cx| {
+            this.open_path_or_notify(&path, window, cx)
+        });
+    }
+
+    pub(crate) fn open_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                this.update_in(cx, |this, window, cx| {
+                    this.open_path_or_notify(&path, window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn save_as_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self
+            .workspace
+            .file
+            .as_deref()
+            .and_then(Path::parent)
+            .or_else(|| {
+                self.workspace
+                    .projects
+                    .first()
+                    .and_then(|p| p.root.parent())
+            })
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let name = format!("{}.{WORKSPACE_FILE_EXTENSION}", self.workspace.name());
+        let rx = cx.prompt_for_new_path(&start, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                this.update_in(cx, |this, window, cx| {
+                    this.save_workspace_as(path, window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn pick_directory(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: fn(&mut Shell, PathBuf, &mut Window, &mut Context<Shell>),
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                this.update_in(cx, |this, window, cx| then(this, path, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Opens a folder or a workspace file in place of the current workspace.
+    pub(crate) fn open_path_or_notify(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match open_path(path) {
+            Ok(workspace) => self.open_workspace(workspace, cx),
+            Err(message) => window.push_notification(Notification::warning(message), cx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use coris_project::FsEvent;
+    use coris_workspace::Workspace;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::*;
+    use crate::files::tests::{open_proj, write};
+    use crate::git_panel::tests::{click, present, with};
+    use crate::startup::Boot;
+    use crate::tests::open_boot;
+    use crate::theme;
+
+    fn folder(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.join("src")).unwrap();
+        path
+    }
+
+    fn with_shell<R>(
+        cx: &mut TestAppContext,
+        o: &crate::files::tests::Opened,
+        f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
+    ) -> R {
+        let shell = o.shell.clone();
+        let out = cx
+            .update_window(o.window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| f(shell, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        out
+    }
+
+    fn names(cx: &mut TestAppContext, o: &crate::files::tests::Opened) -> Vec<String> {
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.read(cx).files.read(cx).root_names())
+    }
+
+    #[gpui_kit::test]
+    fn adding_a_folder_shows_a_second_root_and_a_duplicate_is_refused(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| write(proj, "a.txt", ""));
+        let other = folder(o.dir.path(), "other");
+        with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
+        assert_eq!(names(cx, &o), ["proj", "other"]);
+        assert!(present(cx, o.window, "files-root-other"));
+        // The same folder, spelled another way.
+        let again = o.dir.path().join("other/../other");
+        with_shell(cx, &o, |s, w, cx| s.add_folder(again.clone(), w, cx));
+        assert_eq!(names(cx, &o), ["proj", "other"]);
+        cx.update(|cx| assert_eq!(o.shell.read(cx).workspace.projects.len(), 2));
+    }
+
+    #[gpui_kit::test]
+    fn removing_a_folder_hides_its_root_and_keeps_it_on_disk(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let other = folder(o.dir.path(), "other");
+        with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
+        let id = cx.update(|cx| o.shell.read(cx).workspace.projects[1].id);
+        with_shell(cx, &o, |s, _, cx| s.remove_folder(id, cx));
+        assert_eq!(names(cx, &o), ["proj"]);
+        assert!(!present(cx, o.window, "files-root-other"));
+        assert!(other.is_dir());
+    }
+
+    #[gpui_kit::test]
+    fn a_workspace_file_with_a_missing_folder_shows_it_unavailable(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        folder(dir.path(), "here");
+        let file = dir.path().join("w.coris-workspace");
+        std::fs::write(
+            &file,
+            r#"{ "folders": [{ "path": "gone" }, { "path": "here" }] }"#,
+        )
+        .unwrap();
+        let boot = Boot::for_test(
+            Workspace::open_file(&file).unwrap(),
+            &dir.path().join("user"),
+        );
+        let (window, _) = open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
+        assert!(present(cx, window, "files-root-gone"));
+        assert!(
+            !present(cx, window, "lsp-gone"),
+            "no chip on a missing folder"
+        );
+        assert!(present(cx, window, "lsp-here"));
+    }
+
+    #[gpui_kit::test]
+    fn the_workspace_menu_opens_from_the_chip_and_closes_on_an_outside_click(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open_proj(cx, |_| {});
+        assert!(!present(cx, o.window, "workspace-menu"));
+        click(cx, o.window, "workspace-chip");
+        for id in [
+            "menu-open-folder",
+            "menu-open-workspace",
+            "menu-add-folder",
+            "menu-remove-proj",
+            "menu-save-as",
+        ] {
+            assert!(present(cx, o.window, id), "{id}");
+        }
+        click(cx, o.window, "workspace-menu-backdrop");
+        assert!(!present(cx, o.window, "workspace-menu"));
+    }
+
+    #[gpui_kit::test]
+    fn remove_folder_in_the_menu_removes_it_when_there_are_two(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let other = folder(o.dir.path(), "other");
+        with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
+        click(cx, o.window, "workspace-chip");
+        click(cx, o.window, "menu-remove-other");
+        assert_eq!(names(cx, &o), ["proj"]);
+        assert!(!present(cx, o.window, "workspace-menu"), "the menu closes");
+    }
+
+    #[gpui_kit::test]
+    fn opening_another_folder_replaces_the_workspace(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let other = folder(o.dir.path(), "other");
+        with_shell(cx, &o, |s, w, cx| {
+            s.open_path_or_notify(&other.clone(), w, cx)
+        });
+        assert_eq!(names(cx, &o), ["other"]);
+        assert!(!present(cx, o.window, "files-root-proj"));
+        assert!(present(cx, o.window, "files-row-other-src"));
+    }
+
+    #[gpui_kit::test]
+    fn saving_writes_a_workspace_file_that_opens_with_the_same_folders(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let other = folder(o.dir.path(), "other");
+        with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
+        let file = o.dir.path().join("two");
+        with_shell(cx, &o, |s, w, cx| s.save_workspace_as(file.clone(), w, cx));
+        let saved = o.dir.path().join("two.coris-workspace");
+        let back = Workspace::open_file(&saved).unwrap();
+        let roots: Vec<_> = back.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(roots, ["proj", "other"]);
+        // It is now the workspace's file, and the first in the recent list.
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            assert_eq!(shell.workspace.name(), "two");
+            assert_eq!(shell.state.recent(5).unwrap()[0].name, "two");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_layout_comes_back_when_the_workspace_is_opened_again(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            write(proj, "src/routes/orders.rs", "");
+            write(proj, "src/main.rs", "");
+            write(proj, "Cargo.toml", "");
+        });
+        click(cx, o.window, "files-row-proj-src");
+        click(cx, o.window, "files-row-proj-src/routes");
+        click(cx, o.window, "files-row-proj-src/routes/orders.rs");
+        click(cx, o.window, "right-tab-Changes");
+
+        let proj = o.proj();
+        with_shell(cx, &o, |s, _, cx| {
+            s.open_workspace(Workspace::single(proj.clone()), cx)
+        });
+        cx.update(|cx| assert_eq!(o.shell.read(cx).right, crate::RightTab::Changes));
+        click(cx, o.window, "right-tab-Files");
+        assert!(present(cx, o.window, "files-row-proj-src/routes/orders.rs"));
+        cx.update(|cx| {
+            let files = o.shell.read(cx).files.read(cx);
+            assert_eq!(
+                files.selected(),
+                Some((proj.as_path(), Path::new("src/routes/orders.rs")))
+            );
+        });
+
+        // A directory that is gone is dropped; the rest is restored.
+        std::fs::remove_dir_all(o.proj().join("src/routes")).unwrap();
+        let proj = o.proj();
+        with_shell(cx, &o, |s, _, cx| {
+            s.open_workspace(Workspace::single(proj.clone()), cx)
+        });
+        assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
+        assert!(!present(cx, o.window, "files-row-proj-src/routes"));
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_overrides_the_user_setting_for_itself_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (proj, other) = (folder(dir.path(), "proj"), folder(dir.path(), "other"));
+        write(
+            &dir.path().join("user"),
+            "settings.toml",
+            "[lsp]\nenabled = false\n",
+        );
+        write(&proj, ".coris/settings.toml", "[lsp]\nenabled = true\n");
+        let mut workspace = Workspace::single(proj.clone());
+        workspace.add_folder(other).unwrap();
+        let boot = Boot::for_test(workspace, &dir.path().join("user"));
+        let (window, shell) = open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
+        let lsp = |cx: &mut TestAppContext, name: &str| {
+            cx.update(|cx| shell.read(cx).files.read(cx).lsp_on(name))
+        };
+        assert_eq!(lsp(cx, "proj"), Some(true));
+        assert_eq!(lsp(cx, "other"), Some(false));
+
+        // A syntax error keeps the last valid values and shows the banner.
+        let coris_dir = std::fs::canonicalize(&proj).unwrap().join(".coris");
+        write(&proj, ".coris/settings.toml", "[lsp]\nenabled = = false\n");
+        let event = FsEvent::DirChanged(coris_dir.clone());
+        cx.update(|cx| shell.update(cx, |s, cx| s.on_fs_event(event, cx)));
+        cx.run_until_parked();
+        assert!(present(cx, window, "banner-settings"));
+        assert_eq!(lsp(cx, "proj"), Some(true));
+
+        // Fixing it applies the new value and removes the banner.
+        write(&proj, ".coris/settings.toml", "[lsp]\nenabled = false\n");
+        let event = FsEvent::DirChanged(coris_dir);
+        cx.update(|cx| shell.update(cx, |s, cx| s.on_fs_event(event, cx)));
+        cx.run_until_parked();
+        assert!(!present(cx, window, "banner-settings"));
+        assert_eq!(lsp(cx, "proj"), Some(false));
+        with(cx, window, |_, _| {});
+    }
+
+    /// FR-008, SC-005: opening a repository reads it and runs nothing from it,
+    /// not its hooks, nor the program its config names to watch the files.
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn opening_a_repository_runs_nothing_from_it(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let marker = tempfile::tempdir().unwrap();
+        let ran = marker.path().join("ran");
+        let o = open_proj(cx, |proj| {
+            let git = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(proj)
+                .status();
+            assert!(git.is_ok_and(|s| s.success()), "git init");
+            let script = format!("#!/bin/sh\necho ran >> {}\n", ran.display());
+            let mut programs = vec![proj.join(".git/fsmonitor-hook")];
+            for hook in [
+                "post-checkout",
+                "post-merge",
+                "pre-commit",
+                "post-index-change",
+            ] {
+                programs.push(proj.join(".git/hooks").join(hook));
+            }
+            for program in programs {
+                std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+                std::fs::write(&program, &script).unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let config = proj.join(".git/config");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            text.push_str(&format!(
+                "[core]\n\tfsmonitor = {}\n",
+                proj.join(".git/fsmonitor-hook").display()
+            ));
+            std::fs::write(config, text).unwrap();
+            write(proj, ".coris/settings.toml", "[lsp]\nenabled = true\n");
+            write(proj, "new.rs", "");
+        });
+        // The status was read: the untracked file has its letter.
+        cx.update(|cx| assert!(o.shell.read(cx).files.read(cx).letter_count("proj") >= 1));
+        assert!(!ran.exists(), "something from the repository was run");
+    }
+}
