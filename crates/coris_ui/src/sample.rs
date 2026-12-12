@@ -307,23 +307,6 @@ pub const PERMISSION_CHOICES: &[&str] = &["Allow once", "Always allow cargo test
 /// Files changed by the session so far: count, lines added, lines removed.
 pub const CHANGE_SUMMARY: (u32, u32, u32) = (2, 51, 0);
 
-/// Terminal sessions shown above the terminal; the first is active.
-pub const TERMINAL_TABS: &[&str] = &["claude", "zsh"];
-pub const TERMINAL_LINES: &[&str] = &[
-    "api agent/refund $ claude --resume",
-    "Claude Code · ~/shop-platform/.worktrees/refund",
-    "",
-    "> Add POST /orders/:id/refund. Support partial refunds and cover it with tests.",
-    "",
-    "● Read(src/routes/orders.rs)",
-    "● Write(src/routes/payments.rs)  +42",
-    "● Update(src/routes/orders.rs)  +9",
-    "",
-    "Bash command: cargo test -p api refund",
-    "Do you want to proceed?",
-    "  1. Yes    2. Yes, and don't ask again for cargo test    3. No",
-];
-
 /// Diagnostics counted in the status bar: true for an error, false for a
 /// warning. The list itself arrives with the language server spec.
 pub const PROBLEMS: &[Problem] = &[Problem { error: true }, Problem { error: false }];

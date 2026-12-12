@@ -13,7 +13,9 @@ use gpui_kit::{AppContext as _, VisualTestAppContext, px, size};
 
 use crate::startup::{Boot, open_path};
 use crate::widgets::Fonts;
-use crate::{RightTab, Shell, apply_theme, assets, editing, git_panel, searching, theme};
+use crate::{
+    RightTab, Shell, apply_theme, assets, editing, git_panel, searching, terminals, theme,
+};
 
 /// Opens `folder` in a 1440×900 off-screen window, shows `view` in the right
 /// sidebar and writes the frame to `out`. Must run on the main thread.
@@ -35,6 +37,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         git_panel::init(cx);
         editing::init(cx);
         searching::init(cx);
+        terminals::init(cx);
     });
     let workspace = open_path(&folder.canonicalize().expect("the folder exists")).expect("opens");
     let user_dir = std::env::temp_dir().join("coris-shot");
@@ -62,6 +65,32 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             search.update(cx, |search, cx| search.set_query(query, window, cx))
         })
         .expect("the window is open");
+    }
+    if view == "terminal" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.show_terminal(window, cx))
+        })
+        .expect("the window is open");
+        let pane = cx.update(|cx| {
+            shell
+                .read(cx)
+                .terminals
+                .active_tab()
+                .map(|t| t.pane.clone())
+        });
+        if let Some(pane) = pane {
+            let cmd = if query.is_empty() {
+                "ls -la; echo; printf '\\033[31mred\\033[32m green\\033[34m blue\\033[0m\\n'\r"
+            } else {
+                query
+            };
+            cx.update(|cx| pane.update(cx, |p, _| p.terminal.text(cmd)));
+        }
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
     }
     for _ in 0..20 {
         cx.run_until_parked();

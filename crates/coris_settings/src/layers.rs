@@ -342,6 +342,38 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_shell_comes_from_the_user_layer_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        assert_eq!(s.resolve(None).terminal, crate::TerminalSettings::default());
+        let api = project(
+            dir.path(),
+            "api",
+            "[terminal]\nshell = \"/bin/false\"\nargs = [\"-x\"]",
+        );
+        s.add_project(&api);
+        s.set_workspace(
+            Some(dir.path().join("w.coris-workspace")),
+            table("[terminal]\nshell = \"/bin/false\""),
+        );
+        assert_eq!(
+            s.resolve(Some(&api)).terminal,
+            crate::TerminalSettings::default()
+        );
+
+        std::fs::write(
+            dir.path().join("user.toml"),
+            "[terminal]\nshell = \"fish\"\nargs = [\"--private\"]",
+        )
+        .unwrap();
+        let mut s = store(dir.path());
+        s.add_project(&api);
+        let t = s.resolve(Some(&api)).terminal;
+        assert_eq!(t.shell.as_deref(), Some("fish"));
+        assert_eq!(t.args, vec!["--private".to_string()]);
+    }
+
+    #[test]
     fn a_wrongly_typed_value_drops_only_its_layer() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(

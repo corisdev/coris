@@ -3,13 +3,14 @@
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, div,
 };
 
 use crate::editor::{self, FileView, TabInfo, file_view};
 use crate::sample;
+use crate::terminals::{self, TerminalList};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot};
 use crate::{CenterTab, RightTab, Shell, composer};
@@ -20,10 +21,11 @@ pub fn render(
     scroll: &ScrollHandle,
     file: Option<&FileView>,
     input: &Entity<InputState>,
+    terminals: &TerminalList,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let content: AnyElement = match (tab, file) {
-        (CenterTab::Terminal, _) => terminal(cx).into_any_element(),
+        (CenterTab::Terminal, _) => terminals::render(terminals, cx).into_any_element(),
         (CenterTab::File(_), Some(view)) => file_view(view, cx),
         _ => chat(input, cx).into_any_element(),
     };
@@ -198,7 +200,13 @@ fn center_tab(
                     .bg(color(theme::PRIMARY)),
             )
         })
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_center(tab, cx)))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if tab == CenterTab::Terminal {
+                this.show_terminal(window, cx);
+            } else {
+                this.select_center(tab, cx);
+            }
+        }))
 }
 
 fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement {
@@ -403,97 +411,4 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
         .child(messages)
         .child(composer::render(input, session.agent))
         .test_support()
-}
-
-fn terminal(cx: &App) -> impl IntoElement {
-    let mono = Fonts::mono(cx);
-    let mut tabs = div()
-        .h(size(theme::TERMINAL_TAB_BAR_HEIGHT))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(size(theme::SPACE_8))
-        .px(size(theme::SPACE_16))
-        .border_b_1()
-        .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_SM))
-        .text_color(color(theme::MUTED));
-    for (index, name) in sample::TERMINAL_TABS.iter().enumerate() {
-        tabs = tabs.child(if index == 0 {
-            chip()
-                .border_color(color(theme::PRIMARY))
-                .text_color(color(theme::FOREGROUND_BRIGHT))
-                .child(*name)
-        } else {
-            chip().child(*name)
-        });
-    }
-    tabs = tabs
-        .child("+")
-        .child(div().flex_1())
-        .child("Same session as Chat, shown as the raw CLI");
-
-    let mut body = div()
-        .flex_1()
-        .min_h_0()
-        .overflow_hidden()
-        .py(size(theme::SPACE_14))
-        .px(size(theme::SPACE_18))
-        .font_family(mono)
-        .text_size(size(theme::TEXT_BASE))
-        .line_height(size(theme::LINE_HEIGHT_CODE));
-    for line in sample::TERMINAL_LINES {
-        body = body.child(terminal_line(line));
-    }
-    body = body.child(
-        div()
-            .w(size(theme::TERMINAL_CURSOR_WIDTH))
-            .h(size(theme::TERMINAL_CURSOR_HEIGHT))
-            .bg(color(theme::FOREGROUND_BRIGHT)),
-    );
-
-    div()
-        .id("terminal-view")
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .child(tabs)
-        .child(body)
-        .test_support()
-}
-
-/// Colors a terminal line the way the agent's CLI does.
-fn terminal_line(line: &'static str) -> impl IntoElement {
-    let row = div()
-        .h(size(theme::LINE_HEIGHT_CODE))
-        .flex()
-        .whitespace_nowrap();
-    if let Some((prompt, command)) = line.split_once(" $ ") {
-        let (folder, branch) = prompt.split_once(' ').unwrap_or((prompt, ""));
-        row.child(div().text_color(color(theme::SUCCESS)).child(folder))
-            .child(
-                div()
-                    .pl(size(theme::SPACE_8))
-                    .text_color(color(theme::MUTED))
-                    .child(branch),
-            )
-            .child(div().pl(size(theme::SPACE_8)).child(format!("$ {command}")))
-    } else if let Some(rest) = line.strip_prefix("● ") {
-        let (call, added) = rest.split_once("  ").unwrap_or((rest, ""));
-        row.child(div().text_color(color(theme::SUCCESS)).child("●"))
-            .child(div().pl(size(theme::SPACE_8)).child(call))
-            .child(
-                div()
-                    .pl(size(theme::SPACE_16))
-                    .text_color(color(theme::SUCCESS))
-                    .child(added),
-            )
-    } else if line.starts_with("Bash command") {
-        row.text_color(color(theme::AGENT)).child(line)
-    } else if line.contains(" · ") {
-        row.text_color(color(theme::MUTED)).child(line)
-    } else {
-        row.child(line)
-    }
 }
