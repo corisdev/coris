@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Wraps a built coris binary in Coris.app and zips it.
+# Usage: scripts/package-macos.sh <target-triple> <version> <out-dir>
+# The app is not signed or notarized yet.
+set -euo pipefail
+
+target=${1:?target}
+version=${2:?version}
+out=${3:?out dir}
+root="$(git rev-parse --show-toplevel)"
+bin="$root/target/$target/release/coris"
+arch=${target%%-*}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+app="$work/Coris.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin" "$app/Contents/MacOS/coris"
+
+# App icon from the brand SVG, when rsvg-convert is available.
+icon_key=""
+if command -v rsvg-convert >/dev/null; then
+  set_dir="$work/Coris.iconset"
+  mkdir "$set_dir"
+  for size in 16 32 128 256 512; do
+    rsvg-convert -w $size -h $size "$root/assets/brand/coris-app-icon.svg" -o "$set_dir/icon_${size}x${size}.png"
+    rsvg-convert -w $((size * 2)) -h $((size * 2)) "$root/assets/brand/coris-app-icon.svg" -o "$set_dir/icon_${size}x${size}@2x.png"
+  done
+  iconutil -c icns "$set_dir" -o "$app/Contents/Resources/Coris.icns"
+  icon_key="<key>CFBundleIconFile</key><string>Coris</string>"
+fi
+
+short_version=${version%%-*}
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Coris</string>
+  <key>CFBundleDisplayName</key><string>Coris</string>
+  <key>CFBundleIdentifier</key><string>dev.coris.Coris</string>
+  <key>CFBundleExecutable</key><string>coris</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$short_version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  $icon_key
+</dict>
+</plist>
+PLIST
+
+mkdir -p "$out"
+zip_name="coris-$version-macos-$arch.zip"
+ditto -c -k --keepParent "$app" "$out/$zip_name"
+echo "$out/$zip_name"
