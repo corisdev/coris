@@ -231,6 +231,11 @@ pub const GRAPH_COMMIT_MENU_WIDTH: f32 = 290.;
 /// Where the first level of the details row's file tree starts.
 pub const GRAPH_TREE_INSET: f32 = 8.;
 pub const GRAPH_CHECKBOX: f32 = 14.;
+/// Not in the design: the Find bar between the toolbar and the header
+/// (`specs/023-graph-git-operations`).
+pub const GRAPH_FIND_HEIGHT: f32 = 32.;
+/// The bar at the left of the current Find match.
+pub const GRAPH_FIND_MARK: f32 = 2.;
 pub const RADIUS_CHECKBOX: f32 = 3.;
 pub const GRAPH_DETAILS_STRIP: f32 = 34.;
 pub const GRAPH_FILE_INDENT: f32 = 30.;
@@ -271,6 +276,8 @@ pub fn size(token: f32) -> Pixels {
 /// Window banner under the title bar (`Notifications.dc.html`).
 pub const BANNER_HEIGHT: f32 = 34.;
 pub const BANNER_WARNING: u32 = 0x3b372d;
+/// The badge of an info dialog (`Dialogs.dc.html`, "Claude Code was updated").
+pub const BADGE_INFO: u32 = 0x2d3b4d;
 
 /// Dropdown menu (`Menus.dc.html`): 240 wide, 5 above and below the items.
 pub const MENU_WIDTH: f32 = 240.;

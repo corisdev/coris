@@ -10,7 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
     BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileChange, FileDiff, GitError,
-    Head, RefDetail, RefEntry, RefKind, RepoStatus, Repository, StashScope, SwitchOutcome,
+    Head, RefDetail, RefEntry, RefKind, RepoStatus, Repository, ResetMode, StashScope,
+    SwitchOutcome,
 };
 
 use crate::sample::{SampleRef, SampleRepo};
@@ -361,6 +362,27 @@ impl Repository for SampleRepository {
     }
 
     fn revert_commit(&self, _id: &CommitId) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn create_tag(
+        &self,
+        _id: &CommitId,
+        _name: &str,
+        _message: Option<&str>,
+    ) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn merge_commit(&self, _id: &CommitId) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn reset(&self, _id: &CommitId, _mode: ResetMode) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn fetch(&self, _prune: bool) -> Result<(), GitError> {
         Err(GitError::Unsupported)
     }
 

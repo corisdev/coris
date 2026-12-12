@@ -1,5 +1,7 @@
 //! Dialogs of `Dialogs.dc.html` that the git panel needs: the destructive
-//! level (Discard changes) and the error level (a git call that failed).
+//! level (Discard changes), the error level (a git call that failed), and
+//! the forms of the Git Graph's commit menu (Add Tag, Merge, Reset) built on
+//! the same frame.
 //!
 //! Built on the component library's dialog, which the window's root renders.
 //! Element ids follow `013-dialogs`: `dialog` for the box, `dialog-cancel`
@@ -9,6 +11,10 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+
+use coris_git::{ResetMode, is_valid_tag_name};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::{AppContext as _, base::Disableable as _};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
@@ -25,6 +31,12 @@ use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, icon};
 
 pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Add Tag's callback: the name and the message (`None` when blank).
+pub type TagAction = Rc<dyn Fn(String, Option<String>, &mut Window, &mut App)>;
+/// Reset's callback: the chosen mode.
+pub type ResetAction = Rc<dyn Fn(ResetMode, &mut Window, &mut App)>;
+/// A step that may refuse: `false` when it did nothing.
+type Attempt = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 /// "Discard changes in 1 file?": the safe choice is the default.
 pub struct Destructive {
@@ -441,8 +453,305 @@ pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Add Tag: a name and an optional message for the commit `short_id`.
+pub struct AddTag {
+    pub short_id: SharedString,
+    /// Runs with the name and the message (`None` when blank).
+    pub on_add: TagAction,
+}
+
+/// The name's problem as the field shows it, once there is a name.
+fn tag_error(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    is_valid_tag_name(name).err().map(|e| e.to_string())
+}
+
+/// "Add tag at <short id>": a name (focused) and an optional message. Add
+/// Tag is the default and stays disabled while the name is not valid.
+pub fn add_tag(d: AddTag, window: &mut Window, cx: &mut App) {
+    let AddTag { short_id, on_add } = d;
+    let name = cx.new(|cx| InputState::new(window, cx).placeholder("Tag name"));
+    let message = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .placeholder("Message (optional): an annotated tag when filled")
+            .rows(3)
+    });
+    // Runs at most once: Enter in the field and the dialog's own Enter may
+    // both arrive.
+    let done = Rc::new(Cell::new(false));
+    let submit: Attempt = {
+        let (name, message, done) = (name.clone(), message.clone(), done.clone());
+        Rc::new(move |window, cx| {
+            let text = name.read(cx).value().trim().to_owned();
+            if done.get() || is_valid_tag_name(&text).is_err() {
+                return false;
+            }
+            done.set(true);
+            let note = message.read(cx).value().trim().to_owned();
+            window.close_dialog(cx);
+            on_add(text, (!note.is_empty()).then_some(note), window, cx);
+            true
+        })
+    };
+    let on_enter = submit.clone();
+    let typing = window.subscribe(
+        &name,
+        cx,
+        move |_, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                on_enter(window, cx);
+            }
+            InputEvent::Change => window.refresh(),
+            _ => {}
+        },
+    );
+    let typing = Rc::new(typing);
+    let cancel_focus = cx.focus_handle();
+    let (field, note) = (name.clone(), message.clone());
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let _keep = typing.clone();
+        let text = field.read(cx).value().trim().to_owned();
+        let error = tag_error(&text);
+        let valid = is_valid_tag_name(&text).is_ok();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_6))
+            .child(Input::new(&field).id("dialog-tag-name"))
+            .child(
+                div()
+                    .id("dialog-tag-error")
+                    .aria_label(error.clone().unwrap_or_default())
+                    .min_h(size(theme::TEXT_SM))
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::DANGER))
+                    .children(error)
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("dialog-tag-message")
+                    .child(Textarea::new(&note))
+                    .test_support(),
+            );
+        let add = submit.clone();
+        let enter = submit.clone();
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            button("dialog-confirm", "Add Tag".into(), theme::PRIMARY)
+                .disabled(!valid)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    add(window, cx);
+                })
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Info,
+            format!("Add tag at {short_id}").into(),
+            body.into_any_element(),
+            footer,
+        )
+        // Enter adds the tag when the name is valid. `submit` closes this
+        // dialog itself, before the write may open the trust dialog, so the
+        // answer here is always "keep": closing again would close that one.
+        .on_ok(move |_, window, cx| {
+            enter(window, cx);
+            false
+        })
+    });
+    name.update(cx, |name, cx| name.focus(window, cx));
+}
+
+/// Merge: "Merge <short id> into <branch>?" with the commit's summary.
+pub struct Merge {
+    pub short_id: SharedString,
+    /// The branch name, or "HEAD" when detached.
+    pub branch: SharedString,
+    pub summary: SharedString,
+    pub on_merge: Action,
+}
+
+/// Merge is the default.
+pub fn merge(d: Merge, window: &mut Window, cx: &mut App) {
+    let Merge {
+        short_id,
+        branch,
+        summary,
+        on_merge,
+    } = d;
+    let cancel_focus = cx.focus_handle();
+    let merge_focus = cx.focus_handle();
+    let focus = merge_focus.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_6))
+            .child(
+                div()
+                    .font_family(Fonts::mono(cx))
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(summary.clone()),
+            )
+            .child("A merge commit is created even when a fast-forward is possible.");
+        let (click, enter) = (on_merge.clone(), on_merge.clone());
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            button("dialog-confirm", "Merge".into(), theme::PRIMARY)
+                .track_focus(&merge_focus)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    window.close_dialog(cx);
+                    click(window, cx);
+                })
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Info,
+            format!("Merge {short_id} into {branch}?").into(),
+            body.into_any_element(),
+            footer,
+        )
+        // Enter merges. This dialog closes first, since the merge may open
+        // the trust dialog, which closing on return would close instead.
+        .on_ok(move |_, window, cx| {
+            window.close_dialog(cx);
+            enter(window, cx);
+            false
+        })
+    });
+    focus.focus(window, cx);
+}
+
+/// Reset: the mode to reset the current branch to the commit with.
+pub struct Reset {
+    pub short_id: SharedString,
+    /// The branch name, or "HEAD" when detached.
+    pub branch: SharedString,
+    pub on_reset: ResetAction,
+}
+
+/// Soft, Mixed (selected first) and Hard (in `danger`); Reset turns `danger`
+/// while Hard is chosen. Cancel is the default.
+pub fn reset(d: Reset, window: &mut Window, cx: &mut App) {
+    let Reset {
+        short_id,
+        branch,
+        on_reset,
+    } = d;
+    let mode = Rc::new(Cell::new(ResetMode::Mixed));
+    let cancel_focus = cx.focus_handle();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let chosen = mode.get();
+        let option =
+            |id: &'static str, value: ResetMode, name: &'static str, note: &'static str| {
+                let picked = chosen == value;
+                let mode = mode.clone();
+                let tint = if value == ResetMode::Hard {
+                    theme::DANGER
+                } else {
+                    theme::FOREGROUND_BRIGHT
+                };
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_8))
+                    .py(size(theme::SPACE_4))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(size(theme::GRAPH_CHECKBOX))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(color(if picked {
+                                theme::PRIMARY
+                            } else {
+                                theme::BORDER_STRONG
+                            }))
+                            .when(picked, |this| {
+                                this.child(
+                                    div()
+                                        .size(size(theme::SPACE_6))
+                                        .rounded_full()
+                                        .bg(color(theme::PRIMARY)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color(tint))
+                            .child(name),
+                    )
+                    .child(div().text_color(color(theme::MUTED)).child(note))
+                    .on_click(move |_: &ClickEvent, window, _| {
+                        mode.set(value);
+                        window.refresh();
+                    })
+                    .test_support()
+            };
+        let body = div()
+            .flex()
+            .flex_col()
+            .child(option(
+                "dialog-reset-soft",
+                ResetMode::Soft,
+                "Soft",
+                "keep all changes, staged",
+            ))
+            .child(option(
+                "dialog-reset-mixed",
+                ResetMode::Mixed,
+                "Mixed",
+                "keep changes, unstaged",
+            ))
+            .child(option(
+                "dialog-reset-hard",
+                ResetMode::Hard,
+                "Hard",
+                "discard all changes to tracked files",
+            ));
+        let (on_reset, mode) = (on_reset.clone(), mode.clone());
+        let fill = if chosen == ResetMode::Hard {
+            theme::DANGER
+        } else {
+            theme::PRIMARY
+        };
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            button("dialog-confirm", "Reset".into(), fill)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    window.close_dialog(cx);
+                    on_reset(mode.get(), window, cx);
+                })
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Warning,
+            format!("Reset {branch} to {short_id}?").into(),
+            body.into_any_element(),
+            footer,
+        )
+        // Enter confirms the dialog: here that is Cancel.
+        .on_ok(|_, _, _| true)
+    });
+}
+
 #[derive(Clone, Copy)]
 enum Level {
+    Info,
     Warning,
     Destructive,
     Error,
@@ -457,10 +766,12 @@ fn frame(
     footer: Vec<AnyElement>,
 ) -> Dialog {
     let glyph = match level {
+        Level::Info => IconName::Info,
         Level::Destructive | Level::Warning => IconName::TriangleAlert,
         Level::Error => IconName::CircleX,
     };
     let (badge, tint) = match level {
+        Level::Info => (theme::BADGE_INFO, theme::PRIMARY),
         Level::Warning => (theme::BANNER_WARNING, theme::WARNING),
         Level::Destructive | Level::Error => (theme::REMOVED_BACKGROUND, theme::DANGER),
     };

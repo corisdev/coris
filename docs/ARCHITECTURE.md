@@ -115,8 +115,11 @@ a pure function with unit tests. The UI draws rows in a virtualized list and
 loads history in pages, so large repositories stay responsive. Selecting a
 commit shows its details and its changes against the first parent (the diff
 view of `021`, read-only); the action bar offers checkout, cherry-pick, revert
-and branch (the context menu is not designed yet). The 3-way merge view is a
-separate spec.
+and branch. The commit menu also adds a tag, merges a commit into the current
+branch (a conflict is aborted, so the repository is unchanged) and resets the
+current branch in soft, mixed or hard mode (`023`). The toolbar fetches every
+remote and finds commits by message, author or hash among the loaded rows.
+The 3-way merge view is a separate spec.
 
 ### Agents
 

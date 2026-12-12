@@ -21,7 +21,7 @@ mod tree;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-pub use branch::is_valid_branch_name;
+pub use branch::{is_valid_branch_name, is_valid_tag_name};
 pub use diff::hunk_patch;
 pub use graph::GraphWalker;
 pub use lanes::{LaneRow, LaneState};
@@ -113,6 +113,44 @@ impl RepoStatus {
     /// True when there is any change, staged or not (the header's `*`).
     pub fn dirty(&self) -> bool {
         !self.changes.is_empty()
+    }
+
+    /// How many files `git reset --hard` would lose: distinct paths with a
+    /// staged, unstaged or conflicted change. Untracked files survive a hard
+    /// reset and are not counted.
+    pub fn discarded_by_hard_reset(&self) -> usize {
+        let mut paths: Vec<&Path> = self
+            .changes
+            .iter()
+            .filter(|c| c.kind != ChangeKind::Untracked)
+            .map(|c| c.path.as_path())
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        paths.len()
+    }
+}
+
+/// What `git reset` keeps (`023-graph-git-operations`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResetMode {
+    /// Moves HEAD; keeps the index and the working tree.
+    Soft,
+    /// Moves HEAD and resets the index; keeps the working tree.
+    #[default]
+    Mixed,
+    /// Moves HEAD and resets the index and the tracked files.
+    Hard,
+}
+
+impl ResetMode {
+    /// The option `git reset` takes.
+    pub fn flag(self) -> &'static str {
+        match self {
+            ResetMode::Soft => "--soft",
+            ResetMode::Mixed => "--mixed",
+            ResetMode::Hard => "--hard",
+        }
     }
 }
 
@@ -369,6 +407,15 @@ pub enum GitError {
     WouldOverwrite { files: Vec<PathBuf> },
     #[error("{0}")]
     InvalidBranchName(String),
+    #[error("{0}")]
+    InvalidTagName(String),
+    /// A merge of a commit that HEAD already contains; nothing ran.
+    #[error("the current branch already contains this commit")]
+    AlreadyMerged,
+    /// A merge stopped on conflicts and was aborted: the repository is as it
+    /// was. Holds git's output.
+    #[error("{0}")]
+    MergeConflict(String),
     /// The implementation does not offer this call (test doubles).
     #[error("not supported by this repository")]
     Unsupported,
@@ -439,6 +486,16 @@ pub trait Repository: Send + Sync {
     fn cherry_pick(&self, id: &CommitId) -> Result<(), GitError>;
     /// Commits the inverse of the commit. A conflict is aborted and reported.
     fn revert_commit(&self, id: &CommitId) -> Result<(), GitError>;
+    /// Tags the commit: lightweight, or annotated when `message` is not
+    /// blank.
+    fn create_tag(&self, id: &CommitId, name: &str, message: Option<&str>) -> Result<(), GitError>;
+    /// Merges the commit into HEAD, always with a merge commit. A conflict
+    /// is aborted and returned as `MergeConflict`.
+    fn merge_commit(&self, id: &CommitId) -> Result<(), GitError>;
+    /// Moves the current branch (or detached HEAD) to the commit.
+    fn reset(&self, id: &CommitId, mode: ResetMode) -> Result<(), GitError>;
+    /// Fetches every remote, pruning deleted branches when `prune`.
+    fn fetch(&self, prune: bool) -> Result<(), GitError>;
 }
 
 /// Whether a commit is the user's own, by the repository's `user.email`.
@@ -469,6 +526,24 @@ pub struct CommitInfo {
     pub offset_minutes: i32,
     /// The message after its first line, without the blank line between.
     pub body: String,
+}
+
+impl CommitInfo {
+    /// Whether Find's `query` matches: case aside, a part of the summary,
+    /// the body, the author's name or email, or the start of the id. A blank
+    /// query matches nothing.
+    pub fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return false;
+        }
+        let has = |text: &str| text.to_lowercase().contains(&query);
+        has(&self.summary)
+            || has(&self.body)
+            || has(&self.author)
+            || has(&self.author_email)
+            || self.id.0.to_lowercase().starts_with(&query)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -531,6 +606,69 @@ pub const COMMIT_DIFF_FILES: usize = 300;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn commit(summary: &str, body: &str) -> CommitInfo {
+        CommitInfo {
+            id: CommitId("0123456789abcdef0123456789abcdef01234567".into()),
+            short_id: "0123456".into(),
+            parents: Vec::new(),
+            summary: summary.into(),
+            author: "Ada Lovelace".into(),
+            author_email: "ada@example.com".into(),
+            author_kind: AuthorKind::Other,
+            committer: "Ada Lovelace".into(),
+            committer_email: "ada@example.com".into(),
+            time: 0,
+            offset_minutes: 0,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn find_matches_message_author_and_id_prefix() {
+        let c = commit("Fix the Parser", "Handles trailing commas.");
+        assert!(c.matches("parser"));
+        assert!(c.matches("  PARSER "));
+        assert!(c.matches("trailing"));
+        assert!(c.matches("lovelace"));
+        assert!(c.matches("ada@example"));
+        assert!(c.matches("0123456"));
+        assert!(c.matches("0123456789ABCDEF"));
+        assert!(!c.matches("456789"), "a hash part that is not a prefix");
+        assert!(!c.matches(""));
+        assert!(!c.matches("   "));
+        assert!(!c.matches("lexer"));
+    }
+
+    #[test]
+    fn hard_reset_counts_tracked_changes_once() {
+        let status = RepoStatus {
+            head: Head::Branch {
+                name: "main".into(),
+                upstream: None,
+            },
+            changes: vec![
+                FileChange::new("staged.rs", ChangeKind::Modified, true),
+                FileChange::new("both.rs", ChangeKind::Modified, true),
+                FileChange::new("both.rs", ChangeKind::Modified, false),
+                FileChange::new("edited.rs", ChangeKind::Deleted, false),
+                FileChange::new("clash.rs", ChangeKind::Conflicted, false),
+                FileChange::new("new.rs", ChangeKind::Untracked, false),
+            ],
+        };
+        assert_eq!(status.discarded_by_hard_reset(), 4);
+        let clean = RepoStatus {
+            changes: vec![FileChange::new("new.rs", ChangeKind::Untracked, false)],
+            ..status
+        };
+        assert_eq!(clean.discarded_by_hard_reset(), 0);
+    }
+
+    #[test]
+    fn reset_mode_defaults_to_mixed() {
+        assert_eq!(ResetMode::default(), ResetMode::Mixed);
+        assert_eq!(ResetMode::Hard.flag(), "--hard");
+    }
 
     #[test]
     fn repository_is_object_safe() {
