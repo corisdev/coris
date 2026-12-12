@@ -8,7 +8,7 @@
 
 **Input**: The Git Graph tab of the center column: commit graph, action bar for the selected commit, file diff in Unified and Split modes, and 3-way conflict resolution. Depends on `003-main-shell` and `004-git-panel` (the right sidebar of this screen is the git panel).
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`
+**Design reference**: `corisdev/coris-design` @ `26e4c8c`
 
 **Screens**: `screens/SourceControl.dc.html`; `screens/Dialogs.dc.html` (confirm and error dialogs); `screens/SettingsKeymap.dc.html` ("Open Git Graph")
 
@@ -30,7 +30,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 ### Session 2026-12-12, design update (coris-design `aa5acdf`, `859b019`)
 
 - Q: What changed in `SourceControl.dc.html`? → A: The center follows the Git Graph extension. Toolbar row (38) with "Repo:" and "Branches:" chips; columns GRAPH (64), DESCRIPTION, DATE (84), AUTHOR (110), COMMIT (64) with 28-high rows; no fixed action bar and no diff pane. A click opens the commit's details row in place (178 high, lanes going on at the left: Commit, Parents, Author, Date, message, changed files), a second click closes it. A click on a file opens its comparison with the parent in its own center tab. A right-click opens the commit menu (Add Tag, Create Branch, Checkout, Cherry Pick, Revert, Merge, Rebase, Reset, Copy Commit Hash, Copy Commit Subject). The old scenarios of User Story 1 (columns, 30-high rows, toolbar in the tab bar) and User Story 2 (action bar) are superseded by this.
-- Q: What is not built yet from that design? → A: Show Remote Branches, Find, Fetch, Refresh and the settings gear of the toolbar; Committer and the message body in the details row (`CommitInfo` has neither); the file tree and list switch and "Start code review"; Add Tag, Merge, Rebase (with `InteractiveRebase.dc.html`) and Reset in the menu, which are drawn faded. Each needs `coris_git` work and moves to its own spec.
+- Q: What of that design is built, and where does the rest go? → A: Built in this spec: the toolbar with Repo, Branches and Show Remote Branches, Refresh, the columns, the details row with Committer, message body, the author's UTC offset and the file tree or list, files opening in a tab, the commit menu for Create Branch, Checkout, Cherry Pick, Revert and the two Copy entries. The file tree is laid out as VS Code lays out a change list (folders before files, chains of single folders joined as "a / b", folding by path), in the details row and in the Changes tab of `004-git-panel`. Moved to their own specs: Add Tag, Merge, Reset, Fetch and Find (`023-graph-git-operations`); Stashes and Tags lists, stash rows, the dropdown filter box and the removal of the Repositories panel (`024-graph-stashes-tags`); interactive rebase (`025-interactive-rebase`); the settings gear and the Git settings page (`026-settings-git`). Not specified anywhere yet: "Start code review" in the details strip (needs `coris_agent`, M6).
 
 ## User Scenarios & Testing *(mandatory)*
 
