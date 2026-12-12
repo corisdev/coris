@@ -1,6 +1,6 @@
 # Feature Specification: Settings, Appearance page
 
-**Feature Branch**: `016-settings-appearance`
+**Feature Branch**: `feat/016-settings-appearance`
 
 **Created**: 2026-12-11
 

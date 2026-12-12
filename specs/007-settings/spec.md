@@ -1,6 +1,6 @@
 # Feature Specification: Settings screen
 
-**Feature Branch**: `007-settings`
+**Feature Branch**: `feat/007-settings`
 
 **Created**: 2026-12-11
 

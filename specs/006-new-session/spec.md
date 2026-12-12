@@ -1,6 +1,6 @@
 # Feature Specification: New session dialog
 
-**Feature Branch**: `006-new-session`
+**Feature Branch**: `feat/006-new-session`
 
 **Created**: 2026-12-11
 

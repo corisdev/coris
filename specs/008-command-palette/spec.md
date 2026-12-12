@@ -1,6 +1,6 @@
 # Feature Specification: Command palette
 
-**Feature Branch**: `008-command-palette`
+**Feature Branch**: `feat/008-command-palette`
 
 **Created**: 2026-12-11
 

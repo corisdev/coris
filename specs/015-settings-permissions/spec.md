@@ -1,6 +1,6 @@
 # Feature Specification: Settings, Permissions page
 
-**Feature Branch**: `015-settings-permissions`
+**Feature Branch**: `feat/015-settings-permissions`
 
 **Created**: 2026-12-11
 

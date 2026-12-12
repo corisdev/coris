@@ -1,6 +1,6 @@
 # Feature Specification: Search in the workspace
 
-**Feature Branch**: `010-search`
+**Feature Branch**: `feat/010-search`
 
 **Created**: 2026-12-11
 

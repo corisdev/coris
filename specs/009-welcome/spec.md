@@ -1,6 +1,6 @@
 # Feature Specification: Welcome screen
 
-**Feature Branch**: `009-welcome`
+**Feature Branch**: `feat/009-welcome`
 
 **Created**: 2026-12-11
 
