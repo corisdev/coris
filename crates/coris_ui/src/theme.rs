@@ -182,14 +182,6 @@ pub const GIT_GROUP_INSET: f32 = 20.;
 pub const ICON_BUTTON_SIZE_SMALL: f32 = 22.;
 /// Icons inside small icon buttons.
 pub const ICON_SIZE_SMALL: f32 = 15.;
-/// The ref panel below the changes: its height, its square tabs, and the
-/// insets of an item and of the "No branches" line.
-pub const REF_PANEL_HEIGHT: f32 = 296.;
-pub const REF_TAB_SIZE: f32 = 30.;
-pub const REF_ITEM_INSET: f32 = 30.;
-pub const REF_EMPTY_INSET: f32 = 49.;
-/// The column of the current branch's check mark.
-pub const REF_CHECK_WIDTH: f32 = 13.;
 /// The branch name in a repository header, in the code font, and the
 /// branch and sync icons beside it.
 pub const TEXT_BRANCH: f32 = 11.5;
@@ -236,6 +228,20 @@ pub const GRAPH_CHECKBOX: f32 = 14.;
 pub const GRAPH_FIND_HEIGHT: f32 = 32.;
 /// The bar at the left of the current Find match.
 pub const GRAPH_FIND_MARK: f32 = 2.;
+/// The toolbar lists (`specs/024-graph-stashes-tags`): Repo, Branches and
+/// Tags, Stashes.
+pub const GRAPH_LIST_REPO_WIDTH: f32 = 300.;
+pub const GRAPH_LIST_WIDTH: f32 = 340.;
+pub const GRAPH_LIST_STASH_WIDTH: f32 = 400.;
+/// The filter field on top of a toolbar list, on `SUNKEN`.
+pub const GRAPH_FILTER_HEIGHT: f32 = 26.;
+pub const RADIUS_FILTER: f32 = 5.;
+/// The hint under a toolbar list.
+pub const TEXT_GRAPH_HINT: f32 = 11.5;
+/// A stash row's lane and chip.
+pub const STASH_LANE: u32 = COMMENT;
+/// The dot in the middle of a stash row's hollow node.
+pub const GRAPH_STASH_DOT_CORE: f32 = 1.6;
 pub const RADIUS_CHECKBOX: f32 = 3.;
 pub const GRAPH_DETAILS_STRIP: f32 = 34.;
 pub const GRAPH_FILE_INDENT: f32 = 30.;

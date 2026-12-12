@@ -8,7 +8,10 @@ use git2::{Oid, Sort};
 
 use crate::lanes::LaneState;
 use crate::status::git_error;
-use crate::{AuthorKind, CommitId, CommitInfo, GitError, GraphRow, RefLabel, RefLabelKind};
+use crate::{
+    AuthorKind, CommitId, CommitInfo, GitError, GraphOptions, GraphRow, RefLabel, RefLabelKind,
+    StashMark,
+};
 
 /// Reads history page by page.
 pub struct GraphWalker {
@@ -17,6 +20,8 @@ pub struct GraphWalker {
     next: usize,
     lanes: LaneState,
     labels: HashMap<Oid, Vec<RefLabel>>,
+    /// Stash rows: their mark and their base.
+    stashes: HashMap<Oid, (StashMark, Oid)>,
     head: Option<Oid>,
     email: Option<String>,
 }
@@ -33,11 +38,33 @@ impl std::fmt::Debug for GraphWalker {
 
 impl GraphWalker {
     pub(crate) fn open(
-        repo: &git2::Repository,
+        repo: &mut git2::Repository,
         root: &Path,
-        filter: Option<&str>,
-        remotes: bool,
+        options: &GraphOptions,
     ) -> Result<Self, GitError> {
+        let filter = options.filter.as_deref();
+        let remotes = options.remotes;
+        // Stashes, newest first: (oid, mark, base).
+        let mut stashed: Vec<(usize, Oid)> = Vec::new();
+        if options.stashes {
+            repo.stash_foreach(|index, _, oid| {
+                stashed.push((index, *oid));
+                true
+            })
+            .map_err(git_error)?;
+        }
+        let stashed: Vec<(Oid, StashMark, Oid)> = stashed
+            .into_iter()
+            .filter_map(|(index, oid)| {
+                let commit = repo.find_commit(oid).ok()?;
+                let base = commit.parent_id(0).ok()?;
+                let mark = StashMark {
+                    name: format!("stash@{{{index}}}"),
+                    untracked: commit.parent_count() >= 3,
+                };
+                Some((oid, mark, base))
+            })
+            .collect();
         let head = repo
             .head()
             .ok()
@@ -65,6 +92,13 @@ impl GraphWalker {
                 }
                 (rest, RefLabelKind::Remote)
             } else if let Some(rest) = name.strip_prefix("refs/tags/") {
+                if !options.tags {
+                    // Still a tip, so the rows do not change with the switch.
+                    if let Ok(commit) = reference.peel_to_commit() {
+                        tips.push(commit.id());
+                    }
+                    continue;
+                }
                 (rest, RefLabelKind::Tag)
             } else {
                 continue;
@@ -107,9 +141,33 @@ impl GraphWalker {
                 for tip in &tips {
                     walk.push(*tip).map_err(git_error)?;
                 }
+                // A stash made on a commit no branch reaches still shows.
+                for (_, _, base) in &stashed {
+                    walk.push(*base).map_err(git_error)?;
+                }
             }
         }
-        let ids = walk.collect::<Result<Vec<_>, _>>().map_err(git_error)?;
+        let walked = walk.collect::<Result<Vec<_>, _>>().map_err(git_error)?;
+        // Each stash goes directly above its base, in stash order; a stash
+        // whose base is not walked is left out (research R2).
+        let mut above: HashMap<Oid, Vec<Oid>> = HashMap::new();
+        let mut stashes = HashMap::new();
+        for (oid, mark, base) in stashed {
+            above.entry(base).or_default().push(oid);
+            stashes.insert(oid, (mark, base));
+        }
+        let mut ids = Vec::with_capacity(walked.len() + stashes.len());
+        for oid in walked {
+            if let Some(list) = above.remove(&oid) {
+                ids.extend(list);
+            }
+            ids.push(oid);
+        }
+        for list in above.into_values() {
+            for oid in list {
+                stashes.remove(&oid);
+            }
+        }
         let email = repo
             .config()
             .ok()
@@ -120,6 +178,7 @@ impl GraphWalker {
             next: 0,
             lanes: LaneState::new(),
             labels,
+            stashes,
             head,
             email,
         })
@@ -139,6 +198,12 @@ impl GraphWalker {
         self.next >= self.ids.len()
     }
 
+    /// The row index `id` has, or will have, in this walk.
+    pub fn position(&self, id: &CommitId) -> Option<usize> {
+        let oid = Oid::from_str(&id.0).ok()?;
+        self.ids.iter().position(|o| *o == oid)
+    }
+
     /// The next `limit` rows; empty once the walk is done.
     pub fn next_page(&mut self, limit: usize) -> Result<Vec<GraphRow>, GitError> {
         let end = (self.next + limit).min(self.ids.len());
@@ -150,10 +215,14 @@ impl GraphWalker {
         for &oid in &self.ids[self.next..end] {
             let commit = repo.find_commit(oid).map_err(git_error)?;
             let id = CommitId(oid.to_string());
-            let parents: Vec<CommitId> = commit
-                .parent_ids()
-                .map(|p| CommitId(p.to_string()))
-                .collect();
+            let stash = self.stashes.get(&oid).cloned();
+            let parents: Vec<CommitId> = match &stash {
+                Some((_, base)) => vec![CommitId(base.to_string())],
+                None => commit
+                    .parent_ids()
+                    .map(|p| CommitId(p.to_string()))
+                    .collect(),
+            };
             let author = commit.author();
             let committer = commit.committer();
             let message = commit.message().unwrap_or_default();
@@ -166,7 +235,13 @@ impl GraphWalker {
                 (Some(a), Some(me)) if a.eq_ignore_ascii_case(me) => AuthorKind::You,
                 _ => AuthorKind::Other,
             };
-            let lane = self.lanes.push(&id, &parents, Some(oid) == self.head);
+            let lane = match &stash {
+                Some((_, base)) => {
+                    self.lanes
+                        .push_stash(&id, &parents[0], Some(*base) == self.head)
+                }
+                None => self.lanes.push(&id, &parents, Some(oid) == self.head),
+            };
             rows.push(GraphRow {
                 commit: CommitInfo {
                     short_id: id.0.chars().take(7).collect(),
@@ -187,10 +262,14 @@ impl GraphWalker {
                     offset_minutes: author.when().offset_minutes(),
                     body,
                 },
-                refs: self.labels.get(&oid).cloned().unwrap_or_default(),
+                refs: match stash {
+                    Some(_) => Vec::new(),
+                    None => self.labels.get(&oid).cloned().unwrap_or_default(),
+                },
                 lane: lane.lane,
                 color: lane.color,
                 segments: lane.segments,
+                stash: stash.map(|(mark, _)| mark),
             });
         }
         self.next = end;

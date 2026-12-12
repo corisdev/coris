@@ -107,6 +107,9 @@ changes; stage and unstage by file and by hunk; diff view (Unified and Split,
 read with `git2`, hunks applied with `git apply`); commit; branch switch and
 create (a refused switch offers Stash & Switch, Migrate Changes, Force Switch);
 fetch, pull, push; stash.
+The Changes tab has no Repositories section (`024`): branches switch in the
+branch picker, stashes and tags live in the Git Graph, and remotes move to
+Settings → Git (`026`).
 
 ### Commit graph
 
@@ -119,6 +122,12 @@ and branch. The commit menu also adds a tag, merges a commit into the current
 branch (a conflict is aborted, so the repository is unchanged) and resets the
 current branch in soft, mixed or hard mode (`023`). The toolbar fetches every
 remote and finds commits by message, author or hash among the loaded rows.
+Stashes are rows right above their base, on a grey lane with a hollow dot;
+their index and untracked commits never become rows. Tags carry a tag icon.
+The toolbar's Repo, Branches, Stashes and Tags lists filter as you type and
+jump to an entry's commit, loading pages or widening to Show All when needed;
+the stash menu applies, pops, drops (after a confirmation) and creates a
+branch from a stash (`024`).
 The 3-way merge view is a separate spec.
 
 ### Agents

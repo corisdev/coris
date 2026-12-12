@@ -3,6 +3,10 @@
 
 use crate::{CommitId, LaneSegment, SegmentKind};
 
+/// The color of a stash row's lane (`024`): grey, outside the rotation of
+/// branch colors 1 to 3 and HEAD's 0.
+pub const STASH_COLOR: u8 = 4;
+
 #[derive(Debug, Clone)]
 struct Slot {
     waiting_for: CommitId,
@@ -65,6 +69,52 @@ impl LaneState {
             .position(|l| l.as_ref().is_some_and(|s| s.waiting_for == *id))
     }
 
+    /// Places a stash row whose only parent is `base`, which has not been
+    /// pushed yet. The stash gets its own lane in [`STASH_COLOR`], waiting
+    /// for `base`. When no lane waits for `base` yet, one is opened for it
+    /// first, in the color `base` would get on its own (0 when it is HEAD),
+    /// so the stash curves into the base's lane and the rotation of branch
+    /// colors is the same as without the stash.
+    pub fn push_stash(&mut self, id: &CommitId, base: &CommitId, base_is_head: bool) -> LaneRow {
+        if self.waiting(base).is_none() {
+            let color = if base_is_head { 0 } else { self.fresh_color() };
+            let at = self.free_lane();
+            self.lanes[at] = Some(Slot {
+                waiting_for: base.clone(),
+                color,
+            });
+        }
+        let lane = self.free_lane();
+        let mut segments = Vec::new();
+        for (i, slot) in self.lanes.iter().enumerate() {
+            if let Some(slot) = slot {
+                segments.push(LaneSegment {
+                    from: i,
+                    to: i,
+                    kind: SegmentKind::Through,
+                    color: slot.color,
+                });
+            }
+        }
+        // The waiting lanes never wait for a stash: nothing has it as parent.
+        let _ = id;
+        self.lanes[lane] = Some(Slot {
+            waiting_for: base.clone(),
+            color: STASH_COLOR,
+        });
+        segments.push(LaneSegment {
+            from: lane,
+            to: lane,
+            kind: SegmentKind::Leave,
+            color: STASH_COLOR,
+        });
+        LaneRow {
+            lane,
+            color: STASH_COLOR,
+            segments,
+        }
+    }
+
     /// Places a commit whose children were all pushed already. `is_head`
     /// gives the lane of HEAD's chain color 0 when it opens a new lane.
     pub fn push(&mut self, id: &CommitId, parents: &[CommitId], is_head: bool) -> LaneRow {
@@ -75,8 +125,17 @@ impl LaneState {
             .filter(|(_, l)| l.as_ref().is_some_and(|s| s.waiting_for == *id))
             .map(|(i, _)| i)
             .collect();
-        let (lane, color) = match waiting.first() {
-            Some(&first) => (first, self.lanes[first].as_ref().map_or(0, |s| s.color)),
+        // A stash lane never gives its color to the base it joins.
+        let owner = waiting.iter().copied().find(|&w| {
+            self.lanes[w]
+                .as_ref()
+                .is_some_and(|s| s.color != STASH_COLOR)
+        });
+        let (lane, color) = match owner.or(waiting.first().copied()) {
+            Some(first) if owner.is_some() => {
+                (first, self.lanes[first].as_ref().map_or(0, |s| s.color))
+            }
+            Some(first) => (first, if is_head { 0 } else { self.fresh_color() }),
             None => {
                 let color = if is_head { 0 } else { self.fresh_color() };
                 (self.free_lane(), color)
@@ -279,6 +338,57 @@ mod tests {
             all
         };
         assert_eq!(run(0), run(2));
+    }
+
+    #[test]
+    fn a_stash_above_head_opens_its_own_lane_and_joins_head() {
+        let mut lanes = LaneState::new();
+        let stash = lanes.push_stash(&id("s"), &id("h"), true);
+        assert_eq!(stash.lane, 1);
+        assert_eq!(stash.color, STASH_COLOR);
+        // HEAD's lane is open through the stash row, in HEAD's color.
+        assert_eq!(kinds(&stash, SegmentKind::Through), vec![(0, 0, 0)]);
+        assert_eq!(kinds(&stash, SegmentKind::Leave), vec![(1, 1, STASH_COLOR)]);
+        let head = lanes.push(&id("h"), &ids(&["a"]), true);
+        assert_eq!((head.lane, head.color), (0, 0));
+        assert_eq!(
+            kinds(&head, SegmentKind::Join),
+            vec![(0, 0, 0), (1, 0, STASH_COLOR)]
+        );
+        lanes.push(&id("a"), &[], false);
+        assert_eq!(lanes.open(), 0);
+    }
+
+    #[test]
+    fn two_stashes_on_one_base_take_two_lanes() {
+        let mut lanes = LaneState::new();
+        let first = lanes.push_stash(&id("s0"), &id("h"), true);
+        let second = lanes.push_stash(&id("s1"), &id("h"), true);
+        assert_eq!((first.lane, second.lane), (1, 2));
+        let head = lanes.push(&id("h"), &[], true);
+        assert_eq!(head.lane, 0);
+        assert_eq!(kinds(&head, SegmentKind::Join).len(), 3);
+        assert_eq!(lanes.open(), 0);
+    }
+
+    #[test]
+    fn a_stash_leaves_the_branch_colors_as_they_were() {
+        // m merges t; a stash sits on x, which is not HEAD.
+        let run = |stash: bool| {
+            let mut lanes = LaneState::new();
+            let mut colors = vec![lanes.push(&id("m"), &ids(&["x", "t"]), true).color];
+            if stash {
+                lanes.push_stash(&id("s"), &id("other"), false);
+                colors.push(lanes.push(&id("other"), &[], false).color);
+            } else {
+                colors.push(lanes.push(&id("other"), &[], false).color);
+            }
+            colors.push(lanes.push(&id("x"), &ids(&["base"]), false).color);
+            colors.push(lanes.push(&id("t"), &ids(&["base"]), false).color);
+            colors.push(lanes.push(&id("tip"), &ids(&["z"]), false).color);
+            colors
+        };
+        assert_eq!(run(true), run(false));
     }
 
     #[test]

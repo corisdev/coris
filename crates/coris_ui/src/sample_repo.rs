@@ -122,6 +122,7 @@ fn ref_entry(kind: RefKind, r: &SampleRef, now: i64) -> RefEntry {
             url: r.url.map(str::to_owned),
             message: r.message.map(str::to_owned),
             time: r.age.map(|age| now - age),
+            ..RefDetail::default()
         },
     }
 }
@@ -343,8 +344,7 @@ impl Repository for SampleRepository {
 
     fn graph(
         &self,
-        _filter: Option<&str>,
-        _remotes: bool,
+        _options: &coris_git::GraphOptions,
     ) -> Result<coris_git::GraphWalker, GitError> {
         Err(GitError::Unsupported)
     }
@@ -383,6 +383,29 @@ impl Repository for SampleRepository {
     }
 
     fn fetch(&self, _prune: bool) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn apply_stash(
+        &self,
+        _stash: &coris_git::StashRef,
+    ) -> Result<coris_git::StashApplied, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn pop_stash(&self, _stash: &coris_git::StashRef) -> Result<coris_git::StashApplied, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn drop_stash(&self, _stash: &coris_git::StashRef) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn branch_from_stash(
+        &self,
+        _stash: &coris_git::StashRef,
+        _name: &str,
+    ) -> Result<coris_git::StashApplied, GitError> {
         Err(GitError::Unsupported)
     }
 

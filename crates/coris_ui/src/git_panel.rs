@@ -1,6 +1,6 @@
 //! The git panel in the Changes tab (`specs/004-git-panel`): one block per
-//! repository with its commit field and change groups, and the ref panel
-//! below them ([`crate::git_refs`]).
+//! repository with its commit field and change groups. Stashes and tags are
+//! listed in the Git Graph (`specs/024-graph-stashes-tags`).
 //!
 //! The panel is a view over `coris_git::Repository`. Every git call runs on
 //! the background executor through [`GitPanel::run`]; the result replaces
@@ -21,7 +21,8 @@ use std::sync::Arc;
 
 use coris_git::{
     BranchChoice, ChangeKind, ChangeView, CommitId, DiffSide, FileChange, FileDiff, GitError,
-    Group, RefEntry, RefKind, RepoStatus, Repository, ResetMode, Row, StashScope, SwitchOutcome,
+    Group, RefEntry, RefKind, RepoStatus, Repository, ResetMode, Row, StashApplied, StashRef,
+    StashScope, SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -126,7 +127,6 @@ pub fn sources(projects: &[(String, PathBuf)], trusted: impl Fn(&Path) -> bool) 
 }
 
 pub struct RepoBlock {
-    pub id: RepoId,
     /// The folder name, with `-2`, `-3` … when folders share a name.
     pub name: String,
     pub repo: Arc<dyn Repository>,
@@ -140,7 +140,7 @@ pub struct RepoBlock {
     pub stale: bool,
     /// `None` until the first status arrives.
     pub status: Option<RepoStatus>,
-    /// Refs of the panel's `ref_kind`.
+    /// The branches, for Sync's counts; read after the calls that move them.
     pub refs: Vec<RefEntry>,
     pub expanded: bool,
     /// The commit message, created when the block first expands.
@@ -156,15 +156,12 @@ pub struct RepoBlock {
 pub struct GitPanel {
     pub repos: Vec<RepoBlock>,
     pub view: ChangeView,
-    pub ref_kind: RefKind,
-    pub ref_expanded: HashSet<RepoId>,
     /// The row that shows Open file (and Discard, in Changes).
     pub selected: Option<(RepoId, PathBuf, Group)>,
     /// Branches an agent created: drawn with the agent dot.
     pub agent_branches: HashSet<(RepoId, String)>,
-    /// The Changes and Repositories sections are open.
+    /// The Changes section is open.
     pub changes_open: bool,
-    pub refs_open: bool,
     /// Closed group headers (empty path) and tree directories, per
     /// repository root and group.
     pub collapsed: HashSet<(PathBuf, Group, String)>,
@@ -222,7 +219,23 @@ pub(crate) enum HunkOp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BranchOp {
     Switch(BranchChoice),
-    Create { name: String, start: Option<String> },
+    Create {
+        name: String,
+        start: Option<String>,
+    },
+    /// Create Branch from Stash (`024-graph-stashes-tags`).
+    FromStash {
+        name: String,
+        stash: StashRef,
+    },
+}
+
+/// What a stash entry of the graph's menu does (`024-graph-stashes-tags`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StashOp {
+    Apply,
+    Pop,
+    Drop,
 }
 
 /// What a commit's action does (`005-git-graph`, `023-graph-git-operations`).
@@ -274,6 +287,13 @@ enum Op {
     Merge(CommitId),
     Reset(CommitId, ResetMode),
     Fetch,
+    ApplyStash(StashRef),
+    PopStash(StashRef),
+    DropStash(StashRef),
+    StashBranch {
+        stash: StashRef,
+        name: String,
+    },
 }
 
 /// What a finished call brings back: its own result, then the status and
@@ -287,12 +307,22 @@ struct Outcome {
 }
 
 impl Op {
-    fn apply(&self, repo: &dyn Repository) -> Result<SwitchOutcome, GitError> {
+    /// Runs the call; `Ok(true)` when it left conflicts and kept a stash
+    /// (Migrate Changes, or a stash applied with conflicts).
+    fn apply(&self, repo: &dyn Repository) -> Result<bool, GitError> {
+        let migrated = |outcome: Result<SwitchOutcome, GitError>| {
+            outcome.map(|o| o == SwitchOutcome::MigratedWithConflicts)
+        };
+        let stashed =
+            |outcome: Result<StashApplied, GitError>| outcome.map(|o| o == StashApplied::Conflicts);
         match self {
-            Op::StashAndSwitch(branch) => return repo.stash_and_switch(branch),
-            Op::MigrateAndSwitch(branch) => return repo.migrate_and_switch(branch),
-            Op::ForceSwitch(branch) => return repo.force_switch(branch),
-            Op::Switch(branch) => return repo.switch(branch),
+            Op::StashAndSwitch(branch) => return migrated(repo.stash_and_switch(branch)),
+            Op::MigrateAndSwitch(branch) => return migrated(repo.migrate_and_switch(branch)),
+            Op::ForceSwitch(branch) => return migrated(repo.force_switch(branch)),
+            Op::Switch(branch) => return migrated(repo.switch(branch)),
+            Op::ApplyStash(stash) => return stashed(repo.apply_stash(stash)),
+            Op::PopStash(stash) => return stashed(repo.pop_stash(stash)),
+            Op::StashBranch { stash, name } => return stashed(repo.branch_from_stash(stash, name)),
             _ => {}
         }
         match self {
@@ -318,14 +348,25 @@ impl Op {
             Op::UnstageHunk(diff, hunk) => repo.unstage_hunk(diff, *hunk),
             Op::DiscardHunk(diff, hunk) => repo.discard_hunk(diff, *hunk),
             Op::CreateBranch { name, start } => repo.create_branch(name, start.as_deref()),
+            Op::DropStash(stash) => repo.drop_stash(stash),
             Op::Switch(_)
             | Op::StashAndSwitch(_)
             | Op::MigrateAndSwitch(_)
-            | Op::ForceSwitch(_) => {
+            | Op::ForceSwitch(_)
+            | Op::ApplyStash(_)
+            | Op::PopStash(_)
+            | Op::StashBranch { .. } => {
                 unreachable!("handled above")
             }
         }
-        .map(|()| SwitchOutcome::Switched)
+        .map(|()| false)
+    }
+
+    fn is_stash_op(&self) -> bool {
+        matches!(
+            self,
+            Op::ApplyStash(_) | Op::PopStash(_) | Op::DropStash(_) | Op::StashBranch { .. }
+        )
     }
 
     /// Sync moves branches and a stash adds an entry, so the ref list is
@@ -348,6 +389,10 @@ impl Op {
                 | Op::Merge(_)
                 | Op::Reset(..)
                 | Op::Fetch
+                | Op::ApplyStash(_)
+                | Op::PopStash(_)
+                | Op::DropStash(_)
+                | Op::StashBranch { .. }
         )
     }
 
@@ -356,6 +401,7 @@ impl Op {
             self,
             Op::Switch(_)
                 | Op::CreateBranch { .. }
+                | Op::StashBranch { .. }
                 | Op::StashAndSwitch(_)
                 | Op::MigrateAndSwitch(_)
                 | Op::ForceSwitch(_)
@@ -368,9 +414,8 @@ impl Op {
     }
 }
 
-fn block(id: RepoId, name: String, source: Source) -> RepoBlock {
+fn block(name: String, source: Source) -> RepoBlock {
     RepoBlock {
-        id,
         name,
         repo: source.repo,
         root: source.root,
@@ -394,19 +439,14 @@ impl GitPanel {
         let repos = sources
             .into_iter()
             .zip(names)
-            .enumerate()
-            .map(|(id, (source, name))| block(id, name, source))
+            .map(|(source, name)| block(name, source))
             .collect::<Vec<_>>();
-        let ref_expanded = (0..repos.len()).collect();
         let mut panel = Self {
             repos,
             view: ChangeView::default(),
-            ref_kind: RefKind::Branch,
-            ref_expanded,
             selected: None,
             agent_branches: HashSet::new(),
             changes_open: true,
-            refs_open: true,
             collapsed: HashSet::new(),
             generation: 0,
             subscriptions: Vec::new(),
@@ -480,13 +520,12 @@ impl GitPanel {
         self.repos = sources
             .into_iter()
             .zip(names)
-            .enumerate()
-            .map(|(id, (source, name))| {
+            .map(|(source, name)| {
                 let kept = old
                     .iter()
                     .position(|b| b.root == source.root)
                     .map(|ix| old.swap_remove(ix));
-                let mut new = block(id, name, source);
+                let mut new = block(name, source);
                 if let Some(kept) = kept {
                     new.expanded = kept.expanded;
                     new.auto_expand = kept.auto_expand;
@@ -499,7 +538,6 @@ impl GitPanel {
         self.generation += 1;
         self.selected = None;
         self.agent_branches.clear();
-        self.ref_expanded = (0..self.repos.len()).collect();
         for ix in 0..self.repos.len() {
             self.run(ix, Op::Status, window, cx);
         }
@@ -552,19 +590,18 @@ impl GitPanel {
         block.error = None;
         cx.notify();
         let repo = block.repo.clone();
-        let kind = self.ref_kind;
         let generation = self.generation;
         let task_op = op.clone();
         let task = cx.background_executor().spawn(async move {
             let applied = task_op.apply(&*repo);
-            let conflicts = matches!(applied, Ok(SwitchOutcome::MigratedWithConflicts));
+            let conflicts = matches!(applied, Ok(true));
             Outcome {
                 result: applied.map(drop),
                 conflicts,
                 status: repo.status(),
                 refs: task_op
                     .reloads_refs()
-                    .then(|| repo.refs(kind).unwrap_or_default()),
+                    .then(|| repo.refs(RefKind::Branch).unwrap_or_default()),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -629,7 +666,7 @@ impl GitPanel {
                             self.ask_switch(ix, choice.clone(), files.clone(), window, cx)
                         }
                         // The picker shows it under its field.
-                        (Op::CreateBranch { .. }, _) => {}
+                        (Op::CreateBranch { .. } | Op::StashBranch { .. }, _) => {}
                         _ => {
                             let report = failure(&op, &error, &branch, self.retry(ix, cx));
                             dialog::failure(report, window, cx);
@@ -640,16 +677,23 @@ impl GitPanel {
         }
         if outcome.conflicts {
             window.push_notification(
-                Notification::warning(
-                    "Changes migrated with conflicts. Resolve them in Merge Changes; \
-                     the stash was kept.",
-                ),
+                Notification::warning(if op.is_stash_op() {
+                    "Stash applied with conflicts. Resolve them in Merge Changes; the stash was \
+                     kept."
+                } else {
+                    "Changes migrated with conflicts. Resolve them in Merge Changes; the stash \
+                     was kept."
+                }),
                 cx,
             );
         }
         if op.is_branch_op() {
             let create_error = match (&op, &self.repos[ix].error) {
                 (Op::CreateBranch { .. }, Some(error)) => Some(error.to_string()),
+                (Op::StashBranch { .. }, Some(GitError::StashMoved)) => {
+                    Some(stash_moved().to_owned())
+                }
+                (Op::StashBranch { .. }, Some(error)) => Some(error.to_string()),
                 _ => None,
             };
             cx.emit(BranchOpFinished {
@@ -750,6 +794,24 @@ impl GitPanel {
         let op = match op {
             BranchOp::Switch(choice) => Op::Switch(choice),
             BranchOp::Create { name, start } => Op::CreateBranch { name, start },
+            BranchOp::FromStash { name, stash } => Op::StashBranch { stash, name },
+        };
+        self.run(ix, op, window, cx);
+    }
+
+    /// Apply, Pop or Drop of a stash from the graph's stash menu.
+    pub(crate) fn run_stash_op(
+        &mut self,
+        ix: usize,
+        kind: StashOp,
+        stash: StashRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = match kind {
+            StashOp::Apply => Op::ApplyStash(stash),
+            StashOp::Pop => Op::PopStash(stash),
+            StashOp::Drop => Op::DropStash(stash),
         };
         self.run(ix, op, window, cx);
     }
@@ -854,50 +916,6 @@ impl GitPanel {
 
     fn set_view(&mut self, view: ChangeView, cx: &mut Context<Self>) {
         self.view = view;
-        cx.notify();
-    }
-
-    pub(crate) fn set_ref_kind(
-        &mut self,
-        kind: RefKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ref_kind = kind;
-        for block in &mut self.repos {
-            block.refs.clear();
-        }
-        self.reload_refs(window, cx);
-    }
-
-    /// Reads the refs of the current kind for every block (Refresh).
-    pub(crate) fn reload_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = self.ref_kind;
-        let generation = self.generation;
-        for (ix, block) in self.repos.iter().enumerate() {
-            let repo = block.repo.clone();
-            let task = cx
-                .background_executor()
-                .spawn(async move { repo.refs(kind).unwrap_or_default() });
-            cx.spawn_in(window, async move |this, cx| {
-                let refs = task.await;
-                this.update(cx, |this, cx| {
-                    if this.ref_kind == kind && this.generation == generation {
-                        this.repos[ix].refs = refs;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_ref_repo(&mut self, id: RepoId, cx: &mut Context<Self>) {
-        if !self.ref_expanded.remove(&id) {
-            self.ref_expanded.insert(id);
-        }
         cx.notify();
     }
 
@@ -1024,6 +1042,11 @@ pub(crate) fn unique_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Stri
         .collect()
 }
 
+/// What a call on a stash that moved says.
+fn stash_moved() -> &'static str {
+    "The stash list changed. Refresh and try again."
+}
+
 /// The error dialog for a failed call: what failed, what to do next.
 fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Failure {
     let details: SharedString = error.to_string().into();
@@ -1053,6 +1076,10 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::Merge(_) => "Couldn\u{2019}t merge the commit",
         Op::Reset(..) => "Couldn\u{2019}t reset the branch",
         Op::Fetch => "Fetch failed",
+        Op::ApplyStash(_) => "Could not apply the stash",
+        Op::PopStash(_) => "Could not pop the stash",
+        Op::DropStash(_) => "Could not drop the stash",
+        Op::StashBranch { .. } => "Could not create the branch",
         Op::Switch(_) | Op::StashAndSwitch(_) | Op::MigrateAndSwitch(_) | Op::ForceSwitch(_) => {
             "Couldn\u{2019}t switch branch"
         }
@@ -1069,6 +1096,7 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         GitError::MergeConflict(_) => {
             "The merge stopped on conflicts and was undone. Nothing changed.".to_owned()
         }
+        GitError::StashMoved => stash_moved().to_owned(),
         GitError::AlreadyMerged => {
             format!("{branch} already contains this commit. Nothing was merged.")
         }
@@ -1903,7 +1931,6 @@ impl Render for GitPanel {
             )
             .children(changes)
             .when(!open, |this| this.child(div().flex_1()))
-            .child(crate::git_refs::render(self, cx))
             .test_support()
     }
 }
@@ -2041,13 +2068,22 @@ pub(crate) mod tests {
             px(theme::CONTROL_HEIGHT)
         );
         assert_eq!(height(cx, window, "commit-api"), px(theme::FIELD_HEIGHT));
-        assert_eq!(height(cx, window, "git-refs"), px(theme::REF_PANEL_HEIGHT));
-        for kind in ["Branch", "Remote", "Stash", "Tag"] {
-            let id = format!("ref-tab-{kind}");
-            let size = with(cx, window, |window, _| window.find(id).bounds().size);
-            assert_eq!(size.height, px(theme::REF_TAB_SIZE));
-            assert_eq!(size.width, px(theme::REF_TAB_SIZE));
-        }
+    }
+
+    /// `024-graph-stashes-tags`: the Repositories section is gone, and the
+    /// Changes section reaches the bottom of the panel (FR-003).
+    #[gpui_kit::test]
+    fn changes_fill_the_panel_without_the_repositories_section(cx: &mut TestAppContext) {
+        let (window, _) = open_sample(cx);
+        assert!(!present(cx, window, "git-refs"));
+        assert!(!present(cx, window, "git-section-refs"));
+        let bottom = |cx: &mut TestAppContext, id: &str| {
+            let id = id.to_owned();
+            with(cx, window, move |window, _| {
+                window.find(id).bounds().bottom()
+            })
+        };
+        assert_eq!(bottom(cx, "git-changes"), bottom(cx, "changes-view"));
     }
 
     #[gpui_kit::test]
@@ -2385,11 +2421,6 @@ pub(crate) mod tests {
         assert!(!present(cx, window, "repo-api"));
         click(cx, window, "git-section-changes");
         assert!(present(cx, window, "repo-api"));
-        click(cx, window, "git-section-refs");
-        assert!(!present(cx, window, "refs-title"));
-        assert!(present(cx, window, "git-section-refs"));
-        click(cx, window, "git-section-refs");
-        assert!(present(cx, window, "refs-title"));
 
         // The current branch's counts come from the branch list.
         assert_eq!(
@@ -2444,17 +2475,13 @@ pub(crate) mod tests {
 
         // Stash Staged keeps the rest; Stash All takes it, and lists the entries.
         let repo = status(branch(None), changes());
-        let (window, panel) = open_repo(cx, "y", repo.clone());
-        cx.update(|cx| {
-            panel.update(cx, |panel, _| panel.ref_kind = RefKind::Stash);
-        });
+        let (window, _panel) = open_repo(cx, "y", repo.clone());
         click(cx, window, "stash-staged-y");
         assert!(!present(cx, window, "group-y-staged"));
         assert_eq!(label(cx, window, "group-y-changes"), "Changes 2");
         click(cx, window, "stash-all-y");
         assert!(!present(cx, window, "group-y-changes"));
         assert_eq!(repo.refs(RefKind::Stash).unwrap().len(), 2);
-        assert!(present(cx, window, "ref-item-y-stash@{1}"));
         // View Changes waits for the diff view of 005.
         assert!(!present(cx, window, "dialog"));
     }

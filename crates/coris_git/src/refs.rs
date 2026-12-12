@@ -3,7 +3,7 @@
 use git2::{BranchType, Oid};
 
 use crate::status::git_error;
-use crate::{GitError, RefDetail, RefEntry, RefKind};
+use crate::{CommitId, GitError, RefDetail, RefEntry, RefKind};
 
 pub(crate) fn read(repo: &mut git2::Repository, kind: RefKind) -> Result<Vec<RefEntry>, GitError> {
     match kind {
@@ -109,15 +109,24 @@ fn stashes(repo: &mut git2::Repository) -> Result<Vec<RefEntry>, GitError> {
     .map_err(git_error)?;
     Ok(found
         .into_iter()
-        .map(|(index, message, oid)| RefEntry {
-            kind: RefKind::Stash,
-            name: format!("stash@{{{index}}}"),
-            current: false,
-            detail: RefDetail {
-                message: Some(message),
-                time: commit_time(repo, oid),
-                ..RefDetail::default()
-            },
+        .map(|(index, message, oid)| {
+            let commit = repo.find_commit(oid).ok();
+            RefEntry {
+                kind: RefKind::Stash,
+                name: format!("stash@{{{index}}}"),
+                current: false,
+                detail: RefDetail {
+                    message: Some(message),
+                    time: commit.as_ref().map(|c| c.time().seconds()),
+                    commit: Some(CommitId(oid.to_string())),
+                    base: commit
+                        .as_ref()
+                        .and_then(|c| c.parent_id(0).ok())
+                        .map(|p| CommitId(p.to_string())),
+                    untracked: commit.as_ref().is_some_and(|c| c.parent_count() >= 3),
+                    ..RefDetail::default()
+                },
+            }
         })
         .collect())
 }
@@ -129,17 +138,27 @@ fn tags(repo: &git2::Repository) -> Result<Vec<RefEntry>, GitError> {
         .flatten()
         .flatten()
         .map(|name| {
-            let time = repo
-                .revparse_single(&format!("refs/tags/{name}"))
-                .and_then(|object| object.peel_to_commit())
-                .ok()
-                .map(|commit| commit.time().seconds());
+            let object = repo.revparse_single(&format!("refs/tags/{name}")).ok();
+            let commit = object.as_ref().and_then(|o| o.peel_to_commit().ok());
+            let annotation = object
+                .as_ref()
+                .and_then(|o| o.as_tag())
+                .and_then(|tag| tag.message().ok().flatten())
+                .and_then(|m| m.lines().map(str::trim).find(|l| !l.is_empty()))
+                .map(str::to_owned);
+            let message = annotation.or_else(|| {
+                commit
+                    .as_ref()
+                    .and_then(|c| c.summary().ok().flatten().map(str::to_owned))
+            });
             RefEntry {
                 kind: RefKind::Tag,
                 name: name.to_owned(),
                 current: false,
                 detail: RefDetail {
-                    time,
+                    time: commit.as_ref().map(|c| c.time().seconds()),
+                    commit: commit.as_ref().map(|c| CommitId(c.id().to_string())),
+                    message,
                     ..RefDetail::default()
                 },
             }

@@ -9,9 +9,9 @@ use std::process::{Command, Stdio};
 
 use crate::status::git_error;
 use crate::{
-    BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileDiff, GitError, Group, Head,
-    RefEntry, RefKind, RepoStatus, Repository, ResetMode, StashScope, SwitchOutcome, branch, diff,
-    refs, status,
+    BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileDiff, GitError, GraphOptions,
+    Group, Head, RefEntry, RefKind, RepoStatus, Repository, ResetMode, StashApplied, StashRef,
+    StashScope, SwitchOutcome, branch, diff, refs, status,
 };
 
 /// A repository on disk. Holds no open handle: every call opens it again, so
@@ -167,6 +167,34 @@ impl GitRepository {
             .diff_tree_to_index(tree.as_ref(), Some(&index), None)
             .map_err(git_error)?;
         Ok(diff.deltas().len() > 0)
+    }
+
+    /// Checks that `stash` still names the same commit: entry `index` of
+    /// the `refs/stash` reflog, read with `git2` (research R3).
+    fn check_stash(&self, stash: &StashRef) -> Result<(), GitError> {
+        let repo = self.repo()?;
+        let reflog = repo.reflog("refs/stash").map_err(git_error)?;
+        match reflog.get(stash.index) {
+            Some(entry) if entry.id_new().to_string() == stash.id.0 => Ok(()),
+            _ => Err(GitError::StashMoved),
+        }
+    }
+
+    /// Runs a `git stash` command that applies a stash. A failure that
+    /// leaves new conflicts in the index is `Conflicts`: git kept the stash.
+    fn run_stash_apply(&self, args: &[String]) -> Result<StashApplied, GitError> {
+        let conflicted_before = self.has_conflicts()?;
+        match self.run_git(args, None) {
+            Ok(_) => Ok(StashApplied::Clean),
+            Err(GitError::Command(text)) => {
+                if !conflicted_before && self.has_conflicts()? {
+                    Ok(StashApplied::Conflicts)
+                } else {
+                    Err(GitError::Command(text))
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The commit `refs/stash` points to, if any stash exists.
@@ -499,8 +527,8 @@ impl Repository for GitRepository {
         Ok(SwitchOutcome::Switched)
     }
 
-    fn graph(&self, filter: Option<&str>, remotes: bool) -> Result<crate::GraphWalker, GitError> {
-        crate::GraphWalker::open(&self.repo()?, &self.root, filter, remotes)
+    fn graph(&self, options: &GraphOptions) -> Result<crate::GraphWalker, GitError> {
+        crate::GraphWalker::open(&mut self.repo()?, &self.root, options)
     }
 
     fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError> {
@@ -573,6 +601,36 @@ impl Repository for GitRepository {
             args.push("--prune");
         }
         self.run_git(&args, None).map(drop)
+    }
+
+    fn apply_stash(&self, stash: &StashRef) -> Result<StashApplied, GitError> {
+        self.check_stash(stash)?;
+        self.run_stash_apply(&["stash".into(), "apply".into(), "-q".into(), stash.name()])
+    }
+
+    fn pop_stash(&self, stash: &StashRef) -> Result<StashApplied, GitError> {
+        self.check_stash(stash)?;
+        self.run_stash_apply(&["stash".into(), "pop".into(), "-q".into(), stash.name()])
+    }
+
+    fn drop_stash(&self, stash: &StashRef) -> Result<(), GitError> {
+        self.check_stash(stash)?;
+        self.run_git(
+            &["stash".into(), "drop".into(), "-q".into(), stash.name()],
+            None,
+        )
+        .map(drop)
+    }
+
+    fn branch_from_stash(&self, stash: &StashRef, name: &str) -> Result<StashApplied, GitError> {
+        branch::is_valid_branch_name(name)?;
+        self.check_stash(stash)?;
+        self.run_stash_apply(&[
+            "stash".into(),
+            "branch".into(),
+            name.to_owned(),
+            stash.name(),
+        ])
     }
 
     fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
