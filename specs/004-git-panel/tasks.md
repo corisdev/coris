@@ -187,7 +187,10 @@ repositories (quickstart.md step 1)
 - [X] T049 [US5] Implement `refs` in `crates/coris_git/src/refs.rs`: local branches with upstream, ahead/behind and the merged flag of data-model.md `RefEntry.detail`, remotes with URL stripped of userinfo, stashes with message, tags, each with a time where known (data-model.md `RefEntry.detail`)
 - [X] T050 [US5] Implement `sync` in `crates/coris_git/src/repo.rs` with `run_git` from T048: `git pull --no-rebase --no-edit` then `git push`; stop before push when pull fails or the index has conflicts (`GitError::Conflict`); errors carry trimmed stderr (`GitError::Command`) (research R2, FR-013, FR-017)
 
-**Checkpoint**: T040 to T044 pass; the core of Part B is done
+- [ ] T059 [US5] Integration tests in `crates/coris_git/tests/repository.rs` for `sync` with a bare repository as `origin` and a diverging remote commit: with `pull.rebase = true` the local commit is replayed on top of the remote one, no merge commit is made and the result is pushed; with `branch.<name>.rebase = true` the same; with neither set it still merges and pushes; with `pull.rebase = true` and a conflicting remote commit it returns `GitError::Conflict`, nothing is pushed and a rebase is in progress (`continue_rebase` and `abort_rebase` of `025-interactive-rebase` work on it) (FR-017)
+- [ ] T060 [US5] Change `sync` in `crates/coris_git/src/repo.rs`: read `branch.<name>.rebase`, then `pull.rebase`, with `git2`; run `git pull --rebase --no-edit` when it asks for a rebase, `git pull --no-rebase --no-edit` otherwise, then `git push` as before; update the doc comment of `Repository::sync` and the "Known differences" of `specs/004-git-panel/quickstart.md`, which no longer applies (research R2, FR-017)
+
+**Checkpoint**: T040 to T044 pass; the core of Part B is done (T059, T060 added 2026-12-13, still open)
 
 ---
 

@@ -21,8 +21,9 @@ pub trait Repository: Send + Sync {
     /// Commits the index. Err(NothingToCommit) when the index equals HEAD.
     fn commit(&self, message: &str) -> Result<CommitId, GitError>;
     fn refs(&self, kind: RefKind) -> Result<Vec<RefEntry>, GitError>;
-    /// Pull (always merging, never rebasing), then push the current branch to its upstream. Err(Conflict) without pushing
-    /// when the pull leaves conflicts.
+    /// Pull (rebasing when `branch.<name>.rebase` or `pull.rebase` asks for it, merging otherwise), then push the current
+    /// branch to its upstream. Err(Conflict) without pushing when the pull leaves conflicts; a stopped rebase stays in
+    /// progress.
     fn sync(&self) -> Result<(), GitError>;
 }
 ```
