@@ -34,7 +34,13 @@ const NEW_KEY: &str = "ctrl-shift-`";
 /// Chords Coris binds with Ctrl on Linux that a program in a terminal needs.
 /// Any later `ctrl-*` binding above the `Terminal` context belongs here too
 /// (research R13).
-pub const KEYS_FOR_PROGRAMS: &[&str] = &["ctrl-s", "ctrl-w", "ctrl-shift-f", "ctrl-enter"];
+pub const KEYS_FOR_PROGRAMS: &[&str] = &[
+    "ctrl-s",
+    "ctrl-w",
+    "ctrl-shift-f",
+    "ctrl-shift-g",
+    "ctrl-enter",
+];
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([

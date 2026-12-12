@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft (scope narrowed 2026-12-12: graph and action bar; see Clarifications)
+**Status**: Implemented (scope narrowed 2026-12-12: graph and action bar; see Clarifications). The visual walk against the design (T033) is still to do.
 
 **Input**: The Git Graph tab of the center column: commit graph, action bar for the selected commit, file diff in Unified and Split modes, and 3-way conflict resolution. Depends on `003-main-shell` and `004-git-panel` (the right sidebar of this screen is the git panel).
 
@@ -168,10 +168,16 @@ The right sidebar (`004-git-panel`), contents of the repository and branch filte
 
 ## Deviations from the design
 
-To be filled in during implementation.
-
 | Where | Design | Built | Why |
 |---|---|---|---|
+| Lane colors | Agent commits in the agent color, yours in the primary color | Lanes take colors by order (HEAD's chain 0, new lanes cycle agent, success, purple) | Agent attribution of commits arrives with M6 (FR-012). |
+| Checkout while an agent runs | A confirmation that names the running agent | Checkout asks only the trust check and, with local changes, shows git's refusal | There is no agent session to ask about before M6 (FR-012). |
+| Agent legend chip | Counts agent commits | A legend of the two dots, no counts | Same reason. |
+| Menus of the toolbar | Not drawn | Chips `graph-repo` and `graph-filter` open a menu at the top right of the tab, not under the chip | The design has no selector yet; the tab bar has no room under the chips. |
+| Status bar | Branch, ahead and behind of the shown repository | The same, from the git panel's refs; ahead and behind show only when the branch has an upstream | `coris_git` status carries no counts; the refs panel does. |
+| Diff pane of a commit | Header "<short id> compared with its parent"; Split headers "Parent" and "Commit" | As designed; no hunk actions | A commit is read-only. |
+| Commit with more than 300 files | Not in the design | The first 300 files and a last row "and N more files" | Keeps the read bounded (research R6). |
+| Selection | Not in the design | Up and Down move it while the list has focus | Keyboard use. |
 
 ## Success Criteria *(mandatory)*
 

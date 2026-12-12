@@ -20,8 +20,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use coris_git::{
-    BranchChoice, ChangeKind, ChangeView, DiffSide, FileChange, FileDiff, GitError, Group,
-    RefEntry, RefKind, RepoStatus, Repository, Row, StashScope, SwitchOutcome,
+    BranchChoice, ChangeKind, ChangeView, CommitId, DiffSide, FileChange, FileDiff, GitError,
+    Group, RefEntry, RefKind, RepoStatus, Repository, Row, StashScope, SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -188,6 +188,10 @@ pub struct StatusChanged(pub RepoId);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenBranchPicker(pub RepoId);
 
+/// The graph button of a repository header was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenGraph(pub RepoId);
+
 /// A switch or create call ended; `create_error` is git's refusal of a new
 /// branch, which the picker shows under its field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +205,7 @@ impl EventEmitter<TrustFolder> for GitPanel {}
 impl EventEmitter<OpenDiff> for GitPanel {}
 impl EventEmitter<StatusChanged> for GitPanel {}
 impl EventEmitter<OpenBranchPicker> for GitPanel {}
+impl EventEmitter<OpenGraph> for GitPanel {}
 impl EventEmitter<BranchOpFinished> for GitPanel {}
 
 /// What a hunk action does.
@@ -216,6 +221,14 @@ pub(crate) enum HunkOp {
 pub(crate) enum BranchOp {
     Switch(BranchChoice),
     Create { name: String, start: Option<String> },
+}
+
+/// What a commit's action does (`005-git-graph`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommitOp {
+    Checkout,
+    CherryPick,
+    Revert,
 }
 
 /// A git call of one block.
@@ -239,6 +252,9 @@ enum Op {
     StashAndSwitch(BranchChoice),
     MigrateAndSwitch(BranchChoice),
     ForceSwitch(BranchChoice),
+    CheckoutCommit(CommitId),
+    CherryPick(CommitId),
+    RevertCommit(CommitId),
 }
 
 /// What a finished call brings back: its own result, then the status and
@@ -271,6 +287,9 @@ impl Op {
             Op::Stash(scope) => repo.stash(*scope),
             Op::Commit(message) => repo.commit(message).map(drop),
             Op::Sync => repo.sync(),
+            Op::CheckoutCommit(id) => repo.checkout_commit(id),
+            Op::CherryPick(id) => repo.cherry_pick(id),
+            Op::RevertCommit(id) => repo.revert_commit(id),
             Op::StageHunk(diff, hunk) => repo.stage_hunk(diff, *hunk),
             Op::UnstageHunk(diff, hunk) => repo.unstage_hunk(diff, *hunk),
             Op::DiscardHunk(diff, hunk) => repo.discard_hunk(diff, *hunk),
@@ -298,6 +317,9 @@ impl Op {
                 | Op::StashAndSwitch(_)
                 | Op::MigrateAndSwitch(_)
                 | Op::ForceSwitch(_)
+                | Op::CheckoutCommit(_)
+                | Op::CherryPick(_)
+                | Op::RevertCommit(_)
         )
     }
 
@@ -661,6 +683,23 @@ impl GitPanel {
         self.run(ix, op, window, cx);
     }
 
+    /// Checkout, Cherry-pick or Revert from the graph's action bar.
+    pub(crate) fn run_commit_op(
+        &mut self,
+        ix: usize,
+        kind: CommitOp,
+        id: CommitId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = match kind {
+            CommitOp::Checkout => Op::CheckoutCommit(id),
+            CommitOp::CherryPick => Op::CherryPick(id),
+            CommitOp::Revert => Op::RevertCommit(id),
+        };
+        self.run(ix, op, window, cx);
+    }
+
     /// A switch or create asked for by the branch picker.
     pub(crate) fn run_branch(
         &mut self,
@@ -968,6 +1007,9 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::UnstageHunk(..) => "Couldn\u{2019}t unstage the hunk",
         Op::DiscardHunk(..) => "Couldn\u{2019}t discard the hunk",
         Op::CreateBranch { .. } => "Couldn\u{2019}t create the branch",
+        Op::CheckoutCommit(_) => "Couldn\u{2019}t check out the commit",
+        Op::CherryPick(_) => "Couldn\u{2019}t cherry-pick the commit",
+        Op::RevertCommit(_) => "Couldn\u{2019}t revert the commit",
         Op::Switch(_) | Op::StashAndSwitch(_) | Op::MigrateAndSwitch(_) | Op::ForceSwitch(_) => {
             "Couldn\u{2019}t switch branch"
         }
@@ -1059,7 +1101,7 @@ const GROUP_ROW: &str = "group-row";
 const NOT_YET: &str = "not available yet";
 
 /// Commits behind and ahead of the upstream, when the branch list knows them.
-fn sync_counts(block: &RepoBlock) -> Option<(usize, usize)> {
+pub(crate) fn sync_counts(block: &RepoBlock) -> Option<(usize, usize)> {
     block
         .refs
         .iter()
@@ -1260,12 +1302,11 @@ impl GitPanel {
         header
             .child(sync.test_support().a11y_disabled(reason.is_some()))
             .child(commit.test_support().a11y_disabled(!can_commit))
-            .child(sidebar::disabled_action(
-                format!("graph-{name}"),
-                "View Git Graph",
-                Codicon::Graph,
-                NOT_YET,
-            ))
+            .child(
+                sidebar::action(format!("graph-{name}"), "View Git Graph", Codicon::Graph)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(OpenGraph(ix))))
+                    .test_support(),
+            )
             .child(
                 sidebar::action(format!("more-{name}"), "More Actions", Codicon::Ellipsis)
                     .test_support(),

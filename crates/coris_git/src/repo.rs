@@ -9,8 +9,9 @@ use std::process::{Command, Stdio};
 
 use crate::status::git_error;
 use crate::{
-    BranchChoice, ChangeKind, CommitId, DiffSide, FileDiff, GitError, Group, Head, RefEntry,
-    RefKind, RepoStatus, Repository, StashScope, SwitchOutcome, branch, diff, refs, status,
+    BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileDiff, GitError, Group, Head,
+    RefEntry, RefKind, RepoStatus, Repository, StashScope, SwitchOutcome, branch, diff, refs,
+    status,
 };
 
 /// A repository on disk. Holds no open handle: every call opens it again, so
@@ -92,6 +93,31 @@ impl GitRepository {
             (true, _) => stdout,
         };
         Err(GitError::Command(text))
+    }
+
+    /// `git cherry-pick` or `git revert` of one commit (`-m 1` for a merge).
+    /// A failure is aborted, so the repository is left as it was.
+    fn pick_or_revert(
+        &self,
+        id: &CommitId,
+        command: &str,
+        state_file: &str,
+        extra: &[&str],
+    ) -> Result<(), GitError> {
+        let repo = self.repo()?;
+        let oid = git2::Oid::from_str(&id.0).map_err(git_error)?;
+        let merge = repo.find_commit(oid).map_err(git_error)?.parent_count() > 1;
+        let mut args = vec![command];
+        args.extend_from_slice(extra);
+        if merge {
+            args.extend(["-m", "1"]);
+        }
+        args.push(id.0.as_str());
+        let result = self.run_git(&args, None).map(drop);
+        if result.is_err() && repo.path().join(state_file).exists() {
+            let _ = self.run_git(&[command, "--abort"], None);
+        }
+        result
     }
 
     fn run_on_path(&self, args: &[&str], path: &Path) -> Result<(), GitError> {
@@ -468,6 +494,34 @@ impl Repository for GitRepository {
             };
         }
         Ok(SwitchOutcome::Switched)
+    }
+
+    fn graph(&self, filter: Option<&str>) -> Result<crate::GraphWalker, GitError> {
+        crate::GraphWalker::open(&self.repo()?, &self.root, filter)
+    }
+
+    fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError> {
+        diff::commit(&self.repo()?, &self.root, id)
+    }
+
+    fn checkout_commit(&self, id: &CommitId) -> Result<(), GitError> {
+        self.run_git(&["switch", "--detach", id.0.as_str()], None)
+            .map(drop)
+            .map_err(|error| match error {
+                GitError::Command(text) => match branch::parse_would_overwrite(&text) {
+                    Some(files) => GitError::WouldOverwrite { files },
+                    None => GitError::Command(text),
+                },
+                other => other,
+            })
+    }
+
+    fn cherry_pick(&self, id: &CommitId) -> Result<(), GitError> {
+        self.pick_or_revert(id, "cherry-pick", "CHERRY_PICK_HEAD", &[])
+    }
+
+    fn revert_commit(&self, id: &CommitId) -> Result<(), GitError> {
+        self.pick_or_revert(id, "revert", "REVERT_HEAD", &["--no-edit"])
     }
 
     fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {

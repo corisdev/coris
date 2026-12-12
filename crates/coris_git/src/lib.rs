@@ -10,6 +10,8 @@
 
 mod branch;
 mod diff;
+mod graph;
+mod lanes;
 mod refs;
 mod repo;
 mod rules;
@@ -20,6 +22,8 @@ use std::path::{Path, PathBuf};
 
 pub use branch::is_valid_branch_name;
 pub use diff::hunk_patch;
+pub use graph::GraphWalker;
+pub use lanes::{LaneRow, LaneState};
 pub use repo::GitRepository;
 pub use rules::{commit_action, group, rows, status_letter};
 
@@ -249,6 +253,8 @@ pub enum DiffSide {
     Unstaged,
     /// HEAD against the index (the Staged Changes group).
     Staged,
+    /// A commit against its first parent (the empty tree for a root commit).
+    Commit,
 }
 
 impl DiffSide {
@@ -418,17 +424,97 @@ pub trait Repository: Send + Sync {
     fn stash_and_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
     fn migrate_and_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
     fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
+    /// The history for the graph: every branch and tag, or only `filter`.
+    fn graph(&self, filter: Option<&str>) -> Result<GraphWalker, GitError>;
+    /// What a commit changed against its first parent.
+    fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError>;
+    /// Detaches HEAD at the commit.
+    fn checkout_commit(&self, id: &CommitId) -> Result<(), GitError>;
+    /// Applies the commit on top of HEAD. A conflict is aborted and reported.
+    fn cherry_pick(&self, id: &CommitId) -> Result<(), GitError>;
+    /// Commits the inverse of the commit. A conflict is aborted and reported.
+    fn revert_commit(&self, id: &CommitId) -> Result<(), GitError>;
+}
+
+/// Whether a commit is the user's own, by the repository's `user.email`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorKind {
+    You,
+    Other,
+}
+
+/// One commit of the graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInfo {
+    pub id: CommitId,
+    /// The first 7 characters of the id.
+    pub short_id: String,
+    /// First parent first.
+    pub parents: Vec<CommitId>,
+    /// First line of the message.
+    pub summary: String,
+    pub author: String,
+    pub author_kind: AuthorKind,
+    /// Author time, seconds since the Unix epoch.
+    pub time: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefLabelKind {
+    Head,
+    Branch,
+    Remote,
+    Tag,
+}
+
+/// A name on a commit: `HEAD`, `main`, `origin/main` or `v1.4.0`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefLabel {
+    pub name: String,
+    pub kind: RefLabelKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentKind {
+    /// A vertical line in lane `from` over the whole row.
+    Through,
+    /// From the top of lane `from` to the dot in lane `to`.
+    Join,
+    /// From the dot in lane `from` to the bottom of lane `to`.
+    Leave,
+}
+
+/// One piece of the graph cell of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneSegment {
+    pub from: usize,
+    pub to: usize,
+    pub kind: SegmentKind,
+    /// Color index, 0 to 3.
+    pub color: u8,
 }
 
 /// One row of the commit graph (`005-git-graph`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphRow {
-    pub commit: CommitId,
-    pub parents: Vec<CommitId>,
-    /// Column the commit's node is drawn in, starting at 0.
+    pub commit: CommitInfo,
+    pub refs: Vec<RefLabel>,
+    /// Column the commit's dot is drawn in, starting at 0.
     pub lane: usize,
-    pub summary: String,
+    pub color: u8,
+    pub segments: Vec<LaneSegment>,
 }
+
+/// The changes of one commit against its first parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDiffs {
+    /// At most [`COMMIT_DIFF_FILES`], in path order.
+    pub files: Vec<FileDiff>,
+    pub total_files: usize,
+}
+
+/// The most files of a commit that [`Repository::commit_diffs`] reads.
+pub const COMMIT_DIFF_FILES: usize = 300;
 
 #[cfg(test)]
 mod tests {

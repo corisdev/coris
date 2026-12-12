@@ -1,21 +1,38 @@
 //! Status bar: branch, sync state, problems, language server and agent link.
 
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, div,
+    ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
+use crate::Shell;
+use crate::graph_view::GraphStatus;
 use crate::sample;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, dot};
 
 /// `position` is the active file's cursor, one-based, when a file tab is
-/// active.
-pub fn render(position: Option<(u32, u32)>, cx: &App) -> impl IntoElement {
+/// active. `graph` is the shown repository's state while the Git Graph tab is
+/// active; it replaces the sample branch.
+pub fn render(
+    position: Option<(u32, u32)>,
+    graph: Option<GraphStatus>,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
     let session = sample::selected_session();
     let errors = sample::PROBLEMS.iter().filter(|p| p.error).count();
     let warnings = sample::PROBLEMS.len() - errors;
     let (ahead, behind) = sample::AHEAD_BEHIND;
+    let (branch, counts) = match &graph {
+        Some(g) => (
+            g.branch.clone(),
+            g.counts.map(|(a, b)| format!("\u{2191}{a} \u{2193}{b}")),
+        ),
+        None => (
+            session.branch.unwrap_or("main").to_owned(),
+            Some(format!("\u{2191}{ahead} \u{2193}{behind}")),
+        ),
+    };
     div()
         .id("status-bar")
         .h(size(theme::STATUS_BAR_HEIGHT))
@@ -32,26 +49,53 @@ pub fn render(position: Option<(u32, u32)>, cx: &App) -> impl IntoElement {
         .whitespace_nowrap()
         .child(
             div()
+                .id("status-branch")
+                .cursor_pointer()
                 .font_family(Fonts::mono(cx))
-                .child(session.branch.unwrap_or("main")),
+                .aria_label(branch.clone())
+                .child(branch)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.show_graph(window, cx)),
+                )
+                .test_support(),
         )
-        .child(format!("↑{ahead} ↓{behind}"))
+        .children(counts)
+        .children(graph.as_ref().map(|g| {
+            div()
+                .id("status-changes")
+                .child(format!("{} staged \u{b7} {} changed", g.staged, g.changed))
+                .test_support()
+        }))
+        .children(graph.as_ref().filter(|g| g.conflicts > 0).map(|g| {
+            div()
+                .id("status-conflicts")
+                .text_color(color(theme::WARNING))
+                .child(format!("{} conflicts", g.conflicts))
+                .test_support()
+        }))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_4))
-                .child(div().text_color(color(theme::DANGER)).child("●"))
+                .child(div().text_color(color(theme::DANGER)).child("\u{25cf}"))
                 .child(errors.to_string())
                 .child(
                     div()
                         .pl(size(theme::SPACE_8))
                         .text_color(color(theme::WARNING))
-                        .child("▲"),
+                        .child("\u{25b2}"),
                 )
                 .child(warnings.to_string()),
         )
         .child(div().flex_1())
+        .children(graph.as_ref().map(|g| {
+            div()
+                .id("status-graph-count")
+                .aria_label(format!("{} commits shown of {}", g.shown, g.total))
+                .child(format!("{} commits shown of {}", g.shown, g.total))
+                .test_support()
+        }))
         .children(position.map(|(line, column)| {
             div()
                 .id("cursor-position")
@@ -67,6 +111,10 @@ pub fn render(position: Option<(u32, u32)>, cx: &App) -> impl IntoElement {
                 .child(dot(theme::SUCCESS, theme::DOT_SIZE))
                 .child(sample::LSP_STATUS),
         )
-        .child(format!("{} · {}", session.agent, sample::AGENT_PROTOCOL))
+        .child(format!(
+            "{} \u{b7} {}",
+            session.agent,
+            sample::AGENT_PROTOCOL
+        ))
         .test_support()
 }

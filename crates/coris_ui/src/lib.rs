@@ -21,6 +21,7 @@ mod editor;
 mod files;
 mod git_panel;
 mod git_refs;
+mod graph_view;
 mod icons;
 mod right_sidebar;
 mod sample;
@@ -82,6 +83,8 @@ pub const APP_NAME: &str = "Coris";
 pub enum CenterTab {
     Chat,
     Terminal,
+    /// The commit graph (`005-git-graph`).
+    Graph,
     /// A file open in the editor.
     File(DocId),
     /// A diff of a file or a group of changes (`021-source-control-review`).
@@ -107,6 +110,7 @@ pub fn run(path: Option<PathBuf>) {
             apply_theme(cx);
             git_panel::init(cx);
             terminals::init(cx);
+            graph_view::init(cx);
             editing::init(cx);
             searching::init(cx);
             open_main_window(Boot::open(path), cx);
@@ -171,6 +175,7 @@ pub struct Shell {
     previous: CenterTab,
     editors: Entity<Editors>,
     diffs: Entity<Diffs>,
+    graph: Entity<graph_view::Graph>,
     /// The open branch picker, over the window.
     picker: Option<Entity<branch_picker::BranchPicker>>,
     terminals: terminals::TerminalList,
@@ -224,6 +229,12 @@ impl Shell {
         .detach();
         let diffs = cx.new(|_| Diffs::new());
         cx.observe(&diffs, |_, _, cx| cx.notify()).detach();
+        let graph = cx.new(graph_view::Graph::new);
+        cx.observe(&graph, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&graph, |this, _, _: &graph_view::GraphLoaded, cx| {
+            this.graph_loaded(cx)
+        })
+        .detach();
         let editors = cx.new(|_| Editors::new());
         cx.subscribe_in(
             &editors,
@@ -262,6 +273,7 @@ impl Shell {
             previous: CenterTab::Chat,
             editors,
             diffs,
+            graph,
             picker: None,
             terminals: terminals::TerminalList::new(),
             tab_scroll: ScrollHandle::new(),
@@ -297,8 +309,15 @@ impl Shell {
         .detach();
         cx.subscribe(
             &shell.git,
-            |this, _, event: &git_panel::StatusChanged, cx| this.diffs_status_changed(event.0, cx),
+            |this, _, event: &git_panel::StatusChanged, cx| {
+                this.diffs_status_changed(event.0, cx);
+                this.graph_status_changed(event.0, cx);
+            },
         )
+        .detach();
+        cx.subscribe(&shell.git, |this, _, event: &git_panel::OpenGraph, cx| {
+            this.open_graph(event.0, cx)
+        })
         .detach();
         cx.subscribe_in(
             &shell.git,
@@ -430,6 +449,10 @@ impl Render for Shell {
             CenterTab::Diff(id) => Some(self.diff_body(id, cx)),
             _ => None,
         };
+        let graph = (self.center == CenterTab::Graph).then(|| self.graph_parts(cx));
+        let graph_status = (self.center == CenterTab::Graph)
+            .then(|| self.graph_status(cx))
+            .flatten();
         div()
             .id("shell")
             .key_context(editing::CONTEXT)
@@ -441,6 +464,9 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &terminals::NewTerminal, window, cx| {
                 this.new_terminal(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &graph_view::ShowGraph, window, cx| {
+                this.show_graph(window, cx)
             }))
             .on_action(cx.listener(Self::find_in_workspace))
             .on_action(cx.listener(Self::next_match))
@@ -474,6 +500,7 @@ impl Render for Shell {
                         &tabs,
                         &diff_tabs,
                         diff_body,
+                        graph,
                         &self.tab_scroll,
                         file.as_ref(),
                         &self.composer,
@@ -488,7 +515,11 @@ impl Render for Shell {
                         cx,
                     )),
             )
-            .child(status_bar::render(self.cursor_position(cx), cx))
+            .child(status_bar::render(
+                self.cursor_position(cx),
+                graph_status,
+                cx,
+            ))
             .when(self.menu_open, |this| {
                 let names = self.menu_names();
                 this.child(workspace_menu::render(&self.workspace, &names, cx))
@@ -573,6 +604,7 @@ pub(crate) mod tests {
             apply_theme(cx);
             git_panel::init(cx);
             terminals::init(cx);
+            graph_view::init(cx);
             editing::init(cx);
             searching::init(cx);
         });
