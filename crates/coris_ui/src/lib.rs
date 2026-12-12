@@ -14,6 +14,8 @@ mod banner;
 mod chat;
 mod composer;
 mod dialog;
+mod editing;
+mod editor;
 mod files;
 mod git_panel;
 mod git_refs;
@@ -31,6 +33,7 @@ mod workspace_menu;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,15 +43,18 @@ use coris_settings::SettingsStore;
 use coris_workspace::{StateStore, Workspace};
 use futures::StreamExt as _;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, Image, ImageFormat, IntoElement,
-    ParentElement as _, Render, Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, point,
+    App, AppContext as _, Bounds, Context, Entity, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _, TaskExt as _,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
 };
 
+use crate::editor::{DocId, Editors, EditorsEvent, FileView, TabInfo};
 use crate::files::{FilesEvent, FilesPanel, SharedWatcher};
 use crate::git_panel::GitPanel;
 use crate::startup::Boot;
@@ -62,8 +68,8 @@ pub const APP_NAME: &str = "Coris";
 pub enum CenterTab {
     Chat,
     Terminal,
-    /// The file open in the editor.
-    File,
+    /// A file open in the editor.
+    File(DocId),
 }
 
 /// Tabs of the right sidebar.
@@ -84,6 +90,7 @@ pub fn run(path: Option<PathBuf>) {
             Fonts::install(cx);
             apply_theme(cx);
             git_panel::init(cx);
+            editing::init(cx);
             open_main_window(Boot::open(path), cx);
         });
 }
@@ -140,6 +147,12 @@ fn open_main_window(boot: Boot, cx: &mut App) {
 /// Root view of a workspace window.
 pub struct Shell {
     center: CenterTab,
+    /// The tab that was active before `center`, for when that one closes.
+    previous: CenterTab,
+    editors: Entity<Editors>,
+    tab_scroll: ScrollHandle,
+    /// Directories watched for the open files.
+    doc_watched: BTreeSet<PathBuf>,
     right: RightTab,
     composer: Entity<InputState>,
     git: Entity<GitPanel>,
@@ -158,7 +171,7 @@ pub struct Shell {
 impl Shell {
     fn new(boot: Boot, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let agent = sample::selected_session().agent;
-        let watcher = boot.watch.then(|| Self::watch(cx)).flatten();
+        let watcher = boot.watch.then(|| Self::watch(window, cx)).flatten();
         let files =
             cx.new(|cx| FilesPanel::new(&boot.workspace, &boot.settings, watcher.clone(), cx));
         cx.subscribe_in(
@@ -167,11 +180,44 @@ impl Shell {
             |this, _, event: &FilesEvent, window, cx| match event {
                 FilesEvent::AddFolder => this.pick_folder_to_add(window, cx),
                 FilesEvent::Changed => this.save_layout(cx),
+                FilesEvent::Open(path) => this.open_file(path.clone(), window, cx),
             },
         )
         .detach();
+        let editors = cx.new(|_| Editors::new());
+        cx.subscribe_in(
+            &editors,
+            window,
+            |this, _, event: &EditorsEvent, window, cx| match event {
+                EditorsEvent::Changed => {
+                    this.save_layout(cx);
+                    cx.notify();
+                }
+                EditorsEvent::Notice(message) => {
+                    window.push_notification(Notification::warning(message.clone()), cx)
+                }
+            },
+        )
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.editors
+                    .update(cx, |editors, cx| editors.auto_save_all(cx));
+            }
+        })
+        .detach();
+        let shell_handle = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            shell_handle
+                .update(cx, |shell, cx| shell.begin_quit(window, cx))
+                .unwrap_or(true)
+        });
         let mut shell = Self {
             center: CenterTab::Chat,
+            previous: CenterTab::Chat,
+            editors,
+            tab_scroll: ScrollHandle::new(),
+            doc_watched: BTreeSet::new(),
             right: RightTab::Files,
             composer: cx.new(|cx| InputState::new(window, cx).placeholder(format!("Ask {agent}"))),
             git: cx.new(|cx| GitPanel::sample(window, cx)),
@@ -189,21 +235,22 @@ impl Shell {
             menu_open: false,
         };
         shell.sync_settings_watches();
-        shell.apply_saved_layout(cx);
+        shell.sync_editor_settings(cx);
+        shell.apply_saved_layout(window, cx);
         shell
     }
 
     /// Starts the file watcher; its events arrive in [`Shell::on_fs_event`].
-    fn watch(cx: &mut Context<Self>) -> Option<SharedWatcher> {
+    fn watch(window: &Window, cx: &mut Context<Self>) -> Option<SharedWatcher> {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let watcher = Watcher::new(move |event| {
             let _ = tx.unbounded_send(event);
         })
         .ok()?;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.next().await {
                 if this
-                    .update(cx, |this, cx| this.on_fs_event(event, cx))
+                    .update_in(cx, |this, window, cx| this.on_fs_event(event, window, cx))
                     .is_err()
                 {
                     break;
@@ -214,8 +261,18 @@ impl Shell {
         Some(Rc::new(RefCell::new(watcher)))
     }
 
-    pub(crate) fn on_fs_event(&mut self, event: FsEvent, cx: &mut Context<Self>) {
+    pub(crate) fn on_fs_event(
+        &mut self,
+        event: FsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.reload_settings_in(&event, cx);
+        self.sync_editor_settings(cx);
+        if let FsEvent::DirChanged(dir) = &event {
+            self.editors
+                .update(cx, |editors, cx| editors.on_dir_changed(dir, window, cx));
+        }
         self.files
             .update(cx, |files, cx| files.on_fs_event(event, cx));
     }
@@ -246,6 +303,9 @@ impl Shell {
     }
 
     pub(crate) fn select_center(&mut self, tab: CenterTab, cx: &mut Context<Self>) {
+        if tab != self.center {
+            self.previous = self.center;
+        }
         self.center = tab;
         cx.notify();
     }
@@ -260,7 +320,16 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fonts = cx.global::<Fonts>().clone();
+        let (tabs, file) = self.file_tabs(cx);
         div()
+            .id("shell")
+            .key_context(editing::CONTEXT)
+            .on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_active(cx)))
+            .on_action(cx.listener(|this, _: &editing::CloseTab, window, cx| {
+                if let Some(id) = this.active_doc() {
+                    this.request_close(id, window, cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -278,7 +347,14 @@ impl Render for Shell {
                     .min_h_0()
                     .flex()
                     .child(sessions::render(cx))
-                    .child(chat::render(self.center, &self.composer, cx))
+                    .child(chat::render(
+                        self.center,
+                        &tabs,
+                        &self.tab_scroll,
+                        file.as_ref(),
+                        &self.composer,
+                        cx,
+                    ))
                     .child(right_sidebar::render(
                         self.right,
                         &self.git,
@@ -295,6 +371,39 @@ impl Render for Shell {
 }
 
 impl Shell {
+    /// The file tabs, and what the center column shows for the active one.
+    fn file_tabs(&self, cx: &App) -> (Vec<TabInfo>, Option<FileView>) {
+        let editors = self.editors.read(cx);
+        let paths: Vec<&Path> = editors.docs().iter().map(|d| d.path.as_path()).collect();
+        let labels = editor::tab_labels(&paths);
+        let tabs = editors
+            .docs()
+            .iter()
+            .zip(labels)
+            .map(|(doc, label)| TabInfo {
+                id: doc.id,
+                label,
+                modified: editors.is_modified(doc.id),
+            })
+            .collect();
+        let file = self.active_doc().and_then(|id| {
+            let doc = editors.doc(id)?;
+            let roots: Vec<(&str, &Path)> = self
+                .workspace
+                .projects
+                .iter()
+                .map(|p| (p.name.as_str(), p.root.as_path()))
+                .collect();
+            Some(FileView {
+                id,
+                crumbs: editor::breadcrumb(&roots, &doc.path),
+                state: doc.state.clone(),
+                notice: doc.notice,
+            })
+        });
+        (tabs, file)
+    }
+
     /// The banner under the title bar, if one is due: a settings file that
     /// does not parse, else something that went wrong at start.
     fn banner(&self) -> Option<banner::Banner> {
@@ -335,6 +444,7 @@ pub(crate) mod tests {
             Fonts::install(cx);
             apply_theme(cx);
             git_panel::init(cx);
+            editing::init(cx);
         });
     }
 
@@ -366,6 +476,21 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         (window, shell.expect("the window ran its builder"))
+    }
+
+    /// Delivers a file system event to the shell, as the watcher would.
+    pub(crate) fn deliver(
+        cx: &mut TestAppContext,
+        window: WindowHandle<Root>,
+        shell: &Entity<Shell>,
+        event: FsEvent,
+    ) {
+        let shell = shell.clone();
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.on_fs_event(event, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
     }
 
     fn width(window: &Window, id: &'static str) -> Pixels {
@@ -416,21 +541,33 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn center_tabs_switch_the_center_column(cx: &mut TestAppContext) {
-        let (window, shell) = open(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT);
+        let o = crate::files::tests::open_proj(cx, |proj| {
+            crate::files::tests::write(proj, "main.rs", "fn main() {}\n");
+        });
+        let (window, shell) = (o.window, o.shell.clone());
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("chat-view").is_some());
+            assert!(window.try_find("center-tab-file-1").is_none());
 
             window.click("center-tab-Terminal", cx);
             assert!(window.try_find("terminal-view").is_some());
             assert!(window.try_find("chat-view").is_none());
-
-            window.click("center-tab-File", cx);
+        })
+        .unwrap();
+        let path = o.proj().join("main.rs");
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |s, cx| s.open_file(path, window, cx))
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
             assert!(window.try_find("file-view").is_some());
             assert!(window.try_find("terminal-view").is_none());
 
             window.click("center-tab-Chat", cx);
             assert!(window.try_find("chat-view").is_some());
+            assert!(window.try_find("file-view").is_none());
         })
         .unwrap();
         cx.update(|cx| assert_eq!(shell.read(cx).center, CenterTab::Chat));

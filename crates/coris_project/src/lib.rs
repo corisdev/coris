@@ -5,6 +5,7 @@
 //! changes on disk from a [`Watcher`]. Nothing here starts a process or runs
 //! anything from the folder.
 
+pub mod doc;
 mod ignore_rules;
 mod read;
 mod tree;

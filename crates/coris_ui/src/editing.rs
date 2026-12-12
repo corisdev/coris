@@ -1,0 +1,280 @@
+//! What the shell does with open files (`specs/018-editor`): open, switch,
+//! save, close with the Save changes dialog, and keep the layout.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use coris_settings::EditorSettings;
+use coris_workspace::{Layout, OpenTab};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{App, Context, KeyBinding, Window, actions};
+
+use crate::dialog::{self, SaveChanges};
+use crate::editor::{DocId, Editors};
+use crate::{CenterTab, Shell};
+
+actions!(editor, [Save, CloseTab]);
+
+pub const CONTEXT: &str = "Shell";
+
+/// Cmd on macOS, Ctrl elsewhere.
+#[cfg(target_os = "macos")]
+const SAVE_KEY: &str = "cmd-s";
+#[cfg(target_os = "macos")]
+const CLOSE_KEY: &str = "cmd-w";
+#[cfg(not(target_os = "macos"))]
+const SAVE_KEY: &str = "ctrl-s";
+#[cfg(not(target_os = "macos"))]
+const CLOSE_KEY: &str = "ctrl-w";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(SAVE_KEY, Save, Some(CONTEXT)),
+        KeyBinding::new(CLOSE_KEY, CloseTab, Some(CONTEXT)),
+    ]);
+}
+
+/// Runs once every changed buffer in question has been dealt with.
+pub type Done = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+
+impl Shell {
+    /// The editor settings that apply here: those of the first folder.
+    pub(crate) fn editor_settings(&self) -> EditorSettings {
+        self.settings
+            .resolve(self.workspace.projects.first().map(|p| p.root.as_path()))
+            .editor
+    }
+
+    pub(crate) fn sync_editor_settings(&mut self, cx: &mut Context<Self>) {
+        let mode = self.editor_settings().auto_save;
+        self.editors.update(cx, |e, _| e.set_auto_save(mode));
+    }
+
+    pub(crate) fn active_doc(&self) -> Option<DocId> {
+        match self.center {
+            CenterTab::File(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self
+            .editors
+            .update(cx, |editors, cx| editors.open(&path, window, cx));
+        match opened {
+            Ok(id) => self.select_doc(id, window, cx),
+            Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+        }
+    }
+
+    pub(crate) fn select_doc(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.editors.update(cx, |editors, cx| {
+            editors.show(id, window, cx);
+            editors.docs().iter().position(|d| d.id == id)
+        });
+        self.select_center(CenterTab::File(id), cx);
+        if let Some(index) = index {
+            self.tab_scroll.scroll_to_item(index);
+        }
+        self.sync_doc_watches(cx);
+        self.save_layout(cx);
+    }
+
+    /// Watches the folders of the open files, so a change on disk is seen.
+    pub(crate) fn sync_doc_watches(&mut self, cx: &mut Context<Self>) {
+        let Some(watcher) = self.watcher.clone() else {
+            return;
+        };
+        let wanted: std::collections::BTreeSet<PathBuf> =
+            self.editors.read(cx).watched_dirs().into_iter().collect();
+        let mut watcher = watcher.borrow_mut();
+        for dir in self.doc_watched.difference(&wanted) {
+            watcher.unwatch_dir(dir);
+        }
+        for dir in wanted.difference(&self.doc_watched) {
+            let _ = watcher.watch_dir(dir);
+        }
+        self.doc_watched = wanted;
+    }
+
+    pub(crate) fn save_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_doc() {
+            self.editors
+                .update(cx, |editors, cx| editors.save_reporting(id, cx));
+        }
+    }
+
+    /// Closes a tab without asking.
+    pub(crate) fn close_doc(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let was_active = self.center == CenterTab::File(id);
+        self.editors.update(cx, |editors, cx| editors.close(id, cx));
+        if was_active {
+            let back = match self.previous {
+                CenterTab::File(other)
+                    if other != id && self.editors.read(cx).doc(other).is_some() =>
+                {
+                    self.previous
+                }
+                CenterTab::File(_) => CenterTab::Chat,
+                other => other,
+            };
+            self.center = back;
+        }
+        self.sync_doc_watches(cx);
+        self.save_layout(cx);
+        cx.notify();
+    }
+
+    /// Closes a tab, asking first when it has unsaved changes and the
+    /// setting says to ask.
+    pub(crate) fn request_close(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        self.resolve_unsaved(
+            vec![id],
+            Rc::new(move |this, _, cx| this.close_doc(id, cx)),
+            window,
+            cx,
+        );
+    }
+
+    /// Asks about each changed buffer among `ids` in turn, then runs `done`.
+    /// Cancel at any step stops everything. With the confirmation setting
+    /// off, the edits are dropped and `done` runs at once.
+    pub(crate) fn resolve_unsaved(
+        &mut self,
+        ids: Vec<DocId>,
+        done: Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = {
+            let editors = self.editors.read(cx);
+            ids.iter().copied().find(|id| editors.is_modified(*id))
+        };
+        let Some(id) = next.filter(|_| self.editor_settings().confirm_close_unsaved) else {
+            done(self, window, cx);
+            return;
+        };
+        let rest: Vec<DocId> = ids.into_iter().filter(|other| *other != id).collect();
+        let name = self.editors.read(cx).doc(id).map_or_else(String::new, |d| {
+            d.path.file_name().map_or_else(
+                || d.path.display().to_string(),
+                |n| n.to_string_lossy().into(),
+            )
+        });
+        let this = cx.entity().downgrade();
+        let (save_rest, save_done) = (rest.clone(), done.clone());
+        let save_this = this.clone();
+        let on_save: dialog::Action = Rc::new(move |window, cx| {
+            let (rest, done) = (save_rest.clone(), save_done.clone());
+            save_this
+                .update(cx, |shell, cx| {
+                    let saved = shell
+                        .editors
+                        .update(cx, |editors, cx| editors.save_reporting(id, cx));
+                    if saved {
+                        shell.resolve_unsaved(rest, done, window, cx);
+                    }
+                })
+                .ok();
+        });
+        let on_discard: dialog::Action = Rc::new(move |window, cx| {
+            let (rest, done) = (rest.clone(), done.clone());
+            this.update(cx, |shell, cx| {
+                shell.resolve_unsaved(rest, done, window, cx);
+            })
+            .ok();
+        });
+        dialog::save_changes(
+            SaveChanges {
+                name: name.into(),
+                on_save,
+                on_discard,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The window is asked to close: true when nothing is left to ask.
+    pub(crate) fn begin_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ids = self.editors.read(cx).modified_ids();
+        if ids.is_empty() || !self.editor_settings().confirm_close_unsaved {
+            self.save_layout(cx);
+            return true;
+        }
+        self.resolve_unsaved(
+            ids,
+            Rc::new(|this, window, cx| {
+                this.save_layout(cx);
+                window.remove_window();
+            }),
+            window,
+            cx,
+        );
+        false
+    }
+
+    /// The open files that live under `root`.
+    pub(crate) fn docs_under(&self, root: &Path, cx: &Context<Self>) -> Vec<DocId> {
+        self.editors
+            .read(cx)
+            .docs()
+            .iter()
+            .filter(|d| d.path.starts_with(root))
+            .map(|d| d.id)
+            .collect()
+    }
+
+    /// Records the open files in `layout`.
+    pub(crate) fn save_open_tabs(&self, layout: &mut Layout, cx: &Context<Self>) {
+        let editors: &Editors = self.editors.read(cx);
+        layout.open_tabs.clear();
+        layout.active_tab = None;
+        for doc in editors.docs() {
+            let Some(project) = self
+                .workspace
+                .projects
+                .iter()
+                .find(|p| doc.path.starts_with(&p.root))
+            else {
+                continue;
+            };
+            let Ok(rel) = doc.path.strip_prefix(&project.root) else {
+                continue;
+            };
+            if self.center == CenterTab::File(doc.id) {
+                layout.active_tab = Some(layout.open_tabs.len());
+            }
+            layout.open_tabs.push(OpenTab {
+                root: project.root.to_string_lossy().into_owned(),
+                path: rel.to_path_buf(),
+                line: editors.cursor_line(doc.id, cx),
+            });
+        }
+    }
+
+    /// Opens the files of a saved layout; what cannot be opened is skipped.
+    pub(crate) fn restore_open_tabs(
+        &mut self,
+        layout: &Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ids = Vec::new();
+        for tab in &layout.open_tabs {
+            let path = Path::new(&tab.root).join(&tab.path);
+            let id = self.editors.update(cx, |editors, cx| {
+                let id = editors.open(&path, window, cx).ok()?;
+                editors.set_pending_line(id, tab.line);
+                Some(id)
+            });
+            ids.push(id);
+        }
+        if let Some(Some(id)) = layout.active_tab.and_then(|i| ids.get(i).copied()) {
+            self.select_doc(id, window, cx);
+        } else {
+            self.sync_doc_watches(cx);
+        }
+    }
+}

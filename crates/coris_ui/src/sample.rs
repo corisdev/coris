@@ -7,8 +7,6 @@
 
 use coris_git::ChangeKind;
 
-use crate::theme;
-
 /// One folder of the workspace.
 pub struct Folder {
     pub name: &'static str,
@@ -326,59 +324,13 @@ pub const TERMINAL_LINES: &[&str] = &[
     "  1. Yes    2. Yes, and don't ask again for cargo test    3. No",
 ];
 
-/// The file open in the center column.
-pub const OPEN_FILE: &str = "orders.rs";
-pub const OPEN_FILE_STATUS: (&str, u32) = ("M", theme::WARNING);
-/// Breadcrumb of the open file, last item is the symbol at the cursor.
-pub const OPEN_FILE_PATH: &[&str] = &["api", "src", "routes", "orders.rs", "refund_order"];
-/// Lines from this number on were added by the agent (1-based).
-pub const AGENT_LINES_FROM: usize = 10;
-/// Line with a diagnostic, and the message shown after it.
-pub const ERROR_LINE: (usize, &str) = (
-    17,
-    "expected `Order`, found `Result<Order, PaymentError>`  rust-analyzer",
-);
+/// Diagnostics counted in the status bar: true for an error, false for a
+/// warning. The list itself arrives with the language server spec.
+pub const PROBLEMS: &[Problem] = &[Problem { error: true }, Problem { error: false }];
 
-pub const CODE_LINES: &[&str] = &[
-    "use axum::{extract::Path, Json};",
-    "use crate::models::{Order, RefundRequest};",
-    "",
-    "/// Returns one order by id.",
-    "pub async fn get_order(Path(id): Path<u64>) -> Json<Order> {",
-    "    let order = Order::find(id).await;",
-    "    Json(order)",
-    "}",
-    "",
-    "/// Refunds an order, in full or in part.",
-    "pub async fn refund_order(",
-    "    Path(id): Path<u64>,",
-    "    Json(req): Json<RefundRequest>,",
-    ") -> Json<Order> {",
-    "    let order = Order::find(id).await;",
-    "    let refunded = payments::refund(&order, req.amount).await;",
-    "    Json(refunded)",
-    "}",
-];
-
-/// A diagnostic in the problems list.
 pub struct Problem {
     pub error: bool,
-    pub message: &'static str,
-    pub location: &'static str,
 }
-
-pub const PROBLEMS: &[Problem] = &[
-    Problem {
-        error: true,
-        message: "mismatched types: expected `Order`, found `Result<Order, PaymentError>`",
-        location: "17:10 · rust-analyzer",
-    },
-    Problem {
-        error: false,
-        message: "unused import: `RefundRequest`",
-        location: "models.rs 3:5 · rust-analyzer",
-    },
-];
 
 /// Status bar: commits ahead and behind the upstream.
 pub const AHEAD_BEHIND: (u32, u32) = (1, 0);

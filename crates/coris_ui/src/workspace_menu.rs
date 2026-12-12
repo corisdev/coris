@@ -73,9 +73,9 @@ pub fn render(workspace: &Workspace, names: &[String], cx: &mut Context<Shell>) 
             &format!("menu-remove-{name}"),
             name,
             can_remove,
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.close_menu(cx);
-                this.remove_folder(id, cx)
+                this.request_remove_folder(id, window, cx)
             }),
         ));
     }

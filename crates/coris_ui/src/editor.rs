@@ -1,0 +1,1182 @@
+//! Open files of the center column (`specs/018-editor`): one text buffer per
+//! file, its saved state, auto save and the "changed on disk" notice.
+//!
+//! Reading, writing and telling a foreign change from our own write live in
+//! `coris_project::doc`; this entity only holds the open buffers and drives
+//! those functions.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use coris_project::doc::{
+    self, DiskState, DiskVersion, OpenError, SavedMark, TextFormat, check_disk, language_for,
+    read_text, write_text,
+};
+use coris_settings::AutoSave;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
+use gpui_kit::{
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    div, relative,
+};
+
+use crate::theme::{self, color, size};
+use crate::widgets::{Fonts, chip};
+use crate::{CenterTab, Shell};
+
+/// How long typing must stop before "After delay" saves.
+pub const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DocId(pub u64);
+
+/// Why the buffer and the disk disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Changed,
+    Deleted,
+}
+
+/// What the entity tells the shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorsEvent {
+    /// Tabs were opened or closed, or a buffer started or stopped being
+    /// changed.
+    Changed,
+    /// A message for the user: a save or read that failed.
+    Notice(String),
+}
+
+pub struct OpenDoc {
+    pub id: DocId,
+    /// The path the file was opened by (a symlink stays a symlink).
+    pub path: PathBuf,
+    /// The canonical path, so one file is one tab.
+    key: PathBuf,
+    pub state: Entity<EditorState>,
+    format: TextFormat,
+    disk: DiskVersion,
+    saved: SavedMark,
+    modified: bool,
+    pub notice: Option<Notice>,
+    /// Applied the first time the tab is shown.
+    pending_line: Option<u32>,
+    save_failed: bool,
+    autosave: Option<Task<()>>,
+    _subscription: Subscription,
+}
+
+pub struct Editors {
+    docs: Vec<OpenDoc>,
+    next: u64,
+    auto_save: AutoSave,
+}
+
+impl EventEmitter<EditorsEvent> for Editors {}
+
+impl Editors {
+    pub fn new() -> Self {
+        Self {
+            docs: Vec::new(),
+            next: 1,
+            auto_save: AutoSave::Off,
+        }
+    }
+
+    pub fn docs(&self) -> &[OpenDoc] {
+        &self.docs
+    }
+
+    pub fn doc(&self, id: DocId) -> Option<&OpenDoc> {
+        self.docs.iter().find(|d| d.id == id)
+    }
+
+    fn doc_mut(&mut self, id: DocId) -> Option<&mut OpenDoc> {
+        self.docs.iter_mut().find(|d| d.id == id)
+    }
+
+    pub fn is_modified(&self, id: DocId) -> bool {
+        self.doc(id).is_some_and(|d| d.modified)
+    }
+
+    pub fn modified_ids(&self) -> Vec<DocId> {
+        self.docs
+            .iter()
+            .filter(|d| d.modified)
+            .map(|d| d.id)
+            .collect()
+    }
+
+    pub fn set_auto_save(&mut self, mode: AutoSave) {
+        self.auto_save = mode;
+    }
+
+    /// The text of a buffer.
+    #[cfg(test)]
+    pub fn text(&self, id: DocId, cx: &gpui_kit::App) -> Option<String> {
+        self.doc(id).map(|d| d.state.read(cx).value().to_string())
+    }
+
+    /// Zero-based line of the cursor.
+    pub fn cursor_line(&self, id: DocId, cx: &gpui_kit::App) -> u32 {
+        self.doc(id)
+            .map_or(0, |d| d.state.read(cx).cursor_position().line)
+    }
+
+    /// The tab whose file is `path`, if open.
+    pub fn find(&self, path: &Path) -> Option<DocId> {
+        let key = canonical(path);
+        self.docs.iter().find(|d| d.key == key).map(|d| d.id)
+    }
+
+    /// Opens `path`, or returns the tab it is already open in.
+    pub fn open(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<DocId, OpenError> {
+        if let Some(id) = self.find(path) {
+            return Ok(id);
+        }
+        let loaded = read_text(path)?;
+        let id = DocId(self.next);
+        self.next += 1;
+        let language = language_for(path);
+        let text: SharedString = loaded.text.clone().into();
+        let state = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language)
+                .soft_wrap(false)
+                .default_value(text)
+        });
+        let subscription = cx.subscribe_in(
+            &state,
+            window,
+            move |this, _, event: &InputEvent, window, cx| this.on_input(id, event, window, cx),
+        );
+        self.docs.push(OpenDoc {
+            id,
+            path: path.to_path_buf(),
+            key: canonical(path),
+            state,
+            format: loaded.format,
+            disk: loaded.disk,
+            saved: SavedMark::new(&loaded.text),
+            modified: false,
+            notice: None,
+            pending_line: None,
+            save_failed: false,
+            autosave: None,
+            _subscription: subscription,
+        });
+        cx.emit(EditorsEvent::Changed);
+        cx.notify();
+        Ok(id)
+    }
+
+    /// Puts the cursor on `line` when the tab is first shown.
+    pub fn set_pending_line(&mut self, id: DocId, line: u32) {
+        if let Some(doc) = self.doc_mut(id) {
+            doc.pending_line = Some(line);
+        }
+    }
+
+    /// The tab is about to be shown: apply what waited for a window.
+    pub fn show(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc_mut(id) else { return };
+        let line = doc.pending_line.take();
+        let state = doc.state.clone();
+        state.update(cx, |state, cx| match line {
+            Some(line) => state.set_cursor_position(Position::new(line, 0), window, cx),
+            None => state.focus(window, cx),
+        });
+    }
+
+    pub fn close(&mut self, id: DocId, cx: &mut Context<Self>) {
+        self.docs.retain(|d| d.id != id);
+        cx.emit(EditorsEvent::Changed);
+        cx.notify();
+    }
+
+    pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        self.docs.clear();
+        cx.emit(EditorsEvent::Changed);
+        cx.notify();
+    }
+
+    fn on_input(
+        &mut self,
+        id: DocId,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => self.on_change(id, window, cx),
+            InputEvent::Blur if self.auto_save == AutoSave::OnFocusChange => {
+                self.auto_save_now(id, cx)
+            }
+            _ => {}
+        }
+    }
+
+    fn on_change(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else {
+            return;
+        };
+        let modified = doc.saved.is_modified(&doc.state.read(cx).value());
+        let flipped = modified != doc.modified;
+        doc.modified = modified;
+        doc.save_failed = false;
+        doc.autosave = None;
+        if modified && self.auto_save == AutoSave::AfterDelay {
+            doc.autosave = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(AUTO_SAVE_DELAY).await;
+                this.update(cx, |this, cx| this.auto_save_now(id, cx)).ok();
+            }));
+        }
+        if flipped {
+            cx.emit(EditorsEvent::Changed);
+        }
+        cx.notify();
+    }
+
+    /// Saves from auto save: a failure is reported once, then waits for the
+    /// next edit.
+    fn auto_save_now(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        if !doc.modified || doc.save_failed {
+            return;
+        }
+        if let Err(message) = self.save(id, cx) {
+            if let Some(doc) = self.doc_mut(id) {
+                doc.save_failed = true;
+            }
+            cx.emit(EditorsEvent::Notice(message));
+        }
+    }
+
+    /// Saves every changed buffer (the window lost focus).
+    pub fn auto_save_all(&mut self, cx: &mut Context<Self>) {
+        if self.auto_save != AutoSave::OnFocusChange {
+            return;
+        }
+        for id in self.modified_ids() {
+            self.auto_save_now(id, cx);
+        }
+    }
+
+    /// Writes the buffer to disk; the error is a message for the user.
+    pub fn save(&mut self, id: DocId, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else {
+            return Ok(());
+        };
+        let text = doc.state.read(cx).value().to_string();
+        match write_text(&doc.path, &text, &doc.format) {
+            Ok(version) => {
+                doc.disk = version;
+                doc.saved = SavedMark::new(&text);
+                doc.modified = false;
+                doc.notice = None;
+                doc.save_failed = false;
+                doc.autosave = None;
+                cx.emit(EditorsEvent::Changed);
+                cx.notify();
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Saves for the user: a failure becomes a message.
+    pub fn save_reporting(&mut self, id: DocId, cx: &mut Context<Self>) -> bool {
+        match self.save(id, cx) {
+            Ok(()) => true,
+            Err(message) => {
+                cx.emit(EditorsEvent::Notice(message));
+                false
+            }
+        }
+    }
+
+    /// Something changed in `dir`: look at the open files in it.
+    pub fn on_dir_changed(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<DocId> = self
+            .docs
+            .iter()
+            .filter(|d| {
+                d.path.parent() == Some(dir) || d.key.parent() == Some(canonical(dir).as_path())
+            })
+            .map(|d| d.id)
+            .collect();
+        for id in ids {
+            self.check(id, window, cx);
+        }
+    }
+
+    /// The directories to watch for the open files.
+    pub fn watched_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self
+            .docs
+            .iter()
+            .filter_map(|d| d.path.parent().map(Path::to_path_buf))
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    fn check(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        match check_disk(&doc.path, &doc.disk) {
+            DiskState::Same => {}
+            DiskState::Missing => {
+                let doc = self.doc_mut(id).expect("checked above");
+                if doc.notice != Some(Notice::Deleted) {
+                    doc.notice = Some(Notice::Deleted);
+                    cx.notify();
+                }
+            }
+            DiskState::Changed => {
+                if doc.modified {
+                    let doc = self.doc_mut(id).expect("checked above");
+                    doc.notice = Some(Notice::Changed);
+                    cx.notify();
+                } else {
+                    self.reload(id, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Replaces the buffer by what is on disk. A changed buffer keeps its
+    /// undo history, so the edits can be brought back.
+    pub fn reload(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        let loaded = match read_text(&doc.path) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                cx.emit(EditorsEvent::Notice(e.to_string()));
+                return;
+            }
+        };
+        let state = doc.state.clone();
+        let was_modified = doc.modified;
+        let line = state.read(cx).cursor_position().line;
+        let focused = state.read(cx).focus_handle(cx).is_focused(window);
+        let last_line = loaded.text.matches('\n').count() as u32;
+        let text: SharedString = loaded.text.clone().into();
+        state.update(cx, |state, cx| {
+            if was_modified {
+                state.replace_all(text, window, cx);
+            } else {
+                state.set_value(text, window, cx);
+            }
+            if focused {
+                state.set_cursor_position(Position::new(line.min(last_line), 0), window, cx);
+            }
+        });
+        let doc = self.doc_mut(id).expect("checked above");
+        doc.format = loaded.format;
+        doc.disk = loaded.disk;
+        doc.saved = SavedMark::new(&loaded.text);
+        doc.modified = false;
+        doc.notice = None;
+        cx.emit(EditorsEvent::Changed);
+        cx.notify();
+    }
+
+    /// "Keep mine": the notice goes away and this disk version is accepted;
+    /// the buffer stays changed and the next save overwrites the disk.
+    pub fn keep_mine(&mut self, id: DocId, cx: &mut Context<Self>) {
+        if let Some(doc) = self.doc_mut(id) {
+            if let Some(version) = doc::disk_version(&doc.path) {
+                doc.disk = version;
+            }
+            doc.notice = None;
+            cx.notify();
+        }
+    }
+}
+
+impl Default for Editors {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Tab labels: the file name, with the parent folder in front when two open
+/// files share a name.
+pub fn tab_labels(paths: &[&Path]) -> Vec<String> {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into())
+        })
+        .collect();
+    paths
+        .iter()
+        .zip(&names)
+        .map(|(path, name)| {
+            if names.iter().filter(|n| *n == name).count() > 1
+                && let Some(parent) = path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .map(|p| p.to_string_lossy())
+            {
+                format!("{parent}/{name}")
+            } else {
+                name.clone()
+            }
+        })
+        .collect()
+}
+
+/// The parts of the path bar: the folder's name, then the path inside it.
+/// A file outside every folder shows its last two components.
+pub fn breadcrumb(roots: &[(&str, &Path)], path: &Path) -> Vec<String> {
+    let canon = canonical(path);
+    for (name, root) in roots {
+        let rel = path
+            .strip_prefix(root)
+            .ok()
+            .or_else(|| canon.strip_prefix(canonical(root)).ok());
+        if let Some(rel) = rel {
+            let mut parts = vec![(*name).to_string()];
+            parts.extend(rel.iter().map(|p| p.to_string_lossy().into_owned()));
+            return parts;
+        }
+    }
+    let mut parts: Vec<String> = path
+        .iter()
+        .rev()
+        .take(2)
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    parts.reverse();
+    parts
+}
+
+/// What the tab bar needs to know about one open file.
+#[derive(Clone, Debug)]
+pub struct TabInfo {
+    pub id: DocId,
+    pub label: String,
+    pub modified: bool,
+}
+
+/// What the center column shows for the active file.
+pub struct FileView {
+    pub id: DocId,
+    pub crumbs: Vec<String>,
+    pub state: Entity<EditorState>,
+    pub notice: Option<Notice>,
+}
+
+/// The id of a center tab's element.
+pub fn center_tab_id(tab: CenterTab) -> String {
+    match tab {
+        CenterTab::Chat => "center-tab-Chat".into(),
+        CenterTab::Terminal => "center-tab-Terminal".into(),
+        CenterTab::File(id) => format!("center-tab-file-{}", id.0),
+    }
+}
+
+/// The file tabs and the path bar, notice and text of the active file.
+pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
+    let mono = Fonts::mono(cx);
+    let id = view.id;
+    let last = view.crumbs.len().saturating_sub(1);
+    let mut crumbs = div()
+        .id("path-bar")
+        .h(size(theme::PATH_BAR_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .px(size(theme::SPACE_16))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::MUTED));
+    for (index, part) in view.crumbs.iter().enumerate() {
+        if index > 0 {
+            crumbs = crumbs.child("\u{203a}");
+        }
+        crumbs = crumbs.child(if index == last {
+            div()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(part.clone())
+        } else {
+            div().child(part.clone())
+        });
+    }
+    let crumbs = crumbs.test_support();
+
+    let notice = view.notice.map(|notice| {
+        let text = match notice {
+            Notice::Changed => "Changed on disk",
+            Notice::Deleted => "Deleted on disk",
+        };
+        let mut bar = div()
+            .id("file-notice")
+            .h(size(theme::BANNER_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_10))
+            .px(size(theme::SPACE_16))
+            .bg(color(theme::BANNER_WARNING))
+            .border_b_1()
+            .border_color(color(theme::BORDER))
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::WARNING))
+            .child(text)
+            .child(div().flex_1());
+        if notice == Notice::Changed {
+            bar = bar
+                .child(
+                    chip()
+                        .id("notice-reload")
+                        .cursor_pointer()
+                        .child("Reload")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.editors
+                                .update(cx, |editors, cx| editors.reload(id, window, cx));
+                        }))
+                        .test_support(),
+                )
+                .child(
+                    chip()
+                        .id("notice-keep")
+                        .cursor_pointer()
+                        .child("Keep mine")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.editors
+                                .update(cx, |editors, cx| editors.keep_mine(id, cx));
+                        }))
+                        .test_support(),
+                );
+        }
+        bar.test_support()
+    });
+
+    div()
+        .id("file-view")
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(crumbs)
+        .children(notice)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .font_family(mono)
+                .text_size(size(theme::TEXT_BASE))
+                .child(Editor::new(&view.state).h(relative(1.))),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    #[test]
+    fn equal_names_get_their_parent_folder() {
+        let a = Path::new("/p/api/mod.rs");
+        let b = Path::new("/p/web/mod.rs");
+        let c = Path::new("/p/main.rs");
+        assert_eq!(
+            tab_labels(&[a, b, c]),
+            vec!["api/mod.rs", "web/mod.rs", "main.rs"]
+        );
+    }
+
+    #[test]
+    fn breadcrumb_starts_at_the_folder_name() {
+        let root = Path::new("/work/api");
+        let roots = [("api", root)];
+        assert_eq!(
+            breadcrumb(&roots, Path::new("/work/api/src/routes/orders.rs")),
+            vec!["api", "src", "routes", "orders.rs"]
+        );
+        assert_eq!(
+            breadcrumb(&roots, Path::new("/elsewhere/dir/x.rs")),
+            vec!["dir", "x.rs"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use coris_project::FsEvent;
+    use coris_workspace::Workspace;
+    use gpui_kit::component::input::Undo;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{App, TestAppContext};
+
+    use super::*;
+    use crate::files::tests::{Opened, open_proj, write};
+    use crate::git_panel::tests::{click, present, with};
+
+    fn sample(proj: &Path) {
+        write(proj, "main.rs", "fn main() {}\n");
+        write(proj, "other.rs", "// other\n");
+        write(proj, "src/mod.rs", "// a\n");
+        write(proj, "web/mod.rs", "// b\n");
+    }
+
+    fn act<R>(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
+    ) -> R {
+        let shell = o.shell.clone();
+        let out = cx
+            .update_window(o.window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| f(shell, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        out
+    }
+
+    fn open(cx: &mut TestAppContext, o: &Opened, rel: &str) {
+        let path = o.proj().join(rel);
+        act(cx, o, |s, w, cx| s.open_file(path, w, cx));
+    }
+
+    fn editors(o: &Opened, cx: &App) -> Entity<Editors> {
+        o.shell.read(cx).editors.clone()
+    }
+
+    fn type_text(cx: &mut TestAppContext, o: &Opened, id: u64, text: &'static str) {
+        let ed = cx.update(|cx| editors(o, cx));
+        let state = cx.update(|cx| ed.read(cx).doc(DocId(id)).unwrap().state.clone());
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| s.insert(text, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+    }
+
+    fn buffer(cx: &mut TestAppContext, o: &Opened, id: u64) -> String {
+        cx.update(|cx| editors(o, cx).read(cx).text(DocId(id), cx).unwrap())
+    }
+
+    fn tab_count(cx: &mut TestAppContext, o: &Opened) -> usize {
+        cx.update(|cx| editors(o, cx).read(cx).docs().len())
+    }
+
+    fn disk(o: &Opened, rel: &str) -> String {
+        std::fs::read_to_string(o.proj().join(rel)).unwrap()
+    }
+
+    fn dir_changed(cx: &mut TestAppContext, o: &Opened, rel_dir: &str) {
+        let dir = o.proj().join(rel_dir);
+        crate::tests::deliver(cx, o.window, &o.shell, FsEvent::DirChanged(dir));
+        with(cx, o.window, |_, _| {});
+    }
+
+    fn settings(proj: &Path, editor: &str) {
+        write(
+            proj,
+            ".coris/settings.toml",
+            &format!("[editor]\n{editor}\n"),
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_opens_a_tab_and_the_same_file_opens_once(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        assert!(!present(cx, o.window, "center-tab-file-1"));
+        click(cx, o.window, "files-row-proj-main.rs");
+        assert!(
+            !present(cx, o.window, "center-tab-file-1"),
+            "one click selects"
+        );
+        with(cx, o.window, |w, cx| {
+            w.double_click("files-row-proj-main.rs", cx)
+        });
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        assert!(present(cx, o.window, "center-tab-file-1"));
+        assert!(present(cx, o.window, "file-view"));
+        assert!(present(cx, o.window, "path-bar"));
+        cx.update(|cx| {
+            assert_eq!(o.shell.read(cx).center, CenterTab::File(DocId(1)));
+        });
+        assert_eq!(buffer(cx, &o, 1), "fn main() {}\n");
+
+        open(cx, &o, "main.rs");
+        assert_eq!(tab_count(cx, &o), 1);
+        open(cx, &o, "other.rs");
+        assert_eq!(tab_count(cx, &o), 2);
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_the_selected_file_opens_it_and_the_close_action_closes_the_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open_proj(cx, sample);
+        click(cx, o.window, "files-row-proj-main.rs");
+        with(cx, o.window, |window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        assert_eq!(tab_count(cx, &o), 1);
+
+        cx.update_window(o.window.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(crate::editing::CloseTab), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(tab_count(cx, &o), 0);
+    }
+
+    #[gpui_kit::test]
+    fn the_path_bar_names_the_folder_then_the_path(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "src/mod.rs");
+        let crumbs = cx.update(|cx| {
+            let (_, file) = o.shell.read(cx).file_tabs(cx);
+            file.unwrap().crumbs
+        });
+        assert_eq!(crumbs, vec!["proj", "src", "mod.rs"]);
+    }
+
+    #[gpui_kit::test]
+    fn typing_marks_the_tab_and_undo_clears_it(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        assert!(!present(cx, o.window, "tab-dot-1"));
+        type_text(cx, &o, 1, "// hi\n");
+        assert!(present(cx, o.window, "tab-dot-1"));
+        assert!(buffer(cx, &o, 1).starts_with("// hi\n"));
+        cx.update_window(o.window.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(Undo), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        assert_eq!(buffer(cx, &o, 1), "fn main() {}\n");
+        assert!(!present(cx, o.window, "tab-dot-1"));
+    }
+
+    #[gpui_kit::test]
+    fn the_save_action_writes_the_buffer_and_keeps_the_line_endings(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "crlf.txt", "a\r\nb\r\n"));
+        open(cx, &o, "crlf.txt");
+        type_text(cx, &o, 1, "x");
+        assert!(present(cx, o.window, "tab-dot-1"));
+        cx.update_window(o.window.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(crate::editing::Save), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        assert_eq!(disk(&o, "crlf.txt"), "xa\r\nb\r\n");
+        assert!(!present(cx, o.window, "tab-dot-1"));
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_failed_save_keeps_the_buffer_changed(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// edit\n");
+        let path = o.proj().join("main.rs");
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+        act(cx, &o, |s, _, cx| s.save_active(cx));
+        assert!(present(cx, o.window, "tab-dot-1"));
+        assert_eq!(disk(&o, "main.rs"), "fn main() {}\n");
+    }
+
+    #[gpui_kit::test]
+    fn tabs_keep_their_own_buffers_and_equal_names_get_their_folder(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "src/mod.rs");
+        open(cx, &o, "web/mod.rs");
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 3, "// own\n");
+        click(cx, o.window, "center-tab-file-1");
+        cx.update(|cx| assert_eq!(o.shell.read(cx).center, CenterTab::File(DocId(1))));
+        click(cx, o.window, "center-tab-file-3");
+        assert!(buffer(cx, &o, 3).starts_with("// own\n"));
+        let labels = cx.update(|cx| {
+            let (tabs, _) = o.shell.read(cx).file_tabs(cx);
+            tabs.into_iter().map(|t| t.label).collect::<Vec<_>>()
+        });
+        assert_eq!(labels, vec!["src/mod.rs", "web/mod.rs", "main.rs"]);
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_clean_tab_returns_to_the_previous_tab(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        click(cx, o.window, "center-tab-Terminal");
+        open(cx, &o, "main.rs");
+        click(cx, o.window, "close-tab-1");
+        assert_eq!(tab_count(cx, &o), 0);
+        cx.update(|cx| assert_eq!(o.shell.read(cx).center, CenterTab::Terminal));
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_changed_tab_asks_and_each_answer_does_its_thing(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// edit\n");
+
+        click(cx, o.window, "close-tab-1");
+        assert!(present(cx, o.window, "dialog"));
+        click(cx, o.window, "dialog-cancel");
+        assert_eq!(tab_count(cx, &o), 1);
+        assert_eq!(disk(&o, "main.rs"), "fn main() {}\n");
+
+        click(cx, o.window, "close-tab-1");
+        click(cx, o.window, "dialog-discard");
+        assert_eq!(tab_count(cx, &o), 0);
+        assert_eq!(disk(&o, "main.rs"), "fn main() {}\n");
+
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 2, "// kept\n");
+        click(cx, o.window, "close-tab-2");
+        click(cx, o.window, "dialog-confirm");
+        assert_eq!(tab_count(cx, &o), 0);
+        assert_eq!(disk(&o, "main.rs"), "// kept\nfn main() {}\n");
+    }
+
+    #[gpui_kit::test]
+    fn with_the_confirmation_off_a_changed_tab_closes_without_asking(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| {
+            sample(p);
+            settings(p, "confirm_close_unsaved = false");
+        });
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// edit\n");
+        click(cx, o.window, "close-tab-1");
+        assert!(!present(cx, o.window, "dialog"));
+        assert_eq!(tab_count(cx, &o), 0);
+        assert_eq!(disk(&o, "main.rs"), "fn main() {}\n");
+    }
+
+    #[gpui_kit::test]
+    fn quitting_asks_once_per_changed_file_and_cancel_stops_it(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        assert!(
+            act(cx, &o, |s, w, cx| s.begin_quit(w, cx)),
+            "nothing to ask"
+        );
+        type_text(cx, &o, 1, "// edit\n");
+        open(cx, &o, "other.rs");
+        type_text(cx, &o, 2, "// edit\n");
+        assert!(!act(cx, &o, |s, w, cx| s.begin_quit(w, cx)));
+        assert!(present(cx, o.window, "dialog"));
+        click(cx, o.window, "dialog-confirm");
+        assert!(
+            present(cx, o.window, "dialog"),
+            "the second file is asked about"
+        );
+        click(cx, o.window, "dialog-cancel");
+        assert_eq!(disk(&o, "main.rs"), "// edit\nfn main() {}\n");
+        assert_eq!(disk(&o, "other.rs"), "// other\n");
+        assert_eq!(tab_count(cx, &o), 2);
+    }
+
+    #[gpui_kit::test]
+    fn opening_another_folder_asks_first_and_cancel_keeps_the_workspace(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        let other = o.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// edit\n");
+        act(cx, &o, |s, w, cx| s.open_path_or_notify(&other, w, cx));
+        assert!(present(cx, o.window, "dialog"));
+        click(cx, o.window, "dialog-cancel");
+        cx.update(|cx| assert_eq!(o.shell.read(cx).workspace.projects.len(), 1));
+        assert_eq!(
+            cx.update(|cx| o.shell.read(cx).workspace.projects[0].name.clone()),
+            "proj"
+        );
+        assert_eq!(tab_count(cx, &o), 1);
+
+        act(cx, &o, |s, w, cx| s.open_path_or_notify(&other, w, cx));
+        click(cx, o.window, "dialog-discard");
+        assert_eq!(
+            cx.update(|cx| o.shell.read(cx).workspace.projects[0].name.clone()),
+            "other"
+        );
+        assert_eq!(tab_count(cx, &o), 0);
+    }
+
+    #[gpui_kit::test]
+    fn auto_save_after_the_delay_writes_once_typing_stops(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| {
+            sample(p);
+            settings(p, "auto_save = \"after_delay\"");
+        });
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// auto\n");
+        cx.executor().advance_clock(Duration::from_millis(900));
+        cx.run_until_parked();
+        assert_eq!(disk(&o, "main.rs"), "fn main() {}\n", "not yet");
+        type_text(cx, &o, 1, "// more\n");
+        cx.executor().advance_clock(Duration::from_millis(900));
+        cx.run_until_parked();
+        assert_eq!(
+            disk(&o, "main.rs"),
+            "fn main() {}\n",
+            "typing restarted the wait"
+        );
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(disk(&o, "main.rs"), "// auto\n// more\nfn main() {}\n");
+        with(cx, o.window, |_, _| {});
+        assert!(!present(cx, o.window, "tab-dot-1"));
+    }
+
+    #[gpui_kit::test]
+    fn auto_save_off_writes_nothing_by_itself(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// edit\n");
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!(disk(&o, "main.rs"), "fn main() {}\n");
+    }
+
+    #[gpui_kit::test]
+    fn auto_save_on_focus_change_writes_when_the_buffer_loses_focus(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| {
+            sample(p);
+            settings(p, "auto_save = \"on_focus_change\"");
+        });
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// focus\n");
+        assert_eq!(disk(&o, "main.rs"), "fn main() {}\n");
+        // The widget reports a focus that moved away as `Blur`; the headless
+        // window does not move focus by itself, so say it here.
+        let ed = cx.update(|cx| editors(&o, cx));
+        let state = cx.update(|cx| ed.read(cx).doc(DocId(1)).unwrap().state.clone());
+        cx.update(|cx| state.update(cx, |_, cx| cx.emit(InputEvent::Blur)));
+        cx.run_until_parked();
+        assert_eq!(disk(&o, "main.rs"), "// focus\nfn main() {}\n");
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_auto_save_is_not_retried_until_the_next_edit(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| {
+            sample(p);
+            settings(p, "auto_save = \"after_delay\"");
+        });
+        open(cx, &o, "main.rs");
+        let path = o.proj().join("main.rs");
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms.clone()).unwrap();
+        type_text(cx, &o, 1, "// edit\n");
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "tab-dot-1"));
+        let failed = cx.update(|cx| editors(&o, cx).read(cx).doc(DocId(1)).unwrap().save_failed);
+        assert!(failed);
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            perms.set_readonly(false);
+        }
+        std::fs::set_permissions(&path, perms).unwrap();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(disk(&o, "main.rs"), "fn main() {}\n", "no retry by itself");
+        type_text(cx, &o, 1, "// again\n");
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(disk(&o, "main.rs").contains("// again\n"));
+    }
+
+    #[gpui_kit::test]
+    fn a_clean_buffer_follows_the_disk_and_our_own_save_raises_nothing(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        write(&o.proj(), "main.rs", "// from outside, longer\n");
+        dir_changed(cx, &o, "");
+        assert_eq!(buffer(cx, &o, 1), "// from outside, longer\n");
+        assert!(!present(cx, o.window, "tab-dot-1"));
+        assert!(!present(cx, o.window, "file-notice"));
+
+        type_text(cx, &o, 1, "// mine\n");
+        act(cx, &o, |s, _, cx| s.save_active(cx));
+        dir_changed(cx, &o, "");
+        assert!(!present(cx, o.window, "file-notice"));
+        assert!(!present(cx, o.window, "tab-dot-1"));
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_buffer_is_kept_and_asks(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// mine\n");
+        write(&o.proj(), "main.rs", "// theirs, quite a bit longer\n");
+        dir_changed(cx, &o, "");
+        assert!(present(cx, o.window, "file-notice"));
+        assert!(buffer(cx, &o, 1).starts_with("// mine\n"));
+        assert_eq!(disk(&o, "main.rs"), "// theirs, quite a bit longer\n");
+
+        // Keep mine: the notice goes, the buffer stays changed.
+        click(cx, o.window, "notice-keep");
+        assert!(!present(cx, o.window, "file-notice"));
+        assert!(present(cx, o.window, "tab-dot-1"));
+        dir_changed(cx, &o, "");
+        assert!(
+            !present(cx, o.window, "file-notice"),
+            "the same version is not reported again"
+        );
+        write(&o.proj(), "main.rs", "// theirs again, and longer still\n");
+        dir_changed(cx, &o, "");
+        assert!(present(cx, o.window, "file-notice"));
+
+        // Reload takes the disk text.
+        click(cx, o.window, "notice-reload");
+        assert_eq!(buffer(cx, &o, 1), "// theirs again, and longer still\n");
+        assert!(!present(cx, o.window, "file-notice"));
+        assert!(!present(cx, o.window, "tab-dot-1"));
+    }
+
+    #[gpui_kit::test]
+    fn saving_over_a_changed_disk_overwrites_it_and_clears_the_notice(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "// mine\n");
+        write(&o.proj(), "main.rs", "// theirs, quite a bit longer\n");
+        dir_changed(cx, &o, "");
+        act(cx, &o, |s, _, cx| s.save_active(cx));
+        assert_eq!(disk(&o, "main.rs"), "// mine\nfn main() {}\n");
+        assert!(!present(cx, o.window, "file-notice"));
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_file_keeps_its_tab_and_saving_recreates_it(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        std::fs::remove_file(o.proj().join("main.rs")).unwrap();
+        dir_changed(cx, &o, "");
+        assert!(present(cx, o.window, "file-notice"));
+        assert_eq!(tab_count(cx, &o), 1);
+        type_text(cx, &o, 1, "// back\n");
+        act(cx, &o, |s, _, cx| s.save_active(cx));
+        assert_eq!(disk(&o, "main.rs"), "// back\nfn main() {}\n");
+        assert!(!present(cx, o.window, "file-notice"));
+    }
+
+    #[gpui_kit::test]
+    fn files_that_cannot_be_edited_open_no_tab(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| {
+            write(p, "bin.dat", "ab\0cd");
+            write(p, "bad.txt", "ok");
+            std::fs::write(p.join("bad.txt"), [0xffu8, 0xfe, 0xfa]).unwrap();
+            let big = vec![b'a'; coris_project::doc::MAX_FILE_BYTES as usize + 1];
+            std::fs::write(p.join("big.log"), big).unwrap();
+        });
+        for name in ["bin.dat", "bad.txt", "big.log", "missing.rs"] {
+            open(cx, &o, name);
+            assert_eq!(tab_count(cx, &o), 0, "{name}");
+        }
+        assert!(!present(cx, o.window, "file-view"));
+    }
+
+    #[gpui_kit::test]
+    fn open_files_come_back_in_order_with_the_active_one(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "src/mod.rs");
+        open(cx, &o, "other.rs");
+        open(cx, &o, "main.rs");
+        click(cx, o.window, "center-tab-file-2");
+        // An unsaved edit is not restored.
+        type_text(cx, &o, 2, "// unsaved\n");
+        std::fs::remove_file(o.proj().join("src/mod.rs")).unwrap();
+        let proj = o.proj();
+        act(cx, &o, |s, w, cx| {
+            s.open_workspace(Workspace::single(proj.clone()), w, cx)
+        });
+        let names = cx.update(|cx| {
+            let (tabs, _) = o.shell.read(cx).file_tabs(cx);
+            tabs.into_iter().map(|t| t.label).collect::<Vec<_>>()
+        });
+        assert_eq!(
+            names,
+            vec!["other.rs", "main.rs"],
+            "the deleted file is skipped"
+        );
+        let active = cx.update(|cx| o.shell.read(cx).center);
+        assert!(matches!(active, CenterTab::File(_)));
+        let (tabs, _) = cx.update(|cx| o.shell.read(cx).file_tabs(cx));
+        assert_eq!(active, CenterTab::File(tabs[0].id), "other.rs was active");
+        assert_eq!(
+            cx.update(|cx| editors(&o, cx).read(cx).text(tabs[0].id, cx).unwrap()),
+            "// other\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_cursor_line_is_saved_and_restored(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "lines.txt", "a\nb\nc\nd\n"));
+        open(cx, &o, "lines.txt");
+        let ed = cx.update(|cx| editors(&o, cx));
+        let state = cx.update(|cx| ed.read(cx).doc(DocId(1)).unwrap().state.clone());
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| {
+                s.set_cursor_position(Position::new(2, 0), window, cx)
+            })
+        })
+        .unwrap();
+        act(cx, &o, |s, _, cx| s.save_layout(cx));
+        let proj = o.proj();
+        act(cx, &o, |s, w, cx| {
+            s.open_workspace(Workspace::single(proj.clone()), w, cx)
+        });
+        let line = cx.update(|cx| {
+            let (tabs, _) = o.shell.read(cx).file_tabs(cx);
+            editors(&o, cx).read(cx).cursor_line(tabs[0].id, cx)
+        });
+        assert_eq!(line, 2);
+    }
+
+    /// FR-015, SC-005: opening a file in a repository runs nothing.
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn opening_a_file_runs_nothing(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let marker = tempfile::tempdir().unwrap();
+        let ran = marker.path().join("ran");
+        let o = open_proj(cx, |proj| {
+            let git = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(proj)
+                .status();
+            assert!(git.is_ok_and(|s| s.success()), "git init");
+            let hook = proj.join(".git/hooks/post-checkout");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, format!("#!/bin/sh\necho ran >> {}\n", ran.display())).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write(proj, "main.rs", "fn main() {}\n");
+        });
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 1, "x");
+        act(cx, &o, |s, _, cx| s.save_active(cx));
+        assert!(!ran.exists(), "something from the repository was run");
+    }
+}

@@ -37,6 +37,14 @@ pub struct Destructive {
     pub on_confirm: Action,
 }
 
+/// "Save changes to <file>?": Save is the default; Cancel and Escape leave
+/// everything as it is.
+pub struct SaveChanges {
+    pub name: SharedString,
+    pub on_save: Action,
+    pub on_discard: Action,
+}
+
 /// What failed, what to do next, and git's output under Details.
 pub struct Failure {
     pub title: SharedString,
@@ -86,6 +94,61 @@ pub fn destructive(d: Destructive, window: &mut Window, cx: &mut App) {
         )
         // Enter confirms the dialog: here that is Cancel.
         .on_ok(|_, _, _| true)
+    });
+}
+
+pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
+    let SaveChanges {
+        name,
+        on_save,
+        on_discard,
+    } = d;
+    window.open_dialog(cx, move |dialog, _, _| {
+        let body = div().child(
+            "You have unsaved edits in this tab. They are lost if you close it without saving.",
+        );
+        let discard = on_discard.clone();
+        let save = on_save.clone();
+        let enter = on_save.clone();
+        let footer = vec![
+            button(
+                "dialog-discard",
+                "Don\u{2019}t save".into(),
+                theme::ELEVATED,
+            )
+            .text_color(color(theme::FOREGROUND_BRIGHT))
+            .border_color(color(theme::BORDER_STRONG))
+            .on_click(move |_: &ClickEvent, window, cx| {
+                window.close_dialog(cx);
+                discard(window, cx);
+            })
+            .into_any_element(),
+            div().flex_1().into_any_element(),
+            button("dialog-cancel", "Cancel".into(), theme::ELEVATED)
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .border_color(color(theme::BORDER_STRONG))
+                .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
+                .into_any_element(),
+            button("dialog-confirm", "Save".into(), theme::PRIMARY)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    window.close_dialog(cx);
+                    save(window, cx);
+                })
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Warning,
+            format!("Save changes to {name}?").into(),
+            body.into_any_element(),
+            footer,
+        )
+        // Enter runs the default button.
+        .on_ok(move |_, window, cx| {
+            enter(window, cx);
+            true
+        })
     });
 }
 
@@ -209,6 +272,7 @@ pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
 
 #[derive(Clone, Copy)]
 enum Level {
+    Warning,
     Destructive,
     Error,
 }
@@ -222,8 +286,12 @@ fn frame(
     footer: Vec<AnyElement>,
 ) -> Dialog {
     let glyph = match level {
-        Level::Destructive => IconName::TriangleAlert,
+        Level::Destructive | Level::Warning => IconName::TriangleAlert,
         Level::Error => IconName::CircleX,
+    };
+    let (badge, tint) = match level {
+        Level::Warning => (theme::BANNER_WARNING, theme::WARNING),
+        Level::Destructive | Level::Error => (theme::REMOVED_BACKGROUND, theme::DANGER),
     };
     dialog
         .w(size(width))
@@ -254,8 +322,8 @@ fn frame(
                                 .items_center()
                                 .justify_center()
                                 .rounded_full()
-                                .bg(color(theme::REMOVED_BACKGROUND))
-                                .child(icon(glyph, theme::DIALOG_ICON_GLYPH, theme::DANGER)),
+                                .bg(color(badge))
+                                .child(icon(glyph, theme::DIALOG_ICON_GLYPH, tint)),
                         )
                         .child(
                             div()
