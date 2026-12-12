@@ -38,6 +38,11 @@ pub(crate) fn read(
             repo.diff_tree_to_index(tree.as_ref(), Some(&index), Some(&mut options))
                 .map_err(git_error)?
         }
+        DiffSide::Commit => {
+            return Err(GitError::Command(
+                "fatal: a commit's diff is read with commit_diffs".into(),
+            ));
+        }
     };
     if side == DiffSide::Staged {
         diff.find_similar(None).map_err(git_error)?;
@@ -50,6 +55,65 @@ pub(crate) fn read(
     let Some(found) = found else {
         return Ok(empty(path, side));
     };
+    convert(repo, root, &diff, found, path, side, None)
+}
+
+/// The trees a commit diff compares: the first parent's (none for a root
+/// commit) and the commit's.
+/// The changes of one commit against its first parent (research R6).
+pub(crate) fn commit(
+    repo: &git2::Repository,
+    root: &Path,
+    id: &crate::CommitId,
+) -> Result<crate::CommitDiffs, GitError> {
+    let oid = git2::Oid::from_str(&id.0).map_err(git_error)?;
+    let commit = repo.find_commit(oid).map_err(git_error)?;
+    let new = commit.tree().map_err(git_error)?;
+    let old = match commit.parent(0) {
+        Ok(parent) => Some(parent.tree().map_err(git_error)?),
+        Err(_) => None,
+    };
+    let mut options = DiffOptions::new();
+    options.context_lines(3);
+    let mut diff = repo
+        .diff_tree_to_tree(old.as_ref(), Some(&new), Some(&mut options))
+        .map_err(git_error)?;
+    diff.find_similar(None).map_err(git_error)?;
+    let total_files = diff.deltas().len();
+    let mut files = Vec::new();
+    for i in 0..total_files.min(crate::COMMIT_DIFF_FILES) {
+        let delta = diff.get_delta(i).expect("index from the same diff");
+        let path = delta
+            .new_file()
+            .path()
+            .or_else(|| delta.old_file().path())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        files.push(convert(
+            repo,
+            root,
+            &diff,
+            i,
+            &path,
+            DiffSide::Commit,
+            Some((old.as_ref(), &new)),
+        )?);
+    }
+    Ok(crate::CommitDiffs { files, total_files })
+}
+
+pub(crate) type Trees<'a> = (Option<&'a git2::Tree<'a>>, &'a git2::Tree<'a>);
+
+/// One delta of `diff` as our `FileDiff`, with the texts of both sides.
+pub(crate) fn convert(
+    repo: &git2::Repository,
+    root: &Path,
+    diff: &git2::Diff,
+    found: usize,
+    path: &Path,
+    side: DiffSide,
+    trees: Option<Trees>,
+) -> Result<FileDiff, GitError> {
     let delta = diff.get_delta(found).expect("index from the same diff");
     let status = match delta.status() {
         Delta::Added | Delta::Copied => ChangeKind::Added,
@@ -73,7 +137,7 @@ pub(crate) fn read(
     );
     let deleted_file = delta.status() == Delta::Deleted;
     // Binary detection needs the content, which loading the patch does.
-    let patch = Patch::from_diff(&diff, found).map_err(git_error)?;
+    let patch = Patch::from_diff(diff, found).map_err(git_error)?;
     let binary = patch
         .as_ref()
         .map_or(delta.flags().is_binary(), |p| p.delta().flags().is_binary());
@@ -96,6 +160,17 @@ pub(crate) fn read(
                     .then(|| index_text(repo, &new_path))
                     .flatten(),
             ),
+            DiffSide::Commit => match trees {
+                Some((old, new)) => (
+                    (!new_file)
+                        .then(|| old.and_then(|t| tree_text(repo, t, &old_name)))
+                        .flatten(),
+                    (!deleted_file)
+                        .then(|| tree_text(repo, new, &new_path))
+                        .flatten(),
+                ),
+                None => (None, None),
+            },
         }
     };
     let old_offsets = old_text.as_deref().map(line_ranges).unwrap_or_default();
@@ -201,6 +276,12 @@ fn index_text(repo: &git2::Repository, path: &Path) -> Option<String> {
     let index = repo.index().ok()?;
     let entry = index.get_path(path, 0)?;
     let blob = repo.find_blob(entry.id).ok()?;
+    String::from_utf8(blob.content().to_vec()).ok()
+}
+
+fn tree_text(repo: &git2::Repository, tree: &git2::Tree, path: &Path) -> Option<String> {
+    let entry = tree.get_path(path).ok()?;
+    let blob = repo.find_blob(entry.id()).ok()?;
     String::from_utf8(blob.content().to_vec()).ok()
 }
 

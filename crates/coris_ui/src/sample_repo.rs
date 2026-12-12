@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
-    BranchChoice, ChangeKind, CommitId, DiffSide, FileChange, FileDiff, GitError, Head, RefDetail,
-    RefEntry, RefKind, RepoStatus, Repository, StashScope, SwitchOutcome,
+    BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileChange, FileDiff, GitError,
+    Head, RefDetail, RefEntry, RefKind, RepoStatus, Repository, StashScope, SwitchOutcome,
 };
 
 use crate::sample::{SampleRef, SampleRepo};
@@ -337,6 +337,26 @@ impl Repository for SampleRepository {
     }
 
     fn migrate_and_switch(&self, _branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn graph(&self, _filter: Option<&str>) -> Result<coris_git::GraphWalker, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn commit_diffs(&self, _id: &CommitId) -> Result<CommitDiffs, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn checkout_commit(&self, _id: &CommitId) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn cherry_pick(&self, _id: &CommitId) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn revert_commit(&self, _id: &CommitId) -> Result<(), GitError> {
         Err(GitError::Unsupported)
     }
 

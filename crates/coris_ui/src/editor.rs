@@ -650,6 +650,7 @@ pub fn center_tab_id(tab: CenterTab) -> String {
     match tab {
         CenterTab::Chat => "center-tab-Chat".into(),
         CenterTab::Terminal => "center-tab-Terminal".into(),
+        CenterTab::Graph => "center-tab-Graph".into(),
         CenterTab::File(id) => format!("center-tab-file-{}", id.0),
         CenterTab::Diff(id) => format!("center-tab-diff-{}", id.0),
     }

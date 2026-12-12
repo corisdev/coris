@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use coris_git::{DiffSide, FileDiff, GitError, Group, LineKind, Repository};
+use coris_git::{CommitId, DiffSide, FileDiff, GitError, Group, LineKind, Repository};
 use coris_project::doc::language_for;
 use gpui_kit::base::input::Rope;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
@@ -57,19 +57,33 @@ pub enum DiffKey {
         root: PathBuf,
         side: DiffSide,
     },
+    /// A commit against its first parent, shown in the Git Graph tab; it has
+    /// no tab of its own.
+    Commit {
+        root: PathBuf,
+        id: CommitId,
+    },
 }
 
 impl DiffKey {
     pub fn root(&self) -> &Path {
         match self {
-            DiffKey::File { root, .. } | DiffKey::Group { root, .. } => root,
+            DiffKey::File { root, .. }
+            | DiffKey::Group { root, .. }
+            | DiffKey::Commit { root, .. } => root,
         }
     }
 
     pub fn side(&self) -> DiffSide {
         match self {
             DiffKey::File { side, .. } | DiffKey::Group { side, .. } => *side,
+            DiffKey::Commit { .. } => DiffSide::Commit,
         }
+    }
+
+    /// Shown as a list of files, each under its name.
+    fn grouped(&self) -> bool {
+        !matches!(self, DiffKey::File { .. })
     }
 }
 
@@ -79,6 +93,10 @@ pub enum DisplayRow {
     /// The file's name, in group tabs.
     FileHeader {
         file: usize,
+    },
+    /// "and N more files": a commit with more files than are read.
+    More {
+        count: usize,
     },
     HunkHeader {
         file: usize,
@@ -120,9 +138,22 @@ pub struct DiffData {
 
 impl DiffData {
     fn new(diffs: Vec<FileDiff>, grouped: bool) -> Self {
+        Self::with_more(diffs, grouped, 0)
+    }
+
+    /// `more` files were left out of `diffs`; a last row says so.
+    fn with_more(diffs: Vec<FileDiff>, grouped: bool, more: usize) -> Self {
+        let mut unified = unified_rows(&diffs, grouped);
+        let mut split = split_rows(&diffs, grouped);
+        if more > 0 {
+            for rows in [&mut unified, &mut split] {
+                rows.retain(|r| *r != DisplayRow::Empty);
+                rows.push(DisplayRow::More { count: more });
+            }
+        }
         Self {
-            unified: unified_rows(&diffs, grouped),
-            split: split_rows(&diffs, grouped),
+            unified,
+            split,
             styles: Vec::new(),
             diffs,
             grouped,
@@ -157,15 +188,21 @@ impl DiffTab {
                     .map_or_else(|| path_id(path), |n| n.to_string_lossy().into_owned());
                 match side {
                     DiffSide::Unstaged => format!("{name} (Working Tree)"),
-                    DiffSide::Staged => format!("{name} (Index)"),
+                    DiffSide::Staged | DiffSide::Commit => format!("{name} (Index)"),
                 }
             }
             DiffKey::Group { side, .. } => match side {
                 DiffSide::Unstaged => Group::Unstaged.title().to_owned(),
-                DiffSide::Staged => Group::Staged.title().to_owned(),
+                DiffSide::Staged | DiffSide::Commit => Group::Staged.title().to_owned(),
             },
+            DiffKey::Commit { id, .. } => format!("Commit {}", short(id)),
         }
     }
+}
+
+/// The first 7 characters of a commit id.
+pub(crate) fn short(id: &CommitId) -> &str {
+    id.0.get(..7).unwrap_or(&id.0)
 }
 
 /// The open diff tabs.
@@ -201,7 +238,7 @@ impl Diffs {
             None => {
                 let id = DiffId(self.next);
                 self.next += 1;
-                let grouped = matches!(key, DiffKey::Group { .. });
+                let grouped = key.grouped();
                 self.tabs.push(DiffTab {
                     id,
                     key,
@@ -275,7 +312,7 @@ impl Diffs {
         &mut self,
         id: DiffId,
         generation: u64,
-        result: Result<Vec<FileDiff>, GitError>,
+        result: Result<(Vec<FileDiff>, usize), GitError>,
         cx: &mut Context<Self>,
     ) -> Option<Vec<FileDiff>> {
         let tab = self.tabs.iter_mut().find(|t| t.id == id)?;
@@ -285,11 +322,11 @@ impl Diffs {
         tab.busy = false;
         cx.notify();
         match result {
-            Ok(diffs) => {
+            Ok((diffs, more)) => {
                 tab.error = None;
-                let grouped = matches!(tab.key, DiffKey::Group { .. });
+                let grouped = tab.key.grouped();
                 let to_color = diffs.clone();
-                tab.data = Arc::new(DiffData::new(diffs, grouped));
+                tab.data = Arc::new(DiffData::with_more(diffs, grouped, more));
                 Some(to_color)
             }
             Err(error) => {
@@ -325,13 +362,18 @@ impl Diffs {
 }
 
 /// The diffs of a tab: one file, or every file of the group in status order.
-fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<Vec<FileDiff>, GitError> {
+fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<(Vec<FileDiff>, usize), GitError> {
     match key {
-        DiffKey::File { path, side, .. } => Ok(vec![repo.diff(path, *side)?]),
+        DiffKey::File { path, side, .. } => Ok((vec![repo.diff(path, *side)?], 0)),
+        DiffKey::Commit { id, .. } => {
+            let read = repo.commit_diffs(id)?;
+            let more = read.total_files.saturating_sub(read.files.len());
+            Ok((read.files, more))
+        }
         DiffKey::Group { side, .. } => {
             let wanted = match side {
                 DiffSide::Unstaged => Group::Unstaged,
-                DiffSide::Staged => Group::Staged,
+                DiffSide::Staged | DiffSide::Commit => Group::Staged,
             };
             let mut out = Vec::new();
             for change in repo.status()?.changes {
@@ -339,7 +381,7 @@ fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<Vec<FileDiff>, Git
                     out.push(repo.diff(&change.path, *side)?);
                 }
             }
-            Ok(out)
+            Ok((out, 0))
         }
     }
 }
@@ -493,6 +535,7 @@ impl Shell {
             .read(cx)
             .tabs()
             .iter()
+            .filter(|t| !matches!(t.key, DiffKey::Commit { .. }))
             .map(|t| DiffTabInfo {
                 id: t.id,
                 label: t.label(),
@@ -617,11 +660,14 @@ impl Shell {
         let mono = Fonts::mono(cx);
         let title = match &key {
             DiffKey::File { path, .. } => path_id(path),
-            DiffKey::Group { .. } => label,
+            DiffKey::Group { .. } | DiffKey::Commit { .. } => label,
         };
-        let compared = match side {
-            DiffSide::Unstaged => "Index compared with working tree",
-            DiffSide::Staged => "HEAD compared with index",
+        let compared = match &key {
+            DiffKey::Commit { id, .. } => format!("{} compared with its parent", short(id)),
+            _ => match side {
+                DiffSide::Unstaged => "Index compared with working tree".to_owned(),
+                _ => "HEAD compared with index".to_owned(),
+            },
         };
         let chip = |mode_id: &'static str, text: &'static str, this: DiffMode| {
             let active = mode == this;
@@ -747,6 +793,7 @@ fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoEleme
     let (old, new) = match side {
         DiffSide::Unstaged => ("Index", "Working tree"),
         DiffSide::Staged => ("HEAD", "Index"),
+        DiffSide::Commit => ("Parent", "Commit"),
     };
     let cell = |id: &'static str| {
         div()
@@ -807,6 +854,13 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
             .px(size(theme::SPACE_14))
             .text_color(color(theme::MUTED))
             .child("No changes")
+            .test_support()
+            .into_any_element(),
+        DisplayRow::More { count } => row_base(&c.mono)
+            .id("diff-more")
+            .px(size(theme::SPACE_14))
+            .text_color(color(theme::MUTED))
+            .child(format!("and {count} more files"))
             .test_support()
             .into_any_element(),
         DisplayRow::Binary { .. } => row_base(&c.mono)
@@ -997,6 +1051,8 @@ fn hunk_header(
                 cx,
             ));
         }
+        // A commit is read-only.
+        DiffSide::Commit => {}
     }
     let text = div()
         .flex_1()

@@ -55,9 +55,11 @@ enum Item {
 
 pub struct BranchPicker {
     pub repo: RepoId,
-    query: Entity<InputState>,
+    pub(crate) query: Entity<InputState>,
     step: Step,
     choices: Vec<BranchChoice>,
+    /// Where a branch made in the `NewName` step starts; `None` is HEAD.
+    start: Option<String>,
     highlighted: usize,
     error: Option<String>,
     /// The filter text the highlight and the error were last matched to.
@@ -87,11 +89,27 @@ impl BranchPicker {
             query,
             step: Step::Choose,
             choices,
+            start: None,
             highlighted: 0,
             error: None,
             seen: String::new(),
             _subscription: subscription,
         }
+    }
+
+    /// A picker that opens at the name of a new branch starting at `start`
+    /// (a commit's full id), as the graph's Branch button asks.
+    pub fn new_name_from(
+        repo: RepoId,
+        choices: Vec<BranchChoice>,
+        start: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut picker = Self::new(repo, choices, window, cx);
+        picker.start = Some(start);
+        picker.set_step(Step::NewName, "Branch name".into(), window, cx);
+        picker
     }
 
     pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {
@@ -218,7 +236,8 @@ impl BranchPicker {
                     return;
                 }
                 if self.step == Step::NewName {
-                    cx.emit(PickerEvent::Create { name, start: None });
+                    let start = self.start.clone();
+                    cx.emit(PickerEvent::Create { name, start });
                 } else {
                     let placeholder = format!("Select a ref to create '{name}' from");
                     self.set_step(Step::PickStart { name }, placeholder, window, cx);
@@ -461,6 +480,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_branch_picker_at(repo, None, window, cx);
+    }
+
+    /// The same picker; with `start` it opens at the name of a new branch
+    /// that starts at that commit.
+    pub(crate) fn open_branch_picker_at(
+        &mut self,
+        repo: RepoId,
+        start: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(source) = self.git.read(cx).repos.get(repo).map(|b| b.repo.clone()) else {
             return;
         };
@@ -470,7 +501,7 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| match result {
-                Ok(choices) => this.show_picker(repo, choices, window, cx),
+                Ok(choices) => this.show_picker(repo, choices, start, window, cx),
                 Err(error) => window.push_notification(
                     Notification::warning(format!("Could not list the branches: {error}")),
                     cx,
@@ -485,10 +516,14 @@ impl Shell {
         &mut self,
         repo: RepoId,
         choices: Vec<BranchChoice>,
+        start: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = cx.new(|cx| BranchPicker::new(repo, choices, window, cx));
+        let picker = cx.new(|cx| match start {
+            Some(start) => BranchPicker::new_name_from(repo, choices, start, window, cx),
+            None => BranchPicker::new(repo, choices, window, cx),
+        });
         cx.subscribe_in(
             &picker,
             window,

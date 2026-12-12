@@ -113,8 +113,10 @@ fetch, pull, push; stash.
 `coris_git` walks commits in topological order and assigns each a lane. This is
 a pure function with unit tests. The UI draws rows in a virtualized list and
 loads history in pages, so large repositories stay responsive. Selecting a
-commit shows its details and diff; the context menu offers checkout,
-cherry-pick, revert, branch and tag.
+commit shows its details and its changes against the first parent (the diff
+view of `021`, read-only); the action bar offers checkout, cherry-pick, revert
+and branch (the context menu is not designed yet). The 3-way merge view is a
+separate spec.
 
 ### Agents
 
@@ -140,7 +142,7 @@ cherry-pick, revert, branch and tag.
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
-| M5 | Commit graph | smooth on a repository of 100,000 commits |
+| M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; 3-way merge split off) | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees | Claude Code and Codex run side by side |
 | M7 | Command palette, keymap, themes, packaging for macOS and Linux | installable builds |
 

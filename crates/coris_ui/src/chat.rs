@@ -10,6 +10,7 @@ use gpui_kit::{
 
 use crate::diff_view::DiffTabInfo;
 use crate::editor::{self, FileView, TabInfo, file_view};
+use crate::graph_view::GraphParts;
 use crate::sample;
 use crate::terminals::{self, TerminalList};
 use crate::theme::{self, color, size};
@@ -22,13 +23,19 @@ pub fn render(
     tabs: &[TabInfo],
     diff_tabs: &[DiffTabInfo],
     diff_body: Option<AnyElement>,
+    graph: Option<GraphParts>,
     scroll: &ScrollHandle,
     file: Option<&FileView>,
     input: &Entity<InputState>,
     terminals: &TerminalList,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
+    let (graph_body, graph_toolbar) = match graph {
+        Some(parts) => (Some(parts.body), Some(parts.toolbar)),
+        None => (None, None),
+    };
     let content: AnyElement = match (tab, file) {
+        (CenterTab::Graph, _) if graph_body.is_some() => graph_body.expect("checked by the guard"),
         (CenterTab::Terminal, _) => terminals::render(terminals, cx).into_any_element(),
         (CenterTab::Diff(_), _) if diff_body.is_some() => diff_body.expect("checked by the guard"),
         (CenterTab::File(_), Some(view)) => file_view(view, cx),
@@ -40,7 +47,7 @@ pub fn render(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(tab_bar(tab, tabs, diff_tabs, scroll, cx))
+        .child(tab_bar(tab, tabs, diff_tabs, graph_toolbar, scroll, cx))
         .child(content)
         .test_support()
 }
@@ -49,6 +56,7 @@ fn tab_bar(
     active: CenterTab,
     tabs: &[TabInfo],
     diff_tabs: &[DiffTabInfo],
+    graph_toolbar: Option<AnyElement>,
     scroll: &ScrollHandle,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
@@ -83,19 +91,14 @@ fn tab_bar(
                 .child("Terminal")
                 .test_support(),
         )
-        .child(files)
         .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .px(size(theme::SPACE_14))
-                .border_r_1()
-                .border_color(color(theme::BORDER))
-                .text_color(color(theme::MUTED))
-                .child("Git Graph"),
+            center_tab(CenterTab::Graph, active, cx)
+                .child("Git Graph")
+                .test_support(),
         )
+        .child(files)
         .child(div().flex_1())
+        .children(graph_toolbar)
         .child(
             div()
                 .flex()
@@ -268,6 +271,8 @@ fn center_tab(
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if tab == CenterTab::Terminal {
                 this.show_terminal(window, cx);
+            } else if tab == CenterTab::Graph {
+                this.show_graph(window, cx);
             } else {
                 this.select_center(tab, cx);
             }
@@ -444,7 +449,17 @@ fn chat(input: &Entity<InputState>, cx: &mut Context<Shell>) -> impl IntoElement
                         }))
                         .test_support(),
                 )
-                .child(div().text_color(color(theme::PRIMARY)).child("Review diff")),
+                .child(
+                    div()
+                        .id("review-diff")
+                        .cursor_pointer()
+                        .text_color(color(theme::PRIMARY))
+                        .child("Review diff")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.show_graph(window, cx)
+                        }))
+                        .test_support(),
+                ),
         );
 
     div()
