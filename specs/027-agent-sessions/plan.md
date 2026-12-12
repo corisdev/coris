@@ -179,7 +179,7 @@ docs/ARCHITECTURE.md                          # Agents (process per agent, revie
 6. **UI, sessions and chat (US1, US2)**: `agent_sessions` (processes, pump, per-frame coalescing, save), the sidebar, the chat entries per R15, the composer, the counters. Window tests.
 7. **UI, the dialog and worktrees (US1, US4)**: `new_session` with Install, validation, worktree creation, the shared-copy warning, Remove worktree. Window tests.
 8. **UI, permissions and review (US3, US3a)**: the inline card with number keys, the other-session dialog, the review tab, the editor gutter, buffer reads and writes. Window tests.
-9. **UI, lifecycle (US5, US6)**: Stop, End, Reconnect, Restart, restore at start, idle dot, quit confirmation, terminal sessions and login, panes bound to sessions, modes and models, the ACP log tab. Window tests.
+9. **UI, lifecycle (US5, US6)**: Stop, End, Reconnect, Retry, restore at start, idle dot, quit confirmation, terminal sessions and login, panes bound to sessions, modes and models, the ACP log tab. Window tests.
 10. **Polish**: remove the sample sessions; update Deviations, `ARCHITECTURE.md` and the M6 row; walk through `quickstart.md`, including the real adapters (SC-002) and the memory check (SC-010); compare with `shot`, and with the R15 patterns side by side.
 
 ## Deviations to record in `spec.md`
