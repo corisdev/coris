@@ -5,8 +5,14 @@
 //! The panel is a view over `coris_git::Repository`. Every git call runs on
 //! the background executor through [`GitPanel::run`]; the result replaces
 //! the block's status, or opens the error dialog and leaves the block as it
-//! was. In Part A the repositories are [`SampleRepository`] instances over
-//! the design's data.
+//! was. The shell gives it one `coris_git::GitRepository` per repository of
+//! the workspace's folders ([`sources`]); the window tests use
+//! [`SampleRepository`] instances over the design's data.
+//!
+//! Status and refs are read without asking. A write (stage, unstage, discard,
+//! stash, commit, sync) in a folder that is not trusted first opens the
+//! warning dialog, since git then runs the repository's hooks and the
+//! programs its config names (FR-019).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -23,14 +29,16 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
-    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
     ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Subscription, TestSupportExt as _, Window, actions, div,
 };
 
 use crate::dialog::{self, Destructive, Failure};
 use crate::icons::{self, Codicon, codicon};
+#[cfg(test)]
 use crate::sample;
+#[cfg(test)]
 use crate::sample_repo::SampleRepository;
 use crate::sidebar;
 use crate::theme::{self, color, size};
@@ -55,11 +63,64 @@ pub struct OpenMerge {
     pub path: PathBuf,
 }
 
+/// "Trust and continue" in the warning dialog: the shell saves `0` as a
+/// trusted folder in the user's data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustFolder(pub PathBuf);
+
 /// A repository to show, in workspace folder order.
 pub struct Source {
     pub name: String,
     pub repo: Arc<dyn Repository>,
-    pub expanded: bool,
+    /// Identifies the repository across [`GitPanel::set_sources`]: its root.
+    pub root: PathBuf,
+    /// The workspace folder whose trust decides whether git may write.
+    pub folder: PathBuf,
+    pub trusted: bool,
+    /// `None`: open the block when its first status has changes.
+    pub expanded: Option<bool>,
+}
+
+impl Source {
+    /// A source that needs no trust, for repositories that run nothing.
+    #[cfg(test)]
+    pub fn trusted(name: &str, repo: Arc<dyn Repository>, expanded: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            repo,
+            root: PathBuf::from(name),
+            folder: PathBuf::from(name),
+            trusted: true,
+            expanded: Some(expanded),
+        }
+    }
+}
+
+/// One source per repository among the workspace's available folders, in
+/// folder order; a repository holding several folders is listed once, under
+/// the first. `trusted` tells whether a folder is trusted. Reads only: opening
+/// a repository runs nothing from it.
+pub fn sources(projects: &[(String, PathBuf)], trusted: impl Fn(&Path) -> bool) -> Vec<Source> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (name, folder) in projects {
+        let Ok(repo) = coris_git::GitRepository::open(folder) else {
+            continue;
+        };
+        let root = std::fs::canonicalize(repo.root()).unwrap_or_else(|_| repo.root().to_owned());
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        out.push(Source {
+            name: name.clone(),
+            repo: Arc::new(repo),
+            root,
+            folder: folder.clone(),
+            trusted: trusted(folder),
+            expanded: None,
+        });
+    }
+    out
 }
 
 pub struct RepoBlock {
@@ -67,6 +128,14 @@ pub struct RepoBlock {
     /// The folder name, with `-2`, `-3` … when folders share a name.
     pub name: String,
     pub repo: Arc<dyn Repository>,
+    pub root: PathBuf,
+    pub folder: PathBuf,
+    /// Git may write here without asking first.
+    pub trusted: bool,
+    /// Open the block when the first status has changes (real repositories).
+    pub auto_expand: bool,
+    /// The files changed while a call was running: read the status again.
+    pub stale: bool,
     /// `None` until the first status arrives.
     pub status: Option<RepoStatus>,
     /// Refs of the panel's `ref_kind`.
@@ -92,10 +161,16 @@ pub struct GitPanel {
     /// The Changes and Repositories sections are open.
     pub changes_open: bool,
     pub refs_open: bool,
+    /// Closed group headers (empty path) and tree directories, per
+    /// repository root and group.
+    pub collapsed: HashSet<(PathBuf, Group, String)>,
+    /// Bumped by [`GitPanel::set_sources`]: results of older calls are dropped.
+    generation: u64,
     subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<OpenMerge> for GitPanel {}
+impl EventEmitter<TrustFolder> for GitPanel {}
 
 /// A git call of one block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +216,30 @@ impl Op {
     fn reloads_refs(&self) -> bool {
         matches!(self, Op::Status | Op::Sync | Op::Stash(_))
     }
+
+    /// Runs git, and with it the repository's hooks and config programs.
+    fn writes(&self) -> bool {
+        !matches!(self, Op::Status)
+    }
+}
+
+fn block(id: RepoId, name: String, source: Source) -> RepoBlock {
+    RepoBlock {
+        id,
+        name,
+        repo: source.repo,
+        root: source.root,
+        folder: source.folder,
+        trusted: source.trusted,
+        auto_expand: source.expanded.is_none(),
+        stale: false,
+        status: None,
+        refs: Vec::new(),
+        expanded: source.expanded.unwrap_or(false),
+        draft: None,
+        busy: false,
+        error: None,
+    }
 }
 
 impl GitPanel {
@@ -150,17 +249,7 @@ impl GitPanel {
             .into_iter()
             .zip(names)
             .enumerate()
-            .map(|(id, (source, name))| RepoBlock {
-                id,
-                name,
-                repo: source.repo,
-                status: None,
-                refs: Vec::new(),
-                expanded: source.expanded,
-                draft: None,
-                busy: false,
-                error: None,
-            })
+            .map(|(id, (source, name))| block(id, name, source))
             .collect::<Vec<_>>();
         let ref_expanded = (0..repos.len()).collect();
         let mut panel = Self {
@@ -172,25 +261,29 @@ impl GitPanel {
             agent_branches: HashSet::new(),
             changes_open: true,
             refs_open: true,
+            collapsed: HashSet::new(),
+            generation: 0,
             subscriptions: Vec::new(),
         };
+        // The commit field of an open block is made when its status (and
+        // with it the branch the placeholder names) arrives.
         for ix in 0..panel.repos.len() {
-            if panel.repos[ix].expanded {
-                panel.ensure_draft(ix, window, cx);
-            }
             panel.run(ix, Op::Status, window, cx);
         }
         panel
     }
 
     /// The panel over the design's repositories (Part A).
+    #[cfg(test)]
     pub fn sample(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sources = sample::REPOS
             .iter()
-            .map(|repo| Source {
-                name: repo.name.to_owned(),
-                repo: Arc::new(SampleRepository::new(repo)),
-                expanded: repo.expanded,
+            .map(|repo| {
+                Source::trusted(
+                    repo.name,
+                    Arc::new(SampleRepository::new(repo)),
+                    repo.expanded,
+                )
             })
             .collect();
         let mut panel = Self::new(sources, window, cx);
@@ -227,8 +320,74 @@ impl GitPanel {
             .sum()
     }
 
+    /// Shows `sources` instead of the current repositories, after the
+    /// workspace's folders changed. A repository shown before keeps its
+    /// commit message and whether it is open.
+    pub fn set_sources(
+        &mut self,
+        sources: Vec<Source>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let names = unique_names(sources.iter().map(|s| s.name.as_str()));
+        let mut old: Vec<RepoBlock> = std::mem::take(&mut self.repos);
+        self.repos = sources
+            .into_iter()
+            .zip(names)
+            .enumerate()
+            .map(|(id, (source, name))| {
+                let kept = old
+                    .iter()
+                    .position(|b| b.root == source.root)
+                    .map(|ix| old.swap_remove(ix));
+                let mut new = block(id, name, source);
+                if let Some(kept) = kept {
+                    new.expanded = kept.expanded;
+                    new.auto_expand = kept.auto_expand;
+                    new.status = kept.status;
+                    new.draft = kept.draft;
+                }
+                new
+            })
+            .collect();
+        self.generation += 1;
+        self.selected = None;
+        self.agent_branches.clear();
+        self.ref_expanded = (0..self.repos.len()).collect();
+        for ix in 0..self.repos.len() {
+            self.run(ix, Op::Status, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A directory changed on disk: reads the status again for each block
+    /// whose working tree or `.git` directory holds it (FR-010).
+    pub fn on_dir_changed(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        for ix in 0..self.repos.len() {
+            if dir.starts_with(&self.repos[ix].root) {
+                self.reload_status(ix, window, cx);
+            }
+        }
+    }
+
+    /// Reads every block's status again, without its refs (window focus).
+    pub fn reload_all_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for ix in 0..self.repos.len() {
+            self.reload_status(ix, window, cx);
+        }
+    }
+
+    fn reload_status(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let block = &mut self.repos[ix];
+        if block.busy {
+            block.stale = true;
+        } else {
+            self.run(ix, Op::Status, window, cx);
+        }
+    }
+
     /// Runs `op` for block `ix` in the background, unless a call is already
-    /// running for it.
+    /// running for it. A write in a folder that is not trusted asks first.
     fn run(&mut self, ix: usize, op: Op, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.repos.get_mut(ix) else {
             return;
@@ -236,11 +395,18 @@ impl GitPanel {
         if block.busy {
             return;
         }
+        if op.writes() && !block.trusted {
+            self.ask_trust(ix, op, window, cx);
+            return;
+        }
+        let block = &mut self.repos[ix];
         block.busy = true;
+        block.stale = false;
         block.error = None;
         cx.notify();
         let repo = block.repo.clone();
         let kind = self.ref_kind;
+        let generation = self.generation;
         let task_op = op.clone();
         let task = cx.background_executor().spawn(async move {
             let result = task_op.apply(&*repo);
@@ -255,7 +421,9 @@ impl GitPanel {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = task.await;
             this.update_in(cx, |this, window, cx| {
-                this.finish(ix, op, outcome, window, cx)
+                if this.generation == generation {
+                    this.finish(ix, op, outcome, window, cx)
+                }
             })
             .ok();
         })
@@ -275,8 +443,15 @@ impl GitPanel {
         // A failed call leaves the files as they were, but the status read
         // after it is still the truth.
         if let Ok(status) = outcome.status.clone() {
+            if std::mem::take(&mut block.auto_expand) && !status.changes.is_empty() {
+                block.expanded = true;
+            }
             block.status = Some(status);
         }
+        if block.expanded {
+            self.ensure_draft(ix, window, cx);
+        }
+        let block = &mut self.repos[ix];
         if let Some(refs) = outcome.refs {
             block.refs = refs;
         }
@@ -296,11 +471,44 @@ impl GitPanel {
                     .as_ref()
                     .map(|s| s.head.label().to_owned())
                     .unwrap_or_default();
-                let report = failure(&op, &error, &branch, self.retry(ix, cx));
-                dialog::failure(report, window, cx);
+                // A status read that fails on its own (the folder went away)
+                // shows in the block; only the user's own calls open a dialog.
+                if op.writes() {
+                    let report = failure(&op, &error, &branch, self.retry(ix, cx));
+                    dialog::failure(report, window, cx);
+                }
             }
         }
+        if self.repos[ix].stale {
+            self.run(ix, Op::Status, window, cx);
+        }
         cx.notify();
+    }
+
+    /// The warning dialog before the first write in a folder that is not
+    /// trusted: "Trust and continue" trusts it and runs `op`.
+    fn ask_trust(&mut self, ix: usize, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+        let block = &self.repos[ix];
+        let folder = block.folder.clone();
+        let generation = self.generation;
+        let this = cx.entity().downgrade();
+        let on_confirm: dialog::Action = Rc::new(move |window, cx| {
+            let (folder, op) = (folder.clone(), op.clone());
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                for block in &mut this.repos {
+                    if block.folder == folder {
+                        block.trusted = true;
+                    }
+                }
+                cx.emit(TrustFolder(folder));
+                this.run(ix, op, window, cx);
+            })
+            .ok();
+        });
+        dialog::trust_git(block.name.clone().into(), on_confirm, window, cx);
     }
 
     /// "Pull and retry" after a rejected push: Sync again.
@@ -321,7 +529,6 @@ impl GitPanel {
             .status
             .as_ref()
             .map(|s| s.head.label().to_owned())
-            .or_else(|| sample::REPOS.get(ix).map(|r| r.branch.to_owned()))
             .unwrap_or_default();
         let draft = cx.new(|cx| {
             InputState::new(window, cx)
@@ -331,16 +538,34 @@ impl GitPanel {
         self.subscriptions.push(cx.subscribe_in(
             &draft,
             window,
-            move |this, _, event: &InputEvent, window, cx| {
+            move |this, draft, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter {
                     secondary: true, ..
                 } = event
+                    && let Some(ix) = this
+                        .repos
+                        .iter()
+                        .position(|b| b.draft.as_ref() == Some(draft))
                 {
                     this.commit(ix, window, cx);
                 }
             },
         ));
         block.draft = Some(draft);
+    }
+
+    fn is_open(&self, ix: usize, group: Group, dir: &str) -> bool {
+        let root = self.repos[ix].root.clone();
+        !self.collapsed.contains(&(root, group, dir.to_owned()))
+    }
+
+    /// Folds or unfolds a group (`dir` empty) or a tree directory.
+    fn toggle_collapsed(&mut self, ix: usize, group: Group, dir: String, cx: &mut Context<Self>) {
+        let key = (self.repos[ix].root.clone(), group, dir);
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
+        }
+        cx.notify();
     }
 
     fn toggle_repo(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -379,6 +604,7 @@ impl GitPanel {
     /// Reads the refs of the current kind for every block (Refresh).
     pub(crate) fn reload_refs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.ref_kind;
+        let generation = self.generation;
         for (ix, block) in self.repos.iter().enumerate() {
             let repo = block.repo.clone();
             let task = cx
@@ -387,7 +613,7 @@ impl GitPanel {
             cx.spawn_in(window, async move |this, cx| {
                 let refs = task.await;
                 this.update(cx, |this, cx| {
-                    if this.ref_kind == kind {
+                    if this.ref_kind == kind && this.generation == generation {
                         this.repos[ix].refs = refs;
                         cx.notify();
                     }
@@ -647,13 +873,43 @@ impl GitPanel {
     fn render_block(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let block = &self.repos[ix];
         let name = block.name.clone();
-        let has_changes = block.status.as_ref().is_some_and(|s| s.dirty());
-        let open = block.expanded && has_changes;
         let mut out = div().flex().flex_col().child(self.render_header(ix, cx));
-        if open && let Some(status) = &block.status {
+        // As in VS Code, an open block always has its commit field; the
+        // groups show only when something changed.
+        if block.expanded
+            && let Some(status) = &block.status
+        {
             out = out.child(self.render_commit(ix, status, cx));
+            if !status.dirty() {
+                return out;
+            }
+            // Rows under a closed group header or directory are skipped.
+            let mut current = Group::Unstaged;
+            let mut group_open = true;
+            let mut dir_open = true;
             for row in coris_git::rows(&status.changes, self.view) {
-                out = out.child(self.render_row(ix, &name, row, cx));
+                let open = match &row {
+                    Row::GroupHeader { group, .. } => {
+                        current = *group;
+                        group_open = self.is_open(ix, *group, "");
+                        dir_open = true;
+                        group_open
+                    }
+                    Row::Dir { label, .. } => {
+                        if !group_open {
+                            continue;
+                        }
+                        dir_open = self.is_open(ix, current, label);
+                        dir_open
+                    }
+                    Row::File { depth, .. } => {
+                        if !group_open || (*depth > 0 && !dir_open) {
+                            continue;
+                        }
+                        true
+                    }
+                };
+                out = out.child(self.render_row(ix, &name, row, current, open, cx));
             }
         }
         out
@@ -663,8 +919,7 @@ impl GitPanel {
         let block = &self.repos[ix];
         let name = &block.name;
         let status = block.status.as_ref();
-        let has_changes = status.is_some_and(|s| s.dirty());
-        let open = block.expanded && has_changes;
+        let open = block.expanded;
         let paths = status
             .map(|s| {
                 s.changes
@@ -917,7 +1172,17 @@ impl GitPanel {
             .child(button)
     }
 
-    fn render_row(&self, ix: usize, name: &str, row: Row, cx: &mut Context<Self>) -> AnyElement {
+    /// `group` is the group the row is in; `open` tells whether a header or
+    /// directory row shows its rows.
+    fn render_row(
+        &self,
+        ix: usize,
+        name: &str,
+        row: Row,
+        group: Group,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let compact = || {
             div()
                 .h(size(theme::ROW_HEIGHT_COMPACT))
@@ -942,21 +1207,39 @@ impl GitPanel {
                     .group(GROUP_ROW)
                     .role(Role::Heading)
                     .aria_label(format!("{} {count}", group.title()))
-                    .child(sidebar::twisty(Some(true)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_collapsed(ix, group, String::new(), cx)
+                    }))
+                    .child(sidebar::twisty(Some(open)))
                     .child(div().text_color(color(title)).child(group.title()))
                     .child(div().flex_1())
-                    .child(self.group_actions(ix, name, group, cx))
+                    .child(
+                        // A press on an action does not fold the group.
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(self.group_actions(ix, name, group, cx)),
+                    )
                     .child(sidebar::badge(count.to_string()))
                     .test_support()
                     .into_any_element()
             }
             Row::Dir { label, depth } => {
                 let last = label.rsplit(" / ").next().unwrap_or(&label).to_owned();
+                let key = label.clone();
                 compact()
+                    .id(id(format!("dir-{name}-{}-{label}", group_slug(group))))
                     .pl(size(inset(depth)))
                     .text_color(color(theme::MUTED))
-                    .child(sidebar::twisty(Some(true)))
-                    .child(icons::material(icons::folder_icon(&last, true)))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(theme::ELEVATED)))
+                    .role(Role::TreeItem)
+                    .aria_label(label.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_collapsed(ix, group, key.clone(), cx)
+                    }))
+                    .child(sidebar::twisty(Some(open)))
+                    .child(icons::material(icons::folder_icon(&last, open)))
                     .child(div().min_w_0().truncate().child(label))
                     .child(div().flex_1())
                     // A folder holding changes: a dot in the letters' column.
@@ -968,6 +1251,7 @@ impl GitPanel {
                             .justify_end()
                             .child(crate::widgets::dot(theme::MUTED, theme::DOT_SIZE)),
                     )
+                    .test_support()
                     .into_any_element()
             }
             Row::File {
@@ -1335,15 +1619,7 @@ pub(crate) mod tests {
     fn open_repo(cx: &mut TestAppContext, name: &str, repo: Arc<SampleRepository>) -> Opened {
         let name = name.to_owned();
         open_with(cx, move |window, cx| {
-            GitPanel::new(
-                vec![Source {
-                    name,
-                    repo,
-                    expanded: true,
-                }],
-                window,
-                cx,
-            )
+            GitPanel::new(vec![Source::trusted(&name, repo, true)], window, cx)
         })
     }
 
@@ -1419,11 +1695,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn parts_have_the_designed_sizes(cx: &mut TestAppContext) {
-        let (window, _) = crate::tests::open(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT);
-        with(cx, window, |window, cx| {
-            window.click("right-tab-Changes", cx)
-        });
-        cx.run_until_parked();
+        let (window, _) = open_sample(cx);
         assert_eq!(
             height(cx, window, "repo-api"),
             px(theme::REPO_HEADER_HEIGHT)
@@ -1470,11 +1742,14 @@ pub(crate) mod tests {
             "file-web-changes-src/cart/total.test.ts"
         ));
 
-        // infra has no changes: no toolbar, and opening it shows nothing.
+        // infra has no changes: no toolbar; opening it shows the commit
+        // field and no groups, as in VS Code.
         assert!(!present(cx, window, "stage-all-infra"));
         click(cx, window, "repo-toggle-infra");
-        assert!(!present(cx, window, "commit-field-infra"));
+        assert!(present(cx, window, "commit-field-infra"));
         assert!(!present(cx, window, "group-infra-changes"));
+        click(cx, window, "repo-toggle-infra");
+        assert!(!present(cx, window, "commit-field-infra"));
     }
 
     #[gpui_kit::test]
@@ -1654,6 +1929,85 @@ pub(crate) mod tests {
         drop(panel);
     }
 
+    /// Folders added or removed: a repository shown before keeps its message
+    /// and its place; Ctrl+Enter commits in the block that holds the field.
+    #[gpui_kit::test]
+    fn new_sources_keep_the_message_of_a_repository_still_shown(cx: &mut TestAppContext) {
+        let staged = || {
+            status(
+                branch(None),
+                vec![FileChange::new("a.rs", ChangeKind::Modified, true)],
+            )
+        };
+        let (window, panel) = open_repo(cx, "x", staged());
+        let draft_x = draft(cx, &panel, 0);
+        type_message(cx, window, &draft_x, "Keep me");
+        let x = cx.update(|cx| panel.read(cx).repos[0].repo.clone());
+        let y: Arc<dyn Repository> = staged();
+        with(cx, window, |window, cx| {
+            panel.update(cx, |panel, cx| {
+                let sources = vec![
+                    Source::trusted("y", y.clone(), true),
+                    Source::trusted("x", x.clone(), true),
+                ];
+                panel.set_sources(sources, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(present(cx, window, "repo-y"));
+        assert_eq!(draft(cx, &panel, 1), draft_x);
+        assert_eq!(cx.update(|cx| draft_x.read(cx).value()), "Keep me");
+        with(cx, window, |window, cx| {
+            draft_x.update(cx, |draft, cx| draft.focus(window, cx));
+        });
+        with(cx, window, |window, cx| window.press("ctrl-enter", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, window, "group-x-staged"));
+        assert!(present(cx, window, "group-y-staged"));
+    }
+
+    /// FR-019 on the panel alone: an untrusted source asks, and the confirm
+    /// trusts the folder once.
+    #[gpui_kit::test]
+    fn an_untrusted_folder_asks_before_the_first_write(cx: &mut TestAppContext) {
+        let repo = status(
+            branch(None),
+            vec![FileChange::new("a.rs", ChangeKind::Modified, false)],
+        );
+        let (window, panel) = open_with(cx, move |window, cx| {
+            let mut source = Source::trusted("x", repo, true);
+            source.trusted = false;
+            GitPanel::new(vec![source], window, cx)
+        });
+        let trusted = Rc::new(RefCell::new(Vec::new()));
+        let seen = trusted.clone();
+        cx.update(|cx| {
+            cx.subscribe(&panel, move |_, event: &TrustFolder, _| {
+                seen.borrow_mut().push(event.0.clone())
+            })
+            .detach()
+        });
+        // Refresh reads only.
+        click(cx, window, "git-refresh");
+        assert!(!present(cx, window, "dialog"));
+
+        click(cx, window, "stage-x-a.rs");
+        assert!(present(cx, window, "dialog"));
+        with(cx, window, |window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, window, "dialog"), "Enter is Cancel");
+        assert!(present(cx, window, "file-x-changes-a.rs"));
+        assert!(trusted.borrow().is_empty());
+
+        click(cx, window, "stage-x-a.rs");
+        click(cx, window, "dialog-confirm");
+        assert!(present(cx, window, "file-x-staged-a.rs"));
+        assert_eq!(*trusted.borrow(), [PathBuf::from("x")]);
+        click(cx, window, "unstage-x-a.rs");
+        assert!(!present(cx, window, "dialog"));
+        assert!(present(cx, window, "file-x-changes-a.rs"));
+    }
+
     #[gpui_kit::test]
     fn committing_clears_the_staged_group_and_the_message(cx: &mut TestAppContext) {
         let staged = || {
@@ -1795,6 +2149,30 @@ pub(crate) mod tests {
         assert_eq!(hint(cx).as_deref(), Some("src / routes"));
         click(cx, window, "view-tree");
         assert_eq!(hint(cx), None);
+    }
+
+    /// A click on a directory or a group header folds it; the header's
+    /// actions do not.
+    #[gpui_kit::test]
+    fn directories_and_groups_fold(cx: &mut TestAppContext) {
+        let (window, _) = open_sample(cx);
+        let file = "file-api-staged-src/routes/orders.rs";
+        assert!(present(cx, window, file));
+        click(cx, window, "dir-api-staged-src / routes");
+        assert!(!present(cx, window, file));
+        assert!(present(cx, window, "dir-api-staged-src / routes"));
+        click(cx, window, "dir-api-staged-src / routes");
+        assert!(present(cx, window, file));
+
+        click(cx, window, "group-api-staged");
+        assert!(!present(cx, window, file));
+        assert!(!present(cx, window, "dir-api-staged-src / routes"));
+        assert!(present(cx, window, "file-api-changes-src/models.rs"));
+        click(cx, window, "group-api-staged");
+        assert!(present(cx, window, file));
+
+        click(cx, window, "stage-all-api");
+        assert!(present(cx, window, "file-api-staged-src/models.rs"));
     }
 
     #[test]

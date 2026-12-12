@@ -5,6 +5,7 @@
 //! the real thing: the editor in M2, the terminal in M3,
 //! changes in M4 and agent sessions in M6.
 
+#[cfg(test)]
 use coris_git::ChangeKind;
 
 /// One folder of the workspace.
@@ -121,6 +122,7 @@ pub const PERMISSION_MODE: &str = "Auto";
 /// File attached to the composer.
 pub const ATTACHED_FILE: &str = "orders.rs";
 
+#[cfg(test)]
 /// One repository of the workspace, for the git panel (`004-git-panel`).
 /// The design's `Main.dc.html` Changes tab: `api` open with six changes,
 /// `web` closed with one, `infra` clean.
@@ -137,12 +139,14 @@ pub struct SampleRepo {
     pub tags: &'static [SampleRef],
 }
 
+#[cfg(test)]
 pub struct SampleChange {
     pub path: &'static str,
     pub kind: ChangeKind,
     pub staged: bool,
 }
 
+#[cfg(test)]
 /// A branch, remote, stash or tag. Fields that do not apply stay empty.
 pub struct SampleRef {
     pub name: &'static str,
@@ -158,10 +162,14 @@ pub struct SampleRef {
     pub age: Option<i64>,
 }
 
+#[cfg(test)]
 const MINUTE: i64 = 60;
+#[cfg(test)]
 const HOUR: i64 = 60 * MINUTE;
+#[cfg(test)]
 const DAY: i64 = 24 * HOUR;
 
+#[cfg(test)]
 const fn r(name: &'static str) -> SampleRef {
     SampleRef {
         name,
@@ -176,10 +184,12 @@ const fn r(name: &'static str) -> SampleRef {
     }
 }
 
+#[cfg(test)]
 const fn change(path: &'static str, kind: ChangeKind, staged: bool) -> SampleChange {
     SampleChange { path, kind, staged }
 }
 
+#[cfg(test)]
 pub const REPOS: &[SampleRepo] = &[
     SampleRepo {
         name: "api",
@@ -289,6 +299,7 @@ pub const REPOS: &[SampleRepo] = &[
     },
 ];
 
+#[cfg(test)]
 /// The row selected when the window opens: repository and path.
 pub const SELECTED_CHANGE: (&str, &str) = ("api", "src/models.rs");
 

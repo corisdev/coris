@@ -22,6 +22,7 @@ mod git_refs;
 mod icons;
 mod right_sidebar;
 mod sample;
+#[cfg(test)]
 mod sample_repo;
 mod search;
 mod searching;
@@ -65,7 +66,7 @@ use gpui_kit::{
 
 use crate::editor::{DocId, Editors, EditorsEvent, FileView, TabInfo};
 use crate::files::{FilesEvent, FilesPanel, SharedWatcher};
-use crate::git_panel::GitPanel;
+use crate::git_panel::{GitPanel, TrustFolder};
 use crate::search::{SearchEvent, SearchPanel};
 use crate::startup::Boot;
 use crate::theme::{color, size};
@@ -230,7 +231,11 @@ impl Shell {
         .detach();
         cx.observe(&editors, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                // Changes made outside while the window was in the background.
+                this.git
+                    .update(cx, |git, cx| git.reload_all_status(window, cx));
+            } else {
                 this.editors
                     .update(cx, |editors, cx| editors.auto_save_all(cx));
             }
@@ -251,7 +256,7 @@ impl Shell {
             doc_watched: BTreeSet::new(),
             right: RightTab::Files,
             composer: cx.new(|cx| InputState::new(window, cx).placeholder(format!("Ask {agent}"))),
-            git: cx.new(|cx| GitPanel::sample(window, cx)),
+            git: cx.new(|cx| GitPanel::new(Vec::new(), window, cx)),
             files,
             search,
             mark: Arc::new(Image::from_bytes(
@@ -266,11 +271,37 @@ impl Shell {
             notices: boot.notices,
             menu_open: false,
         };
+        cx.subscribe(&shell.git, |this, _, event: &TrustFolder, _| {
+            // Saved in the user's data, never in the folder (FR-019).
+            if let Err(e) = this.state.set_trusted(&event.0, true) {
+                this.notices
+                    .push(format!("Could not save the trusted folder: {e}"));
+            }
+        })
+        .detach();
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
+        shell.sync_git(window, cx);
         shell.apply_saved_layout(window, cx);
         shell
+    }
+
+    /// Gives the git panel one repository per workspace folder in a repository.
+    pub(crate) fn sync_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let projects: Vec<(String, PathBuf)> = self
+            .workspace
+            .projects
+            .iter()
+            .filter(|p| p.available)
+            .map(|p| (p.name.clone(), p.root.clone()))
+            .collect();
+        let state = &self.state;
+        let sources = git_panel::sources(&projects, |folder| {
+            state.is_trusted(folder).unwrap_or(false)
+        });
+        self.git
+            .update(cx, |git, cx| git.set_sources(sources, window, cx));
     }
 
     /// Starts the file watcher; its events arrive in [`Shell::on_fs_event`].
@@ -305,6 +336,12 @@ impl Shell {
         if let FsEvent::DirChanged(dir) = &event {
             self.editors
                 .update(cx, |editors, cx| editors.on_dir_changed(dir, window, cx));
+            self.git
+                .update(cx, |git, cx| git.on_dir_changed(dir, window, cx));
+        }
+        if let FsEvent::Error(_) = &event {
+            self.git
+                .update(cx, |git, cx| git.reload_all_status(window, cx));
         }
         self.files
             .update(cx, |files, cx| files.on_fs_event(event, cx));
