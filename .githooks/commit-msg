@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Checks a commit message against the Conventional Commits rules in
+# CONTRIBUTING.md. Usage: commit-msg <message-file>
+set -euo pipefail
+
+subject=$(grep -v '^#' "$1" | head -n 1)
+
+# Commits made by git itself are allowed through.
+if [[ $subject =~ ^(Merge|Revert\ \"|fixup!|squash!|amend!) ]]; then
+  exit 0
+fi
+
+types='feat|fix|perf|refactor|docs|test|build|ci|style|chore|revert'
+pattern="^($types)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^A-Z[:space:]].*[^.[:space:]]$"
+
+if ! [[ $subject =~ $pattern ]]; then
+  {
+    echo "✗ Commit subject does not follow Conventional Commits:"
+    echo "    $subject"
+    echo "  Expected: <type>(<scope>)!: <subject>  (lower-case start, no trailing period)"
+    echo "  Types: ${types//|/, }. See CONTRIBUTING.md."
+  } >&2
+  exit 1
+fi
+
+if (( ${#subject} > 72 )); then
+  echo "✗ Commit subject is ${#subject} characters; keep it at 72 or fewer." >&2
+  exit 1
+fi
