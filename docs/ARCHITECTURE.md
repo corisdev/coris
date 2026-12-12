@@ -106,7 +106,8 @@ One section per repository in the workspace: staged, unstaged and untracked
 changes; stage and unstage by file and by hunk; diff view (Unified and Split,
 read with `git2`, hunks applied with `git apply`); commit; branch switch and
 create (a refused switch offers Stash & Switch, Migrate Changes, Force Switch);
-fetch, pull, push; stash.
+fetch, pull, push; stash, with an optional message asked in the picker's
+field as VS Code's quick input does.
 The Changes tab has no Repositories section (`024`): branches switch in the
 branch picker, stashes and tags live in the Git Graph, and remotes move to
 Settings → Git (`026`).

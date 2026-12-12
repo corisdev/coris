@@ -2,11 +2,12 @@
 //! the local and remote branches of one repository, with entries that
 //! create a branch. It only chooses; the switch or create runs through the
 //! git panel, which owns the trust check, the busy state and the error
-//! dialog.
+//! dialog. The same field asks for the optional message of a new stash, as
+//! VS Code's quick input does.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use coris_git::{BranchChoice, StashRef, is_valid_branch_name};
+use coris_git::{BranchChoice, StashRef, StashScope, is_valid_branch_name};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -35,6 +36,8 @@ pub enum Step {
     NewNameFrom,
     /// The ref to create `name` from.
     PickStart { name: String },
+    /// The optional message of a new stash; `title` heads the field.
+    StashMessage { scope: StashScope, title: String },
 }
 
 /// What the picker reports; the shell acts on it.
@@ -45,6 +48,11 @@ pub enum PickerEvent {
     Create {
         name: String,
         start: Option<BranchStart>,
+    },
+    /// Push a stash; `None` when the message was left blank.
+    Stash {
+        scope: StashScope,
+        message: Option<String>,
     },
 }
 
@@ -121,6 +129,29 @@ impl BranchPicker {
         let mut picker = Self::new(repo, choices, window, cx);
         picker.start = Some(start);
         picker.set_step(Step::NewName, "Branch name".into(), window, cx);
+        picker
+    }
+
+    /// A picker that only asks for the message of a new stash of `scope`.
+    pub fn stash_message(
+        repo: RepoId,
+        scope: StashScope,
+        repo_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut picker = Self::new(repo, Vec::new(), window, cx);
+        let what = match scope {
+            StashScope::All => "Include Untracked",
+            StashScope::Staged => "Staged",
+        };
+        let title = format!("Push Stash \u{2022} {what} \u{2022} {repo_name}");
+        picker.set_step(
+            Step::StashMessage { scope, title },
+            "Stash message".into(),
+            window,
+            cx,
+        );
         picker
     }
 
@@ -238,6 +269,11 @@ impl BranchPicker {
     /// Enter: runs the highlighted row, or takes the typed name.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.step.clone() {
+            Step::StashMessage { scope, .. } => {
+                let message = self.text(cx).trim().to_owned();
+                let message = (!message.is_empty()).then_some(message);
+                cx.emit(PickerEvent::Stash { scope, message });
+            }
             Step::NewName | Step::NewNameFrom => {
                 let name = self.text(cx).trim().to_owned();
                 if name.is_empty() {
@@ -384,6 +420,10 @@ impl Render for BranchPicker {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let items = self.items(cx);
+        let stash_title = match &self.step {
+            Step::StashMessage { title, .. } => Some(title.clone()),
+            _ => None,
+        };
         let mut list = div()
             .id("branch-picker-list")
             .flex()
@@ -425,6 +465,21 @@ impl Render for BranchPicker {
                     this.on_key(event, window, cx)
                 }),
             )
+            .when_some(stash_title.clone(), |this, title| {
+                this.child(
+                    div()
+                        .id("branch-picker-title")
+                        .pt(size(theme::SPACE_8))
+                        .px(size(theme::SPACE_10))
+                        .flex()
+                        .justify_center()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .aria_label(title.clone())
+                        .child(div().min_w_0().truncate().child(title))
+                        .test_support(),
+                )
+            })
             .child(
                 div()
                     .p(size(theme::SPACE_8))
@@ -459,6 +514,21 @@ impl Render for BranchPicker {
                                 .text_size(size(theme::TEXT_SM))
                                 .text_color(color(theme::DANGER))
                                 .child(error)
+                                .test_support(),
+                        )
+                    })
+                    .when(stash_title.is_some(), |this| {
+                        this.child(
+                            div()
+                                .id("branch-picker-hint")
+                                .mt(size(theme::SPACE_6))
+                                .px(size(theme::SPACE_2))
+                                .text_size(size(theme::TEXT_SM))
+                                .text_color(color(theme::FOREGROUND))
+                                .child(
+                                    "Optional stash message (Press 'Enter' to confirm or \
+                                     'Escape' to cancel)",
+                                )
                                 .test_support(),
                         )
                     }),
@@ -524,6 +594,21 @@ impl Shell {
         .detach();
     }
 
+    /// Stash All Changes or Stash Staged: asks for the optional message.
+    pub(crate) fn open_stash_prompt(
+        &mut self,
+        repo: RepoId,
+        scope: StashScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.git.read(cx).repos.get(repo).map(|b| b.name.clone()) else {
+            return;
+        };
+        let picker = cx.new(|cx| BranchPicker::stash_message(repo, scope, &name, window, cx));
+        self.watch_picker(picker, window, cx);
+    }
+
     fn show_picker(
         &mut self,
         repo: RepoId,
@@ -536,6 +621,15 @@ impl Shell {
             Some(start) => BranchPicker::new_name_from(repo, choices, start, window, cx),
             None => BranchPicker::new(repo, choices, window, cx),
         });
+        self.watch_picker(picker, window, cx);
+    }
+
+    fn watch_picker(
+        &mut self,
+        picker: Entity<BranchPicker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.subscribe_in(
             &picker,
             window,
@@ -553,6 +647,13 @@ impl Shell {
         let op = match event {
             PickerEvent::Close => {
                 self.close_picker(cx);
+                return;
+            }
+            PickerEvent::Stash { scope, message } => {
+                self.close_picker(cx);
+                self.git.update(cx, |git, cx| {
+                    git.run_stash(repo, scope, message, window, cx)
+                });
                 return;
             }
             PickerEvent::Switch(choice) => {
@@ -863,6 +964,59 @@ mod tests {
         click(cx, o.window, "dialog-stash");
         assert_eq!(label(cx, o.window, "branch-proj"), "topic");
         assert_eq!(git(&o.proj(), &["stash", "list"]).lines().count(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn stash_asks_for_an_optional_message(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            branches_repo(proj);
+            write(proj, "a.txt", "mine\n");
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "stash-all-proj");
+        for id in [
+            "branch-picker",
+            "branch-picker-title",
+            "branch-picker-input",
+            "branch-picker-hint",
+        ] {
+            assert!(present(cx, o.window, id), "{id}");
+        }
+        assert!(!present(cx, o.window, "branch-create"), "no list");
+        assert!(label(cx, o.window, "branch-picker-title").contains("Include Untracked"));
+
+        // Escape stashes nothing.
+        press(cx, &o, "escape");
+        assert!(!present(cx, o.window, "branch-picker"));
+        assert_eq!(git(&o.proj(), &["stash", "list"]), "");
+
+        click(cx, o.window, "stash-all-proj");
+        type_in_picker(cx, &o, "  spike on a ");
+        press(cx, &o, "enter");
+        assert!(!present(cx, o.window, "branch-picker"));
+        click(cx, o.window, "dialog-confirm");
+        assert_eq!(
+            git(&o.proj(), &["stash", "list", "--format=%gs"]),
+            "On main: spike on a"
+        );
+        assert_eq!(
+            std::fs::read_to_string(o.proj().join("a.txt")).unwrap(),
+            "base\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_blank_stash_message_keeps_git_default(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            branches_repo(proj);
+            write(proj, "a.txt", "mine\n");
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "stash-all-proj");
+        press(cx, &o, "enter");
+        click(cx, o.window, "dialog-confirm");
+        let list = git(&o.proj(), &["stash", "list", "--format=%gs"]);
+        assert!(list.starts_with("WIP on main:"), "{list}");
     }
 
     #[gpui_kit::test]

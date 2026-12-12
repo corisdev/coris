@@ -328,6 +328,14 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &shell.git,
+            window,
+            |this, _, event: &git_panel::OpenStashPrompt, window, cx| {
+                this.open_stash_prompt(event.repo, event.scope, window, cx)
+            },
+        )
+        .detach();
         cx.subscribe(
             &shell.git,
             |this, _, event: &git_panel::BranchOpFinished, cx| this.branch_op_finished(event, cx),

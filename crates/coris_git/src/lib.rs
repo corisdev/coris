@@ -464,8 +464,9 @@ pub trait Repository: Send + Sync {
         }
         Ok(())
     }
-    /// Puts changes away in a new stash entry.
-    fn stash(&self, scope: StashScope) -> Result<(), GitError>;
+    /// Puts changes away in a new stash entry, named `message` when it is
+    /// given (else git's "WIP on <branch>: …").
+    fn stash(&self, scope: StashScope, message: Option<&str>) -> Result<(), GitError>;
     /// Commits the index. `Err(NothingToCommit)` when the index equals HEAD.
     fn commit(&self, message: &str) -> Result<CommitId, GitError>;
     fn refs(&self, kind: RefKind) -> Result<Vec<RefEntry>, GitError>;

@@ -187,6 +187,14 @@ pub struct StatusChanged(pub RepoId);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenBranchPicker(pub RepoId);
 
+/// Stash All Changes or Stash Staged was pressed: the shell asks for an
+/// optional message, then calls [`GitPanel::run_stash`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenStashPrompt {
+    pub repo: RepoId,
+    pub scope: StashScope,
+}
+
 /// The graph button of a repository header was pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenGraph(pub RepoId);
@@ -205,6 +213,7 @@ impl EventEmitter<OpenDiff> for GitPanel {}
 impl EventEmitter<StatusChanged> for GitPanel {}
 impl EventEmitter<OpenBranchPicker> for GitPanel {}
 impl EventEmitter<OpenGraph> for GitPanel {}
+impl EventEmitter<OpenStashPrompt> for GitPanel {}
 impl EventEmitter<BranchOpFinished> for GitPanel {}
 
 /// What a hunk action does.
@@ -262,7 +271,10 @@ enum Op {
     UnstageAll,
     Discard(PathBuf),
     DiscardAll,
-    Stash(StashScope),
+    Stash {
+        scope: StashScope,
+        message: Option<String>,
+    },
     Commit(String),
     Sync,
     StageHunk(FileDiff, usize),
@@ -333,7 +345,7 @@ impl Op {
             Op::UnstageAll => repo.unstage_all(),
             Op::Discard(path) => repo.discard(path),
             Op::DiscardAll => repo.discard_all(),
-            Op::Stash(scope) => repo.stash(*scope),
+            Op::Stash { scope, message } => repo.stash(*scope, message.as_deref()),
             Op::Commit(message) => repo.commit(message).map(drop),
             Op::Sync => repo.sync(),
             Op::CheckoutCommit(id) => repo.checkout_commit(id),
@@ -376,7 +388,7 @@ impl Op {
             self,
             Op::Status
                 | Op::Sync
-                | Op::Stash(_)
+                | Op::Stash { .. }
                 | Op::Switch(_)
                 | Op::CreateBranch { .. }
                 | Op::StashAndSwitch(_)
@@ -799,6 +811,19 @@ impl GitPanel {
         self.run(ix, op, window, cx);
     }
 
+    /// Stash All Changes or Stash Staged, with the message typed in the
+    /// prompt (`None` or blank: git's "WIP on …").
+    pub(crate) fn run_stash(
+        &mut self,
+        ix: usize,
+        scope: StashScope,
+        message: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(ix, Op::Stash { scope, message }, window, cx);
+    }
+
     /// Apply, Pop or Drop of a stash from the graph's stash menu.
     pub(crate) fn run_stash_op(
         &mut self,
@@ -1062,7 +1087,7 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::UnstageAll => "Unstage all failed",
         Op::Discard(_) => "Discard failed",
         Op::DiscardAll => "Discard all failed",
-        Op::Stash(_) => "Stash failed",
+        Op::Stash { .. } => "Stash failed",
         Op::Commit(_) => "Commit failed",
         Op::Sync => "Sync failed",
         Op::StageHunk(..) => "Couldn\u{2019}t stage the hunk",
@@ -1613,8 +1638,11 @@ impl GitPanel {
                         "Stash All Changes",
                         Codicon::GitStash,
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.run(ix, Op::Stash(StashScope::All), window, cx)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(OpenStashPrompt {
+                            repo: ix,
+                            scope: StashScope::All,
+                        })
                     }))
                     .test_support(),
                 )
@@ -1662,8 +1690,11 @@ impl GitPanel {
                         "Stash Staged",
                         Codicon::GitStash,
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.run(ix, Op::Stash(StashScope::Staged), window, cx)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(OpenStashPrompt {
+                            repo: ix,
+                            scope: StashScope::Staged,
+                        })
                     }))
                     .test_support(),
                 )
@@ -2475,13 +2506,36 @@ pub(crate) mod tests {
 
         // Stash Staged keeps the rest; Stash All takes it, and lists the entries.
         let repo = status(branch(None), changes());
-        let (window, _panel) = open_repo(cx, "y", repo.clone());
-        click(cx, window, "stash-staged-y");
+        let (window, panel) = open_repo(cx, "y", repo.clone());
+        // The buttons ask the shell for a message (branch_picker.rs tests);
+        // here the panel runs what the prompt would send.
+        let stash = |cx: &mut TestAppContext, scope, message: Option<&str>| {
+            let panel = panel.clone();
+            let message = message.map(str::to_owned);
+            with(cx, window, move |window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.run_stash(0, scope, message, window, cx)
+                })
+            });
+            cx.run_until_parked();
+        };
+        stash(cx, StashScope::Staged, None);
         assert!(!present(cx, window, "group-y-staged"));
         assert_eq!(label(cx, window, "group-y-changes"), "Changes 2");
-        click(cx, window, "stash-all-y");
+        stash(cx, StashScope::All, Some("wip on y"));
         assert!(!present(cx, window, "group-y-changes"));
-        assert_eq!(repo.refs(RefKind::Stash).unwrap().len(), 2);
+        let stashes = repo.refs(RefKind::Stash).unwrap();
+        assert_eq!(stashes.len(), 2);
+        assert!(
+            stashes[0]
+                .detail
+                .message
+                .as_deref()
+                .unwrap()
+                .ends_with(": wip on y"),
+            "{:?}",
+            stashes[0].detail.message
+        );
         // View Changes waits for the diff view of 005.
         assert!(!present(cx, window, "dialog"));
     }

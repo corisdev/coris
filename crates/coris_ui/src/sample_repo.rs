@@ -256,7 +256,8 @@ impl Repository for SampleRepository {
             .collect())
     }
 
-    fn stash(&self, scope: StashScope) -> Result<(), GitError> {
+    fn stash(&self, scope: StashScope, message: Option<&str>) -> Result<(), GitError> {
+        let message = message.map(str::trim).filter(|m| !m.is_empty());
         self.write(None, |s| {
             let changes = &mut s.status.changes;
             if changes.iter().any(|c| c.kind == ChangeKind::Conflicted) {
@@ -284,7 +285,10 @@ impl Repository for SampleRepository {
                     name: "stash@{0}".into(),
                     current: false,
                     detail: RefDetail {
-                        message: Some(format!("WIP on {}", s.status.head.label())),
+                        message: Some(match message {
+                            Some(message) => format!("On {}: {message}", s.status.head.label()),
+                            None => format!("WIP on {}", s.status.head.label()),
+                        }),
                         time: Some(now()),
                         ..RefDetail::default()
                     },
@@ -514,7 +518,7 @@ mod tests {
     #[test]
     fn stash_puts_changes_away_and_lists_the_entry_first() {
         // api has a conflict: git refuses to stash.
-        assert!(api().stash(StashScope::All).is_err());
+        assert!(api().stash(StashScope::All, None).is_err());
         let repo = SampleRepository::from_status(RepoStatus {
             head: Head::Branch {
                 name: "topic".into(),
@@ -525,10 +529,10 @@ mod tests {
                 FileChange::new("b.rs", ChangeKind::Modified, false),
             ],
         });
-        repo.stash(StashScope::Staged).unwrap();
+        repo.stash(StashScope::Staged, None).unwrap();
         assert_eq!(sides(&repo, "a.rs"), vec![]);
         assert_eq!(sides(&repo, "b.rs"), vec![(ChangeKind::Modified, false)]);
-        repo.stash(StashScope::All).unwrap();
+        repo.stash(StashScope::All, None).unwrap();
         assert!(repo.status().unwrap().changes.is_empty());
         let names: Vec<_> = repo
             .refs(RefKind::Stash)
@@ -538,7 +542,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["stash@{0}", "stash@{1}"]);
         // Nothing left: no new entry.
-        repo.stash(StashScope::All).unwrap();
+        repo.stash(StashScope::All, None).unwrap();
         assert_eq!(repo.refs(RefKind::Stash).unwrap().len(), 2);
     }
 
