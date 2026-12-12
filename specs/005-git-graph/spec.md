@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Draft (scope narrowed 2026-12-12: graph and action bar; see Clarifications)
 
 **Input**: The Git Graph tab of the center column: commit graph, action bar for the selected commit, file diff in Unified and Split modes, and 3-way conflict resolution. Depends on `003-main-shell` and `004-git-panel` (the right sidebar of this screen is the git panel).
 
@@ -18,6 +18,14 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 - **Part A, interface with sample data**: User Stories 1 to 4 with placeholder commits, lanes, hunks and one conflicted file from `crates/coris_ui/src/sample.rs`. Switching modes, resolving the sample conflict and marking it resolved work on sample state only.
 - **Part B, real data**: User Story 5. The graph needs commit walking and lane assignment in `coris_git` (M5 in `docs/ARCHITECTURE.md`); diffs, hunk staging, conflict state and the commit actions need `coris_git` (M4); "Comment to agent" and "Ask agent to resolve" need `coris_agent` (M6); syntax colors in diffs come with the editor (M2).
+
+## Clarifications
+
+### Session 2026-12-12
+
+- Q: What does milestone M5 build from this spec? → A: User Stories 1 and 2 and the graph part of User Story 5: lane layout as a pure function in `coris_git`, the Git Graph tab, commit selection, the action bar (Checkout, Cherry-pick, Revert, Branch) and paged history. User Story 4 (3-way merge, the Base button and "Ask agent to resolve") moves to its own spec, as User Story 3 moved to `021-source-control-review`; its scenarios stay here as the design reference.
+- Q: How is the new branch's name entered for Branch? → A: In the branch picker of `021-source-control-review`, opened at its name step; the branch starts at the selected commit.
+- Q: What does the diff pane show for a selected commit? → A: That commit's changes against its first parent, read-only, reusing the Unified and Split views of `021`.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -55,8 +63,8 @@ The developer selects a commit and checks it out, cherry-picks it, reverts it or
 1. **Given** the graph, **When** the user selects a row, **Then** it gets the `selected` background and the 44-high action bar below the graph shows its message (`foreground-bright`, weight 600), "short id · author · age", and the buttons Checkout, Cherry-pick, Revert, Branch.
 2. **Given** a selected commit, **When** the user presses Checkout, Cherry-pick or Revert, **Then** that git operation runs on the selected commit (Part B; in Part A the buttons render without effect).
 3. **Given** a session that is working in this folder, **When** the user presses Checkout, **Then** the confirm dialog of `Dialogs.dc.html` asks "Switch to <branch> while an agent is running?", names the session and its branch and says switching pauses it, with Cancel, "Pause and switch" (default) and a "Don't ask again" check box.
-4. **Given** a selected commit, **When** the user presses Branch, **Then** [NEEDS CLARIFICATION: how is the new branch's name entered? No dialog or inline field is designed.]
-5. **Given** a selected commit, **When** the diff pane renders, **Then** [NEEDS CLARIFICATION: does the diff pane show the selected commit's changes, or always HEAD against the working tree as in the design ("HEAD compared with working tree")?]
+4. **Given** a selected commit, **When** the user presses Branch, **Then** the branch picker of `021-source-control-review` opens at its name step; Enter creates the branch at that commit and switches to it, with the same name check and error field as there.
+5. **Given** a selected commit, **When** the diff pane renders, **Then** it shows that commit's changes against its first parent (the empty tree for a root commit), read-only, in the Unified and Split views of `021-source-control-review`, without hunk actions.
 
 ---
 
@@ -97,7 +105,7 @@ The developer opens a conflicted file from Merge Changes, takes the incoming sid
 3. **Given** the Result pane, **When** it renders, **Then** its 28-high header shows "Result", the file path, the conflict status ("Both sides accepted, 0 conflicts left" when none remain), and the buttons Base, Ask agent to resolve (`approval-border`, `agent` text) and Mark resolved (`primary`).
 4. **Given** the user presses Accept incoming or Accept current, **When** the result updates, **Then** the accepted side's lines appear in Result, tinted as in their source pane.
 5. **Given** the user presses Mark resolved, **When** it completes, **Then** the file leaves Merge Changes, is staged, the conflict count in the status bar clears, and the pane returns to Unified mode.
-6. **Given** the Base button, **When** the user presses it, **Then** [NEEDS CLARIFICATION: what does Base do: show the common ancestor in place of Result, add a fourth pane, or reset Result to the base version?]
+6. **Given** the Base button, **When** the user presses it, **Then** [NEEDS CLARIFICATION: what does Base do: show the common ancestor in place of Result, add a fourth pane, or reset Result to the base version? Decided in the 3-way merge spec.]
 
 ---
 
