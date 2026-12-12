@@ -11,9 +11,11 @@
 
 mod assets;
 mod banner;
+mod branch_picker;
 mod chat;
 mod composer;
 mod dialog;
+mod diff_view;
 mod editing;
 mod editor;
 mod files;
@@ -64,6 +66,7 @@ use gpui_kit::{
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
 };
 
+use crate::diff_view::{DiffId, Diffs};
 use crate::editor::{DocId, Editors, EditorsEvent, FileView, TabInfo};
 use crate::files::{FilesEvent, FilesPanel, SharedWatcher};
 use crate::git_panel::{GitPanel, TrustFolder};
@@ -81,6 +84,8 @@ pub enum CenterTab {
     Terminal,
     /// A file open in the editor.
     File(DocId),
+    /// A diff of a file or a group of changes (`021-source-control-review`).
+    Diff(DiffId),
 }
 
 /// Tabs of the right sidebar.
@@ -165,6 +170,9 @@ pub struct Shell {
     /// The tab that was active before `center`, for when that one closes.
     previous: CenterTab,
     editors: Entity<Editors>,
+    diffs: Entity<Diffs>,
+    /// The open branch picker, over the window.
+    picker: Option<Entity<branch_picker::BranchPicker>>,
     terminals: terminals::TerminalList,
     tab_scroll: ScrollHandle,
     /// Directories watched for the open files.
@@ -214,6 +222,8 @@ impl Shell {
             },
         )
         .detach();
+        let diffs = cx.new(|_| Diffs::new());
+        cx.observe(&diffs, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|_| Editors::new());
         cx.subscribe_in(
             &editors,
@@ -251,6 +261,8 @@ impl Shell {
             center: CenterTab::Chat,
             previous: CenterTab::Chat,
             editors,
+            diffs,
+            picker: None,
             terminals: terminals::TerminalList::new(),
             tab_scroll: ScrollHandle::new(),
             doc_watched: BTreeSet::new(),
@@ -278,6 +290,28 @@ impl Shell {
                     .push(format!("Could not save the trusted folder: {e}"));
             }
         })
+        .detach();
+        cx.subscribe(&shell.git, |this, _, event: &git_panel::OpenDiff, cx| {
+            this.open_diff(event.clone(), cx)
+        })
+        .detach();
+        cx.subscribe(
+            &shell.git,
+            |this, _, event: &git_panel::StatusChanged, cx| this.diffs_status_changed(event.0, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &shell.git,
+            window,
+            |this, _, event: &git_panel::OpenBranchPicker, window, cx| {
+                this.open_branch_picker(event.0, window, cx)
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &shell.git,
+            |this, _, event: &git_panel::BranchOpFinished, cx| this.branch_op_finished(event, cx),
+        )
         .detach();
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
@@ -391,6 +425,11 @@ impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fonts = cx.global::<Fonts>().clone();
         let (tabs, file) = self.file_tabs(cx);
+        let diff_tabs = self.diff_tabs(cx);
+        let diff_body = match self.center {
+            CenterTab::Diff(id) => Some(self.diff_body(id, cx)),
+            _ => None,
+        };
         div()
             .id("shell")
             .key_context(editing::CONTEXT)
@@ -409,6 +448,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &editing::CloseTab, window, cx| {
                 if let Some(id) = this.active_doc() {
                     this.request_close(id, window, cx);
+                } else if let CenterTab::Diff(id) = this.center {
+                    this.close_diff(id, cx);
                 }
             }))
             .size_full()
@@ -431,6 +472,8 @@ impl Render for Shell {
                     .child(chat::render(
                         self.center,
                         &tabs,
+                        &diff_tabs,
+                        diff_body,
                         &self.tab_scroll,
                         file.as_ref(),
                         &self.composer,
@@ -450,6 +493,7 @@ impl Render for Shell {
                 let names = self.menu_names();
                 this.child(workspace_menu::render(&self.workspace, &names, cx))
             })
+            .children(self.picker_overlay(cx))
     }
 }
 

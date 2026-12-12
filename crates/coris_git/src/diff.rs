@@ -1,0 +1,301 @@
+//! One file's diff, read with `git2` (it runs no external diff, textconv,
+//! filter or hook), and one hunk turned back into a patch.
+
+use std::path::{Path, PathBuf};
+
+use git2::{Delta, DiffOptions, Patch};
+
+use crate::repo::inside;
+use crate::status::git_error;
+use crate::{ChangeKind, DiffLine, DiffSide, FileDiff, GitError, Hunk, LineKind};
+
+pub(crate) fn read(
+    repo: &git2::Repository,
+    root: &Path,
+    path: &Path,
+    side: DiffSide,
+) -> Result<FileDiff, GitError> {
+    inside(path)?;
+    let mut options = DiffOptions::new();
+    options.context_lines(3);
+    let mut diff = match side {
+        DiffSide::Unstaged => {
+            options
+                .include_untracked(true)
+                .recurse_untracked_dirs(true)
+                .show_untracked_content(true)
+                .pathspec(path);
+            repo.diff_index_to_workdir(None, Some(&mut options))
+                .map_err(git_error)?
+        }
+        DiffSide::Staged => {
+            // Without a pathspec, so a rename keeps both of its paths.
+            let tree = match repo.head() {
+                Ok(head) => Some(head.peel_to_tree().map_err(git_error)?),
+                Err(_) => None,
+            };
+            let index = repo.index().map_err(git_error)?;
+            repo.diff_tree_to_index(tree.as_ref(), Some(&index), Some(&mut options))
+                .map_err(git_error)?
+        }
+    };
+    if side == DiffSide::Staged {
+        diff.find_similar(None).map_err(git_error)?;
+    }
+
+    let found = (0..diff.deltas().len()).find(|&i| {
+        diff.get_delta(i)
+            .is_some_and(|d| d.new_file().path() == Some(path) || d.old_file().path() == Some(path))
+    });
+    let Some(found) = found else {
+        return Ok(empty(path, side));
+    };
+    let delta = diff.get_delta(found).expect("index from the same diff");
+    let status = match delta.status() {
+        Delta::Added | Delta::Copied => ChangeKind::Added,
+        Delta::Deleted => ChangeKind::Deleted,
+        Delta::Renamed => ChangeKind::Renamed,
+        Delta::Untracked => ChangeKind::Untracked,
+        Delta::Conflicted => ChangeKind::Conflicted,
+        _ => ChangeKind::Modified,
+    };
+    let new_path = delta.new_file().path().unwrap_or(path).to_path_buf();
+    let old_path_raw = delta.old_file().path().map(Path::to_path_buf);
+    let old_path = match (&old_path_raw, status) {
+        (Some(old), ChangeKind::Renamed) if *old != new_path => Some(old.clone()),
+        _ => None,
+    };
+    let old_mode = u32::from(delta.old_file().mode());
+    let new_mode = u32::from(delta.new_file().mode());
+    let new_file = matches!(
+        delta.status(),
+        Delta::Added | Delta::Untracked | Delta::Copied
+    );
+    let deleted_file = delta.status() == Delta::Deleted;
+    // Binary detection needs the content, which loading the patch does.
+    let patch = Patch::from_diff(&diff, found).map_err(git_error)?;
+    let binary = patch
+        .as_ref()
+        .map_or(delta.flags().is_binary(), |p| p.delta().flags().is_binary());
+
+    let old_name = old_path_raw.clone().unwrap_or_else(|| new_path.clone());
+    let (old_text, new_text) = if binary {
+        (None, None)
+    } else {
+        match side {
+            DiffSide::Unstaged => (
+                (!new_file).then(|| index_text(repo, &old_name)).flatten(),
+                (!deleted_file)
+                    .then(|| std::fs::read(root.join(&new_path)).ok())
+                    .flatten()
+                    .and_then(|b| String::from_utf8(b).ok()),
+            ),
+            DiffSide::Staged => (
+                (!new_file).then(|| head_text(repo, &old_name)).flatten(),
+                (!deleted_file)
+                    .then(|| index_text(repo, &new_path))
+                    .flatten(),
+            ),
+        }
+    };
+    let old_offsets = old_text.as_deref().map(line_ranges).unwrap_or_default();
+    let new_offsets = new_text.as_deref().map(line_ranges).unwrap_or_default();
+
+    let mut hunks = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    if !binary && let Some(patch) = patch {
+        for h in 0..patch.num_hunks() {
+            let (info, count) = patch.hunk(h).map_err(git_error)?;
+            let mut lines: Vec<DiffLine> = Vec::with_capacity(count);
+            for l in 0..count {
+                let line = patch.line_in_hunk(h, l).map_err(git_error)?;
+                let origin = line.origin();
+                if matches!(origin, '=' | '>' | '<') {
+                    if let Some(last) = lines.last_mut() {
+                        last.no_newline = true;
+                    }
+                    continue;
+                }
+                let kind = match origin {
+                    '+' => LineKind::Added,
+                    '-' => LineKind::Removed,
+                    ' ' => LineKind::Context,
+                    _ => continue,
+                };
+                match kind {
+                    LineKind::Added => added += 1,
+                    LineKind::Removed => removed += 1,
+                    LineKind::Context => {}
+                }
+                let text = String::from_utf8_lossy(line.content());
+                let text = text.strip_suffix('\n').unwrap_or(&text);
+                let text = text.strip_suffix('\r').unwrap_or(text).to_owned();
+                let old_no = line.old_lineno();
+                let new_no = line.new_lineno();
+                let range = |offsets: &[std::ops::Range<usize>], no: Option<u32>| {
+                    no.and_then(|n| offsets.get(n as usize - 1).cloned())
+                };
+                lines.push(DiffLine {
+                    kind,
+                    old_no,
+                    new_no,
+                    text,
+                    no_newline: false,
+                    old_range: range(&old_offsets, old_no),
+                    new_range: range(&new_offsets, new_no),
+                });
+            }
+            let header = String::from_utf8_lossy(info.header())
+                .trim_end_matches(['\n', '\r'])
+                .to_owned();
+            hunks.push(Hunk {
+                index: h,
+                old_start: info.old_start(),
+                old_lines: info.old_lines(),
+                new_start: info.new_start(),
+                new_lines: info.new_lines(),
+                header,
+                lines,
+            });
+        }
+    }
+
+    Ok(FileDiff {
+        path: new_path,
+        old_path,
+        side,
+        status,
+        binary,
+        hunks,
+        old_text,
+        new_text,
+        added,
+        removed,
+        new_file,
+        deleted_file,
+        old_mode,
+        new_mode,
+    })
+}
+
+fn empty(path: &Path, side: DiffSide) -> FileDiff {
+    FileDiff {
+        path: path.to_path_buf(),
+        old_path: None,
+        side,
+        status: ChangeKind::Modified,
+        binary: false,
+        hunks: Vec::new(),
+        old_text: None,
+        new_text: None,
+        added: 0,
+        removed: 0,
+        new_file: false,
+        deleted_file: false,
+        old_mode: 0,
+        new_mode: 0,
+    }
+}
+
+fn index_text(repo: &git2::Repository, path: &Path) -> Option<String> {
+    let index = repo.index().ok()?;
+    let entry = index.get_path(path, 0)?;
+    let blob = repo.find_blob(entry.id).ok()?;
+    String::from_utf8(blob.content().to_vec()).ok()
+}
+
+fn head_text(repo: &git2::Repository, path: &Path) -> Option<String> {
+    let tree = repo.head().ok()?.peel_to_tree().ok()?;
+    let entry = tree.get_path(path).ok()?;
+    let blob = repo.find_blob(entry.id()).ok()?;
+    String::from_utf8(blob.content().to_vec()).ok()
+}
+
+/// The byte range of each line of `text`, without its `\n` or `\r\n`.
+fn line_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            let end = if i > start && text.as_bytes()[i - 1] == b'\r' {
+                i - 1
+            } else {
+                i
+            };
+            out.push(start..end);
+            start = i + 1;
+        }
+    }
+    if start < text.len() {
+        out.push(start..text.len());
+    }
+    out
+}
+
+/// One hunk as a minimal unified patch that `git apply` accepts.
+pub fn hunk_patch(diff: &FileDiff, hunk: usize) -> String {
+    let Some(h) = diff.hunks.get(hunk) else {
+        return String::new();
+    };
+    let old = diff.old_path.clone().unwrap_or_else(|| diff.path.clone());
+    let show = |p: &PathBuf| p.display().to_string();
+    let mut out = format!("diff --git a/{} b/{}\n", show(&old), show(&diff.path));
+    if diff.new_file {
+        out.push_str(&format!("new file mode {:06o}\n", diff.new_mode));
+    } else if diff.deleted_file {
+        out.push_str(&format!("deleted file mode {:06o}\n", diff.old_mode));
+    }
+    if diff.new_file {
+        out.push_str("--- /dev/null\n");
+    } else {
+        out.push_str(&format!("--- a/{}\n", show(&old)));
+    }
+    if diff.deleted_file {
+        out.push_str("+++ /dev/null\n");
+    } else {
+        out.push_str(&format!("+++ b/{}\n", show(&diff.path)));
+    }
+    out.push_str(&h.header);
+    out.push('\n');
+    for line in &h.lines {
+        out.push(match line.kind {
+            LineKind::Context => ' ',
+            LineKind::Added => '+',
+            LineKind::Removed => '-',
+        });
+        out.push_str(&line.text);
+        if has_cr(diff, line) {
+            out.push('\r');
+        }
+        out.push('\n');
+        if line.no_newline {
+            out.push_str("\\ No newline at end of file\n");
+        }
+    }
+    out
+}
+
+/// Whether the line ended in `\r\n` in its file (the text drops the `\r`).
+fn has_cr(diff: &FileDiff, line: &DiffLine) -> bool {
+    let (text, range) = match line.kind {
+        LineKind::Added => (&diff.new_text, &line.new_range),
+        _ => (&diff.old_text, &line.old_range),
+    };
+    match (text, range) {
+        (Some(text), Some(range)) => text.as_bytes().get(range.end) == Some(&b'\r'),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_ranges;
+
+    #[test]
+    fn line_ranges_skip_line_endings() {
+        let text = "a\r\nbc\nd";
+        let ranges = line_ranges(text);
+        let lines: Vec<&str> = ranges.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(lines, ["a", "bc", "d"]);
+    }
+}

@@ -20,11 +20,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use coris_git::{
-    ChangeKind, ChangeView, FileChange, GitError, Group, RefEntry, RefKind, RepoStatus, Repository,
-    Row, StashScope,
+    BranchChoice, ChangeKind, ChangeView, DiffSide, FileChange, FileDiff, GitError, Group,
+    RefEntry, RefKind, RepoStatus, Repository, Row, StashScope, SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -169,8 +171,52 @@ pub struct GitPanel {
     subscriptions: Vec<Subscription>,
 }
 
+/// A click on a change row, View Changes or View Staged Changes
+/// (`021-source-control-review`): `path` is `None` for a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenDiff {
+    pub repo: RepoId,
+    pub path: Option<PathBuf>,
+    pub side: DiffSide,
+}
+
+/// A block's status was read again, so open diffs of it can read again too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusChanged(pub RepoId);
+
+/// The branch button of a repository header was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenBranchPicker(pub RepoId);
+
+/// A switch or create call ended; `create_error` is git's refusal of a new
+/// branch, which the picker shows under its field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchOpFinished {
+    pub repo: RepoId,
+    pub create_error: Option<String>,
+}
+
 impl EventEmitter<OpenMerge> for GitPanel {}
 impl EventEmitter<TrustFolder> for GitPanel {}
+impl EventEmitter<OpenDiff> for GitPanel {}
+impl EventEmitter<StatusChanged> for GitPanel {}
+impl EventEmitter<OpenBranchPicker> for GitPanel {}
+impl EventEmitter<BranchOpFinished> for GitPanel {}
+
+/// What a hunk action does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HunkOp {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+/// What the branch picker asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BranchOp {
+    Switch(BranchChoice),
+    Create { name: String, start: Option<String> },
+}
 
 /// A git call of one block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,18 +231,35 @@ enum Op {
     Stash(StashScope),
     Commit(String),
     Sync,
+    StageHunk(FileDiff, usize),
+    UnstageHunk(FileDiff, usize),
+    DiscardHunk(FileDiff, usize),
+    Switch(BranchChoice),
+    CreateBranch { name: String, start: Option<String> },
+    StashAndSwitch(BranchChoice),
+    MigrateAndSwitch(BranchChoice),
+    ForceSwitch(BranchChoice),
 }
 
 /// What a finished call brings back: its own result, then the status and
 /// refs read after it.
 struct Outcome {
     result: Result<(), GitError>,
+    /// Migrate Changes left conflicts and kept the stash.
+    conflicts: bool,
     status: Result<RepoStatus, GitError>,
     refs: Option<Vec<RefEntry>>,
 }
 
 impl Op {
-    fn apply(&self, repo: &dyn Repository) -> Result<(), GitError> {
+    fn apply(&self, repo: &dyn Repository) -> Result<SwitchOutcome, GitError> {
+        match self {
+            Op::StashAndSwitch(branch) => return repo.stash_and_switch(branch),
+            Op::MigrateAndSwitch(branch) => return repo.migrate_and_switch(branch),
+            Op::ForceSwitch(branch) => return repo.force_switch(branch),
+            Op::Switch(branch) => return repo.switch(branch),
+            _ => {}
+        }
         match self {
             Op::Status => Ok(()),
             Op::Stage(path) => repo.stage(path),
@@ -208,13 +271,45 @@ impl Op {
             Op::Stash(scope) => repo.stash(*scope),
             Op::Commit(message) => repo.commit(message).map(drop),
             Op::Sync => repo.sync(),
+            Op::StageHunk(diff, hunk) => repo.stage_hunk(diff, *hunk),
+            Op::UnstageHunk(diff, hunk) => repo.unstage_hunk(diff, *hunk),
+            Op::DiscardHunk(diff, hunk) => repo.discard_hunk(diff, *hunk),
+            Op::CreateBranch { name, start } => repo.create_branch(name, start.as_deref()),
+            Op::Switch(_)
+            | Op::StashAndSwitch(_)
+            | Op::MigrateAndSwitch(_)
+            | Op::ForceSwitch(_) => {
+                unreachable!("handled above")
+            }
         }
+        .map(|()| SwitchOutcome::Switched)
     }
 
     /// Sync moves branches and a stash adds an entry, so the ref list is
     /// read again after them.
     fn reloads_refs(&self) -> bool {
-        matches!(self, Op::Status | Op::Sync | Op::Stash(_))
+        matches!(
+            self,
+            Op::Status
+                | Op::Sync
+                | Op::Stash(_)
+                | Op::Switch(_)
+                | Op::CreateBranch { .. }
+                | Op::StashAndSwitch(_)
+                | Op::MigrateAndSwitch(_)
+                | Op::ForceSwitch(_)
+        )
+    }
+
+    fn is_branch_op(&self) -> bool {
+        matches!(
+            self,
+            Op::Switch(_)
+                | Op::CreateBranch { .. }
+                | Op::StashAndSwitch(_)
+                | Op::MigrateAndSwitch(_)
+                | Op::ForceSwitch(_)
+        )
     }
 
     /// Runs git, and with it the repository's hooks and config programs.
@@ -409,9 +504,11 @@ impl GitPanel {
         let generation = self.generation;
         let task_op = op.clone();
         let task = cx.background_executor().spawn(async move {
-            let result = task_op.apply(&*repo);
+            let applied = task_op.apply(&*repo);
+            let conflicts = matches!(applied, Ok(SwitchOutcome::MigratedWithConflicts));
             Outcome {
-                result,
+                result: applied.map(drop),
+                conflicts,
                 status: repo.status(),
                 refs: task_op
                     .reloads_refs()
@@ -474,15 +571,109 @@ impl GitPanel {
                 // A status read that fails on its own (the folder went away)
                 // shows in the block; only the user's own calls open a dialog.
                 if op.writes() {
-                    let report = failure(&op, &error, &branch, self.retry(ix, cx));
-                    dialog::failure(report, window, cx);
+                    match (&op, &error) {
+                        (Op::Switch(choice), GitError::WouldOverwrite { files }) => {
+                            self.ask_switch(ix, choice.clone(), files.clone(), window, cx)
+                        }
+                        // The picker shows it under its field.
+                        (Op::CreateBranch { .. }, _) => {}
+                        _ => {
+                            let report = failure(&op, &error, &branch, self.retry(ix, cx));
+                            dialog::failure(report, window, cx);
+                        }
+                    }
                 }
             }
         }
+        if outcome.conflicts {
+            window.push_notification(
+                Notification::warning(
+                    "Changes migrated with conflicts. Resolve them in Merge Changes; \
+                     the stash was kept.",
+                ),
+                cx,
+            );
+        }
+        if op.is_branch_op() {
+            let create_error = match (&op, &self.repos[ix].error) {
+                (Op::CreateBranch { .. }, Some(error)) => Some(error.to_string()),
+                _ => None,
+            };
+            cx.emit(BranchOpFinished {
+                repo: ix,
+                create_error,
+            });
+        }
+        cx.emit(StatusChanged(ix));
         if self.repos[ix].stale {
             self.run(ix, Op::Status, window, cx);
         }
         cx.notify();
+    }
+
+    /// The four choices after git refused a switch over local changes.
+    fn ask_switch(
+        &mut self,
+        ix: usize,
+        choice: BranchChoice,
+        files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        let action = |make: fn(BranchChoice) -> Op| -> dialog::Action {
+            let (this, choice) = (this.clone(), choice.clone());
+            Rc::new(move |window, cx| {
+                let op = make(choice.clone());
+                this.update(cx, |this, cx| this.run(ix, op, window, cx))
+                    .ok();
+            })
+        };
+        dialog::switch_refused(
+            dialog::SwitchRefused {
+                branch: choice.name.clone().into(),
+                files: files.iter().map(|f| path_id(f).into()).collect(),
+                on_stash: action(Op::StashAndSwitch),
+                on_migrate: action(Op::MigrateAndSwitch),
+                on_force: action(Op::ForceSwitch),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// A hunk call from a diff tab: it shares the trust check, the busy
+    /// state, the error dialog and the reload of every other write.
+    pub(crate) fn run_hunk(
+        &mut self,
+        ix: usize,
+        kind: HunkOp,
+        diff: FileDiff,
+        hunk: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = match kind {
+            HunkOp::Stage => Op::StageHunk(diff, hunk),
+            HunkOp::Unstage => Op::UnstageHunk(diff, hunk),
+            HunkOp::Discard => Op::DiscardHunk(diff, hunk),
+        };
+        self.run(ix, op, window, cx);
+    }
+
+    /// A switch or create asked for by the branch picker.
+    pub(crate) fn run_branch(
+        &mut self,
+        ix: usize,
+        op: BranchOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = match op {
+            BranchOp::Switch(choice) => Op::Switch(choice),
+            BranchOp::Create { name, start } => Op::CreateBranch { name, start },
+        };
+        self.run(ix, op, window, cx);
     }
 
     /// The warning dialog before the first write in a folder that is not
@@ -773,6 +964,13 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::Stash(_) => "Stash failed",
         Op::Commit(_) => "Commit failed",
         Op::Sync => "Sync failed",
+        Op::StageHunk(..) => "Couldn\u{2019}t stage the hunk",
+        Op::UnstageHunk(..) => "Couldn\u{2019}t unstage the hunk",
+        Op::DiscardHunk(..) => "Couldn\u{2019}t discard the hunk",
+        Op::CreateBranch { .. } => "Couldn\u{2019}t create the branch",
+        Op::Switch(_) | Op::StashAndSwitch(_) | Op::MigrateAndSwitch(_) | Op::ForceSwitch(_) => {
+            "Couldn\u{2019}t switch branch"
+        }
     };
     let message = match error {
         _ if rejected => {
@@ -999,9 +1197,13 @@ impl GitPanel {
                         .text_size(size(theme::TEXT_BRANCH))
                         .child(branch),
                 )
-                .tooltip(|window, cx| {
-                    Tooltip::new(format!("Checkout branch ({NOT_YET})")).build(window, cx)
-                })
+                .cursor_pointer()
+                .role(Role::Button)
+                .hover(|style| style.bg(color(theme::BORDER_STRONG)))
+                .tooltip(|window, cx| Tooltip::new("Switch branch").build(window, cx))
+                .on_click(
+                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(OpenBranchPicker(ix))),
+                )
                 .test_support(),
         );
         let reason = sync_tooltip(status);
@@ -1292,12 +1494,21 @@ impl GitPanel {
                     }))
                     .test_support(),
                 )
-                .child(sidebar::disabled_action(
-                    format!("view-changes-{name}"),
-                    "View Changes",
-                    Codicon::DiffMultiple,
-                    NOT_YET,
-                ))
+                .child(
+                    sidebar::action(
+                        format!("view-changes-{name}"),
+                        "View Changes",
+                        Codicon::DiffMultiple,
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(OpenDiff {
+                            repo: ix,
+                            path: None,
+                            side: DiffSide::Unstaged,
+                        })
+                    }))
+                    .test_support(),
+                )
                 .child(
                     sidebar::action(
                         format!("discard-all-{name}"),
@@ -1332,12 +1543,21 @@ impl GitPanel {
                     }))
                     .test_support(),
                 )
-                .child(sidebar::disabled_action(
-                    format!("view-staged-{name}"),
-                    "View Staged Changes",
-                    Codicon::DiffMultiple,
-                    NOT_YET,
-                ))
+                .child(
+                    sidebar::action(
+                        format!("view-staged-{name}"),
+                        "View Staged Changes",
+                        Codicon::DiffMultiple,
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(OpenDiff {
+                            repo: ix,
+                            path: None,
+                            side: DiffSide::Staged,
+                        })
+                    }))
+                    .test_support(),
+                )
                 .child(
                     sidebar::action(
                         format!("unstage-all-{name}"),
@@ -1474,7 +1694,15 @@ impl GitPanel {
                     .child(coris_git::status_letter(change.kind).to_string()),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.select(ix, path.clone(), group, cx)
+                this.select(ix, path.clone(), group, cx);
+                // Merge rows only select; the 3-way view is `005`'s.
+                if let Some(side) = DiffSide::from_group(group) {
+                    cx.emit(OpenDiff {
+                        repo: ix,
+                        path: Some(path.clone()),
+                        side,
+                    });
+                }
             }))
             .test_support()
             .into_any_element()

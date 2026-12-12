@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Draft
+**Status**: Implemented (the visual walk of quickstart steps 2 to 6 against the design is still to do, T037)
 
 **Input**: The rest of milestone M4 in `docs/ARCHITECTURE.md` (source control: status, diff, hunk staging, commit, branches, sync). `004-git-panel` already shows the real repositories of the workspace with status, stage, unstage, discard, commit, sync and refs. This feature adds a diff view of a changed file opened from the Changes tab, staging, unstaging and discarding one hunk at a time, and switching to or creating a branch from the repository header. Done when a full commit, reviewed hunk by hunk on a new branch, is made without leaving the app.
 
@@ -178,7 +178,8 @@ Before reviewing an agent's work, or before committing their own, the developer 
 |---|---|---|
 | The diff pane sits under the commit graph in the Git Graph tab | A diff tab of its own in the center column | The graph is M5 (`005-git-graph`); the diff is needed now, and VS Code opens a change in its own tab. When the graph lands, its pane shows the same view. |
 | Header says "HEAD compared with working tree" | "Index compared with working tree" for Changes, "HEAD compared with index" for Staged Changes | The Changes group shows the working tree against the index; HEAD against the working tree would mix staged and unstaged changes. |
-| Split's old header shows "HEAD a1f3c9e" | The old side names HEAD with its short id, or "Index" | The old side of a Changes diff is the index. |
+| Split's old header shows "HEAD a1f3c9e" | The old side says "HEAD" (Staged Changes) or "Index" (Changes), without the short id | The old side of a Changes diff is the index. `coris_git` has no call for HEAD's id yet; the label is the same otherwise. |
 | Stage hunk and Discard hunk chips in the pane header | Actions on each hunk's header line, shown on hover | Clarification 2026-12-12: no "current hunk" to guess, as in VS Code. |
 | Comment to agent chip | Not shown | M6. |
 | No branch picker drawn | A popup like the command palette | The design has no picker yet. |
+| Not in the design | Branch age as "3 days ago"; the picker's list scrolls after `PICKER_LIST_HEIGHT` (320) | The design has no picker yet. |

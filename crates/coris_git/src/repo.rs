@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 
 use crate::status::git_error;
 use crate::{
-    ChangeKind, CommitId, GitError, Group, Head, RefEntry, RefKind, RepoStatus, Repository,
-    StashScope, refs, status,
+    BranchChoice, ChangeKind, CommitId, DiffSide, FileDiff, GitError, Group, Head, RefEntry,
+    RefKind, RepoStatus, Repository, StashScope, SwitchOutcome, branch, diff, refs, status,
 };
 
 /// A repository on disk. Holds no open handle: every call opens it again, so
@@ -140,6 +140,95 @@ impl GitRepository {
         Ok(diff.deltas().len() > 0)
     }
 
+    /// The commit `refs/stash` points to, if any stash exists.
+    fn stash_tip(&self) -> Result<Option<String>, GitError> {
+        match self.run_git(&["rev-parse", "-q", "--verify", "refs/stash"], None) {
+            Ok(id) => Ok(Some(id)),
+            Err(GitError::Command(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Runs `git switch` for a choice; a refusal for colliding files comes
+    /// back as `WouldOverwrite`.
+    fn run_switch(&self, branch: &BranchChoice, discard: bool) -> Result<(), GitError> {
+        let mut args: Vec<String> = vec!["switch".into()];
+        if discard {
+            args.push("--discard-changes".into());
+        }
+        if branch.remote {
+            let local = branch
+                .name
+                .split_once('/')
+                .map_or(branch.name.as_str(), |(_, rest)| rest);
+            let exists = self
+                .repo()?
+                .find_branch(local, git2::BranchType::Local)
+                .is_ok();
+            if exists {
+                args.push(local.to_owned());
+            } else {
+                args.push("--track".into());
+                args.push(branch.name.clone());
+            }
+        } else {
+            args.push(branch.name.clone());
+        }
+        self.run_git(&args, None)
+            .map(drop)
+            .map_err(|error| match error {
+                GitError::Command(text) => match branch::parse_would_overwrite(&text) {
+                    Some(files) => GitError::WouldOverwrite { files },
+                    None => GitError::Command(text),
+                },
+                other => other,
+            })
+    }
+
+    /// Stashes everything (tracked and untracked). `true` when a stash entry
+    /// was created.
+    fn stash_for_switch(&self) -> Result<bool, GitError> {
+        let from = status::head(&self.repo()?)?.label().to_owned();
+        let before = self.stash_tip()?;
+        self.run_git(
+            &[
+                "stash".to_owned(),
+                "push".into(),
+                "-q".into(),
+                "--include-untracked".into(),
+                "-m".into(),
+                format!("Coris: changes from {from}"),
+            ],
+            None,
+        )?;
+        Ok(self.stash_tip()? != before)
+    }
+
+    fn apply_hunk(
+        &self,
+        diff: &FileDiff,
+        hunk: usize,
+        side: DiffSide,
+        args: &[&str],
+    ) -> Result<(), GitError> {
+        if diff.side != side {
+            return Err(GitError::Command(
+                "fatal: this hunk is on the other side of the index".into(),
+            ));
+        }
+        if hunk >= diff.hunks.len() {
+            return Err(GitError::Command(format!(
+                "fatal: the file has no hunk {hunk}"
+            )));
+        }
+        inside(&diff.path)?;
+        let patch = diff::hunk_patch(diff, hunk);
+        let mut all = vec!["apply"];
+        all.extend_from_slice(args);
+        all.extend(["--whitespace=nowarn", "-"]);
+        self.run_git(&all, Some(patch.as_bytes())).map(drop)
+    }
+
     fn has_conflicts(&self) -> Result<bool, GitError> {
         let repo = self.repo()?;
         let index = repo.index().map_err(git_error)?;
@@ -148,7 +237,7 @@ impl GitRepository {
 }
 
 /// A path must be relative and stay inside the repository.
-fn inside(path: &Path) -> Result<(), GitError> {
+pub(crate) fn inside(path: &Path) -> Result<(), GitError> {
     let ok = path.components().next().is_some()
         && path
             .components()
@@ -301,6 +390,92 @@ impl Repository for GitRepository {
             });
         }
         self.run_git(&["push"], None).map(drop)
+    }
+
+    fn diff(&self, path: &Path, side: DiffSide) -> Result<FileDiff, GitError> {
+        diff::read(&self.repo()?, &self.root, path, side)
+    }
+
+    fn branch_choices(&self) -> Result<Vec<BranchChoice>, GitError> {
+        branch::choices(&self.repo()?)
+    }
+
+    fn stage_hunk(&self, diff: &FileDiff, hunk: usize) -> Result<(), GitError> {
+        if diff.side == DiffSide::Unstaged
+            && diff.status == ChangeKind::Untracked
+            && hunk < diff.hunks.len()
+        {
+            return self.run_on_path(&["add"], &diff.path);
+        }
+        self.apply_hunk(diff, hunk, DiffSide::Unstaged, &["--cached"])
+    }
+
+    fn unstage_hunk(&self, diff: &FileDiff, hunk: usize) -> Result<(), GitError> {
+        self.apply_hunk(diff, hunk, DiffSide::Staged, &["--cached", "--reverse"])
+    }
+
+    fn discard_hunk(&self, diff: &FileDiff, hunk: usize) -> Result<(), GitError> {
+        if diff.side == DiffSide::Unstaged
+            && diff.status == ChangeKind::Untracked
+            && hunk < diff.hunks.len()
+        {
+            return self.discard(&diff.path);
+        }
+        self.apply_hunk(diff, hunk, DiffSide::Unstaged, &["--reverse"])
+    }
+
+    fn switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        if branch.current {
+            return Ok(SwitchOutcome::Switched);
+        }
+        self.run_switch(branch, false)?;
+        Ok(SwitchOutcome::Switched)
+    }
+
+    fn create_branch(&self, name: &str, start: Option<&str>) -> Result<(), GitError> {
+        branch::is_valid_branch_name(name)?;
+        let mut args = vec!["switch", "-c", name];
+        if let Some(start) = start {
+            args.push(start);
+        }
+        self.run_git(&args, None).map(drop)
+    }
+
+    fn stash_and_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        let stashed = self.stash_for_switch()?;
+        if let Err(error) = self.run_switch(branch, false) {
+            if stashed {
+                let _ = self.run_git(&["stash", "pop", "-q"], None);
+            }
+            return Err(error);
+        }
+        Ok(SwitchOutcome::Switched)
+    }
+
+    fn migrate_and_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        let stashed = self.stash_for_switch()?;
+        if let Err(error) = self.run_switch(branch, false) {
+            if stashed {
+                let _ = self.run_git(&["stash", "pop", "-q"], None);
+            }
+            return Err(error);
+        }
+        if stashed && let Err(error) = self.run_git(&["stash", "pop", "-q"], None) {
+            return if self.has_conflicts()? {
+                Ok(SwitchOutcome::MigratedWithConflicts)
+            } else {
+                Err(error)
+            };
+        }
+        Ok(SwitchOutcome::Switched)
+    }
+
+    fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        if branch.current {
+            return Ok(SwitchOutcome::Switched);
+        }
+        self.run_switch(branch, true)?;
+        Ok(SwitchOutcome::Switched)
     }
 }
 

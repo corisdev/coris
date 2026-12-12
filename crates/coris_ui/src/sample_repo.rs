@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
-    ChangeKind, CommitId, FileChange, GitError, Head, RefDetail, RefEntry, RefKind, RepoStatus,
-    Repository, StashScope,
+    BranchChoice, ChangeKind, CommitId, DiffSide, FileChange, FileDiff, GitError, Head, RefDetail,
+    RefEntry, RefKind, RepoStatus, Repository, StashScope, SwitchOutcome,
 };
 
 use crate::sample::{SampleRef, SampleRepo};
@@ -302,6 +302,46 @@ impl Repository for SampleRepository {
         })?;
         self.syncs.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn diff(&self, _path: &Path, _side: DiffSide) -> Result<FileDiff, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn branch_choices(&self) -> Result<Vec<BranchChoice>, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn stage_hunk(&self, _diff: &FileDiff, _hunk: usize) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn unstage_hunk(&self, _diff: &FileDiff, _hunk: usize) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn discard_hunk(&self, _diff: &FileDiff, _hunk: usize) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn switch(&self, _branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn create_branch(&self, _name: &str, _start: Option<&str>) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn stash_and_switch(&self, _branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn migrate_and_switch(&self, _branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn force_switch(&self, _branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
+        Err(GitError::Unsupported)
     }
 }
 

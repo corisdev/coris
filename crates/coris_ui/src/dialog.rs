@@ -225,6 +225,104 @@ pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// "Switch to <branch>?": git refused because local changes collide.
+pub struct SwitchRefused {
+    pub branch: SharedString,
+    /// Colliding files, as paths.
+    pub files: Vec<SharedString>,
+    pub on_stash: Action,
+    pub on_migrate: Action,
+    /// Runs after the second, destructive confirmation.
+    pub on_force: Action,
+}
+
+/// The four choices when a switch would overwrite local changes: Cancel
+/// (the default), Stash & Switch, Migrate Changes, Force Switch.
+pub fn switch_refused(d: SwitchRefused, window: &mut Window, cx: &mut App) {
+    let SwitchRefused {
+        branch,
+        files,
+        on_stash,
+        on_migrate,
+        on_force,
+    } = d;
+    let cancel_focus = cx.focus_handle();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let mono = Fonts::mono(cx);
+        let mut list = div().flex().flex_col().mt(size(theme::SPACE_6));
+        for file in files.iter().take(10) {
+            list = list.child(
+                div()
+                    .font_family(mono.clone())
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(file.clone()),
+            );
+        }
+        if files.len() > 10 {
+            list = list.child(
+                div()
+                    .text_color(color(theme::MUTED))
+                    .child(format!("and {} more", files.len() - 10)),
+            );
+        }
+        let body = div()
+            .flex()
+            .flex_col()
+            .child("Your local changes would be overwritten:")
+            .child(list);
+        let (stash, migrate, force) = (on_stash.clone(), on_migrate.clone(), on_force.clone());
+        let count = files.len();
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            button("dialog-stash", "Stash & Switch".into(), theme::ELEVATED)
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .border_color(color(theme::BORDER_STRONG))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    window.close_dialog(cx);
+                    stash(window, cx);
+                })
+                .into_any_element(),
+            button("dialog-migrate", "Migrate Changes".into(), theme::ELEVATED)
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .border_color(color(theme::BORDER_STRONG))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    window.close_dialog(cx);
+                    migrate(window, cx);
+                })
+                .into_any_element(),
+            button("dialog-force", "Force Switch".into(), theme::ELEVATED)
+                .text_color(color(theme::DANGER))
+                .border_color(color(theme::BORDER_STRONG))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    window.close_dialog(cx);
+                    let files = if count == 1 { "file" } else { "files" };
+                    destructive(
+                        Destructive {
+                            title: format!("Discard local changes to {count} {files}?").into(),
+                            names: Vec::new(),
+                            consequence: "This can't be undone.".into(),
+                            confirm: "Discard and switch".into(),
+                            on_confirm: force.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH_WIDE,
+            Level::Warning,
+            format!("Switch to {branch}?").into(),
+            body.into_any_element(),
+            footer,
+        )
+        // Enter confirms the dialog: here that is Cancel.
+        .on_ok(|_, _, _| true)
+    });
+}
+
 pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
     let Failure {
         title,

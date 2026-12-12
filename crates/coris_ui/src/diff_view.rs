@@ -1,0 +1,1439 @@
+//! The diff tab (`specs/021-source-control-review`): one file's change, or
+//! every file of a group, in Unified or Split mode, with syntax colors and a
+//! hover action bar on each hunk.
+//!
+//! [`Diffs`] owns the open tabs, like `Editors` does for files. A tab reads
+//! its diff on the background executor ([`coris_git::Repository::diff`]),
+//! shows the rows at once and fills in the colors when the highlighter is
+//! done. [`Shell`] draws the tab and routes the hunk actions through the git
+//! panel, so they share its trust check, busy state and error dialog.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use coris_git::{DiffSide, FileDiff, GitError, Group, LineKind, Repository};
+use coris_project::doc::language_for;
+use gpui_kit::base::input::Rope;
+use gpui_kit::component::highlighter::SyntaxHighlighter;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _, Window, div,
+    uniform_list,
+};
+
+use crate::dialog::{self, Destructive};
+use crate::git_panel::{HunkOp, OpenDiff, RepoId, icon_button, path_id};
+use crate::icons::{Codicon, codicon};
+use crate::syntax;
+use crate::theme::{self, color, size};
+use crate::widgets::Fonts;
+use crate::{CenterTab, Shell};
+
+/// Identifies an open diff tab while it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DiffId(pub usize);
+
+/// Unified or Split, one choice for every tab for the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiffMode {
+    #[default]
+    Unified,
+    Split,
+}
+
+/// What a tab shows; one tab per key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffKey {
+    File {
+        root: PathBuf,
+        path: PathBuf,
+        side: DiffSide,
+    },
+    Group {
+        root: PathBuf,
+        side: DiffSide,
+    },
+}
+
+impl DiffKey {
+    pub fn root(&self) -> &Path {
+        match self {
+            DiffKey::File { root, .. } | DiffKey::Group { root, .. } => root,
+        }
+    }
+
+    pub fn side(&self) -> DiffSide {
+        match self {
+            DiffKey::File { side, .. } | DiffKey::Group { side, .. } => *side,
+        }
+    }
+}
+
+/// One drawn row; line and hunk positions index into [`DiffData::diffs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DisplayRow {
+    /// The file's name, in group tabs.
+    FileHeader {
+        file: usize,
+    },
+    HunkHeader {
+        file: usize,
+        hunk: usize,
+    },
+    Unified {
+        file: usize,
+        hunk: usize,
+        line: usize,
+    },
+    Split {
+        file: usize,
+        hunk: usize,
+        left: Option<usize>,
+        right: Option<usize>,
+    },
+    Binary {
+        file: usize,
+    },
+    Empty,
+}
+
+/// Highlight colors of both sides of one file, as byte ranges of its texts.
+#[derive(Debug, Clone, Default)]
+pub struct FileStyles {
+    old: Vec<(Range<usize>, Hsla)>,
+    new: Vec<(Range<usize>, Hsla)>,
+}
+
+/// What a tab draws; replaced as a whole when a read or the colors arrive.
+#[derive(Debug, Default)]
+pub struct DiffData {
+    pub diffs: Vec<FileDiff>,
+    styles: Vec<FileStyles>,
+    unified: Vec<DisplayRow>,
+    split: Vec<DisplayRow>,
+    grouped: bool,
+}
+
+impl DiffData {
+    fn new(diffs: Vec<FileDiff>, grouped: bool) -> Self {
+        Self {
+            unified: unified_rows(&diffs, grouped),
+            split: split_rows(&diffs, grouped),
+            styles: Vec::new(),
+            diffs,
+            grouped,
+        }
+    }
+
+    fn rows(&self, mode: DiffMode) -> &[DisplayRow] {
+        match mode {
+            DiffMode::Unified => &self.unified,
+            DiffMode::Split => &self.split,
+        }
+    }
+}
+
+pub struct DiffTab {
+    pub id: DiffId,
+    pub key: DiffKey,
+    repo: Arc<dyn Repository>,
+    pub data: Arc<DiffData>,
+    pub busy: bool,
+    pub error: Option<String>,
+    generation: u64,
+}
+
+impl DiffTab {
+    /// "<file> (Working Tree)", "<file> (Index)", "Changes", "Staged Changes".
+    pub fn label(&self) -> String {
+        match &self.key {
+            DiffKey::File { path, side, .. } => {
+                let name = path
+                    .file_name()
+                    .map_or_else(|| path_id(path), |n| n.to_string_lossy().into_owned());
+                match side {
+                    DiffSide::Unstaged => format!("{name} (Working Tree)"),
+                    DiffSide::Staged => format!("{name} (Index)"),
+                }
+            }
+            DiffKey::Group { side, .. } => match side {
+                DiffSide::Unstaged => Group::Unstaged.title().to_owned(),
+                DiffSide::Staged => Group::Staged.title().to_owned(),
+            },
+        }
+    }
+}
+
+/// The open diff tabs.
+#[derive(Default)]
+pub struct Diffs {
+    tabs: Vec<DiffTab>,
+    pub mode: DiffMode,
+    next: usize,
+}
+
+impl Diffs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn tabs(&self) -> &[DiffTab] {
+        &self.tabs
+    }
+
+    pub fn tab(&self, id: DiffId) -> Option<&DiffTab> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    /// Opens the tab for `key`, or the one that exists, and reads it.
+    pub fn open(
+        &mut self,
+        key: DiffKey,
+        repo: Arc<dyn Repository>,
+        cx: &mut Context<Self>,
+    ) -> DiffId {
+        let id = match self.tabs.iter().find(|t| t.key == key) {
+            Some(tab) => tab.id,
+            None => {
+                let id = DiffId(self.next);
+                self.next += 1;
+                let grouped = matches!(key, DiffKey::Group { .. });
+                self.tabs.push(DiffTab {
+                    id,
+                    key,
+                    repo,
+                    data: Arc::new(DiffData::new(Vec::new(), grouped)),
+                    busy: false,
+                    error: None,
+                    generation: 0,
+                });
+                id
+            }
+        };
+        self.read(id, cx);
+        id
+    }
+
+    pub fn close(&mut self, id: DiffId, cx: &mut Context<Self>) {
+        self.tabs.retain(|t| t.id != id);
+        cx.notify();
+    }
+
+    pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        cx.notify();
+    }
+
+    /// Reads again every tab of the repository at `root`.
+    pub fn reload_root(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let ids: Vec<DiffId> = self
+            .tabs
+            .iter()
+            .filter(|t| t.key.root() == root)
+            .map(|t| t.id)
+            .collect();
+        for id in ids {
+            self.read(id, cx);
+        }
+    }
+
+    fn read(&mut self, id: DiffId, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        tab.busy = true;
+        tab.generation += 1;
+        let generation = tab.generation;
+        let (repo, key) = (tab.repo.clone(), tab.key.clone());
+        let task = cx
+            .background_executor()
+            .spawn(async move { read_diffs(&*repo, &key) });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let to_color = this
+                .update(cx, |this, cx| this.finish(id, generation, result, cx))
+                .ok()
+                .flatten();
+            let Some(diffs) = to_color else { return };
+            let styles = cx
+                .background_executor()
+                .spawn(async move { diffs.iter().map(highlight).collect::<Vec<_>>() })
+                .await;
+            this.update(cx, |this, cx| this.apply_styles(id, generation, styles, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Takes a finished read; returns the diffs to color when it is current.
+    fn finish(
+        &mut self,
+        id: DiffId,
+        generation: u64,
+        result: Result<Vec<FileDiff>, GitError>,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<FileDiff>> {
+        let tab = self.tabs.iter_mut().find(|t| t.id == id)?;
+        if tab.generation != generation {
+            return None;
+        }
+        tab.busy = false;
+        cx.notify();
+        match result {
+            Ok(diffs) => {
+                tab.error = None;
+                let grouped = matches!(tab.key, DiffKey::Group { .. });
+                let to_color = diffs.clone();
+                tab.data = Arc::new(DiffData::new(diffs, grouped));
+                Some(to_color)
+            }
+            Err(error) => {
+                tab.error = Some(error.to_string());
+                None
+            }
+        }
+    }
+
+    fn apply_styles(
+        &mut self,
+        id: DiffId,
+        generation: u64,
+        styles: Vec<FileStyles>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        if tab.generation != generation {
+            return;
+        }
+        let old = &tab.data;
+        tab.data = Arc::new(DiffData {
+            diffs: old.diffs.clone(),
+            styles,
+            unified: old.unified.clone(),
+            split: old.split.clone(),
+            grouped: old.grouped,
+        });
+        cx.notify();
+    }
+}
+
+/// The diffs of a tab: one file, or every file of the group in status order.
+fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<Vec<FileDiff>, GitError> {
+    match key {
+        DiffKey::File { path, side, .. } => Ok(vec![repo.diff(path, *side)?]),
+        DiffKey::Group { side, .. } => {
+            let wanted = match side {
+                DiffSide::Unstaged => Group::Unstaged,
+                DiffSide::Staged => Group::Staged,
+            };
+            let mut out = Vec::new();
+            for change in repo.status()?.changes {
+                if coris_git::group(&change) == wanted {
+                    out.push(repo.diff(&change.path, *side)?);
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Syntax colors of both texts of a file.
+fn highlight(diff: &FileDiff) -> FileStyles {
+    let colors = |text: &Option<String>| -> Vec<(Range<usize>, Hsla)> {
+        let Some(text) = text else { return Vec::new() };
+        let mut highlighter = SyntaxHighlighter::new(language_for(&diff.path));
+        highlighter.update(None, &Rope::from(text.as_str()), None);
+        let theme = syntax::one_dark_pro();
+        let mut found: Vec<(Range<usize>, Hsla)> = highlighter
+            .styles(&(0..text.len()), theme.as_ref())
+            .into_iter()
+            .filter_map(|(range, style)| style.color.map(|c| (range, c)))
+            .collect();
+        found.sort_by_key(|(r, _)| r.start);
+        // Disjoint and in order, so a line finds its pieces by bisection.
+        let mut end = 0;
+        found.retain_mut(|(range, _)| {
+            range.start = range.start.max(end);
+            end = end.max(range.end);
+            range.start < range.end
+        });
+        found
+    };
+    FileStyles {
+        old: colors(&diff.old_text),
+        new: colors(&diff.new_text),
+    }
+}
+
+/// The colors of the part of a text that one line covers, relative to it.
+fn line_styles(
+    all: &[(Range<usize>, Hsla)],
+    range: &Range<usize>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let first = all.partition_point(|(r, _)| r.end <= range.start);
+    all[first..]
+        .iter()
+        .take_while(|(r, _)| r.start < range.end)
+        .map(|(r, c)| {
+            (
+                r.start.max(range.start) - range.start..r.end.min(range.end) - range.start,
+                HighlightStyle {
+                    color: Some(*c),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect()
+}
+
+/// Unified rows: per file its header (group tabs), then per hunk its header
+/// and every line.
+pub fn unified_rows(diffs: &[FileDiff], grouped: bool) -> Vec<DisplayRow> {
+    rows_with(diffs, grouped, |file, hunk, h, out| {
+        for line in 0..h.lines.len() {
+            out.push(DisplayRow::Unified { file, hunk, line });
+        }
+    })
+}
+
+/// Split rows: a block of removed lines and the added lines after it are
+/// paired side by side, the shorter side padded with empty rows.
+pub fn split_rows(diffs: &[FileDiff], grouped: bool) -> Vec<DisplayRow> {
+    rows_with(diffs, grouped, |file, hunk, h, out| {
+        let lines = &h.lines;
+        let mut at = 0;
+        while at < lines.len() {
+            if lines[at].kind == LineKind::Context {
+                out.push(DisplayRow::Split {
+                    file,
+                    hunk,
+                    left: Some(at),
+                    right: Some(at),
+                });
+                at += 1;
+                continue;
+            }
+            let removed_start = at;
+            while at < lines.len() && lines[at].kind == LineKind::Removed {
+                at += 1;
+            }
+            let added_start = at;
+            while at < lines.len() && lines[at].kind == LineKind::Added {
+                at += 1;
+            }
+            let (removed, added) = (added_start - removed_start, at - added_start);
+            for k in 0..removed.max(added) {
+                out.push(DisplayRow::Split {
+                    file,
+                    hunk,
+                    left: (k < removed).then_some(removed_start + k),
+                    right: (k < added).then_some(added_start + k),
+                });
+            }
+        }
+    })
+}
+
+fn rows_with(
+    diffs: &[FileDiff],
+    grouped: bool,
+    mut lines: impl FnMut(usize, usize, &coris_git::Hunk, &mut Vec<DisplayRow>),
+) -> Vec<DisplayRow> {
+    let mut out = Vec::new();
+    for (file, diff) in diffs.iter().enumerate() {
+        if diff.hunks.is_empty() && !diff.binary {
+            continue;
+        }
+        if grouped {
+            out.push(DisplayRow::FileHeader { file });
+        }
+        if diff.binary {
+            out.push(DisplayRow::Binary { file });
+        }
+        for (hunk, h) in diff.hunks.iter().enumerate() {
+            out.push(DisplayRow::HunkHeader { file, hunk });
+            lines(file, hunk, h, &mut out);
+        }
+    }
+    if out.is_empty() {
+        out.push(DisplayRow::Empty);
+    }
+    out
+}
+
+fn element_id(text: String) -> ElementId {
+    ElementId::Name(text.into())
+}
+
+/// A tab's label for the center tab bar.
+pub struct DiffTabInfo {
+    pub id: DiffId,
+    pub label: String,
+}
+
+/// Everything a row needs to draw itself.
+struct RowContext {
+    tab: DiffId,
+    side: DiffSide,
+    grouped: bool,
+    data: Arc<DiffData>,
+    mono: SharedString,
+}
+
+impl Shell {
+    pub(crate) fn diff_tabs(&self, cx: &App) -> Vec<DiffTabInfo> {
+        self.diffs
+            .read(cx)
+            .tabs()
+            .iter()
+            .map(|t| DiffTabInfo {
+                id: t.id,
+                label: t.label(),
+            })
+            .collect()
+    }
+
+    /// A click on a change row or View Changes: shows the diff in a tab.
+    pub(crate) fn open_diff(&mut self, open: OpenDiff, cx: &mut Context<Self>) {
+        let Some((repo, root)) = self
+            .git
+            .read(cx)
+            .repos
+            .get(open.repo)
+            .map(|b| (b.repo.clone(), b.root.clone()))
+        else {
+            return;
+        };
+        let key = match open.path {
+            Some(path) => DiffKey::File {
+                root,
+                path,
+                side: open.side,
+            },
+            None => DiffKey::Group {
+                root,
+                side: open.side,
+            },
+        };
+        let id = self.diffs.update(cx, |diffs, cx| diffs.open(key, repo, cx));
+        self.select_center(CenterTab::Diff(id), cx);
+    }
+
+    pub(crate) fn close_diff(&mut self, id: DiffId, cx: &mut Context<Self>) {
+        let was_active = self.center == CenterTab::Diff(id);
+        self.diffs.update(cx, |diffs, cx| diffs.close(id, cx));
+        if was_active {
+            self.center = self.live_tab(self.previous, cx);
+        }
+        cx.notify();
+    }
+
+    /// `tab` if it is still open, else the chat.
+    pub(crate) fn live_tab(&self, tab: CenterTab, cx: &App) -> CenterTab {
+        let open = match tab {
+            CenterTab::File(id) => self.editors.read(cx).doc(id).is_some(),
+            CenterTab::Diff(id) => self.diffs.read(cx).tab(id).is_some(),
+            _ => true,
+        };
+        if open { tab } else { CenterTab::Chat }
+    }
+
+    /// A status read of the repository at `repo` finished.
+    pub(crate) fn diffs_status_changed(&mut self, repo: RepoId, cx: &mut Context<Self>) {
+        let Some(root) = self.git.read(cx).repos.get(repo).map(|b| b.root.clone()) else {
+            return;
+        };
+        self.diffs
+            .update(cx, |diffs, cx| diffs.reload_root(&root, cx));
+    }
+
+    /// Stage, Unstage or Discard on a hunk header.
+    fn hunk_action(
+        &mut self,
+        tab: DiffId,
+        file: usize,
+        hunk: usize,
+        op: HunkOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((diff, root)) = self
+            .diffs
+            .read(cx)
+            .tab(tab)
+            .and_then(|t| Some((t.data.diffs.get(file)?.clone(), t.key.root().to_path_buf())))
+        else {
+            return;
+        };
+        let name = diff
+            .path
+            .file_name()
+            .map_or_else(|| path_id(&diff.path), |n| n.to_string_lossy().into_owned());
+        let git = self.git.downgrade();
+        let run: dialog::Action = Rc::new(move |window, cx| {
+            let diff = diff.clone();
+            git.update(cx, |git, cx| {
+                if let Some(ix) = git.repos.iter().position(|b| b.root == root) {
+                    git.run_hunk(ix, op, diff, hunk, window, cx);
+                }
+            })
+            .ok();
+        });
+        match op {
+            HunkOp::Stage | HunkOp::Unstage => run(window, cx),
+            HunkOp::Discard => dialog::destructive(
+                Destructive {
+                    title: format!("Discard this change in {name}?").into(),
+                    names: Vec::new(),
+                    consequence: "This can't be undone.".into(),
+                    confirm: "Discard hunk".into(),
+                    on_confirm: run,
+                },
+                window,
+                cx,
+            ),
+        }
+    }
+
+    /// The body of a diff tab.
+    pub(crate) fn diff_body(&mut self, id: DiffId, cx: &mut Context<Self>) -> AnyElement {
+        let mode = self.diffs.read(cx).mode;
+        let Some((key, data, error, label)) = self
+            .diffs
+            .read(cx)
+            .tab(id)
+            .map(|t| (t.key.clone(), t.data.clone(), t.error.clone(), t.label()))
+        else {
+            return div().id("diff-view").flex_1().into_any_element();
+        };
+        let side = key.side();
+        let mono = Fonts::mono(cx);
+        let title = match &key {
+            DiffKey::File { path, .. } => path_id(path),
+            DiffKey::Group { .. } => label,
+        };
+        let compared = match side {
+            DiffSide::Unstaged => "Index compared with working tree",
+            DiffSide::Staged => "HEAD compared with index",
+        };
+        let chip = |mode_id: &'static str, text: &'static str, this: DiffMode| {
+            let active = mode == this;
+            div()
+                .id(mode_id)
+                .h(size(theme::DIFF_CHIP_HEIGHT))
+                .px(size(theme::SPACE_8))
+                .flex()
+                .items_center()
+                .rounded(size(theme::RADIUS_CHIP))
+                .border_1()
+                .border_color(color(if active {
+                    theme::PRIMARY
+                } else {
+                    theme::BORDER_STRONG
+                }))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(if active {
+                    theme::FOREGROUND_BRIGHT
+                } else {
+                    theme::FOREGROUND
+                }))
+                .cursor_pointer()
+                .child(text)
+                .on_click(cx.listener(move |this_shell, _: &ClickEvent, _, cx| {
+                    this_shell
+                        .diffs
+                        .update(cx, |diffs, cx| diffs.set_mode(this, cx))
+                }))
+                .test_support()
+        };
+        let header = div()
+            .id("diff-header")
+            .h(size(theme::DIFF_HEADER_HEIGHT))
+            .flex_shrink_0()
+            .px(size(theme::SPACE_14))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_10))
+            .bg(color(theme::PANEL))
+            .border_b_1()
+            .border_color(color(theme::BORDER))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono.clone())
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child(compared),
+            )
+            .child(div().flex_1())
+            .child(chip("diff-mode-unified", "Unified", DiffMode::Unified))
+            .child(chip("diff-mode-split", "Split", DiffMode::Split))
+            .test_support();
+
+        let rows = data.rows(mode).len();
+        let context = Rc::new(RowContext {
+            tab: id,
+            side,
+            grouped: data.grouped,
+            data: data.clone(),
+            mono,
+        });
+        let list = uniform_list(
+            "diff-lines",
+            rows,
+            cx.processor(move |_, range: Range<usize>, _, cx| {
+                range
+                    .map(|at| render_row(&context, mode, at, cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0();
+
+        let (added, removed) = data
+            .diffs
+            .iter()
+            .fold((0, 0), |(a, r), d| (a + d.added, r + d.removed));
+        div()
+            .id("diff-view")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .when(mode == DiffMode::Split, |this| {
+                this.child(split_headers(side, added, removed))
+            })
+            .when_some(error, |this, error| {
+                this.child(
+                    div()
+                        .id("diff-error")
+                        .px(size(theme::SPACE_14))
+                        .py(size(theme::SPACE_8))
+                        .text_color(color(theme::DANGER))
+                        .child(error)
+                        .test_support(),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .py(size(theme::SPACE_6))
+                    .child(list),
+            )
+            .test_support()
+            .into_any_element()
+    }
+}
+
+fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoElement {
+    let (old, new) = match side {
+        DiffSide::Unstaged => ("Index", "Working tree"),
+        DiffSide::Staged => ("HEAD", "Index"),
+    };
+    let cell = |id: &'static str| {
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .h(size(theme::SPLIT_HEADER_HEIGHT))
+            .px(size(theme::SPACE_14))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::MUTED))
+    };
+    div()
+        .flex()
+        .flex_shrink_0()
+        .bg(color(theme::PANEL))
+        .border_b_1()
+        .border_color(color(theme::BORDER))
+        .child(cell("diff-split-old").child(old).test_support())
+        .child(
+            cell("diff-split-new")
+                .border_l_1()
+                .border_color(color(theme::BORDER))
+                .child(new)
+                .child(
+                    div()
+                        .text_color(color(theme::SUCCESS))
+                        .child(format!("+{added}")),
+                )
+                .child(
+                    div()
+                        .text_color(color(theme::DANGER))
+                        .child(format!("-{removed}")),
+                )
+                .test_support(),
+        )
+}
+
+fn row_base(mono: &SharedString) -> Div {
+    div()
+        .h(size(theme::LINE_HEIGHT_CODE))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .font_family(mono.clone())
+        .text_size(size(theme::TEXT_BASE))
+        .whitespace_nowrap()
+        .overflow_hidden()
+}
+
+fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>) -> AnyElement {
+    let rows = c.data.rows(mode);
+    match rows[at].clone() {
+        DisplayRow::Empty => row_base(&c.mono)
+            .id("diff-empty")
+            .px(size(theme::SPACE_14))
+            .text_color(color(theme::MUTED))
+            .child("No changes")
+            .test_support()
+            .into_any_element(),
+        DisplayRow::Binary { .. } => row_base(&c.mono)
+            .id("diff-binary")
+            .px(size(theme::SPACE_14))
+            .text_color(color(theme::MUTED))
+            .child("Binary file not shown")
+            .test_support()
+            .into_any_element(),
+        DisplayRow::FileHeader { file } => {
+            let path = path_id(&c.data.diffs[file].path);
+            row_base(&c.mono)
+                .id(element_id(format!("diff-file-{path}")))
+                .px(size(theme::SPACE_14))
+                .bg(color(theme::PANEL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(path)
+                .test_support()
+                .into_any_element()
+        }
+        DisplayRow::HunkHeader { file, hunk } => hunk_header(c, mode, file, hunk, cx),
+        DisplayRow::Unified { file, hunk, line } => {
+            let diff = &c.data.diffs[file];
+            let l = &diff.hunks[hunk].lines[line];
+            let number = match l.kind {
+                LineKind::Removed => l.old_no,
+                _ => l.new_no,
+            };
+            let (sign, sign_color, tint) = match l.kind {
+                LineKind::Added => ("+", theme::SUCCESS, Some(theme::ADDED_BACKGROUND)),
+                LineKind::Removed => ("-", theme::DANGER, Some(theme::REMOVED_BACKGROUND)),
+                LineKind::Context => (" ", theme::MUTED, None),
+            };
+            row_base(&c.mono)
+                .when_some(tint, |this, t| this.bg(color(t)))
+                .child(
+                    div()
+                        .w(size(theme::LINE_NUMBER_WIDTH))
+                        .flex_shrink_0()
+                        .pr(size(theme::SPACE_6))
+                        .flex()
+                        .justify_end()
+                        .text_color(color(theme::LINE_NUMBER))
+                        .child(number.map(|n| n.to_string()).unwrap_or_default()),
+                )
+                .child(
+                    div()
+                        .w(size(theme::SPACE_14))
+                        .flex_shrink_0()
+                        .text_color(color(sign_color))
+                        .child(sign),
+                )
+                .child(code(c, file, l))
+                .into_any_element()
+        }
+        DisplayRow::Split {
+            file,
+            hunk,
+            left,
+            right,
+        } => {
+            let lines = &c.data.diffs[file].hunks[hunk].lines;
+            row_base(&c.mono)
+                .child(half(c, file, left.map(|i| &lines[i]), true))
+                .child(half(c, file, right.map(|i| &lines[i]), false))
+                .into_any_element()
+        }
+    }
+}
+
+/// The styled text of a line, plain until the colors arrive.
+fn code(c: &RowContext, file: usize, line: &coris_git::DiffLine) -> StyledText {
+    let styles = c.data.styles.get(file).and_then(|s| match line.kind {
+        LineKind::Removed => line.old_range.as_ref().map(|r| line_styles(&s.old, r)),
+        _ => line.new_range.as_ref().map(|r| line_styles(&s.new, r)),
+    });
+    StyledText::new(line.text.clone()).with_highlights(styles.unwrap_or_default())
+}
+
+/// One column of a Split row; a missing line is an empty row on the panel.
+fn half(c: &RowContext, file: usize, line: Option<&coris_git::DiffLine>, left: bool) -> Div {
+    let column = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .when(!left, |this| {
+            this.border_l_1().border_color(color(theme::BORDER))
+        });
+    let Some(l) = line else {
+        return column.bg(color(theme::PANEL));
+    };
+    let (number, sign, sign_color, tint) = match l.kind {
+        LineKind::Added => (l.new_no, "+", theme::SUCCESS, Some(theme::ADDED_BACKGROUND)),
+        LineKind::Removed => (
+            l.old_no,
+            "-",
+            theme::DANGER,
+            Some(theme::REMOVED_BACKGROUND),
+        ),
+        LineKind::Context if left => (l.old_no, " ", theme::MUTED, None),
+        LineKind::Context => (l.new_no, " ", theme::MUTED, None),
+    };
+    column
+        .when_some(tint, |this, t| this.bg(color(t)))
+        .child(
+            div()
+                .w(size(theme::LINE_NUMBER_WIDTH))
+                .flex_shrink_0()
+                .pr(size(theme::SPACE_6))
+                .flex()
+                .justify_end()
+                .text_color(color(theme::LINE_NUMBER))
+                .child(number.map(|n| n.to_string()).unwrap_or_default()),
+        )
+        .child(
+            div()
+                .w(size(theme::SPACE_14))
+                .flex_shrink_0()
+                .text_color(color(sign_color))
+                .child(sign),
+        )
+        .child(code(c, file, l))
+}
+
+fn hunk_header(
+    c: &RowContext,
+    mode: DiffMode,
+    file: usize,
+    hunk: usize,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let header = c.data.diffs[file].hunks[hunk].header.clone();
+    let suffix = if c.grouped {
+        format!("{file}-{hunk}")
+    } else {
+        hunk.to_string()
+    };
+    let tab = c.tab;
+    let button = |kind: &'static str,
+                  label: &'static str,
+                  glyph: Codicon,
+                  op: HunkOp,
+                  cx: &mut Context<Shell>| {
+        icon_button(
+            element_id(format!("hunk-{kind}-{suffix}")),
+            label,
+            codicon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.hunk_action(tab, file, hunk, op, window, cx)
+        }))
+        .test_support()
+    };
+    let mut actions = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .opacity(0.)
+        .group_hover("hunk-row", |style| style.opacity(1.));
+    match c.side {
+        DiffSide::Unstaged => {
+            actions = actions
+                .child(button(
+                    "discard",
+                    "Discard hunk",
+                    Codicon::Discard,
+                    HunkOp::Discard,
+                    cx,
+                ))
+                .child(button(
+                    "stage",
+                    "Stage hunk",
+                    Codicon::Add,
+                    HunkOp::Stage,
+                    cx,
+                ));
+        }
+        DiffSide::Staged => {
+            actions = actions.child(button(
+                "unstage",
+                "Unstage hunk",
+                Codicon::Remove,
+                HunkOp::Unstage,
+                cx,
+            ));
+        }
+    }
+    let text = div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_color(color(theme::MUTED))
+        .child(header);
+    let row = row_base(&c.mono)
+        .id(element_id(format!("hunk-{suffix}")))
+        .group("hunk-row")
+        .bg(color(theme::ELEVATED));
+    match mode {
+        DiffMode::Unified => row
+            .pl(size(theme::DIFF_HUNK_INSET))
+            .pr(size(theme::SPACE_6))
+            .child(text)
+            .child(actions),
+        DiffMode::Split => row
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(size(theme::DIFF_HUNK_INSET))
+                    .child(text),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr(size(theme::SPACE_6))
+                    .border_l_1()
+                    .border_color(color(theme::BORDER))
+                    .child(actions),
+            ),
+    }
+    .test_support()
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use coris_git::{ChangeKind, DiffLine, Hunk};
+
+    use super::*;
+
+    fn line(kind: LineKind, n: u32) -> DiffLine {
+        DiffLine {
+            kind,
+            old_no: (kind != LineKind::Added).then_some(n),
+            new_no: (kind != LineKind::Removed).then_some(n),
+            text: format!("l{n}"),
+            no_newline: false,
+            old_range: None,
+            new_range: None,
+        }
+    }
+
+    fn diff(path: &str, hunks: Vec<Vec<DiffLine>>, binary: bool) -> FileDiff {
+        FileDiff {
+            path: path.into(),
+            old_path: None,
+            side: DiffSide::Unstaged,
+            status: ChangeKind::Modified,
+            binary,
+            hunks: hunks
+                .into_iter()
+                .enumerate()
+                .map(|(index, lines)| Hunk {
+                    index,
+                    old_start: 1,
+                    old_lines: 1,
+                    new_start: 1,
+                    new_lines: 1,
+                    header: "@@ -1 +1 @@".into(),
+                    lines,
+                })
+                .collect(),
+            old_text: None,
+            new_text: None,
+            added: 0,
+            removed: 0,
+            new_file: false,
+            deleted_file: false,
+            old_mode: 0,
+            new_mode: 0,
+        }
+    }
+
+    #[test]
+    fn unified_rows_list_each_hunk_and_its_lines() {
+        let d = diff(
+            "a.txt",
+            vec![
+                vec![line(LineKind::Context, 1), line(LineKind::Added, 2)],
+                vec![line(LineKind::Removed, 9)],
+            ],
+            false,
+        );
+        let rows = unified_rows(&[d], false);
+        assert_eq!(
+            rows,
+            vec![
+                DisplayRow::HunkHeader { file: 0, hunk: 0 },
+                DisplayRow::Unified {
+                    file: 0,
+                    hunk: 0,
+                    line: 0
+                },
+                DisplayRow::Unified {
+                    file: 0,
+                    hunk: 0,
+                    line: 1
+                },
+                DisplayRow::HunkHeader { file: 0, hunk: 1 },
+                DisplayRow::Unified {
+                    file: 0,
+                    hunk: 1,
+                    line: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn binary_and_empty_files() {
+        assert_eq!(unified_rows(&[], false), vec![DisplayRow::Empty]);
+        let none = diff("a.txt", vec![], false);
+        assert_eq!(unified_rows(&[none], false), vec![DisplayRow::Empty]);
+        let bin = diff("a.bin", vec![], true);
+        assert_eq!(
+            unified_rows(&[bin], false),
+            vec![DisplayRow::Binary { file: 0 }]
+        );
+    }
+
+    #[test]
+    fn a_group_names_each_file_with_changes() {
+        let a = diff("a.txt", vec![vec![line(LineKind::Added, 1)]], false);
+        let skipped = diff("b.txt", vec![], false);
+        let c = diff("c.txt", vec![vec![line(LineKind::Added, 1)]], false);
+        let rows = unified_rows(&[a, skipped, c], true);
+        let headers: Vec<usize> = rows
+            .iter()
+            .filter_map(|r| match r {
+                DisplayRow::FileHeader { file } => Some(*file),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headers, vec![0, 2]);
+    }
+
+    #[test]
+    fn split_pairs_removed_and_added_and_pads_the_shorter_side() {
+        let d = diff(
+            "a.txt",
+            vec![vec![
+                line(LineKind::Context, 1),
+                line(LineKind::Removed, 2),
+                line(LineKind::Removed, 3),
+                line(LineKind::Added, 2),
+                line(LineKind::Context, 4),
+                line(LineKind::Added, 5),
+            ]],
+            false,
+        );
+        let rows = split_rows(&[d], false);
+        let pairs: Vec<(Option<usize>, Option<usize>)> = rows
+            .iter()
+            .filter_map(|r| match r {
+                DisplayRow::Split { left, right, .. } => Some((*left, *right)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (Some(0), Some(0)),
+                (Some(1), Some(3)),
+                (Some(2), None),
+                (Some(4), Some(4)),
+                (None, Some(5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_takes_the_colors_that_overlap_it() {
+        let red: Hsla = color(theme::DANGER).into();
+        let all = vec![(0..3, red), (5..12, red)];
+        let styles = line_styles(&all, &(2..8));
+        let ranges: Vec<Range<usize>> = styles.into_iter().map(|(r, _)| r).collect();
+        assert_eq!(ranges, vec![0..1, 3..6]);
+    }
+
+    use std::path::Path;
+
+    use coris_project::FsEvent;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use crate::files::tests::{Opened, open_proj, write};
+    use crate::git_panel::tests::{click, present, with};
+    use crate::theme;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .status();
+        assert!(status.is_ok_and(|s| s.success()), "git {args:?}");
+    }
+
+    fn numbered(n: usize) -> String {
+        (1..=n).map(|i| format!("line {i}\n")).collect()
+    }
+
+    /// `list.txt` committed with 40 lines and changed at both ends (two
+    /// hunks), plus an untracked `new.txt`.
+    fn review_repo(proj: &Path) {
+        git(proj, &["init", "-q", "-b", "main"]);
+        write(proj, "list.txt", &numbered(40));
+        git(proj, &["add", "."]);
+        git(proj, &["commit", "-q", "-m", "init"]);
+        write(
+            proj,
+            "list.txt",
+            &numbered(40)
+                .replace("line 2\n", "line two\n")
+                .replace("line 38\n", "line thirty-eight\n"),
+        );
+        write(proj, "new.txt", "hello\nworld\n");
+    }
+
+    fn open_review(cx: &mut TestAppContext) -> Opened {
+        let o = open_proj(cx, review_repo);
+        click(cx, o.window, "right-tab-Changes");
+        o
+    }
+
+    fn tab_data(cx: &mut TestAppContext, o: &Opened, ix: usize) -> Arc<DiffData> {
+        cx.update(|cx| o.shell.read(cx).diffs.read(cx).tabs()[ix].data.clone())
+    }
+
+    fn height(cx: &mut TestAppContext, o: &Opened, id: &str) -> gpui_kit::Pixels {
+        let id = id.to_owned();
+        with(cx, o.window, |w, _| w.find(id).bounds().size.height)
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_change_opens_its_diff_in_a_tab(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        assert!(present(cx, o.window, "center-tab-diff-0"));
+        assert!(present(cx, o.window, "diff-view"));
+        assert!(present(cx, o.window, "hunk-0"));
+        assert!(present(cx, o.window, "hunk-1"));
+        assert!(!present(cx, o.window, "hunk-2"));
+        assert!(!present(cx, o.window, "diff-split-old"));
+
+        // The same change shows the same tab.
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-list.txt");
+        assert!(!present(cx, o.window, "center-tab-diff-1"));
+
+        // Another file, another tab; an untracked file is one hunk.
+        click(cx, o.window, "file-proj-changes-new.txt");
+        assert!(present(cx, o.window, "center-tab-diff-1"));
+        assert!(present(cx, o.window, "hunk-0"));
+        assert!(!present(cx, o.window, "hunk-1"));
+
+        // The close mark closes it and goes back.
+        click(cx, o.window, "close-diff-1");
+        assert!(!present(cx, o.window, "center-tab-diff-1"));
+        assert!(present(cx, o.window, "diff-view"));
+    }
+
+    #[gpui_kit::test]
+    fn the_parts_have_the_designed_sizes_and_split_applies_to_every_tab(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        assert_eq!(
+            height(cx, &o, "diff-header"),
+            gpui_kit::px(theme::DIFF_HEADER_HEIGHT)
+        );
+        assert_eq!(
+            height(cx, &o, "hunk-0"),
+            gpui_kit::px(theme::LINE_HEIGHT_CODE)
+        );
+
+        click(cx, o.window, "diff-mode-split");
+        assert!(present(cx, o.window, "diff-split-old"));
+        assert!(present(cx, o.window, "diff-split-new"));
+        assert_eq!(
+            height(cx, &o, "diff-split-old"),
+            gpui_kit::px(theme::SPLIT_HEADER_HEIGHT)
+        );
+        assert!(present(cx, o.window, "hunk-1"));
+
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-new.txt");
+        assert!(
+            present(cx, o.window, "diff-split-new"),
+            "one mode for every tab"
+        );
+        click(cx, o.window, "diff-mode-unified");
+        assert!(!present(cx, o.window, "diff-split-new"));
+    }
+
+    #[gpui_kit::test]
+    fn the_diff_follows_changes_on_disk(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        assert_eq!(tab_data(cx, &o, 0).diffs[0].added, 2);
+        let proj = o.proj();
+        write(
+            &proj,
+            "list.txt",
+            &numbered(40)
+                .replace("line 2\n", "line two\n")
+                .replace("line 20\n", "line twenty\n")
+                .replace("line 38\n", "line thirty-eight\n"),
+        );
+        let shell = o.shell.clone();
+        cx.update_window(o.window.into(), |_, window, cx| {
+            shell.update(cx, |s, cx| {
+                s.on_fs_event(FsEvent::DirChanged(proj.clone()), window, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let data = tab_data(cx, &o, 0);
+        assert_eq!(data.diffs[0].added, 3);
+        assert_eq!(data.diffs[0].hunks.len(), 3);
+        assert!(present(cx, o.window, "hunk-2"));
+    }
+
+    #[gpui_kit::test]
+    fn view_changes_opens_one_tab_with_every_file(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "view-changes-proj");
+        assert!(present(cx, o.window, "center-tab-diff-0"));
+        assert!(present(cx, o.window, "diff-file-list.txt"));
+        assert!(present(cx, o.window, "diff-file-new.txt"));
+        assert_eq!(tab_data(cx, &o, 0).diffs.len(), 2);
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "view-changes-proj");
+        assert!(!present(cx, o.window, "center-tab-diff-1"));
+    }
+
+    #[gpui_kit::test]
+    fn hunk_actions_stage_unstage_and_discard(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        assert!(present(cx, o.window, "hunk-stage-0"));
+        assert!(present(cx, o.window, "hunk-discard-0"));
+        assert!(!present(cx, o.window, "hunk-unstage-0"));
+
+        // The first write in an untrusted folder asks first.
+        click(cx, o.window, "hunk-stage-0");
+        assert!(present(cx, o.window, "dialog"));
+        click(cx, o.window, "dialog-confirm");
+        assert!(present(cx, o.window, "file-proj-staged-list.txt"));
+        assert!(present(cx, o.window, "file-proj-changes-list.txt"));
+        assert_eq!(
+            tab_data(cx, &o, 0).diffs[0].hunks.len(),
+            1,
+            "the other hunk"
+        );
+
+        // The Staged side offers Unstage and no Discard.
+        click(cx, o.window, "file-proj-staged-list.txt");
+        assert!(present(cx, o.window, "center-tab-diff-1"));
+        assert!(present(cx, o.window, "hunk-unstage-0"));
+        assert!(!present(cx, o.window, "hunk-discard-0"));
+        assert!(!present(cx, o.window, "hunk-stage-0"));
+        click(cx, o.window, "hunk-unstage-0");
+        assert!(!present(cx, o.window, "file-proj-staged-list.txt"));
+        assert!(
+            present(cx, o.window, "diff-empty"),
+            "nothing staged is left"
+        );
+
+        // Discard asks, and Cancel is the default.
+        click(cx, o.window, "center-tab-diff-0");
+        assert_eq!(tab_data(cx, &o, 0).diffs[0].hunks.len(), 2);
+        click(cx, o.window, "hunk-discard-1");
+        assert!(present(cx, o.window, "dialog"));
+        with(cx, o.window, |window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "dialog"));
+        assert_eq!(tab_data(cx, &o, 0).diffs[0].hunks.len(), 2);
+
+        click(cx, o.window, "hunk-discard-1");
+        click(cx, o.window, "dialog-confirm");
+        assert_eq!(tab_data(cx, &o, 0).diffs[0].hunks.len(), 1);
+        let text = std::fs::read_to_string(o.proj().join("list.txt")).unwrap();
+        assert!(text.contains("line two"));
+        assert!(text.contains("line 38\n"));
+
+        // Staging the last hunk leaves nothing to show.
+        click(cx, o.window, "hunk-stage-0");
+        assert!(present(cx, o.window, "diff-empty"));
+    }
+
+    #[gpui_kit::test]
+    fn colors_arrive_after_the_rows(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            git(proj, &["init", "-q", "-b", "main"]);
+            write(proj, "main.rs", "fn main() {}\n");
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "init"]);
+            write(proj, "main.rs", "fn main() {\n    let x = \"a\";\n}\n");
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-main.rs");
+        let data = tab_data(cx, &o, 0);
+        assert_eq!(data.styles.len(), 1);
+        let new = &data.styles[0].new;
+        assert!(!new.is_empty(), "the new text is colored");
+        let line = data.diffs[0].hunks[0]
+            .lines
+            .iter()
+            .find(|l| l.text.contains("let"))
+            .unwrap();
+        let range = line.new_range.clone().unwrap();
+        assert!(!line_styles(new, &range).is_empty());
+    }
+}
