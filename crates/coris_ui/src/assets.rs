@@ -9,7 +9,17 @@ use gpui_kit::{AssetSource, Result, SharedString};
 pub const MARK_SVG: &[u8] = include_bytes!("../../../assets/brand/coris-mark.svg");
 
 // Icons the shell uses that the default component bundle does not embed.
-gpui_kit::assets::icon_assets!(ExtraIcons, [SquareSlash, MicOff, ListTree, List, Cloud]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        SquareSlash,
+        MicOff,
+        ListTree,
+        List,
+        Cloud,
+        GitCommitHorizontal
+    ]
+);
 
 /// The component icons plus [`ExtraIcons`].
 pub struct Assets;

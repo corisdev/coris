@@ -32,6 +32,7 @@ struct State {
 impl SampleRepository {
     pub fn new(repo: &SampleRepo) -> Self {
         let status = RepoStatus {
+            rebase: None,
             head: Head::Branch {
                 name: repo.branch.to_owned(),
                 upstream: repo.upstream.map(str::to_owned),
@@ -413,6 +414,26 @@ impl Repository for SampleRepository {
         Err(GitError::Unsupported)
     }
 
+    fn rebase_plan(&self, _onto: &CommitId) -> Result<coris_git::RebasePlan, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn start_rebase(
+        &self,
+        _plan: &coris_git::RebasePlan,
+        _todo: &coris_git::RebaseTodo,
+    ) -> Result<coris_git::RebaseOutcome, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn continue_rebase(&self) -> Result<coris_git::RebaseOutcome, GitError> {
+        Err(GitError::Unsupported)
+    }
+
+    fn abort_rebase(&self) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
+
     fn force_switch(&self, _branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
         Err(GitError::Unsupported)
     }
@@ -472,6 +493,7 @@ mod tests {
     #[test]
     fn discard_keeps_the_staged_side() {
         let repo = SampleRepository::from_status(RepoStatus {
+            rebase: None,
             head: Head::Branch {
                 name: "main".into(),
                 upstream: None,
@@ -520,6 +542,7 @@ mod tests {
         // api has a conflict: git refuses to stash.
         assert!(api().stash(StashScope::All, None).is_err());
         let repo = SampleRepository::from_status(RepoStatus {
+            rebase: None,
             head: Head::Branch {
                 name: "topic".into(),
                 upstream: None,

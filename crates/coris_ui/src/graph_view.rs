@@ -1724,6 +1724,15 @@ impl Shell {
         );
     }
 
+    /// "Rebase current branch on this Commit…": the Interactive Rebase tab.
+    fn graph_rebase(&mut self, id: CommitId, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        self.open_rebase(repo, id, window, cx);
+    }
+
     /// Reset current branch: the mode, and for Hard over local changes a
     /// second confirmation whose count comes from a fresh status read
     /// (FR-003).
@@ -2730,13 +2739,19 @@ impl Shell {
         shell: &Entity<Shell>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (summary, stash) = self
+        let (summary, stash, is_head) = self
             .graph
             .read(cx)
             .rows
             .iter()
             .find(|r| r.commit.id == id)
-            .map(|r| (r.commit.summary.clone(), r.stash.clone()))
+            .map(|r| {
+                (
+                    r.commit.summary.clone(),
+                    r.stash.clone(),
+                    r.refs.iter().any(|l| l.kind == RefLabelKind::Head),
+                )
+            })
             .unwrap_or_default();
         let busy = self.graph_busy(cx);
         let write = |action: MenuAction| (!busy).then_some(action);
@@ -2753,6 +2768,7 @@ impl Shell {
         };
         let branch_id = id.clone();
         let (tag_id, merge_id, reset_id) = (id.clone(), id.clone(), id.clone());
+        let rebase_id = id.clone();
         let hash = id.clone();
         let text = summary;
         let frame = div()
@@ -2820,7 +2836,13 @@ impl Shell {
             .child(commit_menu_item(
                 "graph-menu-rebase",
                 "Rebase current branch on this Commit\u{2026}",
-                None,
+                if is_head || stash.is_some() {
+                    None
+                } else {
+                    write(Box::new(move |this, window, cx| {
+                        this.graph_rebase(rebase_id.clone(), window, cx)
+                    }))
+                },
                 shell,
             ))
             .child(commit_menu_item(

@@ -133,6 +133,7 @@ mod tests {
                 upstream: None,
             },
             changes,
+            rebase: None,
         }
     }
 

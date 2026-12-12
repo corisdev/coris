@@ -10,8 +10,9 @@ use std::process::{Command, Stdio};
 use crate::status::git_error;
 use crate::{
     BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileDiff, GitError, GraphOptions,
-    Group, Head, RefEntry, RefKind, RepoStatus, Repository, ResetMode, StashApplied, StashRef,
-    StashScope, SwitchOutcome, branch, diff, refs, status,
+    Group, Head, PlannedCommit, RebaseOutcome, RebasePlan, RebaseTodo, RefEntry, RefKind,
+    RepoStatus, Repository, ResetMode, StashApplied, StashRef, StashScope, StopReason,
+    SwitchOutcome, branch, diff, rebase, refs, status,
 };
 
 /// A repository on disk. Holds no open handle: every call opens it again, so
@@ -57,9 +58,20 @@ impl GitRepository {
         args: &[S],
         stdin: Option<&[u8]>,
     ) -> Result<String, GitError> {
+        self.run_git_env(args, stdin, &[])
+    }
+
+    /// [`Self::run_git`] with extra environment variables.
+    fn run_git_env<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        stdin: Option<&[u8]>,
+        envs: &[(&str, &OsStr)],
+    ) -> Result<String, GitError> {
         let mut command = Command::new(&self.git);
         command
             .args(args)
+            .envs(envs.iter().copied())
             .current_dir(&self.root)
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(if stdin.is_some() {
@@ -284,6 +296,52 @@ impl GitRepository {
         all.extend_from_slice(args);
         all.extend(["--whitespace=nowarn", "-"]);
         self.run_git(&all, Some(patch.as_bytes())).map(drop)
+    }
+
+    /// `<gitdir>/rebase-merge`: present while a rebase is in progress.
+    fn rebase_dir(&self) -> Result<PathBuf, GitError> {
+        Ok(self.repo()?.path().join("rebase-merge"))
+    }
+
+    /// `<gitdir>/coris-rebase`: Coris's todo and messages.
+    fn rebase_work_dir(&self) -> Result<PathBuf, GitError> {
+        Ok(self.repo()?.path().join(rebase::WORK_DIR))
+    }
+
+    fn rebase_in_progress(&self) -> Result<bool, GitError> {
+        let repo = self.repo()?;
+        Ok(repo.path().join("rebase-merge").exists() || repo.path().join("rebase-apply").exists())
+    }
+
+    /// After `git rebase` (start or continue) returned `result`: `Done` when
+    /// git left no rebase in progress, `Stopped` at a new stop, else git's
+    /// refusal. `step_before` is the step of the stop it continued from.
+    fn rebase_outcome(
+        &self,
+        result: Result<String, GitError>,
+        step_before: Option<usize>,
+    ) -> Result<RebaseOutcome, GitError> {
+        let repo = self.repo()?;
+        let conflicts = repo.index().map_err(git_error)?.has_conflicts();
+        let Some(mut progress) = status::rebase_progress(&repo, conflicts) else {
+            let _ = std::fs::remove_dir_all(self.rebase_work_dir()?);
+            return result.map(|_| RebaseOutcome::Done);
+        };
+        let output = match result {
+            Ok(text) => text,
+            Err(GitError::Command(text)) => {
+                if step_before == Some(progress.step) && progress.reason != StopReason::Edit {
+                    return Err(GitError::Command(text));
+                }
+                text
+            }
+            Err(error) => return Err(error),
+        };
+        match &mut progress.reason {
+            StopReason::Message(text) | StopReason::Other(text) => *text = output,
+            StopReason::Conflict | StopReason::Edit => {}
+        }
+        Ok(RebaseOutcome::Stopped(progress))
     }
 
     fn has_conflicts(&self) -> Result<bool, GitError> {
@@ -640,6 +698,205 @@ impl Repository for GitRepository {
             name.to_owned(),
             stash.name(),
         ])
+    }
+
+    fn rebase_plan(&self, onto: &CommitId) -> Result<RebasePlan, GitError> {
+        let repo = self.repo()?;
+        let head = repo
+            .head()
+            .ok()
+            .and_then(|h| h.target())
+            .ok_or_else(|| GitError::Command("fatal: HEAD has no commit to rebase".into()))?;
+        let onto_oid = git2::Oid::from_str(&onto.0).map_err(git_error)?;
+        let onto_commit = repo.find_commit(onto_oid).map_err(git_error)?;
+
+        let mut walk = repo.revwalk().map_err(git_error)?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)
+            .map_err(git_error)?;
+        walk.push(head).map_err(git_error)?;
+        walk.hide(onto_oid).map_err(git_error)?;
+        let mut merges_skipped = 0;
+        let mut oids = Vec::new();
+        for oid in walk {
+            let oid = oid.map_err(git_error)?;
+            if repo.find_commit(oid).map_err(git_error)?.parent_count() > 1 {
+                merges_skipped += 1;
+            } else {
+                oids.push(oid);
+            }
+        }
+
+        // Remote branches that already hold a planned commit (research R6).
+        let mut published = std::collections::HashSet::new();
+        let mut published_on = Vec::new();
+        if !oids.is_empty() {
+            let planned: std::collections::HashSet<git2::Oid> = oids.iter().copied().collect();
+            for reference in repo.references_glob("refs/remotes/*").map_err(git_error)? {
+                let reference = reference.map_err(git_error)?;
+                if matches!(reference.symbolic_target(), Ok(Some(_))) {
+                    continue;
+                }
+                let (Some(tip), Some(name)) = (reference.target(), reference.shorthand().ok())
+                else {
+                    continue;
+                };
+                let name = name.to_owned();
+                let mut walk = repo.revwalk().map_err(git_error)?;
+                walk.push(tip).map_err(git_error)?;
+                walk.hide(onto_oid).map_err(git_error)?;
+                let mut holds = false;
+                for oid in walk {
+                    let oid = oid.map_err(git_error)?;
+                    if planned.contains(&oid) {
+                        published.insert(oid);
+                        holds = true;
+                    }
+                }
+                if holds {
+                    published_on.push(name);
+                }
+            }
+        }
+
+        let planned = |commit: &git2::Commit<'_>, published: bool| {
+            let id = commit.id().to_string();
+            PlannedCommit {
+                short_id: id[..7].to_owned(),
+                id: CommitId(id),
+                summary: commit
+                    .summary()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_owned(),
+                message: commit.message().unwrap_or_default().trim_end().to_owned(),
+                time: commit.author().when().seconds(),
+                published,
+            }
+        };
+        let mut commits = Vec::with_capacity(oids.len());
+        for oid in &oids {
+            let commit = repo.find_commit(*oid).map_err(git_error)?;
+            commits.push(planned(&commit, published.contains(oid)));
+        }
+
+        let head_name = match status::head(&repo)? {
+            Head::Branch { name, .. } => Some(name),
+            Head::Detached { .. } => None,
+        };
+        let (upstream, ahead) = match &head_name {
+            Some(name) => match repo
+                .find_branch(name, git2::BranchType::Local)
+                .ok()
+                .and_then(|b| b.upstream().ok())
+            {
+                Some(up) => {
+                    let ahead = up
+                        .get()
+                        .target()
+                        .and_then(|theirs| repo.graph_ahead_behind(head, theirs).ok())
+                        .map_or(0, |(ahead, _)| ahead);
+                    (up.name().ok().flatten().map(str::to_owned), ahead)
+                }
+                None => (None, 0),
+            },
+            None => (None, 0),
+        };
+
+        let mut onto_labels = Vec::new();
+        for reference in repo.references().map_err(git_error)? {
+            let reference = reference.map_err(git_error)?;
+            if matches!(reference.symbolic_target(), Ok(Some(_))) {
+                continue;
+            }
+            let is_label = reference.is_branch() || reference.is_remote() || reference.is_tag();
+            let at_onto = reference.peel_to_commit().is_ok_and(|c| c.id() == onto_oid);
+            if is_label
+                && at_onto
+                && let Ok(name) = reference.shorthand()
+            {
+                onto_labels.push(name.to_owned());
+            }
+        }
+
+        Ok(RebasePlan {
+            head: CommitId(head.to_string()),
+            head_name,
+            onto: planned(&onto_commit, false),
+            onto_labels,
+            commits,
+            merges_skipped,
+            upstream,
+            ahead,
+            published_on,
+        })
+    }
+
+    fn start_rebase(
+        &self,
+        plan: &RebasePlan,
+        todo: &RebaseTodo,
+    ) -> Result<RebaseOutcome, GitError> {
+        let repo = self.repo()?;
+        if self.rebase_in_progress()? {
+            return Err(GitError::Command(
+                "fatal: a rebase is already in progress".into(),
+            ));
+        }
+        let head = repo.head().ok().and_then(|h| h.target());
+        if head.map(|h| h.to_string()) != Some(plan.head.0.clone()) || !todo.is_permutation_of(plan)
+        {
+            return Err(GitError::HeadMoved);
+        }
+        if let Some(problem) = todo.problem(plan) {
+            return Err(GitError::Command(problem.text()));
+        }
+        let dir = self.rebase_work_dir()?;
+        let _ = std::fs::remove_dir_all(&dir);
+        let io = |e: io::Error| GitError::Command(e.to_string());
+        std::fs::create_dir_all(&dir).map_err(io)?;
+        let (script, files) = rebase::script(plan, todo, &self.git, &dir);
+        for (path, text) in files {
+            std::fs::write(path, text).map_err(io)?;
+        }
+        let todo_path = dir.join("todo");
+        std::fs::write(&todo_path, script).map_err(io)?;
+        let editor = format!("cp {}", rebase::sh_quote(&todo_path.to_string_lossy()));
+        let result = self.run_git_env(
+            &["rebase", "-i", "--empty=drop", plan.onto.id.0.as_str()],
+            None,
+            &[
+                ("GIT_SEQUENCE_EDITOR", OsStr::new(&editor)),
+                ("GIT_EDITOR", OsStr::new(":")),
+            ],
+        );
+        if result.is_err() && !self.rebase_in_progress()? {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        self.rebase_outcome(result, None)
+    }
+
+    fn continue_rebase(&self) -> Result<RebaseOutcome, GitError> {
+        let repo = self.repo()?;
+        let conflicts = repo.index().map_err(git_error)?.has_conflicts();
+        let Some(before) = status::rebase_progress(&repo, conflicts) else {
+            return Err(GitError::Command("fatal: no rebase in progress".into()));
+        };
+        let result = self.run_git_env(
+            &["rebase", "--continue"],
+            None,
+            &[("GIT_EDITOR", OsStr::new(":"))],
+        );
+        self.rebase_outcome(result, Some(before.step))
+    }
+
+    fn abort_rebase(&self) -> Result<(), GitError> {
+        if !self.rebase_dir()?.exists() {
+            return Err(GitError::Command("fatal: no rebase in progress".into()));
+        }
+        self.run_git(&["rebase", "--abort"], None)?;
+        let _ = std::fs::remove_dir_all(self.rebase_work_dir()?);
+        Ok(())
     }
 
     fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {

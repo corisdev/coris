@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use coris_git::{
     BranchChoice, ChangeKind, ChangeView, CommitId, DiffSide, FileChange, FileDiff, GitError,
-    Group, RefEntry, RefKind, RepoStatus, Repository, ResetMode, Row, StashApplied, StashRef,
-    StashScope, SwitchOutcome,
+    Group, RebaseOutcome, RebasePlan, RebaseTodo, RefEntry, RefKind, RepoStatus, Repository,
+    ResetMode, Row, StashApplied, StashRef, StashScope, SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -215,6 +215,7 @@ impl EventEmitter<OpenBranchPicker> for GitPanel {}
 impl EventEmitter<OpenGraph> for GitPanel {}
 impl EventEmitter<OpenStashPrompt> for GitPanel {}
 impl EventEmitter<BranchOpFinished> for GitPanel {}
+impl EventEmitter<RebaseFinished> for GitPanel {}
 
 /// What a hunk action does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,6 +307,28 @@ enum Op {
         stash: StashRef,
         name: String,
     },
+    StartRebase {
+        plan: Box<RebasePlan>,
+        todo: RebaseTodo,
+    },
+    ContinueRebase,
+    AbortRebase,
+}
+
+/// What the rebase screen asks the panel to run (`025-interactive-rebase`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RebaseOp {
+    Start(Box<RebasePlan>, RebaseTodo),
+    Continue,
+    Abort,
+}
+
+/// A rebase call of block `repo` finished: its own result (`Done` for an
+/// abort that worked). The status was read after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseFinished {
+    pub repo: RepoId,
+    pub result: Result<RebaseOutcome, GitError>,
 }
 
 /// What a finished call brings back: its own result, then the status and
@@ -316,9 +339,21 @@ struct Outcome {
     conflicts: bool,
     status: Result<RepoStatus, GitError>,
     refs: Option<Vec<RefEntry>>,
+    /// The result of a rebase call.
+    rebase: Option<Result<RebaseOutcome, GitError>>,
 }
 
 impl Op {
+    /// Runs a rebase call; `None` for every other call.
+    fn apply_rebase(&self, repo: &dyn Repository) -> Option<Result<RebaseOutcome, GitError>> {
+        match self {
+            Op::StartRebase { plan, todo } => Some(repo.start_rebase(plan, todo)),
+            Op::ContinueRebase => Some(repo.continue_rebase()),
+            Op::AbortRebase => Some(repo.abort_rebase().map(|()| RebaseOutcome::Done)),
+            _ => None,
+        }
+    }
+
     /// Runs the call; `Ok(true)` when it left conflicts and kept a stash
     /// (Migrate Changes, or a stash applied with conflicts).
     fn apply(&self, repo: &dyn Repository) -> Result<bool, GitError> {
@@ -367,7 +402,10 @@ impl Op {
             | Op::ForceSwitch(_)
             | Op::ApplyStash(_)
             | Op::PopStash(_)
-            | Op::StashBranch { .. } => {
+            | Op::StashBranch { .. }
+            | Op::StartRebase { .. }
+            | Op::ContinueRebase
+            | Op::AbortRebase => {
                 unreachable!("handled above")
             }
         }
@@ -405,6 +443,9 @@ impl Op {
                 | Op::PopStash(_)
                 | Op::DropStash(_)
                 | Op::StashBranch { .. }
+                | Op::StartRebase { .. }
+                | Op::ContinueRebase
+                | Op::AbortRebase
         )
     }
 
@@ -605,9 +646,14 @@ impl GitPanel {
         let generation = self.generation;
         let task_op = op.clone();
         let task = cx.background_executor().spawn(async move {
-            let applied = task_op.apply(&*repo);
+            let rebase = task_op.apply_rebase(&*repo);
+            let applied = match &rebase {
+                Some(result) => result.clone().map(|_| false),
+                None => task_op.apply(&*repo),
+            };
             let conflicts = matches!(applied, Ok(true));
             Outcome {
+                rebase,
                 result: applied.map(drop),
                 conflicts,
                 status: repo.status(),
@@ -679,6 +725,8 @@ impl GitPanel {
                         }
                         // The picker shows it under its field.
                         (Op::CreateBranch { .. } | Op::StashBranch { .. }, _) => {}
+                        // The rebase screen reads the list again.
+                        (Op::StartRebase { .. }, GitError::HeadMoved) => {}
                         _ => {
                             let report = failure(&op, &error, &branch, self.retry(ix, cx));
                             dialog::failure(report, window, cx);
@@ -712,6 +760,9 @@ impl GitPanel {
                 repo: ix,
                 create_error,
             });
+        }
+        if let Some(result) = outcome.rebase {
+            cx.emit(RebaseFinished { repo: ix, result });
         }
         cx.emit(StatusChanged(ix));
         if self.repos[ix].stale {
@@ -786,6 +837,23 @@ impl GitPanel {
             CommitOp::Tag { name, message } => Op::AddTag { id, name, message },
             CommitOp::Merge => Op::Merge(id),
             CommitOp::Reset(mode) => Op::Reset(id, mode),
+        };
+        self.run(ix, op, window, cx);
+    }
+
+    /// Start, Continue or Abort from the rebase screen. The result comes
+    /// back as [`RebaseFinished`].
+    pub(crate) fn run_rebase(
+        &mut self,
+        ix: usize,
+        kind: RebaseOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = match kind {
+            RebaseOp::Start(plan, todo) => Op::StartRebase { plan, todo },
+            RebaseOp::Continue => Op::ContinueRebase,
+            RebaseOp::Abort => Op::AbortRebase,
         };
         self.run(ix, op, window, cx);
     }
@@ -1105,6 +1173,9 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::PopStash(_) => "Could not pop the stash",
         Op::DropStash(_) => "Could not drop the stash",
         Op::StashBranch { .. } => "Could not create the branch",
+        Op::StartRebase { .. } => "Rebase did not start",
+        Op::ContinueRebase => "Rebase did not continue",
+        Op::AbortRebase => "Abort failed",
         Op::Switch(_) | Op::StashAndSwitch(_) | Op::MigrateAndSwitch(_) | Op::ForceSwitch(_) => {
             "Couldn\u{2019}t switch branch"
         }
@@ -2010,7 +2081,11 @@ pub(crate) mod tests {
     }
 
     fn status(head: Head, changes: Vec<FileChange>) -> Arc<SampleRepository> {
-        Arc::new(SampleRepository::from_status(RepoStatus { head, changes }))
+        Arc::new(SampleRepository::from_status(RepoStatus {
+            head,
+            changes,
+            rebase: None,
+        }))
     }
 
     fn branch(upstream: Option<&str>) -> Head {
@@ -2595,6 +2670,7 @@ pub(crate) mod tests {
         let with_head = |head| RepoStatus {
             head,
             changes: Vec::new(),
+            rebase: None,
         };
         assert_eq!(
             sync_tooltip(&with_head(branch(None))),

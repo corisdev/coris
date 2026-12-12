@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>]
 //! ```
 
 use std::path::Path;
@@ -106,6 +106,37 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
+    }
+    // `rebase=<summary>` opens Interactive Rebase onto that commit.
+    if view == "rebase" {
+        let wait = |cx: &mut VisualTestAppContext| {
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(100));
+            }
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.show_graph(window, cx))
+        })
+        .expect("the window is open");
+        wait(&mut cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let onto = shell
+                    .graph
+                    .read(cx)
+                    .rows
+                    .iter()
+                    .find(|r| r.commit.summary == query)
+                    .map(|r| r.commit.id.clone());
+                if let Some(onto) = onto {
+                    shell.open_rebase(0, onto, window, cx);
+                }
+            })
+        })
+        .expect("the window is open");
+        wait(&mut cx);
     }
     if view == "terminal" {
         cx.update_window(window.into(), |_, window, cx| {

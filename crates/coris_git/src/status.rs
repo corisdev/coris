@@ -4,16 +4,35 @@ use std::path::{Path, PathBuf};
 
 use git2::{BranchType, ErrorCode, Status, StatusOptions};
 
-use crate::{ChangeKind, FileChange, GitError, Head, RepoStatus};
+use crate::{ChangeKind, CommitId, FileChange, GitError, Head, RebaseProgress, RepoStatus, rebase};
 
 pub(crate) fn git_error(error: git2::Error) -> GitError {
     GitError::Git(error.message().to_owned())
 }
 
 pub(crate) fn read(repo: &git2::Repository) -> Result<RepoStatus, GitError> {
+    let changes = changes(repo)?;
+    let conflicts = changes.iter().any(|c| c.kind == ChangeKind::Conflicted);
     Ok(RepoStatus {
         head: head(repo)?,
-        changes: changes(repo)?,
+        rebase: rebase_progress(repo, conflicts),
+        changes,
+    })
+}
+
+/// The rebase in progress, read from `<gitdir>/rebase-merge` (`025`).
+pub(crate) fn rebase_progress(repo: &git2::Repository, conflicts: bool) -> Option<RebaseProgress> {
+    rebase::read_progress(&repo.path().join("rebase-merge"), conflicts, |id| {
+        let commit = repo.revparse_single(id).ok()?.peel_to_commit().ok()?;
+        Some((
+            CommitId(commit.id().to_string()),
+            commit
+                .summary()
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .to_owned(),
+        ))
     })
 }
 
