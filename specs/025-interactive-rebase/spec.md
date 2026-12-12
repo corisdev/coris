@@ -35,6 +35,19 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - **FR-003**: Keyboard use MUST cover moving a row, changing its action and Start/Abort, as the legend says.
 - **FR-004**: No editor is spawned: messages for `reword` and `squash` come from the screen.
 
+## Deviations from the design
+
+| Where | Design | Built | Why |
+|---|---|---|---|
+| Messages | No message field; reword note "stops to edit the message" | A Message field under a reword row or a squash group; the note reads "uses the message below" | FR-004: no editor, the message comes from the screen (research R3). |
+| Legend | "`/` search" | Left out | Not in the spec's scope; the list is a few rows. |
+| "Oldest first ▾" chip | A dropdown | A static label | The order is git's todo order; newest-first would invert squash's "commit above". |
+| Stopped state | Not drawn | Header line with the stop and its reason, Continue and Abort in the footer | US1.4 needs it; the design shows only preparation. |
+| Merges in range | Not drawn | A notice that merges are flattened | `--rebase-merges` is out of scope; git drops merges (research R1). |
+| Start | Always shown enabled | Disabled with a reason for local changes, nothing to rebase, a melding first row, all dropped, or an empty message | git would refuse or fail halfway; refusing earlier changes nothing. |
+| Start and the first row | Acceptance 2: "the first row" | "The first row that is not `drop`" (`TodoProblem::NoCommitAbove`) | git skips drop lines, so a squash after a dropped first row melds into nothing. |
+| `exec` | Out of scope | Coris writes `exec git commit --amend -F <file>` lines itself; they never show on the screen | Applies the screen's messages without an editor (research R2, FR-004). |
+
 ## Out of scope
 
 Editing a message in the middle of a conflict, `exec` and `break` lines, rebasing merges (`--rebase-merges`).
