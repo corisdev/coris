@@ -83,6 +83,8 @@ pub struct SessionView {
     pub running_since: Option<Instant>,
     /// The user confirmed a mode that skips permissions (R6).
     pub skip_confirmed: bool,
+    /// The composer popup that is open, if any.
+    pub menu: Option<crate::composer::ComposerMenu>,
     /// The outcome line of the latest review decision ("Kept", "Rejected 2
     /// of 5 hunks"), per turn.
     pub review_outcome: BTreeMap<u32, String>,
@@ -112,6 +114,7 @@ impl SessionView {
             expanded: BTreeSet::new(),
             running_since: None,
             skip_confirmed: false,
+            menu: None,
             review_outcome: BTreeMap::new(),
         }
     }
@@ -653,16 +656,55 @@ impl AgentSessions {
         }
     }
 
-    pub fn set_mode(&mut self, id: &SessionId, mode: &str) {
+    /// Switches the session's mode. A session that is not open with the
+    /// agent (restored, idle-stopped, crashed) is reopened first, without a
+    /// prompt; the driver sends the mode once it is open. The menu shows the
+    /// choice at once.
+    pub fn set_mode(&mut self, id: &SessionId, mode: &str, cx: &mut Context<Self>) {
+        if !self.ready_for_changes(id, cx) {
+            return;
+        }
+        if let Some(s) = self.session_mut(id) {
+            s.info.modes.current = Some(mode.to_owned());
+        }
         if let Some(process) = self.process_of(id) {
             process.set_mode(id, mode.to_owned());
         }
+        cx.notify();
     }
 
-    pub fn set_config(&mut self, id: &SessionId, option: &str, value: &str) {
+    /// Sets one of the agent's options, reopening the session as
+    /// [`Self::set_mode`] does.
+    pub fn set_config(
+        &mut self,
+        id: &SessionId,
+        option: &str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ready_for_changes(id, cx) {
+            return;
+        }
+        if let Some(c) = self
+            .session_mut(id)
+            .and_then(|s| s.info.config.iter_mut().find(|c| c.id == option))
+        {
+            c.current = value.to_owned();
+        }
         if let Some(process) = self.process_of(id) {
             process.set_config(id, option.to_owned(), value.to_owned());
         }
+        cx.notify();
+    }
+
+    /// Opens the session with its agent when it is not open; false when it
+    /// cannot be (a terminal session, a removed worktree).
+    fn ready_for_changes(&mut self, id: &SessionId, cx: &mut Context<Self>) -> bool {
+        let open = self
+            .session(id)
+            .is_some_and(|s| s.info.connected && !s.info.state.is_ended())
+            && self.process_of(id).is_some();
+        open || self.reconnect(id, false, cx).is_ok()
     }
 
     pub fn authenticate(&self, id: &SessionId, method: &str) {
@@ -2574,6 +2616,158 @@ mod window_tests {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&branches.stdout).contains("agent/one"));
+    }
+
+    #[gpui_kit::test]
+    fn the_model_and_mode_menus_pick_what_the_agent_offers(cx: &mut TestAppContext) {
+        let mut script = Script::new();
+        script.modes = vec![
+            ("default".into(), "Ask".into()),
+            ("acceptEdits".into(), "Accept edits".into()),
+            ("plan".into(), "Plan".into()),
+        ];
+        script.models = vec![
+            ("small".into(), "Small".into()),
+            ("big".into(), "Big".into()),
+        ];
+        script.efforts = vec![("low".into(), "Low".into()), ("high".into(), "High".into())];
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let agents_entity = agents(cx, &o);
+        let config = |cx: &mut TestAppContext, kind: coris_agent::ConfigKind| {
+            cx.update(|cx| {
+                agents_entity
+                    .read(cx)
+                    .session(&id)
+                    .unwrap()
+                    .info
+                    .config
+                    .iter()
+                    .find(|c| c.kind == kind)
+                    .map(|c| c.current.clone())
+            })
+        };
+        let mode = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                agents_entity
+                    .read(cx)
+                    .session(&id)
+                    .unwrap()
+                    .info
+                    .modes
+                    .current
+                    .clone()
+            })
+        };
+        assert_eq!(mode(cx).as_deref(), Some("default"));
+
+        // The model menu lists the models and the Effort row; a model closes
+        // it, an effort step keeps it open.
+        click(cx, o.window, "composer-model");
+        assert!(present(cx, o.window, "model-menu"));
+        assert!(present(cx, o.window, "model-1"));
+        assert!(present(cx, o.window, "effort"));
+        click(cx, o.window, "model-1");
+        assert!(!present(cx, o.window, "model-menu"));
+        wait_until(cx, "the model", |cx| {
+            config(cx, coris_agent::ConfigKind::Model).as_deref() == Some("big")
+        });
+        click(cx, o.window, "composer-model");
+        click(cx, o.window, "effort-1");
+        wait_until(cx, "the effort", |cx| {
+            config(cx, coris_agent::ConfigKind::Effort).as_deref() == Some("high")
+        });
+        assert!(present(cx, o.window, "model-menu"));
+        assert_eq!(
+            config(cx, coris_agent::ConfigKind::Model).as_deref(),
+            Some("big")
+        );
+
+        // One popup at a time; Esc and a click beside it close it.
+        click(cx, o.window, "composer-mode");
+        assert!(present(cx, o.window, "mode-menu"));
+        assert!(!present(cx, o.window, "model-menu"));
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "mode-menu"));
+        click(cx, o.window, "composer-mode");
+        click(cx, o.window, "composer-menu-backdrop");
+        assert!(!present(cx, o.window, "mode-menu"));
+
+        click(cx, o.window, "composer-mode");
+        click(cx, o.window, "mode-1");
+        assert!(!present(cx, o.window, "mode-menu"));
+        wait_until(cx, "accept edits", |cx| {
+            mode(cx).as_deref() == Some("acceptEdits")
+        });
+
+        // Shift Tab switches to the next mode, even with a draft, and wraps.
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.input("draft", cx));
+        with(cx, o.window, |w, cx| w.press("shift-tab", cx));
+        wait_until(cx, "plan", |cx| mode(cx).as_deref() == Some("plan"));
+        with(cx, o.window, |w, cx| w.press("shift-tab", cx));
+        wait_until(cx, "ask", |cx| mode(cx).as_deref() == Some("default"));
+        let draft = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .composer
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert_eq!(draft, "draft");
+    }
+
+    #[gpui_kit::test]
+    fn a_mode_picked_in_a_stopped_session_reopens_it_and_reaches_the_agent(
+        cx: &mut TestAppContext,
+    ) {
+        let mut script = Script::new().supports_load(true, Vec::new());
+        script.modes = vec![
+            ("default".into(), "Ask".into()),
+            ("plan".into(), "Plan".into()),
+        ];
+        script.models = vec![
+            ("small".into(), "Small".into()),
+            ("big".into(), "Big".into()),
+        ];
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let agents_entity = agents(cx, &o);
+        // The agent stops, as after an idle stop: the session is disconnected.
+        cx.update(|cx| agents_entity.update(cx, |a, cx| a.stop_idle(Duration::ZERO, cx)));
+        wait_until(cx, "the disconnect", |cx| {
+            !cx.update(|cx| agents_entity.read(cx).session(&id).unwrap().info.connected)
+        });
+
+        click(cx, o.window, "composer-mode");
+        click(cx, o.window, "mode-1");
+        click(cx, o.window, "composer-model");
+        click(cx, o.window, "model-1");
+        wait_until(cx, "the mode and the model at the agent", |_| {
+            let calls = log.calls();
+            calls.contains(&"session/set_mode:plan".to_owned())
+                && calls.contains(&"session/set_config_option:model=big".to_owned())
+        });
+        wait_idle(cx, &o, &id);
+        let (mode, model) = cx.update(|cx| {
+            let s = agents_entity.read(cx).session(&id).unwrap();
+            (
+                s.info.modes.current.clone(),
+                s.info.config.first().map(|c| c.current.clone()),
+            )
+        });
+        assert_eq!(mode.as_deref(), Some("plan"));
+        assert_eq!(model.as_deref(), Some("big"));
+        // Reopening sent no prompt (FR-018).
+        assert!(!log.calls().iter().any(|c| c.starts_with("session/prompt")));
     }
 
     #[gpui_kit::test]

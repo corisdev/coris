@@ -342,6 +342,21 @@ pub const BANNER_WARNING: u32 = 0x3b372d;
 /// The badge of an info dialog (`Dialogs.dc.html`, "Claude Code was updated").
 pub const BADGE_INFO: u32 = 0x2d3b4d;
 
+/// Composer popups (`Main.dc.html` @ `c31c1b2`): the model and mode menus,
+/// 10 above their button, their rows and the Effort control.
+pub const MODEL_MENU_WIDTH: f32 = 390.;
+pub const MODE_MENU_WIDTH: f32 = 440.;
+pub const COMPOSER_MENU_GAP: f32 = 10.;
+pub const COMPOSER_MENU_ROW_HEIGHT: f32 = 30.;
+pub const COMPOSER_MENU_FOOTER_HEIGHT: f32 = 28.;
+pub const KEYCAP_HEIGHT: f32 = 18.;
+pub const MODE_ICON_SIZE: f32 = 15.;
+pub const MODE_LETTER_SIZE: f32 = 16.;
+pub const EFFORT_TRACK_HEIGHT: f32 = 20.;
+pub const EFFORT_STEP: f32 = 16.;
+pub const EFFORT_DOT: f32 = 4.;
+pub const EFFORT_DOT_CURRENT: f32 = 14.;
+
 /// Dropdown menu (`Menus.dc.html`): 240 wide, 5 above and below the items.
 pub const MENU_WIDTH: f32 = 240.;
 pub const MENU_PADDING: f32 = 5.;

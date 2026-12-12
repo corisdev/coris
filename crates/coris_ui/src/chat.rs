@@ -361,12 +361,13 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 s.info.clone(),
                 s.composer.clone(),
                 s.list.clone(),
+                s.menu,
                 a.still_starting.contains(&s.info.agent_id)
                     && s.info.state == SessionState::Starting,
             )
         })
     };
-    let Some((info, composer, list_state, still_starting)) = data else {
+    let Some((info, composer, list_state, menu, still_starting)) = data else {
         return div()
             .id("chat-view")
             .flex_1()
@@ -465,20 +466,22 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
     let key_composer = composer.clone();
     div()
         .id("chat-view")
+        .relative()
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
         .items_center()
         .overflow_hidden()
+        .on_action({
+            let id = info.id.clone();
+            cx.listener(move |this, _: &composer::NextMode, window, cx| {
+                this.next_mode(&id, window, cx);
+            })
+        })
         .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-            if this.chat_key(
-                &key_id,
-                &key_composer,
-                event.keystroke.key.as_str(),
-                window,
-                cx,
-            ) {
+            let key = event.keystroke.key.as_str();
+            if this.chat_key(&key_id, &key_composer, key, window, cx) {
                 cx.stop_propagation();
             }
         }))
@@ -553,7 +556,24 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                     ),
             )
         })
-        .child(composer::render(&info, &composer, cx))
+        .when(menu.is_some(), |this| {
+            // A click beside an open popup closes it.
+            let id = info.id.clone();
+            this.child(
+                div()
+                    .id("composer-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.close_composer_menu(&id, cx);
+                        }),
+                    )
+                    .test_support(),
+            )
+        })
+        .child(composer::render(&info, &composer, menu, cx))
         .test_support()
         .into_any_element()
 }
@@ -1380,6 +1400,10 @@ impl Shell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // An open popup takes Esc.
+        if key == "escape" && self.close_composer_menu(id, cx) {
+            return true;
+        }
         if !composer.read(cx).value().is_empty() {
             return false;
         }

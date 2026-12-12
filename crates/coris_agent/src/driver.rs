@@ -560,6 +560,10 @@ struct Session {
     replaying: bool,
     /// A prompt sent while the session was still opening.
     queued_prompt: Option<String>,
+    /// A mode and config values chosen while the session was still opening,
+    /// sent once it is open.
+    queued_mode: Option<String>,
+    queued_config: Vec<(String, String)>,
     /// Texts of the targets of running edit calls (R5).
     snapshots: HashMap<String, Vec<(PathBuf, Option<String>)>>,
     modes: SessionModes,
@@ -796,30 +800,8 @@ impl Driver {
             } => self.decide(&session, request, option),
             AgentCommand::AnswerRead { request, text } => self.answer_read(request, text),
             AgentCommand::AnswerWrite { request, written } => self.answer_write(request, written),
-            AgentCommand::SetMode { session, mode } => {
-                if let Some(acp) = self.acp_id(&session) {
-                    let future = self.conn.set_mode(&acp, mode.clone());
-                    self.pending.push(
-                        future
-                            .map(move |result| Done::ModeSet {
-                                session,
-                                mode,
-                                result,
-                            })
-                            .boxed(),
-                    );
-                }
-            }
-            AgentCommand::SetConfig { session, id, value } => {
-                if let Some(acp) = self.acp_id(&session) {
-                    let future = self.conn.set_config(&acp, id, value);
-                    self.pending.push(
-                        future
-                            .map(move |result| Done::ConfigSet { session, result })
-                            .boxed(),
-                    );
-                }
-            }
+            AgentCommand::SetMode { session, mode } => self.set_mode(session, mode),
+            AgentCommand::SetConfig { session, id, value } => self.set_config(session, id, value),
             AgentCommand::Authenticate { method } => {
                 let future = self.conn.authenticate(method);
                 self.pending
@@ -832,6 +814,50 @@ impl Driver {
             }
         }
         false
+    }
+
+    /// `session/set_mode`, or queued while the session is still opening.
+    fn set_mode(&mut self, session: SessionId, mode: String) {
+        match self.acp_id(&session) {
+            Some(acp) => {
+                let future = self.conn.set_mode(&acp, mode.clone());
+                self.pending.push(
+                    future
+                        .map(move |result| Done::ModeSet {
+                            session,
+                            mode,
+                            result,
+                        })
+                        .boxed(),
+                );
+            }
+            None => {
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.queued_mode = Some(mode);
+                }
+            }
+        }
+    }
+
+    /// `session/set_config_option`, or queued while the session is still
+    /// opening (the last value of an option wins).
+    fn set_config(&mut self, session: SessionId, id: String, value: String) {
+        match self.acp_id(&session) {
+            Some(acp) => {
+                let future = self.conn.set_config(&acp, id, value);
+                self.pending.push(
+                    future
+                        .map(move |result| Done::ConfigSet { session, result })
+                        .boxed(),
+                );
+            }
+            None => {
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.queued_config.retain(|(option, _)| *option != id);
+                    s.queued_config.push((id, value));
+                }
+            }
+        }
     }
 
     fn acp_id(&self, session: &SessionId) -> Option<String> {
@@ -853,6 +879,8 @@ impl Driver {
                 cancel_requested: false,
                 replaying: false,
                 queued_prompt: None,
+                queued_mode: None,
+                queued_config: Vec::new(),
                 snapshots: HashMap::new(),
                 modes: SessionModes::default(),
             },
@@ -923,6 +951,18 @@ impl Driver {
                     self.update(&id, update);
                 }
                 self.set_state(&id, SessionState::Idle);
+                // Choices made while opening, after the agent's own state.
+                let (mode, config) = self
+                    .sessions
+                    .get_mut(&id)
+                    .map(|s| (s.queued_mode.take(), std::mem::take(&mut s.queued_config)))
+                    .unwrap_or_default();
+                if let Some(mode) = mode {
+                    self.set_mode(id.clone(), mode);
+                }
+                for (option, value) in config {
+                    self.set_config(id.clone(), option, value);
+                }
                 let queued = self
                     .sessions
                     .get_mut(&id)

@@ -23,11 +23,11 @@ use agent_client_protocol::v1::schema::{
     PermissionOptionKind as AcpOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
     PromptRequest, PromptResponse, ReadTextFileRequest, RequestPermissionOutcome,
     RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
-    SessionConfigOption, SessionConfigSelectOption, SessionMode, SessionModeState,
-    SessionNotification, SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
-    StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall, ToolCallContent,
-    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode,
+    SessionModeState, SessionNotification, SessionResumeCapabilities, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
+    SetSessionModeResponse, StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall,
+    ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
     ToolKind as AcpToolKind, WriteTextFileRequest,
 };
 use agent_client_protocol::{Client, Lines};
@@ -248,6 +248,10 @@ pub struct Script {
     pub modes: Vec<(String, String)>,
     /// Model choices `(value, name)`, the first current.
     pub models: Vec<(String, String)>,
+    /// Thought-level choices `(value, name)` offered as `effort`, the first
+    /// current.
+    #[serde(default)]
+    pub efforts: Vec<(String, String)>,
     /// Exits when no turn ran for this long, like an idle agent (`--idle-secs`).
     pub idle_secs: Option<u64>,
     #[serde(skip)]
@@ -312,7 +316,7 @@ impl Script {
             Some("# Project\n".to_owned()),
             "# Project\n\nEdited by the fake agent.\n".to_owned(),
         );
-        Script::new()
+        let mut script = Script::new()
             .on_prompt(
                 "wait",
                 vec![Step::say("w", &["Waiting… "]), Step::WaitCancel],
@@ -384,7 +388,24 @@ impl Script {
                     ]),
                     Step::say("m2", &["Done."]),
                 ],
-            )
+            );
+        // Modes, models and efforts like Claude Code's, for the composer's
+        // menus.
+        script.modes = [
+            ("default", "Ask"),
+            ("acceptEdits", "Accept edits"),
+            ("plan", "Plan"),
+            ("auto", "Auto"),
+        ]
+        .map(|(id, name)| (id.to_owned(), name.to_owned()))
+        .to_vec();
+        script.models = [("default", "Default"), ("big", "Big"), ("small", "Small")]
+            .map(|(v, n)| (v.to_owned(), n.to_owned()))
+            .to_vec();
+        script.efforts = [("low", "Low"), ("medium", "Medium"), ("high", "High")]
+            .map(|(v, n)| (v.to_owned(), n.to_owned()))
+            .to_vec();
+        script
     }
 }
 
@@ -504,6 +525,8 @@ struct CancelSignal {
 struct Fake {
     script: Script,
     cancels: Arc<Mutex<HashMap<String, CancelSignal>>>,
+    /// Config values the client chose, by option id.
+    chosen: Arc<Mutex<HashMap<String, String>>>,
     authenticated: Arc<Mutex<bool>>,
     next_session: Arc<AtomicU64>,
     /// Unix millis of the last turn's end, for the idle exit.
@@ -529,6 +552,7 @@ fn serve(script: Script, wire: Wire) -> std::thread::JoinHandle<()> {
     let fake = Fake {
         script,
         cancels: Arc::default(),
+        chosen: Arc::default(),
         authenticated: Arc::default(),
         next_session: Arc::default(),
         last_turn: Arc::new(AtomicU64::new(crate::now_millis())),
@@ -660,7 +684,7 @@ async fn run_fake(
                     if let Some(modes) = f.modes() {
                         response = response.modes(modes);
                     }
-                    if let Some(config) = f.config(None) {
+                    if let Some(config) = f.config() {
                         response = response.config_options(config);
                     }
                     responder.respond(response)
@@ -758,8 +782,12 @@ async fn run_fake(
                     .unwrap_or_default();
                 f8.script
                     .record(format!("session/set_config_option:{}={value}", r.config_id.0));
+                f8.chosen
+                    .lock()
+                    .expect("config lock")
+                    .insert(r.config_id.0.to_string(), value);
                 responder.respond(SetSessionConfigOptionResponse::new(
-                    f8.config(Some(&value)).unwrap_or_default(),
+                    f8.config().unwrap_or_default(),
                 ))
             },
             agent_client_protocol::on_receive_request!(),
@@ -795,18 +823,39 @@ impl Fake {
         ))
     }
 
-    fn config(&self, current: Option<&str>) -> Option<Vec<SessionConfigOption>> {
-        let first = self.script.models.first()?;
-        Some(vec![SessionConfigOption::select(
+    fn config(&self) -> Option<Vec<SessionConfigOption>> {
+        let chosen = self.chosen.lock().expect("config lock");
+        let option = |id: &str, name: &str, list: &[(String, String)], category| {
+            let first = list.first()?;
+            let current = chosen.get(id).unwrap_or(&first.0).clone();
+            Some(
+                SessionConfigOption::select(
+                    id.to_owned(),
+                    name.to_owned(),
+                    current,
+                    list.iter()
+                        .map(|(v, n)| SessionConfigSelectOption::new(v.clone(), n.clone()))
+                        .collect::<Vec<_>>(),
+                )
+                .category(category),
+            )
+        };
+        let model = option(
             "model",
             "Model",
-            current.unwrap_or(&first.0).to_owned(),
-            self.script
-                .models
-                .iter()
-                .map(|(v, n)| SessionConfigSelectOption::new(v.clone(), n.clone()))
-                .collect::<Vec<_>>(),
-        )])
+            &self.script.models,
+            SessionConfigOptionCategory::Model,
+        )?;
+        Some(
+            std::iter::once(model)
+                .chain(option(
+                    "effort",
+                    "Effort",
+                    &self.script.efforts,
+                    SessionConfigOptionCategory::ThoughtLevel,
+                ))
+                .collect(),
+        )
     }
 
     async fn cancelled(&self, session: &str) {

@@ -116,6 +116,7 @@ pub fn run(path: Option<PathBuf>) {
             graph_view::init(cx);
             editing::init(cx);
             agent_sessions::init(cx);
+            composer::init(cx);
             searching::init(cx);
             open_main_window(Boot::open(path), cx);
         });
@@ -682,6 +683,7 @@ pub(crate) mod tests {
             graph_view::init(cx);
             editing::init(cx);
             agent_sessions::init(cx);
+            composer::init(cx);
             searching::init(cx);
         });
     }

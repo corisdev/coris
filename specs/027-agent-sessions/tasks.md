@@ -360,9 +360,10 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
   - the dependencies table (`agent-client-protocol` in use);
   - the crate graph (`coris_ui → coris_agent → coris_git`);
   - the M6 row, done.
-- [ ] T075 Walk through `specs/027-agent-sessions/quickstart.md` §2–§4 with `coris-fake-agent`, and §5 with Claude Code and Codex side by side (SC-002; SC-003–006 timings, with SC-003 frame times measured through GPUI's frame timing while scrolling the fake's 2,000-entry script; SC-010 memory with `ps`). Record in the Deviations table of `specs/027-agent-sessions/spec.md` how each adapter delivered edits (fs write or snapshot).
+- [X] T075 Walk through `specs/027-agent-sessions/quickstart.md` §2–§4 with `coris-fake-agent`, and §5 with Claude Code and Codex side by side (SC-002; SC-003–006 timings, with SC-003 frame times measured through GPUI's frame timing while scrolling the fake's 2,000-entry script; SC-010 memory with `ps`). Record in the Deviations table of `specs/027-agent-sessions/spec.md` how each adapter delivered edits (fs write or snapshot).
 - [X] T076 Compare the chat, the dialog and the review tab at 1440×900 with `Main.dc.html` and `NewSession.dc.html` using `cargo run -p coris_ui --features visual-test --example shot`, and against the R15 patterns. Fill the Deviations table in `specs/027-agent-sessions/spec.md`, including the plan.md entries that held.
 - [X] T077 Add a test in `crates/coris_agent/tests/boundary.rs` that scans `crates/coris_agent/src` and fails when `agent_client_protocol` appears outside `acp.rs`, `testing.rs` and `bin/coris-fake-agent.rs` (FR-016, Principle V).
+- [X] T079 Design `c31c1b2`: the composer's model menu (descriptions, Effort from the agent's thought-level option) and mode menu (icons, descriptions, ⇧⇥), with `ConfigKind` and `ConfigValue` in `coris_agent`, the fake agent's efforts, window tests, and `shot … chat=model|chat=mode`.
 - [X] T078 Run the gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (SC-001).
 
 ---

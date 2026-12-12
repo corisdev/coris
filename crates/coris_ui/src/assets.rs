@@ -17,7 +17,11 @@ gpui_kit::assets::icon_assets!(
         ListTree,
         List,
         Cloud,
-        GitCommitHorizontal
+        GitCommitHorizontal,
+        Hand,
+        Code,
+        ClipboardList,
+        Dot
     ]
 );
 
