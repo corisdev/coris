@@ -5,6 +5,7 @@
 //! `coris_project::doc`; this entity only holds the open buffers and drives
 //! those functions.
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -75,6 +76,10 @@ pub struct OpenDoc {
     found: Option<Found>,
     /// The cursor when last seen, to re-render the status bar on a move.
     cursor: Position,
+    /// Rows of the agents' pending hunks (US3a.4), set by the shell as it
+    /// renders and painted by `_agent_marks`.
+    agent_rows: Rc<RefCell<Vec<Range<usize>>>>,
+    _agent_marks: LineDecorationCollection,
     _subscriptions: [Subscription; 2],
 }
 
@@ -95,6 +100,28 @@ impl LineDecorationProvider for CurrentRow {
         } else {
             Vec::new()
         }
+    }
+}
+
+/// Marks the rows of the agents' pending hunks with the agent bar.
+struct AgentRows(Rc<RefCell<Vec<Range<usize>>>>);
+
+impl LineDecorationProvider for AgentRows {
+    fn line_decorations(&self, rows: Range<usize>, _: &App) -> Vec<LineDecoration> {
+        self.0
+            .borrow()
+            .iter()
+            .flat_map(|r| r.start.max(rows.start)..r.end.min(rows.end))
+            .map(|row| {
+                LineDecoration::new(row)
+                    .with_background(color(theme::APPROVAL_BACKGROUND).into())
+                    .with_gutter_icon("icons/dot.svg", color(theme::AGENT).into())
+            })
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
     }
 }
 
@@ -207,6 +234,10 @@ impl Editors {
             window,
             move |this, _, event: &InputEvent, window, cx| this.on_input(id, event, window, cx),
         );
+        let agent_rows = Rc::new(RefCell::new(Vec::new()));
+        let agent_marks = state.update(cx, |state, cx| {
+            state.create_line_decorations_collection(Rc::new(AgentRows(agent_rows.clone())), cx)
+        });
         let moves = cx.observe(&state, move |this, state, cx| {
             let cursor = state.read(cx).cursor_position();
             if let Some(doc) = this.doc_mut(id)
@@ -231,11 +262,21 @@ impl Editors {
             autosave: None,
             found: None,
             cursor: Position::new(0, 0),
+            agent_rows,
+            _agent_marks: agent_marks,
             _subscriptions: [subscription, moves],
         });
         cx.emit(EditorsEvent::Changed);
         cx.notify();
         Ok(id)
+    }
+
+    /// The rows of the agents' pending hunks in the file, painted on the
+    /// next frame. Called while the shell renders, so it notifies nothing.
+    pub fn set_agent_rows(&self, id: DocId, rows: Vec<Range<usize>>) {
+        if let Some(doc) = self.doc(id) {
+            *doc.agent_rows.borrow_mut() = rows;
+        }
     }
 
     /// Puts the cursor on `line` when the tab is first shown.
@@ -660,6 +701,8 @@ pub struct FileView {
     pub notice: Option<Notice>,
     /// "Match K of N", while the file has search highlights.
     pub counter: Option<(usize, usize)>,
+    /// "Agent change K of N", while agents have pending hunks in the file.
+    pub agent: Option<(usize, usize)>,
 }
 
 /// The id of a center tab's element.
@@ -761,6 +804,45 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         bar.test_support()
     });
 
+    let agent = view.agent.map(|(current, total)| {
+        div()
+            .id("agent-hunk-bar")
+            .h(size(theme::BANNER_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_10))
+            .px(size(theme::SPACE_16))
+            .bg(color(theme::APPROVAL_BACKGROUND))
+            .border_b_1()
+            .border_color(color(theme::APPROVAL_BORDER))
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::AGENT))
+            .child(format!("Agent change {current} of {total}"))
+            .child(div().flex_1())
+            .child(
+                chip()
+                    .id("agent-hunk-keep")
+                    .cursor_pointer()
+                    .child(format!("Keep {}", crate::agent_sessions::KEEP_HINT))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.keep_agent_hunk(cx);
+                    }))
+                    .test_support(),
+            )
+            .child(
+                chip()
+                    .id("agent-hunk-reject")
+                    .cursor_pointer()
+                    .child(format!("Reject {}", crate::agent_sessions::REJECT_HINT))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.reject_agent_hunk(window, cx);
+                    }))
+                    .test_support(),
+            )
+            .test_support()
+    });
+
     div()
         .id("file-view")
         .flex_1()
@@ -769,6 +851,7 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         .flex_col()
         .child(crumbs)
         .children(notice)
+        .children(agent)
         .child(
             div()
                 .flex_1()

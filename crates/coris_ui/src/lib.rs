@@ -115,6 +115,7 @@ pub fn run(path: Option<PathBuf>) {
             terminals::init(cx);
             graph_view::init(cx);
             editing::init(cx);
+            agent_sessions::init(cx);
             searching::init(cx);
             open_main_window(Boot::open(path), cx);
         });
@@ -509,6 +510,20 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &graph_view::ShowGraph, window, cx| {
                 this.show_graph(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &agent_sessions::KeepAgentHunk, _, cx| {
+                    if !this.keep_agent_hunk(cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &agent_sessions::RejectAgentHunk, window, cx| {
+                    if !this.reject_agent_hunk(window, cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
             .on_action(cx.listener(Self::find_in_workspace))
             .on_action(cx.listener(Self::next_match))
             .on_action(cx.listener(Self::previous_match))
@@ -602,8 +617,12 @@ impl Shell {
                 .iter()
                 .map(|p| (p.name.as_str(), p.root.as_path()))
                 .collect();
+            let hunks = self.agent_hunks(&doc.path, cx);
+            editors.set_agent_rows(id, hunks.iter().map(|h| h.hunk.rows.clone()).collect());
+            let agent = self.current_agent_hunk(cx).map(|(_, k, n)| (k, n));
             Some(FileView {
                 id,
+                agent,
                 crumbs: editor::breadcrumb(&roots, &doc.path),
                 state: doc.state.clone(),
                 notice: doc.notice,
@@ -662,6 +681,7 @@ pub(crate) mod tests {
             terminals::init(cx);
             graph_view::init(cx);
             editing::init(cx);
+            agent_sessions::init(cx);
             searching::init(cx);
         });
     }

@@ -2,7 +2,14 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review]|new-session]
+//! ```
+//!
+//! `chat` and `new-session` run `coris-fake-agent` from the same target
+//! directory, built first with
+//!
+//! ```sh
+//! cargo build -p coris_agent --features test-support --bin coris-fake-agent
 //! ```
 
 use std::path::Path;
@@ -41,6 +48,26 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     });
     let workspace = open_path(&folder.canonicalize().expect("the folder exists")).expect("opens");
     let user_dir = std::env::temp_dir().join("coris-shot");
+    // The fake agent, for the agent views only.
+    std::fs::create_dir_all(&user_dir).expect("the shot's user folder");
+    let settings = user_dir.join("settings.toml");
+    if matches!(view, "chat" | "new-session") {
+        let fake = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.parent()?.join("coris-fake-agent")))
+            .filter(|p| p.exists())
+            .expect("build coris-fake-agent first (see the module docs)");
+        std::fs::write(
+            &settings,
+            format!(
+                "[agents.fake]\nname = \"Fake\"\nacp = {{ program = {:?}, args = [\"--script\", \"demo\"] }}\n",
+                fake.display().to_string()
+            ),
+        )
+        .expect("the shot's settings");
+    } else {
+        let _ = std::fs::remove_file(&settings);
+    }
     let mut shell = None;
     let window = cx
         .open_offscreen_window(
@@ -162,6 +189,74 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             std::thread::sleep(std::time::Duration::from_millis(100));
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+    }
+    if view == "new-session" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_new_session(window, cx))
+        })
+        .expect("the window is open");
+    }
+    // `chat` stops at the demo's edit permission; `chat=review` allows each
+    // request and opens the turn's review.
+    if view == "chat" {
+        let folder = folder.canonicalize().expect("the folder exists");
+        let id = cx
+            .update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| {
+                    let composer = shell.new_composer("Fake", window, cx);
+                    let start = crate::agent_sessions::StartSession {
+                        agent_id: "fake".into(),
+                        folder: folder.clone(),
+                        workdir: coris_agent::SessionWorkdir::Project(folder),
+                        run_mode: coris_agent::RunMode::Chat,
+                        task: "Tidy up the README".into(),
+                    };
+                    shell
+                        .agents
+                        .update(cx, |a, cx| a.start(start, composer, cx))
+                })
+            })
+            .expect("the window is open")
+            .expect("the fake agent starts");
+        let agents = cx.update(|cx| shell.read(cx).agents.clone());
+        let pending = |cx: &mut VisualTestAppContext| {
+            cx.update(|cx| {
+                agents.read(cx).session(&id).and_then(|s| {
+                    let p = s.conversation.oldest_pending()?;
+                    Some((p.id, p.options.first()?.id.clone()))
+                })
+            })
+        };
+        let mut waited = 0;
+        while pending(&mut cx).is_none() && waited < 100 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            waited += 1;
+        }
+        if query == "review" {
+            let summary = |cx: &mut VisualTestAppContext| {
+                cx.update(|cx| {
+                    agents.read(cx).session(&id).and_then(|s| {
+                        s.conversation
+                            .entries()
+                            .iter()
+                            .position(|e| matches!(e, coris_agent::Entry::TurnSummary { .. }))
+                    })
+                })
+            };
+            let mut waited = 0;
+            while summary(&mut cx).is_none() && waited < 200 {
+                if let Some((request, option)) = pending(&mut cx) {
+                    cx.update(|cx| agents.read(cx).decide(&id, request, &option));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                cx.run_until_parked();
+                waited += 1;
+            }
+            if let Some(ix) = summary(&mut cx) {
+                cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_entry(&id, ix, cx)));
+            }
         }
     }
     for _ in 0..20 {

@@ -72,4 +72,4 @@ Prerequisites: Node with `npm`; `claude` logged in; `codex` installed and logged
 
 ## 6. Design check
 
-`cargo run -p coris_ui --features visual-test --example shot -- <folder> out.png` with a fake session selected, compared with `Main.dc.html` at 1440×900; the New session dialog against `NewSession.dc.html`.
+`cargo build -p coris_agent --features test-support --bin coris-fake-agent`, then `cargo run -p coris_ui --features visual-test --example shot -- <git folder> out.png chat` (or `chat=review`, `new-session`) with the fake agent's demo script, compared with `Main.dc.html` at 1440×900; the New session dialog against `NewSession.dc.html`.

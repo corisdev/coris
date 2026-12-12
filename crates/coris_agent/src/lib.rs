@@ -41,7 +41,7 @@ pub use registry::{
     AgentEntry, AgentSource, CommandLookup, Installed, Registry, RegistryError, ResolvedCommand,
     Via, install_command,
 };
-pub use review::{ChangeSource, FileReview, HunkState, NoLongerApplies, ReviewStore};
+pub use review::{ChangeSource, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore};
 pub use saved::SavedSession;
 pub use worktree::{expand_home, suggest_branch, worktree_dir};
 
