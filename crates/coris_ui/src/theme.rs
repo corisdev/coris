@@ -265,3 +265,31 @@ pub const SEARCH_DETAILS_HEIGHT: f32 = 16.;
 pub const SEARCH_LABEL_HEIGHT: f32 = 13.;
 pub const SEARCH_DETAILS_INSET: f32 = 20.;
 pub const RADIUS_FIELD: f32 = 3.;
+
+/// The 16 terminal colours, in ANSI order (black, red, green, yellow, blue,
+/// magenta, cyan, white, then the bright ones). Values are the `terminal.ansi*`
+/// keys of `themes/OneDark-Pro.json` in Binaryify/OneDark-Pro (master,
+/// 2026-12-12); the design has no terminal palette of its own.
+pub const TERMINAL_ANSI: [u32; 16] = [
+    0x3f4451, 0xe05561, 0x8cc265, 0xd18f52, 0x4aa5f0, 0xc162de, 0x42b3c2, 0xd7dae0, 0x4f5666,
+    0xff616e, 0xa5e075, 0xf0a45d, 0x4dc4ff, 0xde73ff, 0x4cd1e0, 0xe6e6e6,
+];
+/// `terminal.selectionBackground` (`#abb2bf` at 19% opacity), drawn over the
+/// text's background.
+pub const TERMINAL_SELECTION: u32 = 0xabb2bf;
+pub const TERMINAL_SELECTION_ALPHA: f32 = 0.19;
+
+fn terminal_rgb(c: u32) -> coris_terminal::Rgb {
+    coris_terminal::Rgb::new((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// The colours a terminal resolves cell colours with.
+pub fn terminal_palette() -> coris_terminal::Palette {
+    coris_terminal::Palette {
+        ansi: TERMINAL_ANSI.map(terminal_rgb),
+        foreground: terminal_rgb(FOREGROUND),
+        background: terminal_rgb(BACKGROUND),
+        cursor: terminal_rgb(FOREGROUND_BRIGHT),
+        selection: terminal_rgb(TERMINAL_SELECTION),
+    }
+}

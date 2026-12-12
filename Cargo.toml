@@ -14,6 +14,7 @@ publish = false
 coris_git = { path = "crates/coris_git" }
 coris_project = { path = "crates/coris_project" }
 coris_settings = { path = "crates/coris_settings" }
+coris_terminal = { path = "crates/coris_terminal" }
 coris_ui = { path = "crates/coris_ui" }
 coris_workspace = { path = "crates/coris_workspace" }
 
@@ -27,6 +28,10 @@ futures = "0.3"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 notify = "9"
+nix = { version = "0.28", default-features = false, features = ["user"] }
+portable-pty = "0.9"
+alacritty_terminal = { version = "0.26", default-features = false }
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

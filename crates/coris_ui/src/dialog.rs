@@ -97,6 +97,41 @@ pub fn destructive(d: Destructive, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// "Close terminal? <program> is still running."
+pub fn close_terminal(program: String, on_confirm: Action, window: &mut Window, cx: &mut App) {
+    destructive(
+        Destructive {
+            title: "Close terminal?".into(),
+            names: vec![program.into()],
+            consequence: " is still running.".into(),
+            confirm: "Close".into(),
+            on_confirm,
+        },
+        window,
+        cx,
+    );
+}
+
+/// "Quit Coris? N terminals have a running program."
+pub fn quit_with_terminals(count: usize, on_confirm: Action, window: &mut Window, cx: &mut App) {
+    let consequence = if count == 1 {
+        "1 terminal has a running program.".to_string()
+    } else {
+        format!("{count} terminals have a running program.")
+    };
+    destructive(
+        Destructive {
+            title: "Quit Coris?".into(),
+            names: Vec::new(),
+            consequence: consequence.into(),
+            confirm: "Quit".into(),
+            on_confirm,
+        },
+        window,
+        cx,
+    );
+}
+
 pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
     let SaveChanges {
         name,

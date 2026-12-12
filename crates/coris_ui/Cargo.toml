@@ -14,6 +14,7 @@ visual-test = ["gpui-kit/test-support", "dep:image"]
 coris_git.workspace = true
 coris_project.workspace = true
 coris_settings.workspace = true
+coris_terminal.workspace = true
 coris_workspace.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true

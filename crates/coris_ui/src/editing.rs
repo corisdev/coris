@@ -200,13 +200,34 @@ impl Shell {
     pub(crate) fn begin_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ids = self.editors.read(cx).modified_ids();
         if ids.is_empty() || !self.editor_settings().confirm_close_unsaved {
-            self.save_layout(cx);
-            return true;
+            return self.confirm_terminals_then_quit(window, cx);
         }
         self.resolve_unsaved(
             ids,
             Rc::new(|this, window, cx| {
-                this.save_layout(cx);
+                if this.confirm_terminals_then_quit(window, cx) {
+                    window.remove_window();
+                }
+            }),
+            window,
+            cx,
+        );
+        false
+    }
+
+    /// After the editors: asks once when programs are running in terminals.
+    /// Returns whether the window may close now.
+    fn confirm_terminals_then_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let busy = self.busy_terminals(cx);
+        if busy == 0 {
+            self.save_layout(cx);
+            return true;
+        }
+        let handle = cx.entity().downgrade();
+        dialog::quit_with_terminals(
+            busy,
+            Rc::new(move |window, cx| {
+                handle.update(cx, |this, cx| this.save_layout(cx)).ok();
                 window.remove_window();
             }),
             window,

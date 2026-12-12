@@ -30,6 +30,8 @@ mod sidebar;
 mod startup;
 mod status_bar;
 mod syntax;
+mod terminal_view;
+mod terminals;
 mod theme;
 mod title_bar;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
@@ -98,6 +100,7 @@ pub fn run(path: Option<PathBuf>) {
             Fonts::install(cx);
             apply_theme(cx);
             git_panel::init(cx);
+            terminals::init(cx);
             editing::init(cx);
             searching::init(cx);
             open_main_window(Boot::open(path), cx);
@@ -161,6 +164,7 @@ pub struct Shell {
     /// The tab that was active before `center`, for when that one closes.
     previous: CenterTab,
     editors: Entity<Editors>,
+    terminals: terminals::TerminalList,
     tab_scroll: ScrollHandle,
     /// Directories watched for the open files.
     doc_watched: BTreeSet<PathBuf>,
@@ -242,6 +246,7 @@ impl Shell {
             center: CenterTab::Chat,
             previous: CenterTab::Chat,
             editors,
+            terminals: terminals::TerminalList::new(),
             tab_scroll: ScrollHandle::new(),
             doc_watched: BTreeSet::new(),
             right: RightTab::Files,
@@ -353,6 +358,14 @@ impl Render for Shell {
             .id("shell")
             .key_context(editing::CONTEXT)
             .on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_active(cx)))
+            .on_action(
+                cx.listener(|this, _: &terminals::ShowTerminal, window, cx| {
+                    this.show_terminal(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &terminals::NewTerminal, window, cx| {
+                this.new_terminal(window, cx)
+            }))
             .on_action(cx.listener(Self::find_in_workspace))
             .on_action(cx.listener(Self::next_match))
             .on_action(cx.listener(Self::previous_match))
@@ -384,6 +397,7 @@ impl Render for Shell {
                         &self.tab_scroll,
                         file.as_ref(),
                         &self.composer,
+                        &self.terminals,
                         cx,
                     ))
                     .child(right_sidebar::render(
@@ -477,6 +491,7 @@ pub(crate) mod tests {
             Fonts::install(cx);
             apply_theme(cx);
             git_panel::init(cx);
+            terminals::init(cx);
             editing::init(cx);
             searching::init(cx);
         });
@@ -500,6 +515,8 @@ pub(crate) mod tests {
         boot: Boot,
     ) -> (WindowHandle<Root>, Entity<Shell>) {
         setup(cx);
+        // A terminal's threads wake the window from outside the test's own.
+        cx.executor().allow_parking();
         let mut shell = None;
         let mut boot = Some(boot);
         let window = cx.open_window(gpui_kit::size(px(width), px(height)), |window, cx| {

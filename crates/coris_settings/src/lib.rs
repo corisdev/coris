@@ -19,7 +19,7 @@ pub use write::{Scope, SettingsError};
 
 /// Dotted keys (and whole sections) that only the user layer may set. A
 /// workspace or project layer that sets one is ignored.
-pub const USER_ONLY: &[&str] = &["startup"];
+pub const USER_ONLY: &[&str] = &["startup", "terminal"];
 
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,7 @@ pub struct Settings {
     pub files: FilesSettings,
     pub editor: EditorSettings,
     pub startup: StartupSettings,
+    pub terminal: TerminalSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +99,17 @@ pub enum StartupOpen {
 #[serde(default)]
 pub struct StartupSettings {
     pub open: StartupOpen,
+}
+
+/// Which program a new terminal runs. User only: a repository must not choose
+/// a program Coris starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalSettings {
+    /// `None` runs the user's own shell.
+    pub shell: Option<String>,
+    /// Arguments for `shell`.
+    pub args: Vec<String>,
 }
 
 /// Language server settings for one project.

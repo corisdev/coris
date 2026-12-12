@@ -52,7 +52,7 @@ added by the milestone that first uses it.
 | UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
 | Text buffer | the `gpui-component` editor's own rope | M2 |
 | LSP | `lsp-types` 0.97 (the version `gpui-component` uses), own stdio client | M2 |
-| Terminal | `portable-pty` 0.9, `alacritty_terminal` 0.26 | M3 |
+| Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
 | Agents | `agent-client-protocol` 5 | M6 |
@@ -136,7 +136,7 @@ cherry-pick, revert, branch and tag.
 | M0 | Workspace of crates with their boundaries, empty window, CI, docs | **done** |
 | M1 | Multi-folder workspace, Files tab, layered settings, saved layout | a folder opens and its tree can be browsed (**done**) |
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
-| M3 | Terminal: PTY, tabs, agent CLIs | `claude` runs inside the app |
+| M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync | a full commit without leaving the app |
 | M5 | Commit graph | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees | Claude Code and Codex run side by side |
