@@ -1,6 +1,6 @@
 # Feature Specification: Settings, General page
 
-**Feature Branch**: `014-settings-general`
+**Feature Branch**: `feat/014-settings-general`
 
 **Created**: 2026-12-11
 

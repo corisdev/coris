@@ -1,6 +1,6 @@
 # Feature Specification: Alert dialogs, toast and banner
 
-**Feature Branch**: `013-dialogs`
+**Feature Branch**: `feat/013-dialogs`
 
 **Created**: 2026-12-11
 

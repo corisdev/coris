@@ -1,6 +1,6 @@
 # Feature Specification: Split view
 
-**Feature Branch**: `011-split-view`
+**Feature Branch**: `feat/011-split-view`
 
 **Created**: 2026-12-11
 

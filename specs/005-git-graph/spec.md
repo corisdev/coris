@@ -1,6 +1,6 @@
 # Feature Specification: Git Graph, diff and 3-way merge
 
-**Feature Branch**: `005-git-graph`
+**Feature Branch**: `feat/005-git-graph`
 
 **Created**: 2026-12-11
 

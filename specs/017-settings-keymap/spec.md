@@ -1,6 +1,6 @@
 # Feature Specification: Settings, Keymap page
 
-**Feature Branch**: `017-settings-keymap`
+**Feature Branch**: `feat/017-settings-keymap`
 
 **Created**: 2026-12-11
 

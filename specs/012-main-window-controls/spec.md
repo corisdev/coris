@@ -1,6 +1,6 @@
 # Feature Specification: Main window controls not covered by other specs
 
-**Feature Branch**: `012-main-window-controls`
+**Feature Branch**: `feat/012-main-window-controls`
 
 **Created**: 2026-12-11
 
