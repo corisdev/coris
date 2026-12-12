@@ -1,6 +1,6 @@
 # Feature Specification: App shell, workspace and file explorer
 
-**Feature Branch**: `001-app-shell`
+**Feature Branch**: `feat/001-app-shell`
 
 **Created**: 2026-12-11
 
