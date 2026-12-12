@@ -242,6 +242,24 @@ pub struct ModeChoice {
     pub skips_permissions: bool,
 }
 
+impl SessionModes {
+    /// The mode after the current one, wrapping: what Shift Tab switches to.
+    pub fn next(&self) -> Option<&ModeChoice> {
+        let at = self
+            .available
+            .iter()
+            .position(|m| Some(&m.id) == self.current.as_ref())
+            .map_or(0, |i| (i + 1) % self.available.len());
+        self.available.get(at)
+    }
+
+    pub fn current_choice(&self) -> Option<&ModeChoice> {
+        self.available
+            .iter()
+            .find(|m| Some(&m.id) == self.current.as_ref())
+    }
+}
+
 impl ModeChoice {
     /// Whether a mode with this id and name skips permissions (R6).
     pub fn skips(id: &str, name: &str) -> bool {
@@ -252,12 +270,103 @@ impl ModeChoice {
 
 /// One select option of the agent's session configuration, such as the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ConfigChoiceRepr")]
 pub struct ConfigChoice {
     pub id: String,
     pub name: String,
+    /// What the composer shows it as: the model menu, or its Effort row.
+    pub kind: ConfigKind,
     pub current: String,
-    /// `(value, name)` pairs.
-    pub values: Vec<(String, String)>,
+    pub values: Vec<ConfigValue>,
+}
+
+/// Sessions saved before kinds were kept have none: the kind follows the
+/// option's id, as the agents name them.
+#[derive(Deserialize)]
+struct ConfigChoiceRepr {
+    id: String,
+    name: String,
+    kind: Option<ConfigKind>,
+    current: String,
+    values: Vec<ConfigValue>,
+}
+
+impl From<ConfigChoiceRepr> for ConfigChoice {
+    fn from(r: ConfigChoiceRepr) -> Self {
+        let kind = r.kind.unwrap_or(match r.id.as_str() {
+            "model" => ConfigKind::Model,
+            "effort" | "thought_level" => ConfigKind::Effort,
+            _ => ConfigKind::Other,
+        });
+        Self {
+            id: r.id,
+            name: r.name,
+            kind,
+            current: r.current,
+            values: r.values,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConfigKind {
+    Model,
+    /// The agent's thought or reasoning level.
+    Effort,
+    #[default]
+    Other,
+}
+
+/// One value of a [`ConfigChoice`], with the line the agent describes it by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ConfigValueRepr")]
+pub struct ConfigValue {
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// Sessions saved before descriptions were kept hold `(value, name)` pairs.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ConfigValueRepr {
+    Pair(String, String),
+    Full {
+        value: String,
+        name: String,
+        description: Option<String>,
+    },
+}
+
+impl From<ConfigValueRepr> for ConfigValue {
+    fn from(repr: ConfigValueRepr) -> Self {
+        match repr {
+            ConfigValueRepr::Pair(value, name) => Self {
+                value,
+                name,
+                description: None,
+            },
+            ConfigValueRepr::Full {
+                value,
+                name,
+                description,
+            } => Self {
+                value,
+                name,
+                description,
+            },
+        }
+    }
+}
+
+impl ConfigChoice {
+    /// The name of the current value, else the value itself.
+    pub fn current_name(&self) -> &str {
+        self.values
+            .iter()
+            .find(|v| v.value == self.current)
+            .map_or(self.current.as_str(), |v| v.name.as_str())
+    }
 }
 
 /// What the sidebar row shows and what is saved for a session.
@@ -356,6 +465,37 @@ mod tests {
         let ids: BTreeSet<SessionId> = (0..1000).map(|_| SessionId::new()).collect();
         assert_eq!(ids.len(), 1000);
         assert!(ids.iter().all(|id| id.0.starts_with("s-")));
+    }
+
+    #[test]
+    fn next_mode_wraps_and_starts_at_the_first() {
+        let mode = |id: &str| ModeChoice {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            skips_permissions: false,
+        };
+        let mut modes = SessionModes {
+            current: None,
+            available: vec![mode("ask"), mode("edit"), mode("plan")],
+        };
+        assert_eq!(modes.next().unwrap().id, "ask");
+        modes.current = Some("edit".into());
+        assert_eq!(modes.next().unwrap().id, "plan");
+        modes.current = Some("plan".into());
+        assert_eq!(modes.next().unwrap().id, "ask");
+        assert!(SessionModes::default().next().is_none());
+    }
+
+    #[test]
+    fn config_values_saved_as_pairs_still_load() {
+        let old = r#"{"id":"model","name":"Model","current":"b","values":[["a","A"],["b","B"]]}"#;
+        let choice: ConfigChoice = serde_json::from_str(old).unwrap();
+        assert_eq!(choice.kind, ConfigKind::Model);
+        assert_eq!(choice.current_name(), "B");
+        let again: ConfigChoice =
+            serde_json::from_str(&serde_json::to_string(&choice).unwrap()).unwrap();
+        assert_eq!(again, choice);
     }
 
     #[test]

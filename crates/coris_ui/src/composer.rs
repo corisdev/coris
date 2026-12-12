@@ -1,14 +1,16 @@
 //! Composer: one rounded field with the session's agent, model and mode on
 //! its bottom row (`027` contracts/ui.md, R15). ⏎ sends, ⇧⏎ adds a line;
-//! while a turn runs, Send is Stop.
+//! while a turn runs, Send is Stop. The model and mode buttons open their
+//! popups (`Main.dc.html` @ `c31c1b2`); ⇧⇥ switches to the next mode.
 
-use coris_agent::{SessionId, SessionInfo, SessionState};
+use coris_agent::{ConfigChoice, ConfigKind, ModeChoice, SessionId, SessionInfo, SessionState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ClickEvent, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    deferred, div,
 };
 
 use crate::Shell;
@@ -24,9 +26,30 @@ pub fn disabled_reason(state: &SessionState) -> Option<&'static str> {
     }
 }
 
+gpui_kit::actions!(composer, [NextMode]);
+
+/// Shift Tab in the composer switches modes. Bound in the composer's own
+/// context, after the input's bindings, so it wins over the input's
+/// outdent there and nowhere else.
+pub fn init(cx: &mut gpui_kit::App) {
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "shift-tab",
+        NextMode,
+        Some("Composer > Input"),
+    )]);
+}
+
+/// Which composer popup is open; one at a time (`Main.dc.html` @ `c31c1b2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComposerMenu {
+    Model,
+    Mode,
+}
+
 pub fn render(
     info: &SessionInfo,
     input: &Entity<TextareaState>,
+    menu: Option<ComposerMenu>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let id = info.id.clone();
@@ -36,7 +59,16 @@ pub fn render(
         SessionState::Done => Some("Send a message to continue"),
         _ => reason,
     };
-    let model = info.config.iter().find(|c| c.id == "model").cloned();
+    let model = info
+        .config
+        .iter()
+        .find(|c| c.kind == ConfigKind::Model)
+        .cloned();
+    let effort = info
+        .config
+        .iter()
+        .find(|c| c.kind == ConfigKind::Effort)
+        .cloned();
     let modes = info.modes.clone();
     let send = {
         let id = id.clone();
@@ -65,6 +97,72 @@ pub fn render(
             }))
             .test_support()
     };
+    let model_control = (model.is_some() || effort.is_some()).then(|| {
+        let open = menu == Some(ComposerMenu::Model);
+        let toggle = id.clone();
+        let name = model
+            .as_ref()
+            .map_or_else(|| "Model".to_owned(), |m| m.current_name().to_owned());
+        div()
+            .relative()
+            .child(
+                control()
+                    .id("composer-model")
+                    .cursor_pointer()
+                    .when(open, |c| c.bg(color(theme::ELEVATED)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .children(effort.as_ref().map(|e| {
+                        div()
+                            .text_color(color(theme::MUTED))
+                            .child(e.current_name().to_owned())
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_composer_menu(&toggle, ComposerMenu::Model, cx)
+                    }))
+                    .test_support(),
+            )
+            .when(open, |this| {
+                this.child(deferred(
+                    popup("model-menu", theme::MODEL_MENU_WIDTH)
+                        .left_0()
+                        .child(model_menu(info, model.as_ref(), effort.as_ref(), cx))
+                        .test_support(),
+                ))
+            })
+    });
+    let mode_control = (!modes.available.is_empty()).then(|| {
+        let open = menu == Some(ComposerMenu::Mode);
+        let toggle = id.clone();
+        let current = modes.current_choice().cloned();
+        let danger = current.as_ref().is_some_and(|m| m.skips_permissions);
+        div()
+            .relative()
+            .child(
+                control()
+                    .id("composer-mode")
+                    .cursor_pointer()
+                    .when(open, |c| c.bg(color(theme::ELEVATED)))
+                    .when(danger, |c| c.text_color(color(theme::DANGER)))
+                    .child(letter(
+                        current.as_ref().map_or("?".to_owned(), mode_letter),
+                        theme::MUTED,
+                    ))
+                    .child(current.map_or_else(|| "Mode".to_owned(), |m| m.name))
+                    .child(div().text_color(color(theme::MUTED)).child("\u{25be}"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_composer_menu(&toggle, ComposerMenu::Mode, cx)
+                    }))
+                    .test_support(),
+            )
+            .when(open, |this| {
+                this.child(deferred(
+                    popup("mode-menu", theme::MODE_MENU_WIDTH)
+                        .right_0()
+                        .child(mode_menu(info, cx))
+                        .test_support(),
+                ))
+            })
+    });
     div()
         .id("composer")
         .w_full()
@@ -82,6 +180,7 @@ pub fn render(
                 .bg(color(theme::SUNKEN))
                 .child(
                     div()
+                        .key_context("Composer")
                         .pt(size(theme::SPACE_10))
                         .pb(size(theme::SPACE_4))
                         .px(size(theme::SPACE_14))
@@ -109,22 +208,7 @@ pub fn render(
                                 .child(dot(theme::AGENT, theme::DOT_SIZE))
                                 .child(info.agent_name.clone()),
                         )
-                        .children(model.map(|model| {
-                            let id = id.clone();
-                            let current = model
-                                .values
-                                .iter()
-                                .find(|(v, _)| *v == model.current)
-                                .map_or(model.current.clone(), |(_, n)| n.clone());
-                            control()
-                                .id("composer-model")
-                                .cursor_pointer()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(current))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.cycle_model(&id, cx)
-                                }))
-                                .test_support()
-                        }))
+                        .children(model_control)
                         .child(div().flex_1())
                         .children(hint.map(|hint| {
                             div()
@@ -134,36 +218,316 @@ pub fn render(
                                 .child(hint)
                                 .test_support()
                         }))
-                        .when(!modes.available.is_empty(), |row| {
-                            let id = id.clone();
-                            let current = modes
-                                .available
-                                .iter()
-                                .find(|m| Some(&m.id) == modes.current.as_ref())
-                                .map_or_else(|| "Mode".to_owned(), |m| m.name.clone());
-                            let danger = modes
-                                .available
-                                .iter()
-                                .find(|m| Some(&m.id) == modes.current.as_ref())
-                                .is_some_and(|m| m.skips_permissions);
-                            row.child(
-                                control()
-                                    .id("composer-mode")
-                                    .cursor_pointer()
-                                    .when(danger, |c| c.text_color(color(theme::DANGER)))
-                                    .child(current)
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            this.cycle_mode(&id, window, cx)
-                                        },
-                                    ))
-                                    .test_support(),
-                            )
-                        })
+                        .children(mode_control)
                         .child(send),
                 ),
         )
         .test_support()
+}
+
+/// The frame of a composer popup, opening upward from its button.
+fn popup(id: &'static str, width: f32) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .bottom(size(theme::CONTROL_HEIGHT + theme::COMPOSER_MENU_GAP))
+        .w(size(width))
+        .py(size(theme::SPACE_6))
+        .flex()
+        .flex_col()
+        .rounded(size(theme::RADIUS_CARD))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .bg(color(theme::ELEVATED))
+        .shadow_lg()
+        .occlude()
+        .text_size(size(theme::TEXT_BASE))
+        .text_color(color(theme::FOREGROUND))
+}
+
+/// A popup row: a name with the agent's line under it, a tick on the
+/// current one.
+fn menu_row(
+    id: ElementId,
+    lead: Option<gpui_kit::AnyElement>,
+    name: String,
+    hint: Option<String>,
+    current: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_start()
+        .gap(size(theme::SPACE_10))
+        .px(size(theme::SPACE_12))
+        .py(size(theme::SPACE_6))
+        .cursor_pointer()
+        .when(current, |r| r.bg(color(theme::SELECTED)))
+        .hover(|r| r.bg(color(theme::BORDER_STRONG)))
+        .children(lead)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(name),
+                )
+                .children(hint.map(|hint| {
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(hint)
+                })),
+        )
+        .child(
+            div()
+                .w(size(theme::SPACE_14))
+                .text_color(color(theme::SUCCESS))
+                .child(if current { "\u{2713}" } else { "" }),
+        )
+}
+
+fn menu_heading(text: &'static str) -> gpui_kit::Div {
+    div()
+        .px(size(theme::SPACE_12))
+        .py(size(theme::SPACE_6))
+        .text_size(size(theme::TEXT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(theme::MUTED))
+        .child(text)
+}
+
+fn menu_footer(text: String) -> gpui_kit::Div {
+    div()
+        .h(size(theme::COMPOSER_MENU_FOOTER_HEIGHT))
+        .mt(size(theme::SPACE_4))
+        .px(size(theme::SPACE_12))
+        .flex()
+        .items_center()
+        .border_t_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .child(text)
+}
+
+fn model_menu(
+    info: &SessionInfo,
+    model: Option<&ConfigChoice>,
+    effort: Option<&ConfigChoice>,
+    cx: &mut Context<Shell>,
+) -> gpui_kit::Div {
+    let mut body = div().flex().flex_col();
+    if let Some(model) = model {
+        body = body.child(menu_heading("MODEL"));
+        for (i, value) in model.values.iter().enumerate() {
+            let (sid, option, picked) = (info.id.clone(), model.id.clone(), value.value.clone());
+            body = body.child(
+                menu_row(
+                    ElementId::Name(format!("model-{i}").into()),
+                    None,
+                    value.name.clone(),
+                    value.description.clone(),
+                    value.value == model.current,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.pick_config(&sid, &option, &picked, true, cx)
+                }))
+                .test_support(),
+            );
+        }
+    }
+    if let Some(effort) = effort {
+        let at = effort
+            .values
+            .iter()
+            .position(|v| v.value == effort.current)
+            .unwrap_or(0);
+        let mut track = div()
+            .id("effort")
+            .h(size(theme::EFFORT_TRACK_HEIGHT))
+            .px(size(theme::SPACE_2))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_2))
+            .rounded(size(theme::EFFORT_TRACK_HEIGHT / 2.))
+            .bg(color(theme::SUNKEN))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG));
+        for (i, value) in effort.values.iter().enumerate() {
+            let (sid, option, picked) = (info.id.clone(), effort.id.clone(), value.value.clone());
+            let (side, token) = match i.cmp(&at) {
+                std::cmp::Ordering::Equal => (theme::EFFORT_DOT_CURRENT, theme::FOREGROUND_BRIGHT),
+                std::cmp::Ordering::Less => (theme::EFFORT_DOT, theme::MUTED),
+                std::cmp::Ordering::Greater => (theme::EFFORT_DOT, theme::SUBTLE),
+            };
+            track = track.child(
+                div()
+                    .id(ElementId::Name(format!("effort-{i}").into()))
+                    .size(size(theme::EFFORT_STEP))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .aria_label(value.name.clone())
+                    .child(div().size(size(side)).rounded_full().bg(color(token)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.pick_config(&sid, &option, &picked, false, cx)
+                    }))
+                    .test_support(),
+            );
+        }
+        if model.is_some() {
+            body = body.child(
+                div()
+                    .h(size(1.))
+                    .my(size(theme::SPACE_6))
+                    .bg(color(theme::BORDER_STRONG)),
+            );
+        }
+        body = body.child(
+            div()
+                .h(size(theme::COMPOSER_MENU_ROW_HEIGHT))
+                .px(size(theme::SPACE_12))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .child(
+                    div()
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(effort.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(color(theme::MUTED))
+                        .child(format!("({})", effort.current_name())),
+                )
+                .child(div().flex_1())
+                .child(track.test_support()),
+        );
+    }
+    body.child(menu_footer(format!(
+        "The list comes from {}. This session only.",
+        info.agent_name
+    )))
+}
+
+fn mode_menu(info: &SessionInfo, cx: &mut Context<Shell>) -> gpui_kit::Div {
+    let mut body = div().flex().flex_col().child(
+        div()
+            .px(size(theme::SPACE_12))
+            .pt(size(theme::SPACE_4))
+            .pb(size(theme::SPACE_6))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_4))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(size(theme::TEXT_XS))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(theme::MUTED))
+                    .child("MODE"),
+            )
+            .child(keycap("Shift"))
+            .child(keycap("Tab"))
+            .child(
+                div()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child("to switch"),
+            ),
+    );
+    for (i, mode) in info.modes.available.iter().enumerate() {
+        let (sid, mode_id) = (info.id.clone(), mode.id.clone());
+        let lead = match mode_icon(mode) {
+            Some(name) => icon(name, theme::MODE_ICON_SIZE, theme::MUTED).into_any_element(),
+            None => letter(mode_letter(mode), theme::MUTED).into_any_element(),
+        };
+        body = body.child(
+            menu_row(
+                ElementId::Name(format!("mode-{i}").into()),
+                Some(
+                    div()
+                        .pt(size(theme::SPACE_2))
+                        .child(lead)
+                        .into_any_element(),
+                ),
+                mode.name.clone(),
+                mode.description.clone(),
+                Some(&mode.id) == info.modes.current.as_ref(),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.pick_mode(&sid, &mode_id, window, cx)
+            }))
+            .test_support(),
+        );
+    }
+    body.child(menu_footer("This session only".into()))
+}
+
+fn keycap(text: &'static str) -> gpui_kit::Div {
+    div()
+        .h(size(theme::KEYCAP_HEIGHT))
+        .px(size(theme::SPACE_4))
+        .flex()
+        .items_center()
+        .rounded(size(theme::RADIUS_CHIP))
+        .bg(color(theme::PANEL))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .text_size(size(theme::TEXT_XS))
+        .child(text)
+}
+
+/// A letter in a ring: the mode button's mark, and the mark of a mode
+/// without an icon.
+fn letter(text: String, token: u32) -> gpui_kit::Div {
+    div()
+        .size(size(theme::MODE_LETTER_SIZE))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(color(token))
+        .text_size(size(theme::TEXT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
+/// The design's icons for the usual modes, found by the agent's id or name.
+fn mode_icon(mode: &ModeChoice) -> Option<IconName> {
+    let both = format!("{} {}", mode.id, mode.name).to_lowercase();
+    if both.contains("plan") {
+        Some(IconName::ClipboardList)
+    } else if both.contains("accept") || both.contains("edit") {
+        Some(IconName::Code)
+    } else if both.contains("default") || both.contains("ask") {
+        Some(IconName::Hand)
+    } else {
+        None
+    }
+}
+
+/// The mode button's letter: "?" for asking, "E" for accepting edits, "P"
+/// for planning, else the name's first letter.
+fn mode_letter(mode: &ModeChoice) -> String {
+    match mode_icon(mode) {
+        Some(IconName::Hand) => "?".into(),
+        Some(IconName::Code) => "E".into(),
+        Some(IconName::ClipboardList) => "P".into(),
+        _ => mode
+            .name
+            .chars()
+            .next()
+            .map_or("?".into(), |c| c.to_uppercase().collect()),
+    }
 }
 
 /// A 28 px high labelled control, such as the agent selector.
@@ -179,52 +543,102 @@ fn control() -> gpui_kit::Div {
 }
 
 impl Shell {
-    /// The next value of the agent's `model` option.
-    fn cycle_model(&mut self, id: &SessionId, cx: &mut Context<Self>) {
-        let next = self.agents.read(cx).session(id).and_then(|s| {
-            let model = s.info.config.iter().find(|c| c.id == "model")?;
-            let at = model.values.iter().position(|(v, _)| *v == model.current)?;
-            let (value, _) = &model.values[(at + 1) % model.values.len()];
-            Some(value.clone())
+    /// Opens `menu` for the session, or closes it when it is open; one
+    /// popup at a time.
+    pub(crate) fn toggle_composer_menu(
+        &mut self,
+        id: &SessionId,
+        menu: ComposerMenu,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.update(cx, |a, cx| {
+            if let Some(s) = a.session_mut(id) {
+                s.menu = (s.menu != Some(menu)).then_some(menu);
+            }
+            cx.notify();
         });
-        if let Some(value) = next {
-            self.agents
-                .update(cx, |a, _| a.set_config(id, "model", &value));
-        }
     }
 
-    /// The next mode; one that skips permissions is confirmed once per
-    /// session (R6).
-    fn cycle_mode(
+    /// Closes the session's popup; false when none was open.
+    pub(crate) fn close_composer_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) -> bool {
+        self.agents.update(cx, |a, cx| {
+            let open = a.session_mut(id).and_then(|s| s.menu.take()).is_some();
+            if open {
+                cx.notify();
+            }
+            open
+        })
+    }
+
+    /// A value of one of the agent's options; a model closes the menu, an
+    /// effort step keeps it open.
+    fn pick_config(
+        &mut self,
+        id: &SessionId,
+        option: &str,
+        value: &str,
+        close: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.update(cx, |a, cx| {
+            a.set_config(id, option, value, cx);
+            if close && let Some(s) = a.session_mut(id) {
+                s.menu = None;
+            }
+            cx.notify();
+        });
+    }
+
+    /// Shift Tab: the next of the agent's modes.
+    pub(crate) fn next_mode(
         &mut self,
         id: &SessionId,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
+    ) -> bool {
+        let next = self
+            .agents
+            .read(cx)
+            .session(id)
+            .and_then(|s| s.info.modes.next().map(|m| m.id.clone()));
+        match next {
+            Some(mode) => {
+                self.pick_mode(id, &mode, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Switches to `mode`; one that skips permissions is confirmed once per
+    /// session (R6).
+    pub(crate) fn pick_mode(
+        &mut self,
+        id: &SessionId,
+        mode: &str,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
     ) {
-        let next = self.agents.read(cx).session(id).and_then(|s| {
-            let modes = &s.info.modes;
-            let at = modes
-                .available
-                .iter()
-                .position(|m| Some(&m.id) == modes.current.as_ref())
-                .map_or(0, |i| (i + 1) % modes.available.len());
-            let mode = modes.available.get(at)?;
+        let found = self.agents.update(cx, |a, cx| {
+            let s = a.session_mut(id)?;
+            s.menu = None;
+            cx.notify();
+            let choice = s.info.modes.available.iter().find(|m| m.id == mode)?;
             Some((
-                mode.id.clone(),
-                mode.name.clone(),
-                mode.skips_permissions,
+                choice.name.clone(),
+                choice.skips_permissions,
                 s.skip_confirmed,
             ))
         });
-        let Some((mode, name, skips, confirmed)) = next else {
+        let Some((name, skips, confirmed)) = found else {
             return;
         };
         if !skips || confirmed {
-            self.agents.update(cx, |a, _| a.set_mode(id, &mode));
+            self.agents.update(cx, |a, cx| a.set_mode(id, mode, cx));
             return;
         }
         let shell = cx.entity().downgrade();
-        let id = id.clone();
+        let (id, mode) = (id.clone(), mode.to_owned());
         crate::dialog::destructive(
             crate::dialog::Destructive {
                 title: format!("Switch to {name}?").into(),
@@ -235,11 +649,11 @@ impl Shell {
                     let (id, mode) = (id.clone(), mode.clone());
                     shell
                         .update(cx, |this, cx| {
-                            this.agents.update(cx, |a, _| {
+                            this.agents.update(cx, |a, cx| {
                                 if let Some(s) = a.session_mut(&id) {
                                     s.skip_confirmed = true;
                                 }
-                                a.set_mode(&id, &mode);
+                                a.set_mode(&id, &mode, cx);
                             })
                         })
                         .ok();

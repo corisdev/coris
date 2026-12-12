@@ -16,11 +16,11 @@ use agent_client_protocol::v1::schema::{
     PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus, PlanUpdateContent,
     PromptRequest, ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
-    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
-    SessionConfigSelectOptions, SessionModeState, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason as AcpStopReason, TextContent,
-    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
-    WriteTextFileResponse,
+    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigOptionValue, SessionConfigSelectOptions, SessionModeState, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    StopReason as AcpStopReason, TextContent, ToolCallContent, ToolCallStatus,
+    ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
@@ -32,7 +32,7 @@ use crate::conversation::{
     ProposedDiff, ToolCallFields, ToolKind, ToolStatus, Update,
 };
 use crate::process::Pipes;
-use crate::{AgentError, ConfigChoice, ModeChoice, SessionModes};
+use crate::{AgentError, ConfigChoice, ConfigKind, ConfigValue, ModeChoice, SessionModes};
 
 /// What the agent offered in `initialize`.
 #[derive(Debug, Clone, Default)]
@@ -544,13 +544,25 @@ fn config(options: Vec<SessionConfigOption>) -> Vec<ConfigChoice> {
                     #[allow(unreachable_patterns)]
                     _ => Vec::new(),
                 };
+                let id = o.id.0.to_string();
+                let kind = match o.category {
+                    Some(SessionConfigOptionCategory::Model) => ConfigKind::Model,
+                    Some(SessionConfigOptionCategory::ThoughtLevel) => ConfigKind::Effort,
+                    _ if id == "model" => ConfigKind::Model,
+                    _ => ConfigKind::Other,
+                };
                 Some(ConfigChoice {
-                    id: o.id.0.to_string(),
+                    id,
                     name: o.name,
+                    kind,
                     current: select.current_value.0.to_string(),
                     values: values
                         .into_iter()
-                        .map(|v| (v.value.0.to_string(), v.name))
+                        .map(|v| ConfigValue {
+                            value: v.value.0.to_string(),
+                            name: v.name,
+                            description: v.description,
+                        })
                         .collect(),
                 })
             }

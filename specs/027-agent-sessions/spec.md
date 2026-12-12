@@ -8,7 +8,7 @@
 
 **Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
 
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`
+**Design reference**: `corisdev/coris-design` @ `c31c1b2` (composer popups; was `26e4c8c`)
 
 **Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
 
@@ -211,7 +211,11 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 - Two sessions in the same folder without worktrees: allowed, with a warning in the dialog that they share the working copy.
 - The worktree location does not exist: it is created; if it cannot be, Start session reports the reason (User Story 4, scenario 3).
 - The agent needs a login: Coris shows the agent's own message and "Open in terminal" so the user logs in with the agent's CLI; Coris never asks for or stores the credential.
-- The agent offers modes or models: the composer's permission mode and model controls list what the agent offers; an agent that offers none hides the model control.
+- The agent offers modes or models: the composer's mode and model controls list what the agent offers; an agent that offers none hides the model control.
+- The model button opens the model menu: the agent's models, each with the line the agent gives it and a tick on the current one; when the agent offers a thought-level option, an Effort row of steps under them; the footer "The list comes from <agent>. This session only." The button shows the model and the effort. Picking a model closes the menu; an effort step keeps it open.
+- The mode button (a letter in a ring, the mode's name, ▾) opens the mode menu: "MODE" with "Shift Tab to switch", the agent's modes with an icon, their description and a tick, and the footer "This session only". Shift Tab in the composer switches to the next mode, with or without a draft. A mode that skips permissions is still confirmed once per session.
+- Only one composer popup is open at a time; Esc or a click beside it closes it.
+- A mode or model chosen in a session that is not open with its agent (restored, idle-stopped, crashed) reopens it without a prompt and reaches the agent once it is open; the menu shows the choice at once. Sessions saved before options had kinds still show their model.
 - A folder removed from the workspace while one of its sessions runs: the session keeps running and is listed under "Other" until it ends.
 
 ## Requirements *(mandatory)*
@@ -295,7 +299,10 @@ The developer adds an agent that is not built in, and runs any agent's own CLI i
 | New session dialog | 600 wide | 560 wide (`NEW_SESSION_WIDTH`); its height follows the content and the worktree row reads "Branch … from <base> ▾" | Width chosen in T005; base is cycled by click, not a list |
 | Sidebar | AGENTS section under the sessions | Not shown; agents are picked in the New session dialog | Not in this spec's stories |
 | Shots (T076) | — | `shot` gained `chat`, `chat=review` and `new-session`, served by `coris-fake-agent`; compared with `Main.dc.html` and `NewSession.dc.html` | The choice hints, the close button, "1 agent running" and "1 line" were fixed after the comparison |
-| Checks | T075 walkthrough | Not run | Needs a person at the window and real agents: Codex is not installed here, and Claude Code would spend the user's account. §1 gates and the fake-agent paths of §2–§4 are covered by the window and process tests |
+| Checks | T075 walkthrough | Walked through by the user with Claude Code; Codex side by side and the SC-003–006 / SC-010 measurements not recorded | Codex is not installed on the reference machine. §1 gates and the fake-agent paths of §2–§4 are covered by the window and process tests |
+| Composer "+" menu (`c31c1b2`) | "+" opens Attach file, Mention file, Browse the web | No "+" or Commands button | Attaching and mentioning files are out of scope for this milestone (Out of scope); a later spec |
+| Model menu (`c31c1b2`) | Effort slider and an Ultracode switch | Effort only when the agent offers a thought-level option; no Ultracode | Coris shows only what the agent offers over ACP (Out of scope: model settings beyond that) |
+| Mode menu (`c31c1b2`) | "· workspace default" on one mode, a dot on the button when it differs, "Defaults in Settings" link | None of the three | Workspace defaults for modes belong to `015-settings-permissions`; there is no Settings window to link to yet |
 
 ## Success Criteria *(mandatory)*
 

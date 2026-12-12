@@ -115,7 +115,10 @@ impl LineDecorationProvider for AgentRows {
             .map(|row| {
                 LineDecoration::new(row)
                     .with_background(color(theme::APPROVAL_BACKGROUND).into())
-                    .with_gutter_icon("icons/dot.svg", color(theme::AGENT).into())
+                    .with_gutter_icon(
+                        gpui_kit::assets::IconName::Dot.path(),
+                        color(theme::AGENT).into(),
+                    )
             })
             .collect()
     }

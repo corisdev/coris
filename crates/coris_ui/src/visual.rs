@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review]|new-session]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode]|new-session]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -43,6 +43,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         apply_theme(cx);
         git_panel::init(cx);
         editing::init(cx);
+        crate::agent_sessions::init(cx);
+        crate::composer::init(cx);
         searching::init(cx);
         terminals::init(cx);
     });
@@ -233,6 +235,17 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             std::thread::sleep(std::time::Duration::from_millis(50));
             cx.run_until_parked();
             waited += 1;
+        }
+        // `chat=model` and `chat=mode` open that composer popup.
+        let popup = match query {
+            "model" => Some(crate::composer::ComposerMenu::Model),
+            "mode" => Some(crate::composer::ComposerMenu::Mode),
+            _ => None,
+        };
+        if let Some(popup) = popup {
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| shell.toggle_composer_menu(&id, popup, cx))
+            });
         }
         if query == "review" {
             let summary = |cx: &mut VisualTestAppContext| {

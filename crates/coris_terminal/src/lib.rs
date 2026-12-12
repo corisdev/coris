@@ -172,9 +172,7 @@ impl Terminal {
             message,
         };
 
-        let pair = native_pty_system()
-            .openpty(pty_size(size))
-            .map_err(|e| fail(format!("{e:#}")))?;
+        let pair = open_pty(size).map_err(fail)?;
         let mut builder = CommandBuilder::new(&program);
         builder.args(&args);
         let cwd = cmd
@@ -466,6 +464,26 @@ impl Drop for Terminal {
         if lock(&self.exit).is_none() {
             // Hang up the shell; the system hangs up its foreground programs.
             let _ = lock(&self.killer).kill();
+        }
+    }
+}
+
+/// Opens a PTY pair. On macOS, opening `/dev/ptmx` from several threads (or
+/// processes) at once sometimes fails with the bogus errno -6, so calls in
+/// this process are serialised and a failure is retried a few times in case
+/// another process raced us.
+fn open_pty(size: TerminalSize) -> Result<portable_pty::PtyPair, String> {
+    static OPEN: Mutex<()> = Mutex::new(());
+    let _guard = lock(&OPEN);
+    let mut attempt = 0;
+    loop {
+        match native_pty_system().openpty(pty_size(size)) {
+            Ok(pair) => return Ok(pair),
+            Err(_) if attempt < 4 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5 * attempt));
+            }
+            Err(e) => return Err(format!("{e:#}")),
         }
     }
 }

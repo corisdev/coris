@@ -67,7 +67,11 @@ A virtualised `gpui::list`, max 760 wide, centred. The entries follow R15:
 - ⏎ sends and ⇧⏎ adds a newline.
 - Disabled with a reason in Starting ("Starting…"), Done (resumable: "Send a message to continue") and Failed.
 - Send becomes Stop while a turn runs, and Esc in an empty composer stops it.
-- **Agent**: the session's agent, fixed. **Model**: the agent's `model` option, hidden when absent. **Mode**: the agent's modes, with a mode that skips permissions confirmed once.
+- **Agent**: the session's agent, fixed. **Model**: the agent's model option (category `model`), hidden when absent; the button shows the model and the effort. **Mode**: the agent's modes, with a mode that skips permissions confirmed once.
+- The model and mode buttons open popups above them (`Main.dc.html` @ `c31c1b2`), one at a time, closed by Esc or a click beside them:
+  - **Model menu** (390 wide): "MODEL", the models with their description and a tick; an Effort row of steps when the agent has a `thought_level` option; footer "The list comes from <agent>. This session only."
+  - **Mode menu** (440 wide): "MODE" with Shift / Tab keycaps and "to switch", each mode with its icon (hand for ask, code for accept edits, clipboard for plan, else its letter in a ring), description and tick; footer "This session only".
+- ⇧⇥ in the composer switches to the next mode. A choice in a session that is not open reopens it first (no prompt).
 - The draft is kept per session.
 
 ## Permission from another session (`dialog.rs`)

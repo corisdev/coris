@@ -440,3 +440,14 @@ fn ctrl_c_stops_a_flood_of_output_quickly() {
         sent.elapsed()
     );
 }
+
+#[test]
+fn many_terminals_spawn_at_once() {
+    // macOS fails some concurrent `/dev/ptmx` opens; spawn must absorb that.
+    let threads: Vec<_> = (0..32)
+        .map(|_| std::thread::spawn(|| wait_exit(&sh("exit 0"))))
+        .collect();
+    for t in threads {
+        assert_eq!(t.join().unwrap(), ExitState::Code(0));
+    }
+}
