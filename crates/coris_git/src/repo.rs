@@ -402,12 +402,21 @@ impl Repository for GitRepository {
         Ok(())
     }
 
-    fn stash(&self, scope: StashScope) -> Result<(), GitError> {
-        let args: &[&str] = match scope {
-            StashScope::All => &["stash", "push", "-q", "--include-untracked"],
-            StashScope::Staged => &["stash", "push", "-q", "--staged"],
-        };
-        self.run_git(args, None).map(drop)
+    fn stash(&self, scope: StashScope, message: Option<&str>) -> Result<(), GitError> {
+        let mut args = vec![
+            "stash",
+            "push",
+            "-q",
+            match scope {
+                StashScope::All => "--include-untracked",
+                StashScope::Staged => "--staged",
+            },
+        ];
+        if let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) {
+            // `-m` takes the next argument as it is, even one starting with `-`.
+            args.extend(["-m", message]);
+        }
+        self.run_git(&args, None).map(drop)
     }
 
     fn commit(&self, message: &str) -> Result<CommitId, GitError> {

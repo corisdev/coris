@@ -431,15 +431,32 @@ fn stash_all_or_only_the_staged_changes() {
     f.write("a.txt", "2");
     f.write("b.txt", "2");
     f.repo.stage(Path::new("a.txt")).unwrap();
-    f.repo.stash(StashScope::Staged).unwrap();
+    f.repo.stash(StashScope::Staged, None).unwrap();
     assert_eq!(
         f.changes(),
         vec![change("b.txt", ChangeKind::Modified, false)]
     );
     f.write("n.txt", "n");
-    f.repo.stash(StashScope::All).unwrap();
+    f.repo.stash(StashScope::All, None).unwrap();
     assert_eq!(f.changes(), vec![]);
     assert_eq!(refs(&f.repo, RefKind::Stash).len(), 2);
+}
+
+#[test]
+fn a_stash_message_names_the_entry_and_a_blank_one_is_git_default() {
+    let f = Fixture::new();
+    f.write("a.txt", "1");
+    f.commit_all("init");
+    f.write("a.txt", "2");
+    f.repo
+        .stash(StashScope::All, Some("  -spike on a  "))
+        .unwrap();
+    f.write("a.txt", "3");
+    f.repo.stash(StashScope::All, Some("   ")).unwrap();
+    let stashes = refs(&f.repo, RefKind::Stash);
+    let message = |i: usize| stashes[i].detail.message.clone().unwrap_or_default();
+    assert!(message(0).starts_with("WIP on "), "{}", message(0));
+    assert_eq!(message(1), "On main: -spike on a");
 }
 
 #[test]
