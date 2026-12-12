@@ -27,6 +27,11 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - Q: How is the new branch's name entered for Branch? → A: In the branch picker of `021-source-control-review`, opened at its name step; the branch starts at the selected commit.
 - Q: What does the diff pane show for a selected commit? → A: That commit's changes against its first parent, read-only, reusing the Unified and Split views of `021`.
 
+### Session 2026-12-12, design update (coris-design `aa5acdf`, `859b019`)
+
+- Q: What changed in `SourceControl.dc.html`? → A: The center follows the Git Graph extension. Toolbar row (38) with "Repo:" and "Branches:" chips; columns GRAPH (64), DESCRIPTION, DATE (84), AUTHOR (110), COMMIT (64) with 28-high rows; no fixed action bar and no diff pane. A click opens the commit's details row in place (178 high, lanes going on at the left: Commit, Parents, Author, Date, message, changed files), a second click closes it. A click on a file opens its comparison with the parent in its own center tab. A right-click opens the commit menu (Add Tag, Create Branch, Checkout, Cherry Pick, Revert, Merge, Rebase, Reset, Copy Commit Hash, Copy Commit Subject). The old scenarios of User Story 1 (columns, 30-high rows, toolbar in the tab bar) and User Story 2 (action bar) are superseded by this.
+- Q: What is not built yet from that design? → A: Show Remote Branches, Find, Fetch, Refresh and the settings gear of the toolbar; Committer and the message body in the details row (`CommitInfo` has neither); the file tree and list switch and "Start code review"; Add Tag, Merge, Rebase (with `InteractiveRebase.dc.html`) and Reset in the menu, which are drawn faded. Each needs `coris_git` work and moves to its own spec.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Read the history as a graph (Priority: P1)
@@ -175,7 +180,7 @@ The right sidebar (`004-git-panel`), contents of the repository and branch filte
 | Agent legend chip | Counts agent commits | A legend of the two dots, no counts | Same reason. |
 | Menus of the toolbar | Not drawn | Chips `graph-repo` and `graph-filter` open a menu at the top right of the tab, not under the chip | The design has no selector yet; the tab bar has no room under the chips. |
 | Status bar | Branch, ahead and behind of the shown repository | The same, from the git panel's refs; ahead and behind show only when the branch has an upstream | `coris_git` status carries no counts; the refs panel does. |
-| Diff pane of a commit | Header "<short id> compared with its parent"; Split headers "Parent" and "Commit" | As designed; no hunk actions | A commit is read-only. |
+| Diff pane of a commit (superseded) | Header "<short id> compared with its parent"; Split headers "Parent" and "Commit" | As designed; no hunk actions | A commit is read-only. |
 | Commit with more than 300 files | Not in the design | The first 300 files and a last row "and N more files" | Keeps the read bounded (research R6). |
 | Selection | Not in the design | Up and Down move it while the list has focus | Keyboard use. |
 

@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph]
 //! ```
 
 use std::path::Path;
@@ -65,6 +65,36 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             search.update(cx, |search, cx| search.set_query(query, window, cx))
         })
         .expect("the window is open");
+    }
+    if view == "graph" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.show_graph(window, cx))
+        })
+        .expect("the window is open");
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+        // `graph=N` opens the details of the Nth commit.
+        if let Ok(at) = query.parse::<usize>() {
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| {
+                    let id = shell
+                        .graph
+                        .read(cx)
+                        .rows
+                        .get(at)
+                        .map(|r| r.commit.id.clone());
+                    shell.graph_select(id, cx);
+                })
+            });
+        }
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
     }
     if view == "terminal" {
         cx.update_window(window.into(), |_, window, cx| {

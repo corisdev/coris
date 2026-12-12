@@ -211,7 +211,7 @@ pub const TEXT_DIALOG_TITLE: f32 = 15.;
 /// The commit graph (`SourceControl.dc.html`): header and row heights, the
 /// graph column and its lanes, the text columns and the action bar.
 pub const GRAPH_HEADER_HEIGHT: f32 = 26.;
-pub const GRAPH_ROW_HEIGHT: f32 = 30.;
+pub const GRAPH_ROW_HEIGHT: f32 = 28.;
 pub const GRAPH_CELL_WIDTH: f32 = 64.;
 pub const GRAPH_LANE_SPACING: f32 = 18.;
 pub const GRAPH_LANE_X: f32 = 12.;
@@ -220,10 +220,17 @@ pub const GRAPH_LINE_WIDTH: f32 = 2.;
 /// The ring of the page color around a dot.
 pub const GRAPH_DOT_RING: f32 = 1.5;
 pub const GRAPH_AUTHOR_WIDTH: f32 = 110.;
-pub const GRAPH_DATE_WIDTH: f32 = 76.;
+pub const GRAPH_DATE_WIDTH: f32 = 84.;
 pub const GRAPH_COMMIT_WIDTH: f32 = 64.;
 pub const GRAPH_ROW_PADDING: f32 = 8.;
-pub const ACTION_BAR_HEIGHT: f32 = 44.;
+pub const GRAPH_TOOLBAR_HEIGHT: f32 = 38.;
+/// The details row that opens under a clicked commit.
+pub const GRAPH_DETAILS_HEIGHT: f32 = 178.;
+/// The width at the left of the details row where the lanes go on.
+pub const GRAPH_DETAILS_LANES: f32 = 72.;
+pub const GRAPH_COMMIT_MENU_WIDTH: f32 = 290.;
+pub const GRAPH_DETAILS_STRIP: f32 = 34.;
+pub const GRAPH_FILE_INDENT: f32 = 30.;
 pub const TEXT_GRAPH_HEADER: f32 = 11.;
 pub const GRAPH_HEADER_TRACKING: f32 = 0.06;
 
