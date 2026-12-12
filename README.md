@@ -7,8 +7,12 @@ a file explorer, code editor, source control and commit graph alongside.
 Built on [GPUI](https://github.com/zed-industries/gpui) through
 [GPUI Kit](https://github.com/longbridge/gpui-kit).
 
-**Status:** scaffold. The app opens an empty window; features arrive by
-milestone, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**Status:** early alpha. The app opens the main window shell with placeholder
+data; features arrive by milestone, see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Builds for macOS and Linux are on
+the [Releases](https://github.com/corisdev/coris/releases) page; they are not
+signed yet, so on macOS run `xattr -dr com.apple.quarantine Coris.app` after
+unzipping. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Build
 
@@ -37,6 +41,9 @@ Work is spec-driven with [Spec Kit](https://github.com/github/spec-kit).
 Project rules are in `.specify/memory/constitution.md`; each milestone has a
 spec under `specs/`. With Claude Code, the `/speckit-*` skills in
 `.claude/skills` drive the specify, plan, tasks and implement steps.
+
+Commit messages follow Conventional Commits; branches, versioning and the
+release steps are described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
