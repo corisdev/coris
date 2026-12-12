@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 pub use branch::{is_valid_branch_name, is_valid_tag_name};
 pub use diff::hunk_patch;
 pub use graph::GraphWalker;
-pub use lanes::{LaneRow, LaneState};
+pub use lanes::{LaneRow, LaneState, STASH_COLOR};
 pub use repo::GitRepository;
 pub use rules::{commit_action, group, rows, status_letter};
 pub use tree::{TreeEntry, layout as tree_layout};
@@ -283,8 +283,15 @@ pub struct RefDetail {
     pub merged: bool,
     /// Remotes: host and path, without scheme, userinfo or `.git`.
     pub url: Option<String>,
-    /// Stashes: the stash message.
+    /// Stashes: git's stash message. Tags: the annotation's first line, else
+    /// the tagged commit's summary.
     pub message: Option<String>,
+    /// Stashes: the stash commit. Tags: the commit the tag peels to.
+    pub commit: Option<CommitId>,
+    /// Stashes: the commit the stash was made on (its first parent).
+    pub base: Option<CommitId>,
+    /// Stashes: the stash holds untracked files (a third parent).
+    pub untracked: bool,
     /// Seconds since the Unix epoch of the tip, stash or tagged commit.
     pub time: Option<i64>,
 }
@@ -416,6 +423,10 @@ pub enum GitError {
     /// was. Holds git's output.
     #[error("{0}")]
     MergeConflict(String),
+    /// The stash a call names is no longer at that index: the stash list
+    /// changed since it was read. Nothing ran.
+    #[error("the stash list changed")]
+    StashMoved,
     /// The implementation does not offer this call (test doubles).
     #[error("not supported by this repository")]
     Unsupported,
@@ -477,7 +488,7 @@ pub trait Repository: Send + Sync {
     fn migrate_and_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
     fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
     /// The history for the graph: every branch and tag, or only `filter`.
-    fn graph(&self, filter: Option<&str>, remotes: bool) -> Result<GraphWalker, GitError>;
+    fn graph(&self, options: &GraphOptions) -> Result<GraphWalker, GitError>;
     /// What a commit changed against its first parent.
     fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError>;
     /// Detaches HEAD at the commit.
@@ -496,6 +507,14 @@ pub trait Repository: Send + Sync {
     fn reset(&self, id: &CommitId, mode: ResetMode) -> Result<(), GitError>;
     /// Fetches every remote, pruning deleted branches when `prune`.
     fn fetch(&self, prune: bool) -> Result<(), GitError>;
+    /// `git stash apply` of one stash; a conflict keeps it (`024`).
+    fn apply_stash(&self, stash: &StashRef) -> Result<StashApplied, GitError>;
+    /// `git stash pop` of one stash; a conflict keeps it.
+    fn pop_stash(&self, stash: &StashRef) -> Result<StashApplied, GitError>;
+    fn drop_stash(&self, stash: &StashRef) -> Result<(), GitError>;
+    /// `git stash branch`: a new branch at the stash's base, switched to,
+    /// with the stash applied and dropped when the apply was clean.
+    fn branch_from_stash(&self, stash: &StashRef, name: &str) -> Result<StashApplied, GitError>;
 }
 
 /// Whether a commit is the user's own, by the repository's `user.email`.
@@ -546,6 +565,73 @@ impl CommitInfo {
     }
 }
 
+/// What [`Repository::graph`] walks and labels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphOptions {
+    /// The branch the walk is limited to; `None` walks every branch.
+    pub filter: Option<String>,
+    /// Remote branches take part in the walk and show as labels.
+    pub remotes: bool,
+    /// Stashes show as rows that branch off their base.
+    pub stashes: bool,
+    /// Tags show as labels.
+    pub tags: bool,
+}
+
+impl Default for GraphOptions {
+    fn default() -> Self {
+        Self {
+            filter: None,
+            remotes: true,
+            stashes: true,
+            tags: true,
+        }
+    }
+}
+
+/// A stash row of the graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashMark {
+    /// `stash@{n}`.
+    pub name: String,
+    /// The stash holds untracked files.
+    pub untracked: bool,
+}
+
+impl StashMark {
+    /// The `n` of `stash@{n}`.
+    pub fn index(&self) -> Option<usize> {
+        self.name
+            .strip_prefix("stash@{")?
+            .strip_suffix('}')?
+            .parse()
+            .ok()
+    }
+}
+
+/// One stash, named for a write: its index and the commit expected there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashRef {
+    pub index: usize,
+    pub id: CommitId,
+}
+
+impl StashRef {
+    /// `stash@{n}`.
+    pub fn name(&self) -> String {
+        format!("stash@{{{}}}", self.index)
+    }
+}
+
+/// How an apply, pop or branch from a stash ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StashApplied {
+    Clean,
+    /// git stopped on conflicts: they are in the working tree, and the
+    /// stash is kept.
+    Conflicts,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefLabelKind {
     Head,
@@ -577,7 +663,7 @@ pub struct LaneSegment {
     pub from: usize,
     pub to: usize,
     pub kind: SegmentKind,
-    /// Color index, 0 to 3.
+    /// Color index, 0 to 3, or [`STASH_COLOR`].
     pub color: u8,
 }
 
@@ -590,6 +676,9 @@ pub struct GraphRow {
     pub lane: usize,
     pub color: u8,
     pub segments: Vec<LaneSegment>,
+    /// Set for a stash row: `commit` is the stash commit with its base as
+    /// the only parent.
+    pub stash: Option<StashMark>,
 }
 
 /// The changes of one commit against its first parent.
@@ -662,6 +751,23 @@ mod tests {
             ..status
         };
         assert_eq!(clean.discarded_by_hard_reset(), 0);
+    }
+
+    #[test]
+    fn stash_names_give_their_index() {
+        let mark = |name: &str| StashMark {
+            name: name.into(),
+            untracked: false,
+        };
+        assert_eq!(mark("stash@{0}").index(), Some(0));
+        assert_eq!(mark("stash@{12}").index(), Some(12));
+        assert_eq!(mark("stash@{x}").index(), None);
+        assert_eq!(mark("main").index(), None);
+        let stash = StashRef {
+            index: 3,
+            id: CommitId("abc".into()),
+        };
+        assert_eq!(stash.name(), "stash@{3}");
     }
 
     #[test]

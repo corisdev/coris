@@ -6,7 +6,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use coris_git::{BranchChoice, is_valid_branch_name};
+use coris_git::{BranchChoice, StashRef, is_valid_branch_name};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -42,7 +42,19 @@ pub enum Step {
 pub enum PickerEvent {
     Close,
     Switch(BranchChoice),
-    Create { name: String, start: Option<String> },
+    Create {
+        name: String,
+        start: Option<BranchStart>,
+    },
+}
+
+/// Where a new branch starts when it is not HEAD.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchStart {
+    /// A commit's full id or a ref name.
+    Ref(String),
+    /// A stash: `git stash branch` (`024-graph-stashes-tags`).
+    Stash(StashRef),
 }
 
 /// A row the keys move over.
@@ -59,7 +71,7 @@ pub struct BranchPicker {
     step: Step,
     choices: Vec<BranchChoice>,
     /// Where a branch made in the `NewName` step starts; `None` is HEAD.
-    start: Option<String>,
+    start: Option<BranchStart>,
     highlighted: usize,
     error: Option<String>,
     /// The filter text the highlight and the error were last matched to.
@@ -98,11 +110,11 @@ impl BranchPicker {
     }
 
     /// A picker that opens at the name of a new branch starting at `start`
-    /// (a commit's full id), as the graph's Branch button asks.
+    /// (a commit's full id, or a stash), as the graph's menus ask.
     pub fn new_name_from(
         repo: RepoId,
         choices: Vec<BranchChoice>,
-        start: String,
+        start: BranchStart,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -261,7 +273,7 @@ impl BranchPicker {
                 match self.step.clone() {
                     Step::PickStart { name } => cx.emit(PickerEvent::Create {
                         name,
-                        start: Some(choice.name),
+                        start: Some(BranchStart::Ref(choice.name)),
                     }),
                     _ => cx.emit(PickerEvent::Switch(choice)),
                 }
@@ -488,7 +500,7 @@ impl Shell {
     pub(crate) fn open_branch_picker_at(
         &mut self,
         repo: RepoId,
-        start: Option<String>,
+        start: Option<BranchStart>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -516,7 +528,7 @@ impl Shell {
         &mut self,
         repo: RepoId,
         choices: Vec<BranchChoice>,
-        start: Option<String>,
+        start: Option<BranchStart>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -548,7 +560,17 @@ impl Shell {
                 BranchOp::Switch(choice)
             }
             // The picker stays until git has answered.
-            PickerEvent::Create { name, start } => BranchOp::Create { name, start },
+            PickerEvent::Create {
+                name,
+                start: Some(BranchStart::Stash(stash)),
+            } => BranchOp::FromStash { name, stash },
+            PickerEvent::Create { name, start } => BranchOp::Create {
+                name,
+                start: start.map(|start| match start {
+                    BranchStart::Ref(start) => start,
+                    BranchStart::Stash(_) => unreachable!("matched above"),
+                }),
+            },
         };
         cx.notify();
         self.git

@@ -20,7 +20,6 @@ mod editing;
 mod editor;
 mod files;
 mod git_panel;
-mod git_refs;
 mod graph_view;
 mod icons;
 mod right_sidebar;
@@ -231,9 +230,11 @@ impl Shell {
         cx.observe(&diffs, |_, _, cx| cx.notify()).detach();
         let graph = cx.new(graph_view::Graph::new);
         cx.observe(&graph, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&graph, |this, _, _: &graph_view::GraphLoaded, cx| {
-            this.graph_loaded(cx)
-        })
+        cx.subscribe_in(
+            &graph,
+            window,
+            |this, _, _: &graph_view::GraphLoaded, window, cx| this.graph_loaded(window, cx),
+        )
         .detach();
         let editors = cx.new(|_| Editors::new());
         cx.subscribe_in(

@@ -8,8 +8,17 @@ use std::path::Path;
 
 use common::Fixture;
 use coris_git::{
-    AuthorKind, ChangeKind, CommitId, GitError, GraphRow, RefLabelKind, Repository, SegmentKind,
+    AuthorKind, ChangeKind, CommitId, GitError, GraphOptions, GraphRow, RefKind, RefLabelKind,
+    Repository, STASH_COLOR, SegmentKind,
 };
+
+fn opts(filter: Option<&str>, remotes: bool) -> GraphOptions {
+    GraphOptions {
+        filter: filter.map(str::to_owned),
+        remotes,
+        ..GraphOptions::default()
+    }
+}
 
 /// `main`: base, a, merge of `topic` (t1); a tag on base. Returns the fixture.
 fn forked() -> Fixture {
@@ -28,7 +37,7 @@ fn forked() -> Fixture {
 }
 
 fn all(f: &Fixture, filter: Option<&str>) -> Vec<GraphRow> {
-    let mut walker = f.repo.graph(filter, true).unwrap();
+    let mut walker = f.repo.graph(&opts(filter, true)).unwrap();
     let rows = walker.next_page(1000).unwrap();
     assert!(walker.done());
     rows
@@ -140,7 +149,7 @@ fn pages_have_boundaries_and_the_walker_knows_when_it_is_done() {
         f.write("a", &format!("{i}\n"));
         f.commit_all(&format!("c{i}"));
     }
-    let mut walker = f.repo.graph(None, true).unwrap();
+    let mut walker = f.repo.graph(&opts(None, true)).unwrap();
     assert_eq!(
         (walker.shown(), walker.total(), walker.done()),
         (0, 5, false)
@@ -160,7 +169,7 @@ fn pages_have_boundaries_and_the_walker_knows_when_it_is_done() {
 #[test]
 fn an_empty_repository_has_no_commits() {
     let f = Fixture::new();
-    let mut walker = f.repo.graph(None, true).unwrap();
+    let mut walker = f.repo.graph(&opts(None, true)).unwrap();
     assert_eq!(walker.total(), 0);
     assert!(walker.done());
     assert!(walker.next_page(10).unwrap().is_empty());
@@ -185,7 +194,7 @@ fn a_branch_filter_shows_only_what_the_branch_reaches() {
     let f = forked();
     let rows = all(&f, Some("topic"));
     assert_eq!(summaries(&rows), ["topic work", "base"]);
-    let err = f.repo.graph(Some("nope"), true).unwrap_err();
+    let err = f.repo.graph(&opts(Some("nope"), true)).unwrap_err();
     assert!(matches!(err, GitError::Git(_)));
 }
 
@@ -381,7 +390,7 @@ fn a_history_of_100000_commits_opens_in_under_a_second() {
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), stream.as_bytes()).unwrap();
     assert!(child.wait().unwrap().success());
     let start = std::time::Instant::now();
-    let mut walker = f.repo.graph(None, true).unwrap();
+    let mut walker = f.repo.graph(&opts(None, true)).unwrap();
     let rows = walker.next_page(200).unwrap();
     let took = start.elapsed();
     assert_eq!(rows.len(), 200);
@@ -402,7 +411,7 @@ fn remote_branches_can_be_left_out_of_the_walk_and_the_labels() {
     f.git(&["switch", "-q", "main"]);
     f.git(&["branch", "-q", "-D", "far"]);
     let walk = |remotes: bool| {
-        let mut walker = f.repo.graph(None, remotes).unwrap();
+        let mut walker = f.repo.graph(&opts(None, remotes)).unwrap();
         walker.next_page(1000).unwrap()
     };
     let with = walk(true);
@@ -456,4 +465,188 @@ fn a_commit_carries_its_people_its_offset_and_the_rest_of_its_message() {
     );
     assert_eq!(commit.offset_minutes, 420);
     assert_eq!(commit.time, 1_797_068_759);
+}
+
+// --- 024: stashes and tags ---
+
+/// `main`: base, then head; `side` off base. Two stashes on head:
+/// `stash@{1}` tracked only, `stash@{0}` with an untracked file.
+fn stashed() -> Fixture {
+    let f = Fixture::new();
+    f.write("a.txt", "a\n");
+    f.commit_all("base");
+    f.git(&["tag", "-a", "v1", "-m", "Release one\n\nMore text"]);
+    f.git(&["tag", "light"]);
+    f.git(&["switch", "-q", "-c", "side"]);
+    f.write("s.txt", "s\n");
+    f.commit_all("side work");
+    f.git(&["switch", "-q", "main"]);
+    f.write("a.txt", "a\nhead\n");
+    f.commit_all("head");
+    f.write("a.txt", "a\nhead\nwip\n");
+    f.git(&["stash", "push", "-q", "-m", "tracked"]);
+    f.write("n.txt", "new\n");
+    f.git(&["stash", "push", "-q", "-u", "-m", "untracked"]);
+    f
+}
+
+fn walk_with(f: &Fixture, options: GraphOptions) -> Vec<GraphRow> {
+    let mut walker = f.repo.graph(&options).unwrap();
+    walker.next_page(1000).unwrap()
+}
+
+#[test]
+fn stash_entries_carry_their_commit_base_and_untracked_files() {
+    let f = stashed();
+    let head = f.head();
+    let stashes = f.repo.refs(RefKind::Stash).unwrap();
+    assert_eq!(stashes.len(), 2);
+    assert_eq!(stashes[0].name, "stash@{0}");
+    assert!(stashes[0].detail.untracked);
+    assert!(!stashes[1].detail.untracked);
+    assert_eq!(
+        stashes[1].detail.message.as_deref(),
+        Some("On main: tracked")
+    );
+    for entry in &stashes {
+        assert_eq!(entry.detail.base, Some(CommitId(head.clone())));
+        assert!(entry.detail.commit.is_some());
+        assert_ne!(entry.detail.commit, entry.detail.base);
+    }
+    assert_eq!(
+        stashes[0].detail.commit.as_ref().unwrap().0,
+        f.git(&["rev-parse", "stash@{0}"])
+    );
+}
+
+#[test]
+fn tag_entries_carry_their_commit_and_a_description() {
+    let f = stashed();
+    let base = f.git(&["rev-parse", "main~1"]);
+    let tags = f.repo.refs(RefKind::Tag).unwrap();
+    let find = |name: &str| tags.iter().find(|t| t.name == name).unwrap().clone();
+    let annotated = find("v1");
+    assert_eq!(annotated.detail.message.as_deref(), Some("Release one"));
+    assert_eq!(annotated.detail.commit, Some(CommitId(base.clone())));
+    let light = find("light");
+    assert_eq!(light.detail.message.as_deref(), Some("base"));
+    assert_eq!(light.detail.commit, Some(CommitId(base)));
+}
+
+#[test]
+fn a_stash_row_sits_above_its_base_with_the_base_as_only_parent() {
+    let f = stashed();
+    let head = f.head();
+    let rows = walk_with(&f, GraphOptions::default());
+    let names: Vec<Option<&str>> = rows
+        .iter()
+        .map(|r| r.stash.as_ref().map(|s| s.name.as_str()))
+        .collect();
+    let at = rows.iter().position(|r| r.commit.id.0 == head).unwrap();
+    assert_eq!(names[at - 2], Some("stash@{0}"));
+    assert_eq!(names[at - 1], Some("stash@{1}"));
+    for row in &rows[at - 2..at] {
+        assert_eq!(row.commit.parents, vec![CommitId(head.clone())]);
+        assert!(row.refs.is_empty());
+        assert_eq!(row.color, STASH_COLOR);
+    }
+    assert!(rows[at - 2].stash.as_ref().unwrap().untracked);
+    assert!(!rows[at - 1].stash.as_ref().unwrap().untracked);
+    // The stash's index and untracked commits are not rows.
+    let stash_rows = rows.iter().filter(|r| r.stash.is_some()).count();
+    assert_eq!(stash_rows, 2);
+    assert_eq!(rows.len(), 3 + 2, "base, side work, head and two stashes");
+    assert!(
+        !summaries(&rows)
+            .iter()
+            .any(|s| s.starts_with("index on") || s.starts_with("untracked files on"))
+    );
+}
+
+#[test]
+fn a_stash_on_a_commit_no_branch_reaches_still_shows_under_show_all() {
+    let f = stashed();
+    f.git(&["stash", "clear"]);
+    f.git(&["switch", "-q", "--detach", "side"]);
+    f.write("s.txt", "s\nwip\n");
+    f.git(&["stash", "push", "-q", "-m", "lost"]);
+    f.git(&["switch", "-q", "main"]);
+    f.git(&["branch", "-q", "-D", "side"]);
+    let rows = walk_with(&f, GraphOptions::default());
+    assert!(summaries(&rows).contains(&"side work"));
+    assert_eq!(rows.iter().filter(|r| r.stash.is_some()).count(), 1);
+}
+
+#[test]
+fn a_branch_filter_leaves_out_stashes_on_other_branches() {
+    let f = stashed();
+    let rows = walk_with(
+        &f,
+        GraphOptions {
+            filter: Some("side".into()),
+            ..GraphOptions::default()
+        },
+    );
+    assert!(rows.iter().all(|r| r.stash.is_none()));
+    let rows = walk_with(
+        &f,
+        GraphOptions {
+            filter: Some("main".into()),
+            ..GraphOptions::default()
+        },
+    );
+    assert_eq!(rows.iter().filter(|r| r.stash.is_some()).count(), 2);
+}
+
+#[test]
+fn the_switches_hide_stash_rows_and_tag_labels_only() {
+    let f = stashed();
+    // The same commits; commits made in the same second may swap places.
+    let commits = |rows: &[GraphRow]| -> Vec<String> {
+        let mut ids: Vec<String> = rows
+            .iter()
+            .filter(|r| r.stash.is_none())
+            .map(|r| r.commit.id.0.clone())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let all = walk_with(&f, GraphOptions::default());
+    let bare = walk_with(
+        &f,
+        GraphOptions {
+            stashes: false,
+            tags: false,
+            ..GraphOptions::default()
+        },
+    );
+    assert!(bare.iter().all(|r| r.stash.is_none()));
+    assert!(
+        bare.iter()
+            .flat_map(|r| &r.refs)
+            .all(|l| l.kind != RefLabelKind::Tag)
+    );
+    assert!(
+        all.iter()
+            .flat_map(|r| &r.refs)
+            .any(|l| l.kind == RefLabelKind::Tag)
+    );
+    assert_eq!(commits(&all), commits(&bare));
+}
+
+#[test]
+fn position_matches_the_row_index_across_pages() {
+    let f = stashed();
+    for i in 0..5 {
+        f.git(&["commit", "-q", "--allow-empty", "-m", &format!("more {i}")]);
+    }
+    let mut walker = f.repo.graph(&GraphOptions::default()).unwrap();
+    let mut rows = walker.next_page(3).unwrap();
+    while !walker.done() {
+        rows.extend(walker.next_page(3).unwrap());
+    }
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(walker.position(&row.commit.id), Some(i));
+    }
+    assert_eq!(walker.position(&CommitId("0".repeat(40))), None);
 }

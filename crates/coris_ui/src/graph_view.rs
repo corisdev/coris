@@ -12,11 +12,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
-    AuthorKind, ChangeKind, CommitId, FileDiff, GitError, GraphRow, GraphWalker, Head,
-    RefLabelKind, Repository, ResetMode, SegmentKind, TreeEntry,
+    AuthorKind, BranchChoice, ChangeKind, CommitId, FileDiff, GitError, GraphOptions, GraphRow,
+    GraphWalker, Head, RefEntry, RefKind, RefLabelKind, Repository, ResetMode, STASH_COLOR,
+    SegmentKind, StashMark, StashRef, TreeEntry,
 };
 use gpui_kit::AppContext as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -27,9 +30,11 @@ use gpui_kit::{
     TestSupportExt as _, Window, actions, anchored, canvas, deferred, div, fill, list, point, px,
 };
 
+use crate::branch_picker::BranchStart;
 use crate::dialog;
 use crate::diff_view::{DiffId, DiffKey};
-use crate::git_panel::{CommitOp, RepoId};
+use crate::git_panel::{CommitOp, RepoId, StashOp};
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, icon};
 use crate::{CenterTab, Shell};
@@ -79,6 +84,81 @@ pub struct Find {
 pub enum GraphMenu {
     Repo,
     Filter,
+    Stashes,
+    Tags,
+}
+
+/// A jump to a commit asked for from the Stashes or Tags list
+/// (`024-graph-stashes-tags`, research R5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reveal {
+    pub id: CommitId,
+    /// What the user picked, for the notice when it is not in the graph.
+    pub name: String,
+    /// The branch filter was already set back to Show All for it.
+    pub retried: bool,
+}
+
+/// One row of a toolbar list (data-model.md `ListRow`).
+#[derive(Clone)]
+struct ListRow {
+    id: String,
+    check: bool,
+    icon: Codicon,
+    tint: u32,
+    name: String,
+    text: String,
+    when: String,
+    pick: ListPick,
+}
+
+/// What a click on a toolbar list row runs.
+type ListPick = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+
+/// Whether a row of a toolbar list passes its filter: a blank query, or
+/// the query found in `name + " " + text`, case aside (research R4).
+pub fn list_matches(name: &str, text: &str, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty() || format!("{name} {text}").to_lowercase().contains(&query)
+}
+
+/// The fixed parts of a toolbar list (contracts/ui.md List frame).
+struct ListSpec {
+    title: &'static str,
+    placeholder: &'static str,
+    hint: &'static str,
+    width: f32,
+}
+
+fn list_spec(menu: GraphMenu) -> ListSpec {
+    match menu {
+        GraphMenu::Repo => ListSpec {
+            title: "REPOSITORIES",
+            placeholder: "Filter repositories",
+            hint: "The folders of this workspace that are Git repositories.",
+            width: theme::GRAPH_LIST_REPO_WIDTH,
+        },
+        GraphMenu::Filter => ListSpec {
+            title: "BRANCHES",
+            placeholder: "Filter branches",
+            hint: "\u{201c}Show All\u{201d} draws every local branch, and remote ones while \
+                   \u{201c}Show Remote Branches\u{201d} is on.",
+            width: theme::GRAPH_LIST_WIDTH,
+        },
+        GraphMenu::Stashes => ListSpec {
+            title: "STASHES",
+            placeholder: "Filter stashes",
+            hint: "Click a stash to show it in the graph. Right-click it there to apply, pop \
+                   or drop it.",
+            width: theme::GRAPH_LIST_STASH_WIDTH,
+        },
+        GraphMenu::Tags => ListSpec {
+            title: "TAGS",
+            placeholder: "Filter tags",
+            hint: "Click a tag to jump to its commit. Right-click a commit to add a tag.",
+            width: theme::GRAPH_LIST_WIDTH,
+        },
+    }
 }
 
 /// The graph finished loading rows.
@@ -86,7 +166,17 @@ pub struct GraphLoaded;
 
 impl EventEmitter<GraphLoaded> for Graph {}
 
-type First = Result<(GraphWalker, Vec<GraphRow>, Vec<String>), GitError>;
+/// What a reload reads on the background executor.
+struct FirstPage {
+    walker: GraphWalker,
+    rows: Vec<GraphRow>,
+    branches: Vec<BranchChoice>,
+    merged: HashSet<String>,
+    stashes: Vec<RefEntry>,
+    tags: Vec<RefEntry>,
+}
+
+type First = Result<FirstPage, GitError>;
 
 /// What the tab shows.
 pub struct Graph {
@@ -116,8 +206,23 @@ pub struct Graph {
     /// The Find bar, when open.
     pub find: Option<Find>,
     pub error: Option<String>,
-    /// Local branches, for the filter menu.
-    pub branches: Vec<String>,
+    /// Branches for the filter menu: local ones, and remote ones while
+    /// `remotes` is on.
+    pub branches: Vec<BranchChoice>,
+    /// Local branches already in the default branch.
+    pub merged: HashSet<String>,
+    /// The Stashes and Tags lists of the toolbar, read with the walk.
+    pub stashes: Vec<RefEntry>,
+    pub tags: Vec<RefEntry>,
+    /// Stash rows and tag labels ("Show stashes", "Show tags" of
+    /// `026-settings-git`; on until that page exists).
+    pub show_stashes: bool,
+    pub show_tags: bool,
+    /// The filter field of the open toolbar list.
+    pub menu_filter: Option<Entity<InputState>>,
+    _menu_filter_changes: Option<Subscription>,
+    /// A jump waiting for pages or for the reload to Show All.
+    pub pending_reveal: Option<Reveal>,
     source: Option<Arc<dyn Repository>>,
     generation: u64,
     list: ListState,
@@ -144,6 +249,14 @@ impl Graph {
             find: None,
             error: None,
             branches: Vec::new(),
+            merged: HashSet::new(),
+            stashes: Vec::new(),
+            tags: Vec::new(),
+            show_stashes: true,
+            show_tags: true,
+            menu_filter: None,
+            _menu_filter_changes: None,
+            pending_reveal: None,
             source: None,
             generation: 0,
             list: ListState::new(0, ListAlignment::Top, px(240.)),
@@ -162,7 +275,7 @@ impl Graph {
         self.repo = Some(repo);
         self.source = Some(source);
         self.filter = filter;
-        self.menu = None;
+        self.close_menu(cx);
         self.reload(cx);
     }
 
@@ -176,21 +289,40 @@ impl Graph {
         self.loading = true;
         self.error = None;
         let generation = self.generation;
-        let filter = self.filter.clone();
-        let remotes = self.remotes;
+        let options = GraphOptions {
+            filter: self.filter.clone(),
+            remotes: self.remotes,
+            stashes: self.show_stashes,
+            tags: self.show_tags,
+        };
         let task = cx.background_executor().spawn(async move {
-            let mut walker = source.graph(filter.as_deref(), remotes)?;
+            let mut walker = source.graph(&options)?;
             let rows = walker.next_page(PAGE)?;
             let branches = source
                 .branch_choices()
                 .map(|all| {
                     all.into_iter()
-                        .filter(|b| !b.remote)
+                        .filter(|b| options.remotes || !b.remote)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let merged = source
+                .refs(RefKind::Branch)
+                .map(|all| {
+                    all.into_iter()
+                        .filter(|b| b.detail.merged)
                         .map(|b| b.name)
                         .collect()
                 })
                 .unwrap_or_default();
-            Ok((walker, rows, branches))
+            Ok(FirstPage {
+                walker,
+                rows,
+                branches,
+                merged,
+                stashes: source.refs(RefKind::Stash).unwrap_or_default(),
+                tags: source.refs(RefKind::Tag).unwrap_or_default(),
+            })
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -207,11 +339,21 @@ impl Graph {
         }
         self.loading = false;
         match result {
-            Ok((walker, rows, branches)) => {
+            Ok(FirstPage {
+                walker,
+                rows,
+                branches,
+                merged,
+                stashes,
+                tags,
+            }) => {
                 self.total = walker.total();
                 self.rows = rows;
                 self.list.reset(self.rows.len());
                 self.branches = branches;
+                self.merged = merged;
+                self.stashes = stashes;
+                self.tags = tags;
                 self.walker = Some(Arc::new(Mutex::new(walker)));
                 if let Some(id) = &self.selected
                     && !self.rows.iter().any(|r| r.commit.id == *id)
@@ -239,6 +381,24 @@ impl Graph {
 
     /// Reads the next page, unless one is being read or the walk is done.
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
+        self.load_rows(PAGE, cx);
+    }
+
+    /// Reads pages until row `at` is loaded (a jump from a toolbar list).
+    pub fn load_until(&mut self, at: usize, cx: &mut Context<Self>) {
+        let missing = (at + 1).saturating_sub(self.rows.len());
+        self.load_rows(missing.max(PAGE), cx);
+    }
+
+    /// The row `id` has, or will have, in the current walk.
+    pub fn position(&self, id: &CommitId) -> Option<usize> {
+        if let Some(at) = self.rows.iter().position(|r| r.commit.id == *id) {
+            return Some(at);
+        }
+        self.walker.as_ref()?.lock().ok()?.position(id)
+    }
+
+    fn load_rows(&mut self, count: usize, cx: &mut Context<Self>) {
         let Some(walker) = self.walker.clone() else {
             return;
         };
@@ -251,7 +411,7 @@ impl Graph {
             walker
                 .lock()
                 .map_err(|_| GitError::Git("the graph walk was interrupted".into()))?
-                .next_page(PAGE)
+                .next_page(count)
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -270,11 +430,36 @@ impl Graph {
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
+                cx.emit(GraphLoaded);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Opens toolbar list `menu` with an empty filter field, focused.
+    pub fn open_menu(&mut self, menu: GraphMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = list_spec(menu).placeholder;
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let changes = cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        query.update(cx, |query, cx| query.focus(window, cx));
+        self.menu = Some(menu);
+        self.menu_filter = Some(query);
+        self._menu_filter_changes = Some(changes);
+        cx.notify();
+    }
+
+    /// Closes the open toolbar list, if any, and drops its filter.
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.menu_filter = None;
+        self._menu_filter_changes = None;
+        cx.notify();
     }
 
     fn selected_index(&self) -> Option<usize> {
@@ -425,6 +610,7 @@ fn lane_color(index: u8) -> u32 {
         0 => theme::PRIMARY,
         1 => theme::AGENT,
         2 => theme::SUCCESS,
+        STASH_COLOR => theme::STASH_LANE,
         _ => theme::PURPLE,
     }
 }
@@ -455,6 +641,7 @@ fn now() -> i64 {
 fn cell(row: &GraphRow) -> impl IntoElement {
     let segments = row.segments.clone();
     let (lane, dot_color) = (row.lane, row.color);
+    let hollow = row.stash.is_some();
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -507,6 +694,17 @@ fn cell(row: &GraphRow) -> impl IntoElement {
                 theme::GRAPH_DOT_RADIUS,
                 color(lane_color(dot_color)).into(),
             ));
+            if hollow {
+                // A stash: a ring with a small centre (contracts/ui.md Stash row).
+                window.paint_quad(disc(
+                    theme::GRAPH_DOT_RADIUS - theme::GRAPH_LINE_WIDTH / 2.,
+                    color(theme::BACKGROUND).into(),
+                ));
+                window.paint_quad(disc(
+                    theme::GRAPH_STASH_DOT_CORE,
+                    color(lane_color(dot_color)).into(),
+                ));
+            }
         },
     )
     .w(size(theme::GRAPH_CELL_WIDTH))
@@ -523,7 +721,22 @@ fn ref_chip(name: &str, kind: RefLabelKind, lane: u8) -> impl IntoElement {
     chip()
         .border_color(color(tint))
         .text_color(color(tint))
+        .when(kind == RefLabelKind::Tag, |this| {
+            this.child(codicon(Codicon::Tag, 11., tint))
+        })
         .child(name.to_owned())
+}
+
+/// The `stash@{n}` chip of a stash row.
+fn stash_chip(name: &str, mono: &SharedString) -> impl IntoElement {
+    chip()
+        .id(ElementId::Name(format!("graph-stash-chip-{name}").into()))
+        .border_color(color(theme::STASH_LANE))
+        .text_color(color(theme::STASH_LANE))
+        .font_family(mono.clone())
+        .child(codicon(Codicon::Archive, 11., theme::STASH_LANE))
+        .child(name.to_owned())
+        .test_support()
 }
 
 fn header_cell(text: &'static str) -> gpui_kit::Div {
@@ -649,6 +862,11 @@ fn render_row(
                 .items_center()
                 .gap(size(theme::SPACE_6))
                 .children(
+                    row.stash
+                        .as_ref()
+                        .map(|stash| stash_chip(&stash.name, mono)),
+                )
+                .children(
                     row.refs
                         .iter()
                         .map(|label| ref_chip(&label.name, label.kind, row.color)),
@@ -696,8 +914,7 @@ fn render_row(
             menu_shell.update(cx, |this, cx| {
                 this.graph.update(cx, |graph, cx| {
                     graph.commit_menu = Some((id, at));
-                    graph.menu = None;
-                    cx.notify();
+                    graph.close_menu(cx);
                 })
             })
         })
@@ -819,6 +1036,20 @@ fn render_details(
                     .truncate()
                     .text_color(color(theme::MUTED))
                     .child(row.commit.body.clone()),
+            )
+        })
+        .when_some(row.stash.as_ref(), |this, stash| {
+            this.child(
+                div()
+                    .id("graph-details-stash")
+                    .mt(size(theme::SPACE_4))
+                    .text_color(color(theme::MUTED))
+                    .child(if stash.untracked {
+                        "Stash \u{b7} untracked files included."
+                    } else {
+                        "Stash \u{b7} untracked files not included."
+                    })
+                    .test_support(),
             )
         });
 
@@ -1277,14 +1508,82 @@ impl Shell {
         });
     }
 
-    /// The reload of the graph moved or dropped the selection.
-    pub(crate) fn graph_loaded(&mut self, cx: &mut Context<Self>) {
+    /// Rows were loaded: the reload may have dropped the selection, and a
+    /// jump may be waiting for them.
+    pub(crate) fn graph_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (selected, has_diff) = {
             let graph = self.graph.read(cx);
             (graph.selected.clone(), graph.diff.is_some())
         };
         if selected.is_none() && has_diff {
             self.graph_select(None, cx);
+        }
+        self.graph_try_reveal(window, cx);
+    }
+
+    /// Jumps to commit `id`, picked as `name` in the Stashes or Tags list
+    /// (research R5).
+    pub(crate) fn graph_reveal(
+        &mut self,
+        id: CommitId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph.update(cx, |graph, _| {
+            graph.pending_reveal = Some(Reveal {
+                id,
+                name,
+                retried: false,
+            })
+        });
+        self.graph_try_reveal(window, cx);
+    }
+
+    /// Moves the waiting jump on: select a loaded row, read pages up to it,
+    /// go back to Show All once, or say it is not in the graph.
+    fn graph_try_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (reveal, loading, filtered) = {
+            let graph = self.graph.read(cx);
+            let Some(reveal) = graph.pending_reveal.clone() else {
+                return;
+            };
+            (reveal, graph.loading, graph.filter.is_some())
+        };
+        if loading {
+            return;
+        }
+        let position = self.graph.read(cx).position(&reveal.id);
+        let loaded = self.graph.read(cx).rows.len();
+        match position {
+            Some(at) if at < loaded => {
+                let list = self.graph.update(cx, |graph, _| {
+                    graph.pending_reveal = None;
+                    graph.list.clone()
+                });
+                if self.graph.read(cx).selected.as_ref() != Some(&reveal.id) {
+                    self.graph_select(Some(reveal.id), cx);
+                }
+                list.scroll_to_reveal_item(at);
+                self.graph_focus(window, cx);
+            }
+            Some(at) => self.graph.update(cx, |graph, cx| graph.load_until(at, cx)),
+            None if filtered && !reveal.retried => {
+                self.graph.update(cx, |graph, _| {
+                    if let Some(pending) = &mut graph.pending_reveal {
+                        pending.retried = true;
+                    }
+                });
+                self.graph_set_filter(None, cx);
+            }
+            None => {
+                self.graph
+                    .update(cx, |graph, _| graph.pending_reveal = None);
+                window.push_notification(
+                    Notification::warning(format!("{} is not in the graph", reveal.name)),
+                    cx,
+                );
+            }
         }
     }
 
@@ -1334,7 +1633,7 @@ impl Shell {
         let Some(repo) = self.graph.read(cx).repo else {
             return;
         };
-        self.open_branch_picker_at(repo, Some(id.0), window, cx);
+        self.open_branch_picker_at(repo, Some(BranchStart::Ref(id.0)), window, cx);
     }
 
     /// Whether the shown repository's block is running a git call.
@@ -1468,6 +1767,63 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Apply, Pop or Drop of a stash row, through the git panel.
+    fn graph_stash_op(
+        &mut self,
+        kind: StashOp,
+        stash: StashRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_close_menu(cx);
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        self.git.update(cx, |git, cx| {
+            git.run_stash_op(repo, kind, stash, window, cx)
+        });
+    }
+
+    /// Drop Stash…: asks first (contracts/ui.md Stash menu).
+    fn graph_drop_stash(
+        &mut self,
+        stash: StashRef,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_close_menu(cx);
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        let git = self.git.clone();
+        let title = format!("Drop {}?", stash.name());
+        dialog::destructive(
+            dialog::Destructive {
+                title: title.into(),
+                names: vec![message.into()],
+                consequence: "The stash is deleted. This can\u{2019}t be undone from Coris.".into(),
+                confirm: "Drop".into(),
+                on_confirm: Rc::new(move |window, cx| {
+                    git.update(cx, |git, cx| {
+                        git.run_stash_op(repo, StashOp::Drop, stash.clone(), window, cx)
+                    })
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Create Branch from Stash…: the picker at its name step.
+    fn graph_stash_branch(&mut self, stash: StashRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        self.open_branch_picker_at(repo, Some(BranchStart::Stash(stash)), window, cx);
     }
 
     /// Fetch from the toolbar: every remote of the shown repository.
@@ -1617,14 +1973,13 @@ impl Shell {
         self.select_center(CenterTab::Diff(tab), cx);
     }
 
-    fn graph_toggle_menu(&mut self, menu: GraphMenu, cx: &mut Context<Self>) {
+    fn graph_toggle_menu(&mut self, menu: GraphMenu, window: &mut Window, cx: &mut Context<Self>) {
         self.graph.update(cx, |graph, cx| {
-            graph.menu = if graph.menu == Some(menu) {
-                None
+            if graph.menu == Some(menu) {
+                graph.close_menu(cx);
             } else {
-                Some(menu)
-            };
-            cx.notify();
+                graph.open_menu(menu, window, cx);
+            }
         });
     }
 
@@ -1674,31 +2029,62 @@ impl Shell {
         let repo_name = repo
             .and_then(|r| self.git.read(cx).repos.get(r).map(|b| b.name.clone()))
             .unwrap_or_default();
+        let (stash_count, tag_count) = {
+            let graph = self.graph.read(cx);
+            (graph.stashes.len(), graph.tags.len())
+        };
         let open = self.graph.read(cx).menu;
         let mut list = open.map(|menu| (menu, self.graph_menu_list(menu, cx)));
-        let mut toolbar_chip =
-            |id: &'static str, text: String, menu: GraphMenu, cx: &mut Context<Shell>| {
-                let below = list.take_if(|(open, _)| *open == menu).map(|(_, list)| {
-                    div()
-                        .absolute()
-                        .top(size(theme::DIFF_CHIP_HEIGHT + theme::SPACE_4))
-                        .left_0()
-                        .child(deferred(list))
-                });
-                let chip = chip()
-                    .id(id)
-                    .h(size(theme::DIFF_CHIP_HEIGHT))
-                    .text_size(size(theme::TEXT_SM))
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .cursor_pointer()
-                    .child(text)
-                    .child(div().text_color(color(theme::MUTED)).child("\u{25be}"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.graph_toggle_menu(menu, cx)
-                    }))
-                    .test_support();
-                div().relative().flex_shrink_0().child(chip).children(below)
+        let mut toolbar_chip = |id: &'static str,
+                                lead: Option<Codicon>,
+                                text: String,
+                                count: Option<usize>,
+                                menu: GraphMenu,
+                                cx: &mut Context<Shell>| {
+            let below = list.take_if(|(open, _)| *open == menu).map(|(_, list)| {
+                let anchor = div()
+                    .absolute()
+                    .top(size(theme::DIFF_CHIP_HEIGHT + theme::SPACE_6));
+                // The Tags list opens toward the left, as the design draws it.
+                let anchor = if menu == GraphMenu::Tags {
+                    anchor.right_0()
+                } else {
+                    anchor.left_0()
+                };
+                anchor.child(deferred(list))
+            });
+            let aria = match count {
+                Some(count) => format!("{text} {count}"),
+                None => text.clone(),
             };
+            let chip = chip()
+                .id(id)
+                .aria_label(aria)
+                .h(size(theme::DIFF_CHIP_HEIGHT))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .when(open == Some(menu), |this| {
+                    this.border_color(color(theme::PRIMARY))
+                })
+                .cursor_pointer()
+                .when_some(lead, |this, lead| {
+                    this.child(codicon(lead, 13., theme::FOREGROUND_BRIGHT))
+                })
+                .child(text)
+                .when_some(count, |this, count| {
+                    this.child(
+                        div()
+                            .text_color(color(theme::MUTED))
+                            .child(count.to_string()),
+                    )
+                })
+                .child(div().text_color(color(theme::MUTED)).child("\u{25be}"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.graph_toggle_menu(menu, window, cx)
+                }))
+                .test_support();
+            div().relative().flex_shrink_0().child(chip).children(below)
+        };
         let legend = |tint: u32, text: &'static str| {
             chip()
                 .text_size(size(theme::TEXT_SM))
@@ -1718,12 +2104,21 @@ impl Shell {
             .border_color(color(theme::BORDER))
             .text_size(size(theme::TEXT_SM))
             .child(div().text_color(color(theme::MUTED)).child("Repo:"))
-            .child(toolbar_chip("graph-repo", repo_name, GraphMenu::Repo, cx))
+            .child(toolbar_chip(
+                "graph-repo",
+                None,
+                repo_name,
+                None,
+                GraphMenu::Repo,
+                cx,
+            ))
             .child(div().w(size(theme::SPACE_6)))
             .child(div().text_color(color(theme::MUTED)).child("Branches:"))
             .child(toolbar_chip(
                 "graph-filter",
+                None,
                 filter.unwrap_or_else(|| "Show All".to_owned()),
+                None,
                 GraphMenu::Filter,
                 cx,
             ))
@@ -1762,6 +2157,23 @@ impl Shell {
                     )
                     .test_support(),
             )
+            .child(div().w(size(theme::SPACE_6)))
+            .child(toolbar_chip(
+                "graph-stashes",
+                Some(Codicon::Archive),
+                "Stashes".into(),
+                Some(stash_count),
+                GraphMenu::Stashes,
+                cx,
+            ))
+            .child(toolbar_chip(
+                "graph-tags",
+                Some(Codicon::Tag),
+                "Tags".into(),
+                Some(tag_count),
+                GraphMenu::Tags,
+                cx,
+            ))
             .child(div().flex_1())
             .child(legend(theme::AGENT, "Agent"))
             .child(legend(theme::PRIMARY, "You"))
@@ -1811,19 +2223,176 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The list a toolbar chip opens, drawn under that chip.
+    /// The rows of a toolbar list, before its filter (data-model.md
+    /// `ListRow`).
+    fn graph_list_rows(&mut self, menu: GraphMenu, cx: &mut Context<Self>) -> Vec<ListRow> {
+        let now = now();
+        let age = |time: Option<i64>| time.map(|t| short_age(t, now)).unwrap_or_default();
+        let graph = self.graph.read(cx);
+        let (repo, filter) = (graph.repo, graph.filter.clone());
+        let mut rows = Vec::new();
+        match menu {
+            GraphMenu::Repo => {
+                for (ix, block) in self.git.read(cx).repos.iter().enumerate() {
+                    let head = block
+                        .status
+                        .as_ref()
+                        .map(|s| s.head.label().to_owned())
+                        .unwrap_or_default();
+                    rows.push(ListRow {
+                        id: format!("graph-repo-{}", block.name),
+                        check: repo == Some(ix),
+                        icon: Codicon::Repo,
+                        tint: theme::FOREGROUND_BRIGHT,
+                        name: block.name.clone(),
+                        text: head,
+                        when: String::new(),
+                        pick: Rc::new(move |this, _, cx| this.graph_open_repo(ix, None, cx)),
+                    });
+                }
+            }
+            GraphMenu::Filter => {
+                rows.push(ListRow {
+                    id: "graph-filter-all".into(),
+                    check: filter.is_none(),
+                    icon: Codicon::GitBranch,
+                    tint: theme::FOREGROUND_BRIGHT,
+                    name: "Show All".into(),
+                    text: String::new(),
+                    when: String::new(),
+                    pick: Rc::new(|this, _, cx| this.graph_set_filter(None, cx)),
+                });
+                for branch in &graph.branches {
+                    let text = if branch.current {
+                        "current"
+                    } else if branch.remote {
+                        "remote"
+                    } else if graph.merged.contains(&branch.name) {
+                        "merged"
+                    } else {
+                        ""
+                    };
+                    let pick = branch.name.clone();
+                    rows.push(ListRow {
+                        id: format!("graph-filter-{}", branch.name),
+                        check: filter.as_deref() == Some(branch.name.as_str()),
+                        icon: Codicon::GitBranch,
+                        tint: theme::FOREGROUND_BRIGHT,
+                        name: branch.name.clone(),
+                        text: text.into(),
+                        when: age(branch.time),
+                        pick: Rc::new(move |this, _, cx| {
+                            this.graph_set_filter(Some(pick.clone()), cx)
+                        }),
+                    });
+                }
+            }
+            GraphMenu::Stashes => {
+                for entry in &graph.stashes {
+                    // With stash rows off, the jump goes to the base.
+                    let target = if graph.show_stashes {
+                        entry.detail.commit.clone()
+                    } else {
+                        entry.detail.base.clone()
+                    };
+                    let index = entry
+                        .name
+                        .trim_start_matches("stash@{")
+                        .trim_end_matches('}')
+                        .to_owned();
+                    let name = entry.name.clone();
+                    rows.push(ListRow {
+                        id: format!("graph-stash-{index}"),
+                        check: false,
+                        icon: Codicon::Archive,
+                        tint: theme::STASH_LANE,
+                        name: entry.name.clone(),
+                        text: entry.detail.message.clone().unwrap_or_default(),
+                        when: age(entry.detail.time),
+                        pick: Rc::new(move |this, window, cx| {
+                            if let Some(id) = target.clone() {
+                                this.graph_reveal(id, name.clone(), window, cx)
+                            }
+                        }),
+                    });
+                }
+            }
+            GraphMenu::Tags => {
+                for entry in &graph.tags {
+                    let target = entry.detail.commit.clone();
+                    let name = entry.name.clone();
+                    rows.push(ListRow {
+                        id: format!("graph-tag-{}", entry.name),
+                        check: false,
+                        icon: Codicon::Tag,
+                        tint: theme::WARNING,
+                        name: entry.name.clone(),
+                        text: entry.detail.message.clone().unwrap_or_default(),
+                        when: age(entry.detail.time),
+                        pick: Rc::new(move |this, window, cx| {
+                            if let Some(id) = target.clone() {
+                                this.graph_reveal(id, name.clone(), window, cx)
+                            }
+                        }),
+                    });
+                }
+            }
+        }
+        rows
+    }
+
+    /// The rows of the open list that pass its filter.
+    fn graph_visible_rows(
+        &mut self,
+        menu: GraphMenu,
+        cx: &mut Context<Self>,
+    ) -> (Vec<ListRow>, usize) {
+        let query = self
+            .graph
+            .read(cx)
+            .menu_filter
+            .as_ref()
+            .map(|q| q.read(cx).value().to_string())
+            .unwrap_or_default();
+        let all = self.graph_list_rows(menu, cx);
+        let total = all.len();
+        let shown = all
+            .into_iter()
+            .filter(|row| list_matches(&row.name, &row.text, &query))
+            .collect();
+        (shown, total)
+    }
+
+    /// Closes the open list, then runs what its row picks.
+    fn graph_pick(&mut self, row: &ListRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph.update(cx, |graph, cx| graph.close_menu(cx));
+        (row.pick)(self, window, cx);
+    }
+
+    /// The list a toolbar chip opens, drawn under that chip
+    /// (contracts/ui.md List frame).
     fn graph_menu_list(&mut self, menu: GraphMenu, cx: &mut Context<Self>) -> AnyElement {
-        let (repo, filter, branches) = {
-            let graph = self.graph.read(cx);
-            (graph.repo, graph.filter.clone(), graph.branches.clone())
+        let spec = list_spec(menu);
+        let mono = Fonts::mono(cx);
+        let (rows, total) = self.graph_visible_rows(menu, cx);
+        let filtering = self
+            .graph
+            .read(cx)
+            .menu_filter
+            .as_ref()
+            .is_some_and(|q| !q.read(cx).value().trim().is_empty());
+        let count = if filtering {
+            format!("{} \u{b7} {} of {total}", spec.title, rows.len())
+        } else {
+            format!("{} \u{b7} {total}", spec.title)
         };
+        let query = self.graph.read(cx).menu_filter.clone();
         let mut list = div()
             .id("graph-menu")
             .occlude()
-            .min_w(size(theme::GRAPH_AUTHOR_WIDTH + theme::GRAPH_DATE_WIDTH))
-            .max_h(size(theme::PICKER_LIST_HEIGHT))
-            .overflow_y_scroll()
-            .p(size(theme::MENU_PADDING))
+            .w(size(spec.width))
+            .pt(size(theme::SPACE_8))
+            .pb(size(theme::MENU_PADDING))
             .flex()
             .flex_col()
             .bg(color(theme::ELEVATED))
@@ -1831,56 +2400,164 @@ impl Shell {
             .border_color(color(theme::BORDER_STRONG))
             .rounded(size(theme::RADIUS_CARD))
             .shadow_lg()
-            .text_size(size(theme::TEXT_BASE));
-        match menu {
-            GraphMenu::Repo => {
-                let names: Vec<(usize, String)> = self
-                    .git
-                    .read(cx)
-                    .repos
-                    .iter()
-                    .enumerate()
-                    .map(|(i, b)| (i, b.name.clone()))
-                    .collect();
-                for (ix, name) in names {
-                    list = list.child(
-                        menu_item(format!("graph-repo-{name}"), name, repo == Some(ix))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.graph_open_repo(ix, None, cx)
-                            }))
-                            .test_support(),
-                    );
+            .text_size(size(theme::TEXT_TAB))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        this.graph.update(cx, |graph, cx| graph.close_menu(cx));
+                        this.graph_focus(window, cx);
+                    }
+                    "enter" => {
+                        let (rows, _) = this.graph_visible_rows(menu, cx);
+                        if let Some(first) = rows.first() {
+                            this.graph_pick(first, window, cx);
+                        }
+                    }
+                    _ => return,
                 }
-            }
-            GraphMenu::Filter => {
-                list = list.child(
-                    menu_item(
-                        "graph-filter-all".into(),
-                        "Show All".into(),
-                        filter.is_none(),
-                    )
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.graph_set_filter(None, cx)),
+                cx.stop_propagation();
+            }));
+        if let Some(query) = query {
+            list = list.child(
+                div()
+                    .id("graph-menu-filter-box")
+                    .mx(size(theme::SPACE_8))
+                    .h(size(theme::GRAPH_FILTER_HEIGHT))
+                    .px(size(theme::SPACE_8))
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_7))
+                    .bg(color(theme::SUNKEN))
+                    .border_1()
+                    .border_color(color(theme::PRIMARY))
+                    .rounded(size(theme::RADIUS_FILTER))
+                    .text_color(color(theme::MUTED))
+                    .child(codicon(Codicon::Search, 13., theme::MUTED))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&query)
+                                .id("graph-menu-filter")
+                                .appearance(false)
+                                .px_0()
+                                .h(size(theme::GRAPH_FILTER_HEIGHT - 4.))
+                                .text_size(size(theme::TEXT_TAB)),
+                        ),
                     )
                     .test_support(),
-                );
-                for name in branches {
-                    let pick = name.clone();
-                    list = list.child(
-                        menu_item(
-                            format!("graph-filter-{name}"),
-                            name.clone(),
-                            filter.as_deref() == Some(name.as_str()),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.graph_set_filter(Some(pick.clone()), cx)
-                        }))
-                        .test_support(),
-                    );
-                }
-            }
+            );
         }
-        list.test_support().into_any_element()
+        list = list.child(
+            div()
+                .id("graph-menu-count")
+                .aria_label(count.clone())
+                .pt(size(theme::SPACE_8))
+                .pb(size(theme::SPACE_4))
+                .px(size(theme::SPACE_12))
+                .text_size(size(theme::TEXT_XS))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(theme::MUTED))
+                .child(count)
+                .test_support(),
+        );
+        let mut body = div()
+            .id("graph-menu-rows")
+            .max_h(size(theme::PICKER_LIST_HEIGHT))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+        if rows.is_empty() {
+            body = body.child(
+                div()
+                    .id("graph-menu-none")
+                    .pt(size(theme::SPACE_5))
+                    .pb(size(theme::SPACE_6))
+                    .pl(size(32.))
+                    .pr(size(theme::SPACE_12))
+                    .text_color(color(theme::MUTED))
+                    .child("No matches")
+                    .test_support(),
+            );
+        }
+        for row in rows {
+            let ListRow {
+                id,
+                check,
+                icon,
+                tint,
+                name,
+                text,
+                when,
+                pick,
+            } = row.clone();
+            let _ = pick;
+            body = body.child(
+                div()
+                    .id(ElementId::Name(id.into()))
+                    .h(size(theme::MENU_ITEM_HEIGHT))
+                    .flex_shrink_0()
+                    .px(size(theme::SPACE_12))
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_8))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(theme::SELECTED)))
+                    .child(
+                        div()
+                            .w(size(theme::SPACE_12))
+                            .flex_shrink_0()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::SUCCESS))
+                            .child(if check { "\u{2713}" } else { "" }),
+                    )
+                    .child(codicon(icon, 13., tint))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(mono.clone())
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(tint))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color(theme::FOREGROUND))
+                            .child(text),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(size(theme::TEXT_GRAPH_HINT))
+                            .text_color(color(theme::MUTED))
+                            .child(when),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.graph_pick(&row, window, cx)
+                    }))
+                    .test_support(),
+            );
+        }
+        list.child(body)
+            .child(
+                div()
+                    .h(px(1.))
+                    .my(size(theme::MENU_PADDING))
+                    .bg(color(theme::BORDER_STRONG)),
+            )
+            .child(
+                div()
+                    .px(size(theme::SPACE_12))
+                    .pt(size(3.))
+                    .pb(size(theme::SPACE_4))
+                    .text_size(size(theme::TEXT_GRAPH_HINT))
+                    .line_height(gpui_kit::relative(1.45))
+                    .text_color(color(theme::MUTED))
+                    .child(spec.hint),
+            )
+            .test_support()
+            .into_any_element()
     }
 
     /// Closes the open toolbar list on a click anywhere else in the tab.
@@ -1890,10 +2567,7 @@ impl Shell {
             .absolute()
             .inset_0()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.graph.update(cx, |graph, cx| {
-                    graph.menu = None;
-                    cx.notify();
-                })
+                this.graph.update(cx, |graph, cx| graph.close_menu(cx))
             }))
             .test_support()
             .into_any_element()
@@ -2056,13 +2730,13 @@ impl Shell {
         shell: &Entity<Shell>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let summary = self
+        let (summary, stash) = self
             .graph
             .read(cx)
             .rows
             .iter()
             .find(|r| r.commit.id == id)
-            .map(|r| r.commit.summary.clone())
+            .map(|r| (r.commit.summary.clone(), r.stash.clone()))
             .unwrap_or_default();
         let busy = self.graph_busy(cx);
         let write = |action: MenuAction| (!busy).then_some(action);
@@ -2081,7 +2755,7 @@ impl Shell {
         let (tag_id, merge_id, reset_id) = (id.clone(), id.clone(), id.clone());
         let hash = id.clone();
         let text = summary;
-        let menu = div()
+        let frame = div()
             .id("graph-commit-menu")
             .occlude()
             .w(size(theme::GRAPH_COMMIT_MENU_WIDTH))
@@ -2093,7 +2767,12 @@ impl Shell {
             .border_color(color(theme::BORDER_STRONG))
             .rounded(size(theme::RADIUS_CARD))
             .shadow_lg()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(size(theme::TEXT_BASE));
+        if let Some(mark) = stash {
+            let menu = self.graph_stash_menu(frame, id, mark, text, busy, shell);
+            return self.graph_menu_overlay(menu, at, cx);
+        }
+        let menu = frame
             .child(commit_menu_item(
                 "graph-menu-tag",
                 "Add Tag\u{2026}",
@@ -2171,6 +2850,102 @@ impl Shell {
                 })),
                 shell,
             ));
+        self.graph_menu_overlay(menu, at, cx)
+    }
+
+    /// The stash entries of the menu (contracts/ui.md Stash menu).
+    fn graph_stash_menu(
+        &self,
+        frame: gpui_kit::Stateful<gpui_kit::Div>,
+        id: CommitId,
+        mark: StashMark,
+        message: String,
+        busy: bool,
+        shell: &Entity<Shell>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let Some(index) = mark.index() else {
+            return frame;
+        };
+        let stash = StashRef { index, id };
+        let op = |kind: StashOp| -> Option<MenuAction> {
+            if busy {
+                return None;
+            }
+            let stash = stash.clone();
+            Some(Box::new(
+                move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    this.graph_stash_op(kind, stash.clone(), window, cx)
+                },
+            ))
+        };
+        let (drop_stash, branch_stash) = (stash.clone(), stash.clone());
+        let (name, hash) = (mark.name.clone(), stash.id.0.clone());
+        frame
+            .child(commit_menu_item(
+                "graph-menu-stash-apply",
+                "Apply Stash\u{2026}",
+                op(StashOp::Apply),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-stash-pop",
+                "Pop Stash\u{2026}",
+                op(StashOp::Pop),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-stash-drop",
+                "Drop Stash\u{2026}",
+                (!busy).then(|| {
+                    Box::new(
+                        move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                            this.graph_drop_stash(drop_stash.clone(), message.clone(), window, cx)
+                        },
+                    ) as MenuAction
+                }),
+                shell,
+            ))
+            .child(menu_rule())
+            .child(commit_menu_item(
+                "graph-menu-stash-branch",
+                "Create Branch from Stash\u{2026}",
+                (!busy).then(|| {
+                    Box::new(
+                        move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                            this.graph_stash_branch(branch_stash.clone(), window, cx)
+                        },
+                    ) as MenuAction
+                }),
+                shell,
+            ))
+            .child(menu_rule())
+            .child(commit_menu_item(
+                "graph-menu-stash-copy-name",
+                "Copy Stash Name to Clipboard",
+                Some(Box::new(move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+                    this.graph_close_menu(cx);
+                })),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-stash-copy-hash",
+                "Copy Stash Hash to Clipboard",
+                Some(Box::new(move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()));
+                    this.graph_close_menu(cx);
+                })),
+                shell,
+            ))
+    }
+
+    /// The menu over the tab, at the pointer, with a backdrop that closes it.
+    fn graph_menu_overlay(
+        &mut self,
+        menu: gpui_kit::Stateful<gpui_kit::Div>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .absolute()
             .inset_0()
@@ -2183,10 +2958,14 @@ impl Shell {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, _, _, cx| this.graph_close_menu(cx)),
-                    ),
+                    )
+                    .test_support(),
             )
             .child(deferred(
-                anchored().position(at).anchor(Anchor::TopLeft).child(menu),
+                anchored()
+                    .position(at)
+                    .anchor(Anchor::TopLeft)
+                    .child(menu.test_support()),
             ))
             .into_any_element()
     }
@@ -3054,5 +3833,258 @@ mod tests {
         click(cx, o.window, "graph-filter");
         click(cx, o.window, "graph-filter-all");
         assert_eq!(rows(cx, &o).len(), 3);
+    }
+
+    // ---- 024: stashes and tags ----
+
+    #[test]
+    fn list_rows_match_their_name_and_description() {
+        use super::list_matches;
+        assert!(list_matches("v1.0", "Release one", ""));
+        assert!(list_matches("v1.0", "Release one", "   "));
+        assert!(list_matches("v1.0", "Release one", "REL"));
+        assert!(list_matches("v1.0", "Release one", "v1."));
+        assert!(list_matches("v1.0", "Release one", "v1.0 release"));
+        assert!(!list_matches("v1.0", "Release one", "zzz"));
+    }
+
+    /// 250 commits on `main` (the first tagged `old`, the last `v1`,
+    /// annotated "Release one"), `side` off `main~3`, a remote-tracking
+    /// `origin/main`, and two stashes on HEAD: `stash@{1}` "tracked" and
+    /// `stash@{0}` "with untracked" (`-u`).
+    fn stashes_and_tags(proj: &Path) {
+        many(proj, 250);
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(proj, &["config", key, value]);
+        }
+        git(proj, &["tag", "old", "HEAD~249"]);
+        git(proj, &["tag", "-a", "v1", "-m", "Release one"]);
+        git(proj, &["branch", "side", "HEAD~3"]);
+        git(proj, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        write(proj, "f", "y\n");
+        git(proj, &["stash", "push", "-q", "-m", "tracked"]);
+        write(proj, "n.txt", "n\n");
+        git(proj, &["stash", "push", "-q", "-u", "-m", "with untracked"]);
+    }
+
+    fn graph_state<R>(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        f: impl FnOnce(&super::Graph) -> R,
+    ) -> R {
+        cx.update(|cx| f(o.shell.read(cx).graph.read(cx)))
+    }
+
+    fn rev(dir: &Path, name: &str) -> String {
+        git(dir, &["rev-parse", &format!("{name}^{{commit}}")])
+    }
+
+    #[gpui_kit::test]
+    fn the_toolbar_counts_stashes_and_tags_and_its_lists_filter(cx: &mut TestAppContext) {
+        let o = open_graph(cx, stashes_and_tags);
+        assert_eq!(label(cx, o.window, "graph-stashes"), "Stashes 2");
+        assert_eq!(label(cx, o.window, "graph-tags"), "Tags 2");
+
+        click(cx, o.window, "graph-tags");
+        let focused = {
+            use gpui_kit::Focusable as _;
+            let shell = o.shell.clone();
+            with(cx, o.window, move |window, cx| {
+                let graph = shell.read(cx).graph.read(cx);
+                graph
+                    .menu_filter
+                    .as_ref()
+                    .unwrap()
+                    .focus_handle(cx)
+                    .is_focused(window)
+            })
+        };
+        assert!(focused, "the filter field has focus");
+        assert_eq!(label(cx, o.window, "graph-menu-count"), "TAGS \u{b7} 2");
+        type_text(cx, &o, "rel");
+        assert_eq!(
+            label(cx, o.window, "graph-menu-count"),
+            "TAGS \u{b7} 1 of 2"
+        );
+        assert!(present(cx, o.window, "graph-tag-v1"));
+        assert!(!present(cx, o.window, "graph-tag-old"));
+        type_text(cx, &o, "zzz");
+        assert!(present(cx, o.window, "graph-menu-none"));
+        press(cx, &o, "escape");
+        assert!(!present(cx, o.window, "graph-menu"));
+        click(cx, o.window, "graph-tags");
+        assert_eq!(label(cx, o.window, "graph-menu-count"), "TAGS \u{b7} 2");
+        click(cx, o.window, "graph-menu-backdrop");
+
+        click(cx, o.window, "graph-stashes");
+        type_text(cx, &o, "untracked");
+        assert_eq!(
+            label(cx, o.window, "graph-menu-count"),
+            "STASHES \u{b7} 1 of 2"
+        );
+        click(cx, o.window, "graph-menu-backdrop");
+
+        click(cx, o.window, "graph-filter");
+        assert!(present(cx, o.window, "graph-filter-origin/main"), "remote");
+        type_text(cx, &o, "side");
+        let count = label(cx, o.window, "graph-menu-count");
+        assert!(count.starts_with("BRANCHES \u{b7} 1 of "), "{count}");
+        click(cx, o.window, "graph-menu-backdrop");
+
+        click(cx, o.window, "graph-repo");
+        type_text(cx, &o, "zzz");
+        assert!(present(cx, o.window, "graph-menu-none"));
+        click(cx, o.window, "graph-menu-backdrop");
+    }
+
+    #[gpui_kit::test]
+    fn a_list_entry_selects_its_commit_loading_or_widening_the_graph(cx: &mut TestAppContext) {
+        let o = open_graph(cx, stashes_and_tags);
+        let dir = o.dir.path().join("proj");
+        let selected = |cx: &mut TestAppContext| graph_state(cx, &o, |g| g.selected.clone());
+
+        // A stash row, loaded.
+        click(cx, o.window, "graph-stashes");
+        click(cx, o.window, "graph-stash-0");
+        assert!(!present(cx, o.window, "graph-menu"));
+        assert_eq!(selected(cx).unwrap().0, rev(&dir, "stash@{0}"));
+
+        // A tag beyond the first page.
+        assert!(graph_state(cx, &o, |g| g.rows.len()) < 250);
+        click(cx, o.window, "graph-tags");
+        click(cx, o.window, "graph-tag-old");
+        assert_eq!(selected(cx).unwrap().0, rev(&dir, "old"));
+
+        // A tag the branch filter hides: back to Show All.
+        click(cx, o.window, "graph-filter");
+        click(cx, o.window, "graph-filter-side");
+        assert_eq!(
+            graph_state(cx, &o, |g| g.filter.clone()).as_deref(),
+            Some("side")
+        );
+        click(cx, o.window, "graph-tags");
+        click(cx, o.window, "graph-tag-v1");
+        assert_eq!(graph_state(cx, &o, |g| g.filter.clone()), None);
+        assert_eq!(selected(cx).unwrap().0, rev(&dir, "v1"));
+    }
+
+    /// `main` with `a.txt`; one stash that appends a line to it.
+    fn one_stash(proj: &Path) {
+        init(proj);
+        write(proj, "a.txt", "a\n");
+        git(proj, &["add", "."]);
+        git(proj, &["commit", "-q", "-m", "base"]);
+        write(proj, "a.txt", "a\nwip\n");
+        git(proj, &["stash", "push", "-q", "-m", "wip on a"]);
+    }
+
+    const STASH: &str = "On main: wip on a";
+
+    fn stash_count(dir: &Path) -> usize {
+        git(dir, &["stash", "list"]).lines().count()
+    }
+
+    #[gpui_kit::test]
+    fn a_stash_row_sits_on_its_base_and_its_menu_has_the_stash_entries(cx: &mut TestAppContext) {
+        let o = open_graph(cx, one_stash);
+        assert_eq!(row_of(cx, &o, STASH) + 1, row_of(cx, &o, "base"));
+        assert!(present(cx, o.window, "graph-stash-chip-stash@{0}"));
+        select(cx, &o, STASH);
+        assert!(present(cx, o.window, "graph-details-stash"));
+
+        let id = format!("graph-row-{}", row_of(cx, &o, STASH));
+        with(cx, o.window, |window, cx| window.right_click(id, cx));
+        cx.run_until_parked();
+        for item in [
+            "graph-menu-stash-apply",
+            "graph-menu-stash-pop",
+            "graph-menu-stash-drop",
+            "graph-menu-stash-branch",
+            "graph-menu-stash-copy-name",
+            "graph-menu-stash-copy-hash",
+        ] {
+            assert!(present(cx, o.window, item), "{item}");
+        }
+        assert!(!present(cx, o.window, "graph-menu-tag"));
+        click(cx, o.window, "graph-commit-menu-backdrop");
+
+        // The commit menu starts with its first entry: no id line above it.
+        let id = format!("graph-row-{}", row_of(cx, &o, "base"));
+        with(cx, o.window, |window, cx| window.right_click(id, cx));
+        cx.run_until_parked();
+        let top = |cx: &mut TestAppContext, id: &str| {
+            let id = id.to_owned();
+            with(cx, o.window, |window, _| window.find(id).bounds().origin.y)
+        };
+        let gap = top(cx, "graph-menu-tag") - top(cx, "graph-commit-menu");
+        assert!(gap <= px(theme::MENU_PADDING + 1.), "{gap:?}");
+    }
+
+    #[gpui_kit::test]
+    fn apply_keeps_the_stash_and_a_conflicting_pop_keeps_it_too(cx: &mut TestAppContext) {
+        let o = open_graph(cx, one_stash);
+        let dir = o.dir.path().join("proj");
+        // The trust dialog comes first; Cancel runs nothing.
+        menu(cx, &o, STASH, "graph-menu-stash-apply");
+        assert!(present(cx, o.window, "dialog"));
+        click(cx, o.window, "dialog-cancel");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a\n");
+
+        menu(cx, &o, STASH, "graph-menu-stash-apply");
+        trust(cx, &o);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "a\nwip\n"
+        );
+        assert_eq!(stash_count(&dir), 1);
+        assert!(rows(cx, &o).iter().any(|(s, _)| s == STASH));
+
+        git(&dir, &["checkout", "--", "a.txt"]);
+        write(&dir, "a.txt", "a\nother\n");
+        git(&dir, &["commit", "-q", "-am", "other"]);
+        click(cx, o.window, "graph-refresh");
+        menu(cx, &o, STASH, "graph-menu-stash-pop");
+        assert_eq!(stash_count(&dir), 1, "a conflict keeps the stash");
+        assert!(!git(&dir, &["diff", "--name-only", "--diff-filter=U"]).is_empty());
+        assert!(rows(cx, &o).iter().any(|(s, _)| s == STASH));
+    }
+
+    #[gpui_kit::test]
+    fn pop_and_drop_remove_the_stash_row(cx: &mut TestAppContext) {
+        let o = open_graph(cx, one_stash);
+        let dir = o.dir.path().join("proj");
+        menu(cx, &o, STASH, "graph-menu-stash-drop");
+        assert_eq!(label(cx, o.window, "dialog-confirm"), "Drop");
+        click(cx, o.window, "dialog-cancel");
+        assert_eq!(stash_count(&dir), 1);
+
+        menu(cx, &o, STASH, "graph-menu-stash-pop");
+        trust(cx, &o);
+        assert_eq!(stash_count(&dir), 0);
+        assert!(!rows(cx, &o).iter().any(|(s, _)| s == STASH));
+
+        git(&dir, &["stash", "push", "-q", "-m", "wip on a"]);
+        click(cx, o.window, "graph-refresh");
+        menu(cx, &o, STASH, "graph-menu-stash-drop");
+        click(cx, o.window, "dialog-confirm");
+        assert_eq!(stash_count(&dir), 0);
+        assert!(!rows(cx, &o).iter().any(|(s, _)| s == STASH));
+    }
+
+    #[gpui_kit::test]
+    fn create_branch_from_stash_switches_and_drops_it(cx: &mut TestAppContext) {
+        let o = open_graph(cx, one_stash);
+        let dir = o.dir.path().join("proj");
+        menu(cx, &o, STASH, "graph-menu-stash-branch");
+        type_in_picker(cx, &o, "from-stash");
+        press(cx, &o, "enter");
+        trust(cx, &o);
+        assert_eq!(git(&dir, &["branch", "--show-current"]), "from-stash");
+        assert_eq!(stash_count(&dir), 0);
+        assert!(!rows(cx, &o).iter().any(|(s, _)| s == STASH));
     }
 }
