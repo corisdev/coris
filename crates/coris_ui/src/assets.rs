@@ -21,7 +21,10 @@ gpui_kit::assets::icon_assets!(
         Hand,
         Code,
         ClipboardList,
-        Dot
+        Dot,
+        RotateCcwClock,
+        Gauge,
+        GitBranch
     ]
 );
 

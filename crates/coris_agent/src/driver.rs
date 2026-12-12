@@ -26,7 +26,8 @@ use crate::conversation::{
 use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
 use crate::review::ChangeSource;
 use crate::{
-    AgentDefinition, ConfigChoice, RequestId, SessionId, SessionModes, SessionState, sleep,
+    AgentDefinition, ConfigChoice, ListedSession, QuotaPool, RequestId, SessionId, SessionModes,
+    SessionState, SessionUsage, sleep,
 };
 
 /// What happens to the agent's process.
@@ -80,6 +81,9 @@ pub enum SessionEvent {
         source: ChangeSource,
     },
     AgentSessionId(String),
+    /// What the agent reported the session uses; a `None` part is
+    /// unchanged.
+    Usage(SessionUsage),
     /// A turn started: the previous turn's unreviewed hunks count as kept.
     TurnStarted(u32),
     Ended {
@@ -94,6 +98,15 @@ pub enum AgentEvent {
         session: SessionId,
         event: SessionEvent,
     },
+    /// The agent's sessions in `cwd`, answering
+    /// [`AgentProcess::list_sessions`]; empty when it cannot list.
+    Listed {
+        cwd: PathBuf,
+        sessions: Vec<ListedSession>,
+    },
+    /// The agent's quota snapshot (FR-022), pushed by the agent or
+    /// answering [`AgentProcess::refresh_quota`]; it replaces the last one.
+    Quota(Vec<QuotaPool>),
 }
 
 enum AgentCommand {
@@ -102,7 +115,12 @@ enum AgentCommand {
         workdir: PathBuf,
         resume: Option<String>,
         turn: u32,
+        replay: bool,
     },
+    List {
+        cwd: PathBuf,
+    },
+    Quota,
     Prompt {
         session: SessionId,
         text: String,
@@ -293,24 +311,40 @@ impl AgentProcess {
     /// `session/new` in `workdir`, or with `resume` the agent's session
     /// through `session/load` or `session/resume` (R7).
     pub fn open(&self, session: SessionId, workdir: PathBuf, resume: Option<String>) {
-        self.open_after(session, workdir, resume, 0);
+        self.open_after(session, workdir, resume, 0, false);
     }
 
     /// [`open`](Self::open) for a session whose turns so far end at `turn`,
-    /// so new turns continue its numbering.
+    /// so new turns continue its numbering. With `replay`, the past
+    /// conversation a `session/load` replays is shown (a session Coris has
+    /// no copy of); otherwise it is dropped.
     pub fn open_after(
         &self,
         session: SessionId,
         workdir: PathBuf,
         resume: Option<String>,
         turn: u32,
+        replay: bool,
     ) {
         self.send(AgentCommand::Open {
             session,
             workdir,
             resume,
             turn,
+            replay,
         });
+    }
+
+    /// `session/list` in `cwd`, answered with [`AgentEvent::Listed`]
+    /// (FR-020).
+    pub fn list_sessions(&self, cwd: PathBuf) {
+        self.send(AgentCommand::List { cwd });
+    }
+
+    /// `quota/status`, answered with [`AgentEvent::Quota`] when the agent
+    /// reports quota (FR-022); nothing otherwise.
+    pub fn refresh_quota(&self) {
+        self.send(AgentCommand::Quota);
     }
 
     pub fn prompt(&self, session: &SessionId, text: String) {
@@ -524,7 +558,7 @@ enum Done {
     Prompted {
         session: SessionId,
         turn: u32,
-        result: Result<acp::StopReason, AcpError>,
+        result: Result<acp::Prompted, AcpError>,
     },
     PermissionCancelled(RequestId),
     ReadTimeout(RequestId),
@@ -542,6 +576,11 @@ enum Done {
         session: SessionId,
         result: Result<Vec<ConfigChoice>, AcpError>,
     },
+    Listed {
+        cwd: PathBuf,
+        result: Result<Vec<ListedSession>, AcpError>,
+    },
+    Quota(Result<Vec<QuotaPool>, AcpError>),
     Authenticated,
     Nothing,
 }
@@ -556,8 +595,10 @@ struct Session {
     turn_changes: usize,
     prompting: bool,
     cancel_requested: bool,
-    /// Updates of a `session/load` replay are dropped (R7).
+    /// Updates of a `session/load` replay are dropped (R7), unless
+    /// `show_replay`.
     replaying: bool,
+    show_replay: bool,
     /// A prompt sent while the session was still opening.
     queued_prompt: Option<String>,
     /// A mode and config values chosen while the session was still opening,
@@ -675,6 +716,8 @@ impl Driver {
         match result {
             Ok(info) => {
                 self.info = info;
+                // The snapshot the agent holds now; later ones are pushed.
+                self.quota();
                 Some(queued)
             }
             Err(error) => {
@@ -790,7 +833,10 @@ impl Driver {
                 workdir,
                 resume,
                 turn,
-            } => self.open(session, workdir, resume, turn),
+                replay,
+            } => self.open(session, workdir, resume, turn, replay),
+            AgentCommand::List { cwd } => self.list(cwd),
+            AgentCommand::Quota => self.quota(),
             AgentCommand::Prompt { session, text } => self.prompt(&session, text),
             AgentCommand::Cancel { session } => self.cancel(&session),
             AgentCommand::Decide {
@@ -864,7 +910,37 @@ impl Driver {
         self.sessions.get(session)?.acp.clone()
     }
 
-    fn open(&mut self, id: SessionId, workdir: PathBuf, resume: Option<String>, turn: u32) {
+    fn list(&mut self, cwd: PathBuf) {
+        if !self.info.list_sessions {
+            let _ = self.events.unbounded_send(AgentEvent::Listed {
+                cwd,
+                sessions: Vec::new(),
+            });
+            return;
+        }
+        let future = self.conn.list_sessions(cwd.clone());
+        self.pending.push(
+            future
+                .map(move |result| Done::Listed { cwd, result })
+                .boxed(),
+        );
+    }
+
+    fn quota(&mut self) {
+        if self.info.quota {
+            let future = self.conn.quota_status();
+            self.pending.push(future.map(Done::Quota).boxed());
+        }
+    }
+
+    fn open(
+        &mut self,
+        id: SessionId,
+        workdir: PathBuf,
+        resume: Option<String>,
+        turn: u32,
+        show_replay: bool,
+    ) {
         let canonical = std::fs::canonicalize(&workdir).unwrap_or_else(|_| workdir.clone());
         self.sessions.insert(
             id.clone(),
@@ -878,6 +954,7 @@ impl Driver {
                 prompting: false,
                 cancel_requested: false,
                 replaying: false,
+                show_replay,
                 queued_prompt: None,
                 queued_mode: None,
                 queued_config: Vec::new(),
@@ -1062,7 +1139,7 @@ impl Driver {
         );
     }
 
-    fn prompted(&mut self, id: SessionId, turn: u32, result: Result<acp::StopReason, AcpError>) {
+    fn prompted(&mut self, id: SessionId, turn: u32, result: Result<acp::Prompted, AcpError>) {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -1075,7 +1152,18 @@ impl Driver {
         }
         session.prompting = false;
         let cancelled = session.cancel_requested;
-        let notice = match result {
+        if let Ok(acp::Prompted {
+            tokens: Some(tokens),
+            ..
+        }) = &result
+        {
+            let usage = SessionUsage {
+                tokens: Some(*tokens),
+                ..SessionUsage::default()
+            };
+            self.emit(&id, SessionEvent::Usage(usage));
+        }
+        let notice = match result.map(|p| p.stop) {
             Ok(acp::StopReason::EndTurn) => None,
             Ok(acp::StopReason::Cancelled) => Some(Notice::Stopped),
             Ok(acp::StopReason::Other(reason)) => Some(Notice::TurnEnded { reason }),
@@ -1286,6 +1374,18 @@ impl Driver {
                 turn,
                 result,
             } => self.prompted(session, turn, result),
+            Done::Listed { cwd, result } => {
+                // An agent that fails to list adds nothing to the history.
+                let sessions = result.unwrap_or_default();
+                let _ = self
+                    .events
+                    .unbounded_send(AgentEvent::Listed { cwd, sessions });
+            }
+            // A failed read keeps the last snapshot.
+            Done::Quota(Ok(pools)) => {
+                let _ = self.events.unbounded_send(AgentEvent::Quota(pools));
+            }
+            Done::Quota(Err(_)) => {}
             Done::PermissionCancelled(request) => {
                 if let Some(p) = self.permissions.remove(&request) {
                     (p.reply)(None);
@@ -1335,6 +1435,9 @@ impl Driver {
 
     fn incoming(&mut self, incoming: Incoming) {
         match incoming {
+            Incoming::Quota(pools) => {
+                let _ = self.events.unbounded_send(AgentEvent::Quota(pools));
+            }
             Incoming::Update { session, update } => match self.by_acp.get(&session).cloned() {
                 Some(id) => self.update(&id, update),
                 None => self.buffered.entry(session).or_default().push(update),
@@ -1440,10 +1543,16 @@ impl Driver {
     }
 
     fn update(&mut self, id: &SessionId, update: AgentUpdate) {
-        if self.sessions.get(id).is_some_and(|s| s.replaying) {
+        let (replaying, shown) = self
+            .sessions
+            .get(id)
+            .map_or((false, false), |s| (s.replaying, s.show_replay));
+        if replaying && !shown {
             return;
         }
         match update {
+            // A replayed edit is history, not a change to review.
+            AgentUpdate::Conversation(update) if replaying => self.apply(id, update),
             AgentUpdate::Conversation(update) => {
                 let tool = match &update {
                     Update::ToolCall(f) | Update::ToolCallUpdate(f) => Some(f.id.clone()),
@@ -1469,6 +1578,22 @@ impl Driver {
                 }
             }
             AgentUpdate::Config(config) => self.emit(id, SessionEvent::Config(config)),
+            AgentUpdate::Usage { context, cost } => {
+                let usage = SessionUsage {
+                    context: Some(context),
+                    tokens: None,
+                    cost: cost
+                        .as_ref()
+                        .map(|(amount, currency)| SessionUsage::format_cost(*amount, currency)),
+                    spent: cost.map(|(amount, currency)| {
+                        (
+                            (amount.max(0.) * 100.).round() as u64,
+                            currency.to_ascii_uppercase(),
+                        )
+                    }),
+                };
+                self.emit(id, SessionEvent::Usage(usage));
+            }
         }
     }
 

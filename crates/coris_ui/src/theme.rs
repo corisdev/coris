@@ -300,15 +300,7 @@ pub const LINE_HEIGHT_CODE: f32 = 21.;
 
 // Agent sessions (027, research R15). Colours reuse the tokens above.
 
-/// The collapsed "Thought for Ns ›" line.
-pub const THOUGHT_ROW_HEIGHT: f32 = 24.;
-/// One plan item.
-pub const PLAN_ROW_HEIGHT: f32 = 24.;
-/// A tool call row (`CARD_ROW_HEIGHT` is the same height).
-pub const TOOL_ROW_HEIGHT: f32 = 32.;
-/// Lines of an inline diff under an edit call before "Show full diff".
-pub const INLINE_DIFF_LINES: usize = 12;
-/// Lines of tool output before "Show all".
+/// Lines of a tool call's output or diff before "… n more lines".
 pub const TOOL_OUTPUT_LINES: usize = 200;
 /// The notice boxes (stopped, disconnected, failure).
 pub const NOTICE_PADDING: f32 = 10.;
@@ -342,6 +334,11 @@ pub const BANNER_WARNING: u32 = 0x3b372d;
 /// The badge of an info dialog (`Dialogs.dc.html`, "Claude Code was updated").
 pub const BADGE_INFO: u32 = 0x2d3b4d;
 
+/// The composer starts at 2 rows and grows with its text up to the whole
+/// rows that fit in this share of the chat's height, then scrolls inside.
+pub const COMPOSER_MIN_ROWS: usize = 2;
+pub const COMPOSER_MAX_SHARE: f32 = 0.35;
+
 /// Composer popups (`Main.dc.html` @ `c31c1b2`): the model and mode menus,
 /// 10 above their button, their rows and the Effort control.
 pub const MODEL_MENU_WIDTH: f32 = 390.;
@@ -356,6 +353,69 @@ pub const EFFORT_TRACK_HEIGHT: f32 = 20.;
 pub const EFFORT_STEP: f32 = 16.;
 pub const EFFORT_DOT: f32 = 4.;
 pub const EFFORT_DOT_CURRENT: f32 = 14.;
+
+/// The chat timeline (`Main.dc.html` @ `33b7fe5`): the column left of an
+/// entry, the line in it and where it ends, the dot's place and the ring
+/// that cuts the line around it, the spinner, the group line and its rows,
+/// the inset of a row's body, its code line height and the tints of added
+/// and removed lines (the design's 10% success and danger on `SUNKEN`).
+pub const TIMELINE_INSET: f32 = 22.;
+pub const TIMELINE_LINE_X: f32 = 3.;
+pub const TIMELINE_LINE_END: f32 = 10.;
+pub const TIMELINE_DOT_TOP: f32 = 8.;
+pub const TIMELINE_RING: f32 = 3.;
+pub const TIMELINE_SPINNER: f32 = 11.;
+pub const TIMELINE_SPINNER_OFFSET: f32 = 2.;
+pub const TIMELINE_LINE_HEIGHT: f32 = 22.;
+pub const TIMELINE_ROW_HEIGHT: f32 = 26.;
+pub const TIMELINE_CHEVRON: f32 = 12.;
+pub const TIMELINE_BODY_INSET: f32 = 20.;
+pub const TIMELINE_CODE_LINE_HEIGHT: f32 = 19.;
+pub const TIMELINE_ADDED: u32 = 0x292f2b;
+pub const TIMELINE_REMOVED: u32 = 0x30272b;
+/// The status line under the transcript while a turn runs (`ab12363`) and
+/// the extra room after its spinner.
+pub const STATUS_LINE_HEIGHT: f32 = 24.;
+pub const STATUS_SPINNER_GAP: f32 = 3.;
+
+/// Agents and their usage at the foot of the sessions sidebar
+/// (`ec65498`): the heading, a row, its dot, meter and percentage, and the
+/// usage popover with its buttons and bars.
+pub const AGENTS_HEADING_HEIGHT: f32 = 22.;
+pub const AGENTS_ROW_HEIGHT: f32 = 26.;
+pub const AGENTS_DOT: f32 = 7.;
+pub const AGENTS_METER_WIDTH: f32 = 44.;
+pub const AGENTS_METER_HEIGHT: f32 = 4.;
+pub const AGENTS_PERCENT_WIDTH: f32 = 30.;
+pub const AGENTS_POPOVER_WIDTH: f32 = 380.;
+pub const AGENTS_POPOVER_BAR_WIDTH: f32 = 352.;
+pub const AGENTS_POPOVER_BUTTON: f32 = 24.;
+pub const AGENTS_ICON: f32 = 13.;
+pub const AGENTS_ICON_CLOSE: f32 = 14.;
+/// The plan's checkboxes.
+pub const PLAN_CHECKBOX: f32 = 13.;
+pub const PLAN_CHECKBOX_BORDER: f32 = 1.5;
+pub const TEXT_PLAN_TICK: f32 = 10.;
+
+/// Session history and usage (`Main.dc.html` @ `4ec2942`): the sessions
+/// header's icon buttons, the history popover (2 above the header's
+/// bottom), its tab bar, rows and age column, and the usage popover with
+/// its button and context bar.
+pub const SESSIONS_ICON_BUTTON: f32 = 24.;
+pub const HISTORY_WIDTH: f32 = 400.;
+pub const HISTORY_TOP: f32 = 34.;
+pub const HISTORY_TABS_HEIGHT: f32 = 38.;
+pub const HISTORY_ROW_HEIGHT: f32 = 30.;
+pub const HISTORY_AGE_WIDTH: f32 = 62.;
+/// Not in the design: the tallest the history list grows before it scrolls.
+pub const HISTORY_LIST_HEIGHT: f32 = 360.;
+pub const USAGE_WIDTH: f32 = 340.;
+pub const USAGE_BUTTON_WIDTH: f32 = 26.;
+pub const USAGE_BUTTON_HEIGHT: f32 = 22.;
+pub const USAGE_TOP: f32 = 28.;
+pub const USAGE_BAR_HEIGHT: f32 = 4.;
+pub const RADIUS_ICON_BUTTON: f32 = 5.;
+pub const RADIUS_POPOVER: f32 = 10.;
 
 /// Dropdown menu (`Menus.dc.html`): 240 wide, 5 above and below the items.
 pub const MENU_WIDTH: f32 = 240.;

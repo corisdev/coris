@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 pub use conversation::{
     Change, Conversation, Entry, LoginMethod, Notice, PermissionKind, PermissionOption,
     PermissionOptionKind, PermissionRequest, PermissionState, PlanItem, PlanStatus, ProposedDiff,
-    ToolCall, ToolCallFields, ToolKind, ToolStatus, Update,
+    ToolCall, ToolCallFields, ToolGroup, ToolKind, ToolStatus, Update,
 };
 pub use driver::{AgentEvent, AgentProcess, ProcessEvent, SessionEvent};
 pub use process::{Spawn, TrafficLog, redact};
@@ -394,6 +394,79 @@ pub struct SessionInfo {
     pub modes: SessionModes,
     #[serde(default)]
     pub config: Vec<ConfigChoice>,
+    #[serde(default)]
+    pub usage: SessionUsage,
+    /// Closed by the user: not in the sidebar, still saved and in the
+    /// history, from which it opens again.
+    #[serde(default)]
+    pub closed: bool,
+}
+
+/// What the agent last reported a session uses (FR-021); each part stays
+/// `None` until the agent reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionUsage {
+    /// Tokens in the context window and the window's size.
+    pub context: Option<(u64, u64)>,
+    /// Input and output tokens of the session so far.
+    pub tokens: Option<(u64, u64)>,
+    /// The session's cost, as text: "$0.84", "12.50 credits".
+    pub cost: Option<String>,
+    /// The same cost in hundredths of its currency, with the currency
+    /// code, so costs can be added up.
+    #[serde(default)]
+    pub spent: Option<(u64, String)>,
+}
+
+impl SessionUsage {
+    /// The cost as shown: a currency sign for USD and EUR, else the unit
+    /// after the amount.
+    pub fn format_cost(amount: f64, currency: &str) -> String {
+        match currency.to_ascii_uppercase().as_str() {
+            "USD" => format!("${amount:.2}"),
+            "EUR" => format!("\u{20ac}{amount:.2}"),
+            _ => format!("{amount:.2} {currency}"),
+        }
+    }
+}
+
+/// An allowance an agent reports with ACP's `quota` capability (FR-022):
+/// a plan, one model's weekly allowance, extra usage. Only what the agent
+/// reports is kept, in its own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaPool {
+    pub label: Option<String>,
+    pub meters: Vec<QuotaMeter>,
+}
+
+/// One measurement of a pool, such as a 5-hour or a weekly window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaMeter {
+    pub label: Option<String>,
+    /// Percent of the limit used, rounded; above 100 when over the limit.
+    pub used_percent: Option<u32>,
+    /// Unix milliseconds of the next reset.
+    pub resets_at: Option<u64>,
+}
+
+/// The most used meter of `pools`, in percent: the tightest limit.
+pub fn tightest_limit(pools: &[QuotaPool]) -> Option<u32> {
+    pools
+        .iter()
+        .flat_map(|p| &p.meters)
+        .filter_map(|m| m.used_percent)
+        .max()
+}
+
+/// A session an agent listed with `session/list` (FR-020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedSession {
+    /// The agent's own session id, for `session/load`.
+    pub agent_session_id: String,
+    pub cwd: PathBuf,
+    pub title: Option<String>,
+    /// Unix milliseconds of the last activity, when the agent says.
+    pub updated_at: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -496,6 +569,13 @@ mod tests {
         let again: ConfigChoice =
             serde_json::from_str(&serde_json::to_string(&choice).unwrap()).unwrap();
         assert_eq!(again, choice);
+    }
+
+    #[test]
+    fn costs_read_as_money_or_units() {
+        assert_eq!(SessionUsage::format_cost(0.8412, "USD"), "$0.84");
+        assert_eq!(SessionUsage::format_cost(2.0, "eur"), "\u{20ac}2.00");
+        assert_eq!(SessionUsage::format_cost(12.5, "credits"), "12.50 credits");
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! the placeholder data in [`sample`]; only tab selection works.
 
 mod agent_sessions;
+mod agent_usage;
 mod assets;
 mod banner;
 mod branch_picker;
@@ -22,6 +23,7 @@ mod editor;
 mod files;
 mod git_panel;
 mod graph_view;
+mod history;
 mod icons;
 mod new_session;
 mod rebase_view;
@@ -194,6 +196,10 @@ pub struct Shell {
     agents: Entity<agent_sessions::AgentSessions>,
     /// The session whose row menu is open.
     session_menu: Option<coris_agent::SessionId>,
+    /// The session history popover, while open (`027` US7).
+    history: Option<history::History>,
+    /// The agent whose usage popover is open (`ec65498`).
+    agent_usage: Option<String>,
     /// The debounced save of changed sessions.
     save_task: Option<gpui_kit::Task<()>>,
     git: Entity<GitPanel>,
@@ -303,6 +309,8 @@ impl Shell {
             right: RightTab::Files,
             agents,
             session_menu: None,
+            history: None,
+            agent_usage: None,
             save_task: None,
             git: cx.new(|cx| GitPanel::new(Vec::new(), window, cx)),
             files,
@@ -525,6 +533,14 @@ impl Render for Shell {
                     }
                 }),
             )
+            .when(self.agent_usage.is_some(), |this| {
+                this.capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_agent_usage(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .on_action(cx.listener(Self::find_in_workspace))
             .on_action(cx.listener(Self::next_match))
             .on_action(cx.listener(Self::previous_match))
@@ -589,6 +605,12 @@ impl Render for Shell {
             .when(self.menu_open, |this| {
                 let names = self.menu_names();
                 this.child(workspace_menu::render(&self.workspace, &names, cx))
+            })
+            .when(self.history.is_some(), |this| {
+                this.child(history::backdrop(cx))
+            })
+            .when(self.agent_usage.is_some(), |this| {
+                this.child(agent_usage::backdrop(cx))
             })
             .children(self.picker_overlay(cx))
     }

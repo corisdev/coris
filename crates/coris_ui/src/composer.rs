@@ -44,6 +44,9 @@ pub fn init(cx: &mut gpui_kit::App) {
 pub enum ComposerMenu {
     Model,
     Mode,
+    /// The session usage popover of the chat header (`4ec2942`), which
+    /// shares the one-popup rule.
+    Usage,
 }
 
 pub fn render(
@@ -470,7 +473,7 @@ fn mode_menu(info: &SessionInfo, cx: &mut Context<Shell>) -> gpui_kit::Div {
     body.child(menu_footer("This session only".into()))
 }
 
-fn keycap(text: &'static str) -> gpui_kit::Div {
+pub(crate) fn keycap(text: &'static str) -> gpui_kit::Div {
     div()
         .h(size(theme::KEYCAP_HEIGHT))
         .px(size(theme::SPACE_4))

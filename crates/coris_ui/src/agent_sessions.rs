@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Change, Command, CommandLookup, Conversation, Entry,
-    PermissionState, ProcessEvent, Registry, RequestId, ReviewStore, RunMode, SavedSession,
-    SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir, Spawn, builtin_agents,
-    now_millis,
+    ListedSession, PermissionState, ProcessEvent, QuotaPool, Registry, RequestId, ReviewStore,
+    RunMode, SavedSession, SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir,
+    Spawn, builtin_agents, now_millis,
 };
 use coris_settings::AgentSettings;
 use futures::StreamExt as _;
@@ -80,6 +80,9 @@ pub struct SessionView {
     pub list: ListState,
     /// Entries the user expanded (thoughts, tool output).
     pub expanded: BTreeSet<usize>,
+    /// Tool call groups the user opened, by the index of their first call
+    /// (`Main.dc.html` @ `33b7fe5`).
+    pub groups: BTreeSet<usize>,
     pub running_since: Option<Instant>,
     /// The user confirmed a mode that skips permissions (R6).
     pub skip_confirmed: bool,
@@ -88,6 +91,8 @@ pub struct SessionView {
     /// The outcome line of the latest review decision ("Kept", "Rejected 2
     /// of 5 hunks"), per turn.
     pub review_outcome: BTreeMap<u32, String>,
+    /// The composer's row cap, from the chat's height (`COMPOSER_MAX_SHARE`).
+    pub composer_rows: usize,
 }
 
 impl SessionView {
@@ -112,10 +117,12 @@ impl SessionView {
             composer,
             list,
             expanded: BTreeSet::new(),
+            groups: BTreeSet::new(),
             running_since: None,
             skip_confirmed: false,
             menu: None,
             review_outcome: BTreeMap::new(),
+            composer_rows: crate::theme::COMPOSER_MIN_ROWS,
         }
     }
 
@@ -183,6 +190,12 @@ pub struct AgentSessions {
     dirty: BTreeSet<SessionId>,
     /// Sessions removed from the list, to delete from the database.
     removed: Vec<SessionId>,
+    /// What running agents answered to `session/list`, by agent and
+    /// folder (FR-020).
+    listed: BTreeMap<(String, PathBuf), Vec<ListedSession>>,
+    /// The last quota snapshot of each agent and when it came, in Unix
+    /// milliseconds (FR-022). Kept while Coris runs.
+    quota: BTreeMap<String, (Vec<QuotaPool>, u64)>,
 }
 
 impl EventEmitter<AgentSessionsEvent> for AgentSessions {}
@@ -208,6 +221,8 @@ impl AgentSessions {
             selected: None,
             dirty: BTreeSet::new(),
             removed: Vec::new(),
+            listed: BTreeMap::new(),
+            quota: BTreeMap::new(),
         };
         this.rebuild_registry();
         this
@@ -264,11 +279,28 @@ impl AgentSessions {
         self.selected.as_ref().and_then(|id| self.session(id))
     }
 
+    /// Selects a session; a closed one, opened from the history, comes
+    /// back to the sidebar.
     pub fn select(&mut self, id: &SessionId, cx: &mut Context<Self>) {
-        if self.session(id).is_some() {
-            self.selected = Some(id.clone());
-            cx.notify();
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if session.info.closed {
+            session.info.closed = false;
+            self.dirty.insert(id.clone());
         }
+        self.selected = Some(id.clone());
+        cx.notify();
+    }
+
+    /// The newest session in the sidebar, to select when the selected one
+    /// leaves it.
+    fn last_open(&self) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .rev()
+            .find(|s| !s.info.closed)
+            .map(|s| s.info.id.clone())
     }
 
     /// Sessions with a turn in progress or still starting (title bar).
@@ -340,6 +372,8 @@ impl AgentSessions {
             changes: Default::default(),
             modes: Default::default(),
             config: Vec::new(),
+            usage: Default::default(),
+            closed: false,
         };
         if start.run_mode == RunMode::Chat {
             self.ensure_process(&entry.definition.id, start.workdir.dir(), cx)?;
@@ -467,6 +501,12 @@ impl AgentSessions {
             AgentEvent::Session { session, event } => {
                 self.on_session_event(agent, &session, event, cx)
             }
+            AgentEvent::Listed { cwd, sessions } => {
+                self.listed.insert((agent.to_owned(), cwd), sessions);
+            }
+            AgentEvent::Quota(pools) => {
+                self.quota.insert(agent.to_owned(), (pools, now_millis()));
+            }
         }
     }
 
@@ -533,6 +573,21 @@ impl AgentSessions {
                     .record(turn, &path, before.as_deref(), after.as_deref(), source);
                 session.info.changes = session.review.tally();
                 cx.emit(AgentSessionsEvent::FileChanged(path));
+            }
+            SessionEvent::Usage(usage) => {
+                let mine = &mut session.info.usage;
+                if usage.context.is_some() {
+                    mine.context = usage.context;
+                }
+                if usage.tokens.is_some() {
+                    mine.tokens = usage.tokens;
+                }
+                if usage.cost.is_some() {
+                    mine.cost = usage.cost;
+                }
+                if usage.spent.is_some() {
+                    mine.spent = usage.spent;
+                }
             }
             SessionEvent::AgentSessionId(agent_id) => {
                 session.info.agent_session_id = Some(agent_id);
@@ -610,12 +665,116 @@ impl AgentSessions {
             session.info.state = SessionState::Starting;
             let resume = session.info.agent_session_id.clone();
             let turn = session.turn;
+            // A session Coris has no copy of shows the agent's replay.
+            let replay = session.conversation.entries().is_empty();
             self.processes[&agent]
                 .0
-                .open_after(id.clone(), dir, resume, turn);
+                .open_after(id.clone(), dir, resume, turn, replay);
             cx.notify();
         }
         Ok(())
+    }
+
+    /// Asks every running agent for its sessions in `folders`; the answers
+    /// arrive as [`AgentEvent::Listed`]. No process is started (FR-020).
+    pub fn request_listings(&self, folders: &[PathBuf]) {
+        for (process, _) in self.processes.values() {
+            if process.is_running() {
+                for folder in folders {
+                    process.list_sessions(folder.clone());
+                }
+            }
+        }
+    }
+
+    /// The agent's last quota snapshot and when it came (FR-022).
+    pub fn quota(&self, agent_id: &str) -> Option<&(Vec<QuotaPool>, u64)> {
+        self.quota.get(agent_id)
+    }
+
+    /// Asks a running agent for its quota again; no process is started.
+    pub fn refresh_quota(&self, agent_id: &str) {
+        if let Some((process, _)) = self.processes.get(agent_id)
+            && process.is_running()
+        {
+            process.refresh_quota();
+        }
+    }
+
+    /// The agent's process is running.
+    pub fn is_running(&self, agent_id: &str) -> bool {
+        self.processes
+            .get(agent_id)
+            .is_some_and(|(p, _)| p.is_running())
+    }
+
+    /// The sessions agents listed that Coris does not have yet, as
+    /// `(agent id, folder, session)`.
+    pub fn listed(&self) -> Vec<(String, PathBuf, ListedSession)> {
+        let known: BTreeSet<(&str, &str)> = self
+            .sessions
+            .iter()
+            .filter_map(|s| {
+                Some((
+                    s.info.agent_id.as_str(),
+                    s.info.agent_session_id.as_deref()?,
+                ))
+            })
+            .collect();
+        self.listed
+            .iter()
+            .flat_map(|((agent, folder), sessions)| {
+                sessions
+                    .iter()
+                    .filter(|l| !known.contains(&(agent.as_str(), l.agent_session_id.as_str())))
+                    .map(|l| (agent.clone(), folder.clone(), l.clone()))
+            })
+            .collect()
+    }
+
+    /// Makes a session an agent listed into a Coris session under `folder`,
+    /// selects it and opens it with its agent (US7.7).
+    pub fn import(
+        &mut self,
+        agent_id: &str,
+        folder: PathBuf,
+        listed: ListedSession,
+        composer: Entity<TextareaState>,
+        cx: &mut Context<Self>,
+    ) -> Result<SessionId, String> {
+        let agent_name = self
+            .registry
+            .get(agent_id)
+            .ok_or_else(|| format!("unknown agent: {agent_id}"))?
+            .definition
+            .name
+            .clone();
+        let id = SessionId::new();
+        let info = SessionInfo {
+            id: id.clone(),
+            agent_id: agent_id.to_owned(),
+            agent_name,
+            folder,
+            workdir: SessionWorkdir::Project(listed.cwd),
+            run_mode: RunMode::Chat,
+            title: listed.title.unwrap_or_else(|| UNTITLED.to_owned()),
+            created_at: listed.updated_at.unwrap_or_else(now_millis),
+            state: SessionState::Done,
+            connected: false,
+            agent_session_id: Some(listed.agent_session_id),
+            changes: Default::default(),
+            modes: Default::default(),
+            config: Vec::new(),
+            usage: Default::default(),
+            closed: false,
+        };
+        self.sessions
+            .push(SessionView::new(info, Vec::new(), composer));
+        self.selected = Some(id.clone());
+        self.dirty.insert(id.clone());
+        self.reconnect(&id, false, cx)?;
+        cx.notify();
+        Ok(id)
     }
 
     fn process_of(&self, id: &SessionId) -> Option<&AgentProcess> {
@@ -736,11 +895,35 @@ impl AgentSessions {
         }
     }
 
-    /// Remove from list (ended sessions).
-    pub fn remove(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+    /// Close session: leaves the sidebar, stays saved and in the history.
+    /// A session still open with its agent is ended first; one in the
+    /// middle of a turn is not closed.
+    pub fn close(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        if session.info.state.is_live_turn() {
+            return;
+        }
+        if !session.info.state.is_ended() {
+            self.end(id, cx);
+        }
+        if let Some(session) = self.session_mut(id) {
+            session.info.closed = true;
+            session.menu = None;
+        }
+        if self.selected.as_ref() == Some(id) {
+            self.selected = self.last_open();
+        }
+        self.dirty.insert(id.clone());
+        cx.notify();
+    }
+
+    /// Delete session (ended sessions): gone with its saved chat.
+    pub fn delete(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         self.sessions.retain(|s| s.info.id != *id);
         if self.selected.as_ref() == Some(id) {
-            self.selected = self.sessions.last().map(|s| s.info.id.clone());
+            self.selected = self.last_open();
         }
         self.dirty.remove(id);
         self.removed.push(id.clone());
@@ -833,7 +1016,7 @@ impl AgentSessions {
             }
         }
         if self.selected.is_none() {
-            self.selected = self.sessions.last().map(|s| s.info.id.clone());
+            self.selected = self.last_open();
         }
         errors
     }
@@ -880,6 +1063,9 @@ impl AgentSessions {
         self.dirty.insert(id.clone());
     }
 }
+
+/// The title of a listed session the agent gave none.
+pub const UNTITLED: &str = "Untitled session";
 
 /// A user `[agents.<id>]` entry as an agent definition.
 fn user_definition(id: &str, agent: &AgentSettings) -> AgentDefinition {
@@ -992,6 +1178,27 @@ impl crate::Shell {
             })
             .detach();
         }
+        // Under reduce motion no spinner redraws the window, so the status
+        // line's clock is redrawn once a second while a turn runs.
+        let running = agents.downgrade();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(tick) = running.update(cx, |agents, cx| {
+                    cx.reduce_motion()
+                        && agents
+                            .sessions
+                            .iter()
+                            .any(|s| s.info.state == SessionState::Running)
+                }) else {
+                    break;
+                };
+                if tick && this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let agents = agents.downgrade();
         cx.spawn(async move |_, cx| {
             loop {
@@ -1061,7 +1268,11 @@ impl crate::Shell {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(format!("Ask {agent_name}"))
-                .rows(2)
+                // The chat raises the cap once it knows its height.
+                .auto_grow(
+                    crate::theme::COMPOSER_MIN_ROWS,
+                    crate::theme::COMPOSER_MIN_ROWS,
+                )
                 .submit_on_enter(true)
         });
         cx.subscribe_in(
@@ -1291,7 +1502,8 @@ impl crate::Shell {
                 }
             }
             MenuAction::RemoveWorktree => self.confirm_remove_worktree(id, window, cx),
-            MenuAction::Remove => self.agents.update(cx, |a, cx| a.remove(id, cx)),
+            MenuAction::Close => self.agents.update(cx, |a, cx| a.close(id, cx)),
+            MenuAction::Delete => self.agents.update(cx, |a, cx| a.delete(id, cx)),
         }
         cx.notify();
     }
@@ -1858,7 +2070,7 @@ mod window_tests {
 
     use super::*;
     use crate::files::tests::{Opened, open_proj, write};
-    use crate::git_panel::tests::{click, present, with};
+    use crate::git_panel::tests::{click, label, present, with};
 
     const FAKE: &str = "[agents.fake]\nname = \"Fake\"\nacp = { program = \"/bin/sh\" }\ncli = { program = \"/bin/sh\" }\n";
 
@@ -2096,6 +2308,10 @@ mod window_tests {
         assert!(
             matches!(&entries(cx, &o, &id)[tool], Entry::Tool(t) if t.status == ToolStatus::Completed)
         );
+        // The group's line; its rows once open.
+        assert!(present(cx, o.window, &format!("tool-group-{tool}")));
+        assert!(!present(cx, o.window, &format!("tool-{tool}")));
+        click(cx, o.window, &format!("tool-group-{tool}"));
         click(cx, o.window, &format!("tool-{tool}"));
         assert!(present(cx, o.window, &format!("tool-output-{tool}")));
         click(cx, o.window, &format!("tool-{tool}"));
@@ -2113,6 +2329,56 @@ mod window_tests {
         );
         assert!(present(cx, o.window, &format!("permission-outcome-{ask}")));
         assert_eq!(cx.update(|cx| agents_entity.read(cx).approval_count()), 0);
+    }
+
+    #[gpui_kit::test]
+    fn consecutive_tool_calls_share_one_line_on_the_timeline(cx: &mut TestAppContext) {
+        let done = ToolStatus::Completed;
+        let script = Script::new().on_prompt(
+            "go",
+            vec![
+                Step::tool("t1", ToolKind::Read, "Read a.txt", done),
+                Step::tool("t2", ToolKind::Run, "Run ls", done)
+                    .command("ls")
+                    .output(&["a.txt"]),
+                Step::tool("t3", ToolKind::Run, "Run false", ToolStatus::Failed).command("false"),
+                Step::say("m1", &["Now again."]),
+                Step::tool("t4", ToolKind::Run, "Run ls", done).command("ls"),
+            ],
+        );
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        wait_idle(cx, &o, &id);
+        let tools: Vec<usize> = entries(cx, &o, &id)
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, Entry::Tool(_)))
+            .map(|(i, _)| i)
+            .collect();
+        let [first, second, third, fourth] = tools[..] else {
+            panic!("four tool calls: {tools:?}");
+        };
+        // Two groups, split by the agent's text; the first reports its failure.
+        assert!(present(cx, o.window, &format!("tool-group-{first}")));
+        assert!(present(cx, o.window, &format!("tool-group-failed-{first}")));
+        assert!(!present(cx, o.window, &format!("tool-group-{second}")));
+        assert!(present(cx, o.window, &format!("tool-group-{fourth}")));
+        assert!(!present(
+            cx,
+            o.window,
+            &format!("tool-group-failed-{fourth}")
+        ));
+        // Closed, no rows; open, a row per call, and a row opens its output.
+        assert!(!present(cx, o.window, &format!("tool-{second}")));
+        click(cx, o.window, &format!("tool-group-{first}"));
+        for ix in [first, second, third] {
+            assert!(present(cx, o.window, &format!("tool-{ix}")), "row {ix}");
+        }
+        assert!(!present(cx, o.window, &format!("tool-{fourth}")));
+        click(cx, o.window, &format!("tool-{second}"));
+        assert!(present(cx, o.window, &format!("tool-output-{second}")));
+        click(cx, o.window, &format!("tool-group-{first}"));
+        assert!(!present(cx, o.window, &format!("tool-{third}")));
     }
 
     #[gpui_kit::test]
@@ -2387,6 +2653,166 @@ mod window_tests {
     }
 
     #[gpui_kit::test]
+    fn the_composer_grows_with_its_text_up_to_a_share_of_the_chat(cx: &mut TestAppContext) {
+        use gpui_kit::{Bounds, Pixels, px, size};
+        let o = open_with(cx, streaming(), "", |_| {});
+        cx.simulate_window_resize(o.window.into(), size(px(1200.), px(900.)));
+        let id = start(cx, &o, "hello");
+        wait_idle(cx, &o, &id);
+        let agents = agents(cx, &o);
+        let composer = cx.update(|cx| agents.read(cx).session(&id).unwrap().composer.clone());
+        let field: gpui_kit::ElementId = ("input", composer.entity_id()).into();
+        let bounds = |cx: &mut TestAppContext, id: gpui_kit::ElementId| -> Bounds<Pixels> {
+            cx.run_until_parked();
+            with(cx, o.window, move |w, cx| {
+                w.render_frame(cx);
+                w.find(id).bounds()
+            })
+        };
+        let field_height = |cx: &mut TestAppContext| bounds(cx, field.clone()).size.height;
+        // The text field stays inside the composer, within its share.
+        let fits = |cx: &mut TestAppContext| {
+            let text = bounds(cx, field.clone());
+            let frame = bounds(cx, "composer".into());
+            let chat = bounds(cx, "chat-view".into()).size.height;
+            assert!(
+                text.bottom() <= frame.bottom(),
+                "{text:?} spills out of {frame:?}"
+            );
+            let rows = cx.update(|cx| composer.read(cx).input_bounds().size.height);
+            assert!(
+                rows <= chat * crate::theme::COMPOSER_MAX_SHARE,
+                "{rows:?} in {chat:?}"
+            );
+            cx.update(|cx| {
+                let state = composer.read(cx);
+                let (caret, _) = state.cursor_layout().expect("a laid-out caret");
+                let top = caret.top() + state.scroll_offset().y;
+                let view = state.input_bounds();
+                assert!(top >= view.top() && top + caret.size.height <= view.bottom());
+            });
+        };
+        let line = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, cx| {
+                w.press("shift-enter", cx);
+                w.input("more", cx);
+            });
+        };
+        focus_composer(cx, &o, &id);
+        let empty = field_height(cx);
+        with(cx, o.window, |w, cx| w.input("one", cx));
+        line(cx);
+        assert_eq!(field_height(cx), empty, "two rows fit");
+        line(cx);
+        let three = field_height(cx);
+        assert!(three > empty, "a third row grows it");
+        for _ in 0..60 {
+            line(cx);
+        }
+        let tall = field_height(cx);
+        assert!(tall > three);
+        fits(cx);
+        // A shorter window lowers the cap, a taller one raises it again.
+        cx.simulate_window_resize(o.window.into(), size(px(1200.), px(500.)));
+        let short = field_height(cx);
+        assert!(short < tall, "{short:?} < {tall:?}");
+        fits(cx);
+        cx.simulate_window_resize(o.window.into(), size(px(1200.), px(900.)));
+        assert_eq!(field_height(cx), tall);
+        fits(cx);
+        // Sending empties it back to two rows.
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        assert_eq!(field_height(cx), empty);
+    }
+
+    #[gpui_kit::test]
+    fn the_status_line_shows_while_a_turn_runs_and_stops_it(cx: &mut TestAppContext) {
+        let script = Script::new()
+            .on_prompt(
+                "run",
+                vec![
+                    Step::tool("t1", ToolKind::Run, "Run cargo test", ToolStatus::Running)
+                        .command("cargo test"),
+                    Step::WaitCancel,
+                ],
+            )
+            .on_prompt("think", vec![Step::think(&["Hmm"]), Step::WaitCancel])
+            .on_prompt("say", vec![Step::say("s", &["Typing"]), Step::WaitCancel])
+            .on_prompt("ask", vec![Step::ask_command("t2", "ls"), Step::WaitCancel]);
+        let o = open_with(cx, script, "", |_| {});
+        // A running tool call: still the turn's verb, the group line names
+        // the command; then the stop hint ends the turn.
+        let id = start(cx, &o, "run");
+        wait_until(cx, "the verb", |cx| present(cx, o.window, "status-verb"));
+        let verb = label(cx, o.window, "status-verb");
+        assert!(
+            verb.ends_with('\u{2026}') && !verb.contains("cargo"),
+            "{verb}"
+        );
+        click(cx, o.window, "status-stop");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "chat-status"));
+        // Also under reduce motion.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        send(cx, &o, &id, "think");
+        wait_until(cx, "the verb", |cx| present(cx, o.window, "status-verb"));
+        click(cx, o.window, "status-stop");
+        wait_idle(cx, &o, &id);
+        // Hidden while the agent's text streams in and while a card waits.
+        send(cx, &o, &id, "say");
+        wait_until(cx, "the text", |cx| {
+            matches!(entries(cx, &o, &id).last(), Some(Entry::Agent { .. }))
+        });
+        assert!(!present(cx, o.window, "chat-status"));
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.press("escape", cx));
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "ask");
+        wait_until(cx, "the card", |cx| {
+            state(cx, &o, &id) == SessionState::NeedsApproval
+        });
+        assert!(!present(cx, o.window, "chat-status"));
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_shows_each_agents_tightest_limit_and_its_popover(cx: &mut TestAppContext) {
+        let mut script = streaming();
+        script.quota = Some(vec![(
+            "Plan usage".into(),
+            vec![
+                ("5-hour limit".into(), 38, Some(8_040)),
+                ("Weekly limit".into(), 82, None),
+            ],
+        )]);
+        let o = open_with(cx, script, "", |_| {});
+        // No process yet: no meter, and nothing is started to get one.
+        assert!(present(cx, o.window, "agent-usage-fake"));
+        assert!(!present(cx, o.window, "agent-usage-percent-fake"));
+        let id = start(cx, &o, "hello");
+        wait_idle(cx, &o, &id);
+        wait_until(cx, "the meter", |cx| {
+            present(cx, o.window, "agent-usage-percent-fake")
+        });
+        click(cx, o.window, "agent-usage-fake");
+        assert!(present(cx, o.window, "agent-usage-popover"));
+        assert!(present(cx, o.window, "agent-usage-limits"));
+        assert!(present(cx, o.window, "agent-usage-local"));
+        // A built-in that is not installed says so on its row and its tab.
+        click(cx, o.window, "agent-usage-tab-claude-code");
+        assert!(present(cx, o.window, "agent-usage-missing"));
+        assert!(!present(cx, o.window, "agent-usage-limits"));
+        click(cx, o.window, "agent-usage-close");
+        assert!(!present(cx, o.window, "agent-usage-popover"));
+        focus_composer(cx, &o, &id);
+        click(cx, o.window, "agent-usage-fake");
+        with(cx, o.window, |w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "agent-usage-popover"));
+        // Esc closed the popover only; the session is still idle.
+        assert_eq!(state(cx, &o, &id), SessionState::Idle);
+    }
+
+    #[gpui_kit::test]
     fn sessions_are_saved_restored_and_continue_without_duplicates(cx: &mut TestAppContext) {
         let script = streaming()
             .on_prompt("more", vec![Step::say("m2", &["More."])])
@@ -2457,6 +2883,161 @@ mod window_tests {
         let saved = cx.update(|cx| shell.read(cx).state.load_sessions(&key).unwrap());
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].0, id.0);
+    }
+
+    #[gpui_kit::test]
+    fn the_history_lists_sessions_and_opens_one_an_agent_listed(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let root = cx.update(|cx| o.shell.read(cx).workspace.projects[0].root.clone());
+        let mut script = Script::new().supports_load(true, vec![Step::say("", &["from the CLI"])]);
+        script.listed = vec![(
+            "cli-1".into(),
+            root.clone(),
+            "Fix tax rounding".into(),
+            "2026-12-01T10:00:00Z".into(),
+        )];
+        let calls = script.clone();
+        let agents = agents(cx, &o);
+        cx.update(|cx| {
+            agents.update(cx, |a, _| {
+                a.starter = Starter::Fake(Rc::new(move |_| script.clone()));
+            })
+        });
+
+        // Without a running agent, only Coris's own sessions; nothing starts.
+        click(cx, o.window, "session-history");
+        assert!(present(cx, o.window, "session-history-popover"));
+        assert!(present(cx, o.window, "history-none"));
+        assert!(calls.calls().is_empty(), "{:?}", calls.calls());
+        with(cx, o.window, |w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "session-history-popover"));
+
+        let first = start(cx, &o, "");
+        wait_idle(cx, &o, &first);
+        click(cx, o.window, "session-history");
+        wait_until(cx, "the agent's list", |cx| {
+            present(cx, o.window, "history-row-1")
+        });
+        assert!(calls.calls().contains(&"session/list".to_owned()));
+        // Search keeps the matching row only.
+        with(cx, o.window, |w, cx| w.input("tax", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "history-row-0"));
+        assert!(!present(cx, o.window, "history-row-1"));
+        click(cx, o.window, "history-row-0");
+        assert!(!present(cx, o.window, "session-history-popover"));
+        let imported = selected(cx, &o);
+        assert_ne!(imported, first);
+        wait_idle(cx, &o, &imported);
+        assert!(calls.calls().contains(&"session/load:cli-1".to_owned()));
+        let text: Vec<Entry> = entries(cx, &o, &imported);
+        assert!(
+            text.iter()
+                .any(|e| matches!(e, Entry::Agent { text, .. } if text == "from the CLI")),
+            "{text:?}"
+        );
+        let info = cx.update(|cx| agents.read(cx).session(&imported).unwrap().info.clone());
+        assert_eq!(info.title, "Fix tax rounding");
+        assert_eq!(info.folder, root);
+
+        // Listed again, it is not offered twice; a click beside closes.
+        click(cx, o.window, "session-history");
+        wait_until(cx, "the list", |cx| present(cx, o.window, "history-row-1"));
+        assert!(!present(cx, o.window, "history-row-2"));
+        click(cx, o.window, "history-backdrop");
+        assert!(!present(cx, o.window, "session-history-popover"));
+    }
+
+    #[gpui_kit::test]
+    fn close_keeps_a_session_in_the_history_and_delete_removes_it(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let first = start(cx, &o, "");
+        wait_idle(cx, &o, &first);
+        let second = start(cx, &o, "");
+        wait_idle(cx, &o, &second);
+        let menu = |cx: &mut TestAppContext, id: &SessionId| {
+            let row = format!("session-{}", id.0);
+            with(cx, o.window, |w, cx| w.right_click(row, cx));
+            cx.run_until_parked();
+        };
+        let row = |id: &SessionId| format!("session-{}", id.0);
+
+        // Close: ended with its agent, out of the sidebar, still saved.
+        menu(cx, &second);
+        assert!(!present(cx, o.window, "menu-delete"), "only ended sessions");
+        click(cx, o.window, "menu-close");
+        assert!(!present(cx, o.window, &row(&second)));
+        assert_eq!(selected(cx, &o), first);
+        assert_eq!(state(cx, &o, &second), SessionState::Done);
+        let agents = agents(cx, &o);
+        assert!(cx.update(|cx| agents.read(cx).session(&second).unwrap().info.closed));
+
+        // The history opens it again, back in the sidebar.
+        click(cx, o.window, "session-history");
+        click(cx, o.window, "history-row-0");
+        assert_eq!(selected(cx, &o), second);
+        assert!(present(cx, o.window, &row(&second)));
+
+        // Delete: gone, from the history too.
+        menu(cx, &second);
+        click(cx, o.window, "menu-close");
+        click(cx, o.window, "session-history");
+        click(cx, o.window, "history-row-0");
+        menu(cx, &second);
+        click(cx, o.window, "menu-delete");
+        assert!(cx.update(|cx| agents.read(cx).session(&second).is_none()));
+        click(cx, o.window, "session-history");
+        assert!(present(cx, o.window, "history-row-0"));
+        assert!(!present(cx, o.window, "history-row-1"));
+    }
+
+    #[gpui_kit::test]
+    fn the_usage_popover_shows_what_the_agent_reported(cx: &mut TestAppContext) {
+        let mut script = Script::new().on_prompt(
+            "go",
+            vec![Step::Usage {
+                used: 29_000,
+                size: 200_000,
+                cost_cents: Some(84),
+            }],
+        );
+        script.turn_usage = Some((184_000, 12_000));
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        click(cx, o.window, "session-usage");
+        assert!(present(cx, o.window, "usage-popover"));
+        assert!(!present(cx, o.window, "usage-context"), "not reported yet");
+        click(cx, o.window, "composer-menu-backdrop");
+        assert!(!present(cx, o.window, "usage-popover"));
+
+        send(cx, &o, &id, "go");
+        let agents = agents(cx, &o);
+        wait_until(cx, "the turn's usage", |cx| {
+            cx.update(|cx| {
+                agents
+                    .read(cx)
+                    .session(&id)
+                    .unwrap()
+                    .info
+                    .usage
+                    .tokens
+                    .is_some()
+            })
+        });
+        let usage = cx.update(|cx| agents.read(cx).session(&id).unwrap().info.usage.clone());
+        assert_eq!(
+            usage,
+            coris_agent::SessionUsage {
+                context: Some((29_000, 200_000)),
+                tokens: Some((184_000, 12_000)),
+                cost: Some("$0.84".into()),
+                spent: Some((84, "USD".into())),
+            }
+        );
+        click(cx, o.window, "session-usage");
+        assert!(present(cx, o.window, "usage-context"));
     }
 
     #[gpui_kit::test]

@@ -14,7 +14,11 @@ use gpui_kit::{
 use crate::Shell;
 use crate::agent_sessions::elapsed;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot, heading};
+use crate::widgets::{Fonts, chip, dot, heading, icon};
+use gpui_kit::assets::IconName;
+
+/// The hover group of a session row, for its close button.
+const ROW_GROUP: &str = "session-row";
 
 /// What a row shows, read before the listeners borrow the context.
 struct Row {
@@ -30,6 +34,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             agents
                 .sessions()
                 .iter()
+                .filter(|s| !s.info.closed)
                 .map(|s| Row {
                     info: s.info.clone(),
                     pending: s.conversation.pending_permissions(),
@@ -121,26 +126,36 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .border_color(color(theme::BORDER))
         .child(
             div()
+                .relative()
                 .h(size(theme::TAB_BAR_HEIGHT))
                 .flex_shrink_0()
-                .px(size(theme::SPACE_12))
+                .pl(size(theme::SPACE_12))
+                .pr(size(theme::SPACE_8))
                 .flex()
                 .items_center()
-                .justify_between()
-                .child(heading("SESSIONS"))
+                .gap(size(theme::SPACE_2))
+                .child(div().flex_1().child(heading("SESSIONS")))
+                .child(crate::history::button(shell, cx))
                 .child(
-                    chip()
+                    div()
                         .id("new-session")
+                        .size(size(theme::SESSIONS_ICON_BUTTON))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(size(theme::RADIUS_ICON_BUTTON))
                         .cursor_pointer()
-                        .text_color(color(theme::FOREGROUND_BRIGHT))
-                        .child("+ New session")
+                        .hover(|b| b.bg(color(theme::ELEVATED)))
+                        .child(icon(IconName::Plus, theme::ICON_SIZE, theme::MUTED))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_new_session(window, cx)
                         }))
                         .test_support(),
-                ),
+                )
+                .children(crate::history::popover_anchor(shell, cx)),
         )
         .child(list)
+        .child(crate::agent_usage::section(shell, cx))
         .test_support()
 }
 
@@ -174,6 +189,7 @@ fn session_row(
     let mut card =
         div()
             .id(row_id("session", &id))
+            .group(ROW_GROUP)
             .relative()
             .flex()
             .flex_col()
@@ -224,6 +240,31 @@ fn session_row(
                     .child(state(session)),
             )
             .child(detail(session, mono))
+            .when(!session.info.state.is_live_turn(), |card| {
+                let id = session.info.id.clone();
+                card.child(
+                    div()
+                        .id(row_id("session-close", &session.info.id))
+                        .absolute()
+                        .top(size(theme::SPACE_6))
+                        .right(size(theme::SPACE_6))
+                        .size(size(theme::SESSIONS_ICON_BUTTON))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(size(theme::RADIUS_ICON_BUTTON))
+                        .bg(color(theme::ELEVATED))
+                        .invisible()
+                        .group_hover(ROW_GROUP, |s| s.visible())
+                        .hover(|s| s.bg(color(theme::BORDER_STRONG)))
+                        .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.agents.update(cx, |a, cx| a.close(&id, cx));
+                        }))
+                        .test_support(),
+                )
+            })
             .test_support();
     if selected {
         card = card.bg(color(theme::SELECTED)).child(
@@ -355,8 +396,11 @@ fn row_menu(session: &Row, cx: &mut Context<Shell>) -> AnyElement {
             MenuAction::RemoveWorktree,
         ));
     }
+    if !state.is_live_turn() {
+        items.push(("menu-close", "Close session", MenuAction::Close));
+    }
     if ended {
-        items.push(("menu-remove", "Remove from list", MenuAction::Remove));
+        items.push(("menu-delete", "Delete session", MenuAction::Delete));
     }
     let mut menu = div()
         .id(row_id("session-menu", &id))
@@ -398,5 +442,6 @@ pub enum MenuAction {
     End,
     Reconnect,
     RemoveWorktree,
-    Remove,
+    Close,
+    Delete,
 }

@@ -709,6 +709,196 @@ fn a_failed_load_loses_the_context_and_starts_anew() {
 }
 
 #[test]
+fn a_session_without_a_copy_shows_the_replay_but_records_no_change() {
+    let tmp = dir();
+    let file = tmp.path().join("a.txt");
+    std::fs::write(&file, "new\n").unwrap();
+    let replay = vec![
+        Step::say("", &["old history"]),
+        Step::tool("t1", ToolKind::Edit, "Edit a.txt", ToolStatus::Completed)
+            .locations(vec![file.clone()])
+            .diff(file.clone(), Some("old\n"), "new\n"),
+    ];
+    let mut h = Harness::new(Script::new().supports_load(true, replay));
+    h.ready();
+    let id = SessionId::new();
+    h.process.open_after(
+        id.clone(),
+        tmp.path().to_path_buf(),
+        Some("fake-old".into()),
+        0,
+        true,
+    );
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(h.agent_text(&id), ["old history"]);
+    assert!(
+        !h.seen.iter().any(|e| matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::FileChanged { .. },
+                ..
+            }
+        )),
+        "a replayed edit is not a change to review"
+    );
+}
+
+#[test]
+fn sessions_are_listed_per_folder_and_an_agent_that_cannot_list_lists_none() {
+    let (a, b) = (dir(), dir());
+    let mut script = Script::new();
+    script.listed = vec![
+        (
+            "cli-1".into(),
+            a.path().to_path_buf(),
+            "Fix tax rounding".into(),
+            "2026-12-12T16:22:28Z".into(),
+        ),
+        (
+            "cli-2".into(),
+            b.path().to_path_buf(),
+            "Elsewhere".into(),
+            "".into(),
+        ),
+    ];
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    h.process.list_sessions(a.path().to_path_buf());
+    let listed = h.until("listed", |e| matches!(e, AgentEvent::Listed { .. }));
+    assert_eq!(
+        listed,
+        AgentEvent::Listed {
+            cwd: a.path().to_path_buf(),
+            sessions: vec![crate::ListedSession {
+                agent_session_id: "cli-1".into(),
+                cwd: a.path().to_path_buf(),
+                title: Some("Fix tax rounding".into()),
+                updated_at: Some(1_797_092_548_000),
+            }],
+        }
+    );
+
+    let mut h = Harness::new(Script::new());
+    h.ready();
+    h.process.list_sessions(a.path().to_path_buf());
+    let listed = h.until("listed", |e| matches!(e, AgentEvent::Listed { .. }));
+    assert!(matches!(listed, AgentEvent::Listed { sessions, .. } if sessions.is_empty()));
+}
+
+#[test]
+fn quota_comes_at_start_on_refresh_and_when_the_agent_pushes_it() {
+    let tmp = dir();
+    let mut script = Script::new().on_prompt(
+        "go",
+        vec![Step::Quota(vec![(
+            "Plan usage".into(),
+            vec![("5-hour limit".into(), 91, None)],
+        )])],
+    );
+    script.quota = Some(vec![(
+        "Plan usage".into(),
+        vec![
+            ("5-hour limit".into(), 38, Some(60)),
+            ("Weekly limit".into(), 61, None),
+        ],
+    )]);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let is_quota = |e: &AgentEvent| matches!(e, AgentEvent::Quota(_));
+    let first = match h.seen.iter().find(|e| is_quota(e)).cloned() {
+        Some(e) => e,
+        None => h.until("the snapshot", is_quota),
+    };
+    let AgentEvent::Quota(pools) = first else {
+        unreachable!()
+    };
+    assert_eq!(pools.len(), 1);
+    assert_eq!(pools[0].label.as_deref(), Some("Plan usage"));
+    let meters = &pools[0].meters;
+    assert_eq!(meters[0].label.as_deref(), Some("5-hour limit"));
+    assert_eq!(meters[0].used_percent, Some(38));
+    let reset = meters[0].resets_at.expect("a reset time");
+    let now = crate::now_millis();
+    assert!(reset > now && reset <= now + 61_000, "{reset} vs {now}");
+    assert_eq!(meters[1].resets_at, None);
+    assert_eq!(crate::tightest_limit(&pools), Some(61));
+
+    h.seen.clear();
+    h.process.refresh_quota();
+    h.until("the refresh", |e| matches!(e, AgentEvent::Quota(_)));
+    assert_eq!(
+        log.calls().iter().filter(|c| *c == "quota/status").count(),
+        2
+    );
+
+    let id = h.open(tmp.path());
+    h.seen.clear();
+    h.turn(&id, "go");
+    assert!(h.seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::Quota(p) if crate::tightest_limit(p) == Some(91)
+    )));
+
+    // An agent without the capability is never asked.
+    let plain = Script::new();
+    let log = plain.clone();
+    let mut h = Harness::new(plain);
+    h.ready();
+    h.process.refresh_quota();
+    let id = h.open(tmp.path());
+    h.turn(&id, "hi");
+    assert!(!h.seen.iter().any(|e| matches!(e, AgentEvent::Quota(_))));
+    assert!(!log.calls().iter().any(|c| c == "quota/status"));
+}
+
+#[test]
+fn usage_comes_from_usage_updates_and_the_prompt_response() {
+    let tmp = dir();
+    let mut script = Script::new().on_prompt(
+        "go",
+        vec![Step::Usage {
+            used: 29_000,
+            size: 200_000,
+            cost_cents: Some(84),
+        }],
+    );
+    script.turn_usage = Some((184_000, 12_000));
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    let usages: Vec<SessionUsage> = h
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                event: SessionEvent::Usage(u),
+                ..
+            } => Some(u.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usages,
+        [
+            SessionUsage {
+                context: Some((29_000, 200_000)),
+                tokens: None,
+                cost: Some("$0.84".into()),
+                spent: Some((84, "USD".into())),
+            },
+            SessionUsage {
+                context: None,
+                tokens: Some((184_000, 12_000)),
+                cost: None,
+                spent: None,
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_garbage_line_is_skipped() {
     let tmp = dir();
     let script = Script::new().on_prompt(
