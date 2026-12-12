@@ -12,6 +12,7 @@ mod branch;
 mod diff;
 mod graph;
 mod lanes;
+mod rebase;
 mod refs;
 mod repo;
 mod rules;
@@ -25,6 +26,10 @@ pub use branch::{is_valid_branch_name, is_valid_tag_name};
 pub use diff::hunk_patch;
 pub use graph::GraphWalker;
 pub use lanes::{LaneRow, LaneState, STASH_COLOR};
+pub use rebase::{
+    Group as RebaseGroup, PlannedCommit, RebaseAction, RebaseOutcome, RebasePlan, RebaseProgress,
+    RebaseTodo, StopReason, StoppedCommit, TodoEntry, TodoProblem,
+};
 pub use repo::GitRepository;
 pub use rules::{commit_action, group, rows, status_letter};
 pub use tree::{TreeEntry, layout as tree_layout};
@@ -107,6 +112,8 @@ impl Head {
 pub struct RepoStatus {
     pub head: Head,
     pub changes: Vec<FileChange>,
+    /// A rebase in progress (`025`): how far it got and why it stopped.
+    pub rebase: Option<RebaseProgress>,
 }
 
 impl RepoStatus {
@@ -427,6 +434,10 @@ pub enum GitError {
     /// changed since it was read. Nothing ran.
     #[error("the stash list changed")]
     StashMoved,
+    /// HEAD moved, or the list no longer matches, since the rebase plan was
+    /// read. Nothing ran.
+    #[error("the branch moved since the list was read")]
+    HeadMoved,
     /// The implementation does not offer this call (test doubles).
     #[error("not supported by this repository")]
     Unsupported,
@@ -516,6 +527,18 @@ pub trait Repository: Send + Sync {
     /// `git stash branch`: a new branch at the stash's base, switched to,
     /// with the stash applied and dropped when the apply was clean.
     fn branch_from_stash(&self, stash: &StashRef, name: &str) -> Result<StashApplied, GitError>;
+    /// What a rebase of HEAD onto `onto` would replay, oldest first (`025`).
+    fn rebase_plan(&self, onto: &CommitId) -> Result<RebasePlan, GitError>;
+    /// Runs the list with `git rebase -i`, never opening an editor.
+    /// `HeadMoved` when HEAD or the list no longer match the plan; a refusal
+    /// from git changes nothing.
+    fn start_rebase(&self, plan: &RebasePlan, todo: &RebaseTodo)
+    -> Result<RebaseOutcome, GitError>;
+    /// `git rebase --continue` without an editor. A refusal (conflicts left)
+    /// changes nothing.
+    fn continue_rebase(&self) -> Result<RebaseOutcome, GitError>;
+    /// `git rebase --abort`: the branch as it was before the start.
+    fn abort_rebase(&self) -> Result<(), GitError>;
 }
 
 /// Whether a commit is the user's own, by the repository's `user.email`.
@@ -745,6 +768,7 @@ mod tests {
                 FileChange::new("clash.rs", ChangeKind::Conflicted, false),
                 FileChange::new("new.rs", ChangeKind::Untracked, false),
             ],
+            rebase: None,
         };
         assert_eq!(status.discarded_by_hard_reset(), 4);
         let clean = RepoStatus {

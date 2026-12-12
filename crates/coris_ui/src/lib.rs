@@ -22,6 +22,7 @@ mod files;
 mod git_panel;
 mod graph_view;
 mod icons;
+mod rebase_view;
 mod right_sidebar;
 mod sample;
 #[cfg(test)]
@@ -62,7 +63,7 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _, TaskExt as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, TaskExt as _,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
 };
 
@@ -88,6 +89,8 @@ pub enum CenterTab {
     File(DocId),
     /// A diff of a file or a group of changes (`021-source-control-review`).
     Diff(DiffId),
+    /// The Interactive Rebase screen (`025-interactive-rebase`).
+    Rebase,
 }
 
 /// Tabs of the right sidebar.
@@ -175,6 +178,8 @@ pub struct Shell {
     editors: Entity<Editors>,
     diffs: Entity<Diffs>,
     graph: Entity<graph_view::Graph>,
+    /// The Interactive Rebase tab, while open.
+    rebase: Option<(Entity<rebase_view::RebaseScreen>, Subscription)>,
     /// The open branch picker, over the window.
     picker: Option<Entity<branch_picker::BranchPicker>>,
     terminals: terminals::TerminalList,
@@ -275,6 +280,7 @@ impl Shell {
             editors,
             diffs,
             graph,
+            rebase: None,
             picker: None,
             terminals: terminals::TerminalList::new(),
             tab_scroll: ScrollHandle::new(),
@@ -313,6 +319,7 @@ impl Shell {
             |this, _, event: &git_panel::StatusChanged, cx| {
                 this.diffs_status_changed(event.0, cx);
                 this.graph_status_changed(event.0, cx);
+                this.rebase_status_changed(event.0, cx);
             },
         )
         .detach();
@@ -459,8 +466,12 @@ impl Render for Shell {
             _ => None,
         };
         let graph = (self.center == CenterTab::Graph).then(|| self.graph_parts(cx));
-        let graph_status = (self.center == CenterTab::Graph)
+        let graph_status = matches!(self.center, CenterTab::Graph | CenterTab::Rebase)
             .then(|| self.graph_status(cx))
+            .flatten();
+        let rebase_status = self.rebase_status(cx);
+        let rebase_body = (self.center == CenterTab::Rebase)
+            .then(|| self.rebase_body())
             .flatten();
         div()
             .id("shell")
@@ -510,6 +521,8 @@ impl Render for Shell {
                         &diff_tabs,
                         diff_body,
                         graph,
+                        self.rebase.is_some(),
+                        rebase_body,
                         &self.tab_scroll,
                         file.as_ref(),
                         &self.composer,
@@ -527,6 +540,7 @@ impl Render for Shell {
             .child(status_bar::render(
                 self.cursor_position(cx),
                 graph_status,
+                rebase_status,
                 cx,
             ))
             .when(self.menu_open, |this| {

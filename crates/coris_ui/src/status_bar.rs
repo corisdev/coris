@@ -17,6 +17,7 @@ use crate::widgets::{Fonts, dot};
 pub fn render(
     position: Option<(u32, u32)>,
     graph: Option<GraphStatus>,
+    rebase: Option<String>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let session = sample::selected_session();
@@ -89,6 +90,17 @@ pub fn render(
                 .child(warnings.to_string()),
         )
         .child(div().flex_1())
+        .children(rebase.map(|text| {
+            div()
+                .id("status-rebase")
+                .cursor_pointer()
+                .aria_label(text.clone())
+                .child(text)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.show_rebase(window, cx)),
+                )
+                .test_support()
+        }))
         .children(graph.as_ref().map(|g| {
             div()
                 .id("status-graph-count")

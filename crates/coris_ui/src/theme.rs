@@ -244,6 +244,34 @@ pub const STASH_LANE: u32 = COMMENT;
 pub const GRAPH_STASH_DOT_CORE: f32 = 1.6;
 pub const RADIUS_CHECKBOX: f32 = 3.;
 pub const GRAPH_DETAILS_STRIP: f32 = 34.;
+
+/// Interactive Rebase (`InteractiveRebase.dc.html`, `025`): the header's
+/// padding, a row and its dot, lane and action chip, the id column, the
+/// header chips, the notices and the footer.
+pub const REBASE_HEADER_TOP: f32 = 16.;
+pub const REBASE_HEADER_BOTTOM: f32 = 14.;
+pub const REBASE_HEADER_X: f32 = 20.;
+pub const REBASE_ROW_HEIGHT: f32 = 38.;
+pub const REBASE_DOT: f32 = 16.;
+pub const REBASE_DOT_BORDER: f32 = 2.;
+/// The lane line's left edge in a row.
+pub const REBASE_LANE_X: f32 = 17.;
+pub const REBASE_ACTION_WIDTH: f32 = 92.;
+pub const REBASE_ACTION_HEIGHT: f32 = 26.;
+pub const REBASE_ID_WIDTH: f32 = 64.;
+pub const REBASE_HEADER_CHIP: f32 = 24.;
+pub const REBASE_LABEL_CHIP: f32 = 18.;
+pub const REBASE_NOTICE_HEIGHT: f32 = 34.;
+pub const REBASE_NOTICE: u32 = BADGE_INFO;
+pub const REBASE_FOOTER_HEIGHT: f32 = 48.;
+/// Not in the design: the Message field under a reword or squash group.
+pub const REBASE_MESSAGE_INSET: f32 = 140.;
+/// The action colors: pick, reword, edit, squash and fixup, drop.
+pub const REBASE_PICK: u32 = FOREGROUND;
+pub const REBASE_REWORD: u32 = PRIMARY;
+pub const REBASE_EDIT: u32 = WARNING;
+pub const REBASE_MELD: u32 = PURPLE;
+pub const REBASE_DROP: u32 = DANGER;
 pub const GRAPH_FILE_INDENT: f32 = 30.;
 pub const TEXT_GRAPH_HEADER: f32 = 11.;
 pub const GRAPH_HEADER_TRACKING: f32 = 0.06;

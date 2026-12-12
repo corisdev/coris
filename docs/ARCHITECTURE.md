@@ -129,6 +129,13 @@ The toolbar's Repo, Branches, Stashes and Tags lists filter as you type and
 jump to an entry's commit, loading pages or widening to Show All when needed;
 the stash menu applies, pops, drops (after a confirmation) and creates a
 branch from a stash (`024`).
+The commit menu also opens an Interactive Rebase tab: the commits after the
+chosen one, oldest first, each set to pick, reword, edit, squash, fixup or
+drop, reordered by keyboard or drag. git runs the rebase without an editor:
+Coris writes the todo and the messages into the git directory and uses them as
+the sequence editor and `exec` amend lines. A stop shows the commit and why,
+with Continue and Abort, and a branch already on a remote is flagged for a
+force push with lease (`025`).
 The 3-way merge view is a separate spec.
 
 ### Agents

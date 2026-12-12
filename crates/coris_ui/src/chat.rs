@@ -14,8 +14,9 @@ use crate::graph_view::GraphParts;
 use crate::sample;
 use crate::terminals::{self, TerminalList};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot};
+use crate::widgets::{Fonts, chip, dot, icon};
 use crate::{CenterTab, RightTab, Shell, composer};
+use gpui_kit::assets::IconName;
 
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -24,6 +25,8 @@ pub fn render(
     diff_tabs: &[DiffTabInfo],
     diff_body: Option<AnyElement>,
     graph: Option<GraphParts>,
+    rebase_tab: bool,
+    rebase_body: Option<AnyElement>,
     scroll: &ScrollHandle,
     file: Option<&FileView>,
     input: &Entity<InputState>,
@@ -32,6 +35,9 @@ pub fn render(
 ) -> impl IntoElement {
     let graph_body = graph.map(|parts| parts.body);
     let content: AnyElement = match (tab, file) {
+        (CenterTab::Rebase, _) if rebase_body.is_some() => {
+            rebase_body.expect("checked by the guard")
+        }
         (CenterTab::Graph, _) if graph_body.is_some() => graph_body.expect("checked by the guard"),
         (CenterTab::Terminal, _) => terminals::render(terminals, cx).into_any_element(),
         (CenterTab::Diff(_), _) if diff_body.is_some() => diff_body.expect("checked by the guard"),
@@ -44,7 +50,7 @@ pub fn render(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(tab_bar(tab, tabs, diff_tabs, scroll, cx))
+        .child(tab_bar(tab, tabs, diff_tabs, scroll, rebase_tab, cx))
         .child(content)
         .test_support()
 }
@@ -54,6 +60,7 @@ fn tab_bar(
     tabs: &[TabInfo],
     diff_tabs: &[DiffTabInfo],
     scroll: &ScrollHandle,
+    rebase: bool,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let mut files = div()
@@ -92,6 +99,31 @@ fn tab_bar(
                 .child("Git Graph")
                 .test_support(),
         )
+        .when(rebase, |bar| {
+            bar.child(
+                center_tab(CenterTab::Rebase, active, cx)
+                    .child(icon(
+                        IconName::List,
+                        theme::ICON_SIZE_SMALL - 1.,
+                        theme::MUTED,
+                    ))
+                    .child("Interactive Rebase")
+                    .child(
+                        div()
+                            .id("center-tab-Rebase-close")
+                            .ml(size(theme::SPACE_4))
+                            .text_color(color(theme::MUTED))
+                            .cursor_pointer()
+                            .child("\u{d7}")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.close_rebase_tab(cx);
+                            }))
+                            .test_support(),
+                    )
+                    .test_support(),
+            )
+        })
         .child(files)
         .child(div().flex_1())
         .child(
