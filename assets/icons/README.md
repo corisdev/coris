@@ -1,0 +1,31 @@
+# Icons
+
+Two vendored icon sets, embedded into the binary by `crates/coris_ui/src/icons/`. The rest of the
+interface still uses the Lucide icons that come with `gpui-kit`.
+
+## `codicons/`: interface icons of the right sidebar
+
+- Source: [microsoft/vscode-codicons](https://github.com/microsoft/vscode-codicons), `src/icons/*.svg`
+  on `main`, fetched 2026-12-12.
+- License: CC BY 4.0, in `codicons/LICENSE`.
+- Only the icons named in the `codicons!` table of `crates/coris_ui/src/icons/mod.rs` are kept. To add
+  one, copy its SVG from the source into this folder and add a variant to that table. The SVGs draw
+  with `currentColor`; `icons::codicon` gives each one its color.
+
+## `material/`: file and folder icons
+
+- Source: [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme),
+  the npm package `material-icon-theme` 5.41.0 (the GitHub repository has no `folder-*-open` icons;
+  the package builds them).
+- License: MIT, in `material/LICENSE`.
+- Generated, do not edit by hand. To update:
+
+  ```sh
+  npm pack material-icon-theme
+  mkdir -p /tmp/mat && tar -xzf material-icon-theme-*.tgz -C /tmp/mat
+  python3 scripts/material-icons.py /tmp/mat/package
+  ```
+
+  The script copies the dark-theme SVGs here, removes the ones no longer used, and writes
+  `crates/coris_ui/src/icons/material_table.rs` from `dist/material-icons.json`: the same file name,
+  extension and folder name maps VS Code reads.

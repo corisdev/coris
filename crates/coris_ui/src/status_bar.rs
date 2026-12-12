@@ -1,15 +1,17 @@
 //! Status bar: branch, sync state, problems, language server and agent link.
 
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    TestSupportExt as _, div,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, div,
 };
 
 use crate::sample;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, dot};
 
-pub fn render(cx: &App) -> impl IntoElement {
+/// `position` is the active file's cursor, one-based, when a file tab is
+/// active.
+pub fn render(position: Option<(u32, u32)>, cx: &App) -> impl IntoElement {
     let session = sample::selected_session();
     let errors = sample::PROBLEMS.iter().filter(|p| p.error).count();
     let warnings = sample::PROBLEMS.len() - errors;
@@ -50,6 +52,13 @@ pub fn render(cx: &App) -> impl IntoElement {
                 .child(warnings.to_string()),
         )
         .child(div().flex_1())
+        .children(position.map(|(line, column)| {
+            div()
+                .id("cursor-position")
+                .aria_label(format!("Ln {line}, Col {column}"))
+                .child(format!("Ln {line}, Col {column}"))
+                .test_support()
+        }))
         .child(
             div()
                 .flex()

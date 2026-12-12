@@ -198,6 +198,15 @@ impl RefKind {
     ];
 }
 
+/// What [`Repository::stash`] puts away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StashScope {
+    /// Staged, unstaged and untracked changes (Stash All Changes).
+    All,
+    /// The staged changes only; the rest stays in the working tree (Stash Staged).
+    Staged,
+}
+
 /// A branch, remote, stash or tag of one repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefEntry {
@@ -261,6 +270,27 @@ pub trait Repository: Send + Sync {
     /// Discards the unstaged side of `path`: a tracked file goes back to its
     /// index version, an untracked file is deleted. Staged changes are kept.
     fn discard(&self, path: &Path) -> Result<(), GitError>;
+    /// Unstages every staged change (Unstage All Changes).
+    fn unstage_all(&self) -> Result<(), GitError> {
+        for change in self.status()?.changes {
+            if group(&change) == Group::Staged {
+                self.unstage(&change.path)?;
+            }
+        }
+        Ok(())
+    }
+    /// Discards every change of the Changes group (Discard All Changes):
+    /// what [`Repository::discard`] does, for each of them.
+    fn discard_all(&self) -> Result<(), GitError> {
+        for change in self.status()?.changes {
+            if group(&change) == Group::Unstaged {
+                self.discard(&change.path)?;
+            }
+        }
+        Ok(())
+    }
+    /// Puts changes away in a new stash entry.
+    fn stash(&self, scope: StashScope) -> Result<(), GitError>;
     /// Commits the index. `Err(NothingToCommit)` when the index equals HEAD.
     fn commit(&self, message: &str) -> Result<CommitId, GitError>;
     fn refs(&self, kind: RefKind) -> Result<Vec<RefEntry>, GitError>;

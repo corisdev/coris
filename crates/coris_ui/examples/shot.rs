@@ -1,0 +1,14 @@
+//! Writes a screenshot of the main window, rendered off screen, to compare
+//! with the design. See `coris_ui::visual` for the arguments.
+//!
+//! ```sh
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes]
+//! ```
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let folder = args.next().unwrap_or_else(|| ".".into());
+    let out = args.next().unwrap_or_else(|| "shot.png".into());
+    let view = args.next().unwrap_or_else(|| "files".into());
+    coris_ui::visual::screenshot(folder.as_ref(), out.as_ref(), &view);
+}

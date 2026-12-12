@@ -20,12 +20,14 @@ coris_workspace = { path = "crates/coris_workspace" }
 # UI. `gpui-kit` pins the matching GPUI release and re-exports GPUI plus
 # gpui-component, so it is the only UI dependency. Only `coris_ui` and the
 # `coris` binary may depend on it.
-gpui-kit = { version = "0.13", features = ["tree-sitter", "tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown", "tree-sitter-yaml", "tree-sitter-bash", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-html", "tree-sitter-css", "tree-sitter-go", "tree-sitter-c", "tree-sitter-cpp"] }
+gpui-kit = { version = "0.13", features = ["tree-sitter", "tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown", "tree-sitter-yaml", "tree-sitter-bash", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-html", "tree-sitter-css", "tree-sitter-go", "tree-sitter-c", "tree-sitter-cpp"] }
 
 # Core
 futures = "0.3"
 ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
 notify = "9"
+regex = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -12,7 +12,7 @@ use std::process::Command;
 
 use coris_git::{
     ChangeKind, ChangeView, FileChange, GitError, GitRepository, Group, Head, RefEntry, RefKind,
-    Repository, Row,
+    Repository, Row, StashScope,
 };
 use tempfile::TempDir;
 
@@ -373,6 +373,73 @@ fn discard_restores_the_index_version() {
         f.changes(),
         vec![change("b.txt", ChangeKind::Modified, true)]
     );
+}
+
+#[test]
+fn unstage_all_and_discard_all_act_on_their_group() {
+    let f = Fixture::new();
+    f.write("a.txt", "1");
+    f.write("b.txt", "1");
+    f.commit_all("init");
+    f.write("a.txt", "2");
+    f.write("b.txt", "2");
+    f.write("n.txt", "n");
+    f.repo.stage(Path::new("a.txt")).unwrap();
+    f.repo.stage(Path::new("n.txt")).unwrap();
+    f.repo.unstage_all().unwrap();
+    assert_eq!(
+        f.changes(),
+        vec![
+            change("a.txt", ChangeKind::Modified, false),
+            change("b.txt", ChangeKind::Modified, false),
+            change("n.txt", ChangeKind::Untracked, false),
+        ]
+    );
+
+    // The staged side stays; tracked files go back, untracked ones go away.
+    f.repo.stage(Path::new("a.txt")).unwrap();
+    f.write("u.txt", "u");
+    f.repo.discard_all().unwrap();
+    assert_eq!(f.read("a.txt"), "2");
+    assert_eq!(f.read("b.txt"), "1");
+    assert!(!f.work.join("n.txt").exists());
+    assert!(!f.work.join("u.txt").exists());
+    assert_eq!(
+        f.changes(),
+        vec![change("a.txt", ChangeKind::Modified, true)]
+    );
+}
+
+#[test]
+fn unstage_all_before_the_first_commit() {
+    let f = Fixture::new();
+    f.write("a.txt", "1");
+    f.repo.stage(Path::new("a.txt")).unwrap();
+    f.repo.unstage_all().unwrap();
+    assert_eq!(
+        f.changes(),
+        vec![change("a.txt", ChangeKind::Untracked, false)]
+    );
+}
+
+#[test]
+fn stash_all_or_only_the_staged_changes() {
+    let f = Fixture::new();
+    f.write("a.txt", "1");
+    f.write("b.txt", "1");
+    f.commit_all("init");
+    f.write("a.txt", "2");
+    f.write("b.txt", "2");
+    f.repo.stage(Path::new("a.txt")).unwrap();
+    f.repo.stash(StashScope::Staged).unwrap();
+    assert_eq!(
+        f.changes(),
+        vec![change("b.txt", ChangeKind::Modified, false)]
+    );
+    f.write("n.txt", "n");
+    f.repo.stash(StashScope::All).unwrap();
+    assert_eq!(f.changes(), vec![]);
+    assert_eq!(refs(&f.repo, RefKind::Stash).len(), 2);
 }
 
 #[test]

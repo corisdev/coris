@@ -1,5 +1,6 @@
-//! The Files tab (`specs/001-app-shell`): every folder of the workspace as a
-//! root row with its tree below.
+//! The Explorer view of the right sidebar (`specs/001-app-shell`): every
+//! folder of the workspace as a root row with its tree below, and the title
+//! row's New File, New Folder, Refresh, Collapse and "…" actions.
 //!
 //! The panel is a view over `coris_project::FileTree`, one per folder. A
 //! directory is read on the background executor when it is first expanded,
@@ -15,19 +16,25 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use coris_git::{ChangeKind, FileChange, GitRepository, Repository as _, status_letter};
-use coris_project::{FileTree, FsEvent, IgnoreRules, RowKind, TreeRow, Watcher, read_dir};
+use coris_project::{
+    FileTree, FsEvent, IgnoreRules, NewEntry, RowKind, TreeRow, Watcher, create_entry, read_dir,
+};
 use coris_settings::SettingsStore;
 use coris_workspace::{Layout, Project, ProjectId, Workspace};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, ElementId, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, uniform_list,
+    AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    Role, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    div, uniform_list,
 };
 
 use crate::git_panel::{kind_color, unique_names};
+use crate::icons::{self, Codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::{chip, dot};
+use crate::{sidebar, workspace_menu};
 
 /// The Watcher is shared with the shell, which watches the settings files.
 pub type SharedWatcher = Rc<RefCell<Watcher>>;
@@ -35,8 +42,10 @@ pub type SharedWatcher = Rc<RefCell<Watcher>>;
 /// What the panel asks the shell to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilesEvent {
-    /// "+ Add folder to workspace" was pressed.
+    /// "Add folder to workspace…" was chosen in the "…" menu.
     AddFolder,
+    /// "Save workspace as…" was chosen in the "…" menu.
+    SaveWorkspace,
     /// The user opened, closed or selected something: the layout changed.
     Changed,
     /// A file was double-clicked, or Enter was pressed on it.
@@ -57,6 +66,8 @@ struct ProjectView {
     lsp_on: bool,
     /// Git status letters by path relative to `root`.
     letters: HashMap<PathBuf, (char, ChangeKind)>,
+    /// The change that colours each directory holding changed files.
+    dir_changes: HashMap<PathBuf, ChangeKind>,
     /// The repository's `.git` directory, once known.
     git_dir: Option<PathBuf>,
     /// Absolute directories this folder holds a watch on.
@@ -78,6 +89,7 @@ impl ProjectView {
             hide_ignored: true,
             lsp_on: false,
             letters: HashMap::new(),
+            dir_changes: HashMap::new(),
             git_dir: None,
             watched: BTreeSet::new(),
             started: false,
@@ -96,11 +108,22 @@ impl ProjectView {
 }
 
 /// One line of the list: a folder's root row, one of its rows, or the
-/// "Add folder" row.
+/// name field of New File / New Folder with its error, if any.
 enum Line {
     Root(usize),
     Row(usize, TreeRow),
-    Add,
+    NewEntry { depth: usize },
+    NewEntryError { depth: usize },
+}
+
+/// The name field of New File / New Folder, shown at the top of `parent`.
+struct NewEntryField {
+    project: ProjectId,
+    parent: PathBuf,
+    kind: NewEntry,
+    input: Entity<InputState>,
+    error: Option<String>,
+    _subscription: Subscription,
 }
 
 pub struct FilesPanel {
@@ -108,7 +131,11 @@ pub struct FilesPanel {
     selected: Option<(ProjectId, PathBuf)>,
     lines: Vec<Line>,
     watcher: Option<SharedWatcher>,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
+    /// The title row: the workspace's name.
+    title: String,
+    new_entry: Option<NewEntryField>,
+    menu_open: bool,
 }
 
 impl FilesPanel {
@@ -124,6 +151,9 @@ impl FilesPanel {
             lines: Vec::new(),
             watcher,
             focus: cx.focus_handle(),
+            title: String::new(),
+            new_entry: None,
+            menu_open: false,
         };
         panel.sync(workspace, settings, cx);
         panel
@@ -137,6 +167,11 @@ impl FilesPanel {
         settings: &SettingsStore,
         cx: &mut Context<Self>,
     ) {
+        self.title = if workspace.file.is_some() || workspace.projects.len() > 1 {
+            format!("{} (Workspace)", workspace.name())
+        } else {
+            workspace.name()
+        };
         let names = unique_names(workspace.projects.iter().map(|p| p.name.as_str()));
         let mut old = std::mem::take(&mut self.projects);
         for (project, name) in workspace.projects.iter().zip(names) {
@@ -290,11 +325,13 @@ impl FilesPanel {
             Some((repo_root, changes)) => {
                 let repo_root = std::fs::canonicalize(&repo_root).unwrap_or(repo_root);
                 view.letters = project_letters(&repo_root, &view.root, &changes);
+                view.dir_changes = dir_changes(&view.letters);
                 let git = repo_root.join(".git");
                 view.git_dir = git.is_dir().then_some(git);
             }
             None => {
                 view.letters.clear();
+                view.dir_changes.clear();
                 view.git_dir = None;
             }
         }
@@ -457,51 +494,263 @@ impl FilesPanel {
 
     fn rebuild(&mut self) {
         let mut lines = Vec::new();
+        let field = self
+            .new_entry
+            .as_ref()
+            .map(|f| (f.project, f.parent.clone(), f.error.is_some()));
         for (ix, view) in self.projects.iter().enumerate() {
             lines.push(Line::Root(ix));
-            if view.available && view.tree.is_expanded(Path::new("")) {
-                lines.extend(
-                    view.tree
-                        .rows(view.hide_ignored)
-                        .into_iter()
-                        .map(|row| Line::Row(ix, row)),
-                );
+            if !view.available || !view.tree.is_expanded(Path::new("")) {
+                continue;
+            }
+            let here = field
+                .as_ref()
+                .filter(|(id, _, _)| *id == view.id)
+                .map(|(_, parent, error)| (parent.clone(), *error));
+            let push_field = |lines: &mut Vec<Line>, depth: usize, error: bool| {
+                lines.push(Line::NewEntry { depth });
+                if error {
+                    lines.push(Line::NewEntryError { depth });
+                }
+            };
+            if let Some((parent, error)) = &here
+                && parent.as_os_str().is_empty()
+            {
+                push_field(&mut lines, 1, *error);
+            }
+            for row in view.tree.rows(view.hide_ignored) {
+                let opens_field = here.as_ref().is_some_and(|(parent, _)| {
+                    !parent.as_os_str().is_empty()
+                        && *parent == row.path
+                        && matches!(row.kind, RowKind::Dir { expanded: true, .. })
+                });
+                let depth = usize::from(row.depth) + 1;
+                lines.push(Line::Row(ix, row));
+                if opens_field && let Some((_, error)) = &here {
+                    push_field(&mut lines, depth, *error);
+                }
             }
         }
-        lines.push(Line::Add);
         self.lines = lines;
+    }
+
+    /// Refresh Explorer: every open directory and the git letters are read again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.on_fs_event(FsEvent::Error("refresh".into()), cx);
+    }
+
+    /// Collapse Folders in Explorer: every directory of every folder closes.
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        for ix in 0..self.projects.len() {
+            self.projects[ix].tree.collapse(Path::new(""));
+            self.sync_watches(ix);
+        }
+        self.rebuild();
+        cx.emit(FilesEvent::Changed);
+        cx.notify();
+    }
+
+    /// Where New File / New Folder puts its entry: the selected folder, the
+    /// folder of the selected file, or the first workspace folder.
+    fn new_entry_target(&self) -> Option<(usize, PathBuf)> {
+        if let Some((id, rel)) = &self.selected
+            && let Some(ix) = self.projects.iter().position(|v| v.id == *id)
+        {
+            let view = &self.projects[ix];
+            let parent = if view.abs(rel).is_dir() {
+                rel.clone()
+            } else {
+                rel.parent().map(Path::to_path_buf).unwrap_or_default()
+            };
+            return Some((ix, parent));
+        }
+        self.projects
+            .iter()
+            .position(|v| v.available)
+            .map(|ix| (ix, PathBuf::new()))
+    }
+
+    /// Opens the name field of New File or New Folder.
+    pub fn start_new_entry(&mut self, kind: NewEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ix, parent)) = self.new_entry_target() else {
+            return;
+        };
+        for dir in std::iter::once(Path::new("")).chain(parent.ancestors()) {
+            if self.projects[ix].tree.expand(dir) {
+                self.read(ix, dir.to_path_buf(), cx);
+            }
+        }
+        self.sync_watches(ix);
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.commit_new_entry(window, cx),
+                InputEvent::Blur => this.cancel_new_entry(cx),
+                InputEvent::Change => {
+                    if let Some(field) = &mut this.new_entry
+                        && field.error.take().is_some()
+                    {
+                        this.rebuild();
+                        cx.notify();
+                    }
+                }
+                InputEvent::Focus => {}
+            },
+        );
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.new_entry = Some(NewEntryField {
+            project: self.projects[ix].id,
+            parent,
+            kind,
+            input,
+            error: None,
+            _subscription: subscription,
+        });
+        self.rebuild();
+        cx.notify();
+    }
+
+    fn cancel_new_entry(&mut self, cx: &mut Context<Self>) {
+        if self.new_entry.take().is_some() {
+            self.rebuild();
+            cx.notify();
+        }
+    }
+
+    /// Creates the entry named in the field; a refused name keeps the field
+    /// open with the reason under it.
+    fn commit_new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &self.new_entry else {
+            return;
+        };
+        let Some(ix) = self.projects.iter().position(|v| v.id == field.project) else {
+            return self.cancel_new_entry(cx);
+        };
+        let name = field.input.read(cx).value().to_string();
+        let kind = field.kind;
+        let parent = field.parent.clone();
+        match create_entry(&self.projects[ix].root, &parent, &name, kind) {
+            Ok(rel) => {
+                self.new_entry = None;
+                // A nested name creates folders the listings above do not
+                // hold yet: every folder on the way opens and is read again.
+                let dir = rel.parent().map(Path::to_path_buf).unwrap_or_default();
+                for at in dir.ancestors() {
+                    self.projects[ix].tree.expand(at);
+                    self.read(ix, at.to_path_buf(), cx);
+                }
+                self.sync_watches(ix);
+                self.selected = Some((self.projects[ix].id, rel.clone()));
+                window.focus(&self.focus, cx);
+                if kind == NewEntry::File {
+                    cx.emit(FilesEvent::Open(self.projects[ix].root.join(&rel)));
+                }
+                cx.emit(FilesEvent::Changed);
+            }
+            Err(error) => {
+                if let Some(field) = &mut self.new_entry {
+                    field.error = Some(error.to_string());
+                }
+            }
+        }
+        self.rebuild();
+        cx.notify();
     }
 
     fn render_line(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         match &self.lines[at] {
-            Line::Add => row()
-                .id("files-add-folder")
-                .pl(size(theme::SPACE_8))
-                .text_color(color(theme::MUTED))
-                .cursor_pointer()
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(FilesEvent::AddFolder)))
-                .child("+ Add folder to workspace")
-                .test_support()
-                .into_any_element(),
             Line::Root(ix) => self.render_root(*ix, cx),
             Line::Row(ix, tree_row) => self.render_row(*ix, tree_row, cx),
+            Line::NewEntry { depth } => self.render_new_entry(*depth, cx),
+            Line::NewEntryError { depth } => div()
+                .id("files-new-entry-error")
+                .min_h(size(theme::TREE_ROW_HEIGHT))
+                .pl(size(sidebar::tree_inset(*depth) + theme::TREE_TWISTY_SIZE))
+                .pr(size(theme::SPACE_10))
+                .flex()
+                .items_center()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::DANGER))
+                .child(
+                    self.new_entry
+                        .as_ref()
+                        .and_then(|f| f.error.clone())
+                        .unwrap_or_default(),
+                )
+                .test_support()
+                .into_any_element(),
         }
+    }
+
+    fn render_new_entry(&self, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(field) = &self.new_entry else {
+            return div().into_any_element();
+        };
+        let icon = match field.kind {
+            NewEntry::File => icons::file_icon(""),
+            NewEntry::Folder => icons::folder_icon("", false),
+        };
+        let border = if field.error.is_some() {
+            theme::DANGER
+        } else {
+            theme::PRIMARY
+        };
+        sidebar::tree_row(depth)
+            .id("files-new-entry")
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.cancel_new_entry(cx);
+                }
+            }))
+            .child(sidebar::twisty(None))
+            .child(icons::material(icon))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(size(theme::TREE_ROW_HEIGHT - 2.))
+                    .flex()
+                    .items_center()
+                    .px(size(theme::SPACE_4))
+                    .border_1()
+                    .border_color(color(border))
+                    .bg(color(theme::SUNKEN))
+                    .child(
+                        Input::new(&field.input)
+                            .appearance(false)
+                            .text_size(size(theme::TEXT_BASE)),
+                    ),
+            )
+            .test_support()
+            .into_any_element()
     }
 
     fn render_root(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let view = &self.projects[ix];
         let expanded = view.tree.is_expanded(Path::new(""));
-        let item = row()
+        let item = sidebar::tree_row(0)
             .id(id(format!("files-root-{}", view.name)))
-            .pl(size(theme::SPACE_8))
-            .font_weight(FontWeight::SEMIBOLD);
+            .hover(|style| style.bg(color(theme::ELEVATED)))
+            .role(Role::TreeItem)
+            .aria_label(view.name.clone())
+            .child(sidebar::twisty(view.available.then_some(expanded)))
+            .child(icons::material(icons::root_icon(&view.name, expanded)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(view.name.clone()),
+            );
         if !view.available {
             return item
-                .text_color(color(theme::MUTED))
-                .child(view.name.clone())
                 .child(
                     div()
-                        .font_weight(FontWeight::NORMAL)
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
                         .child("Folder not found"),
                 )
                 .test_support()
@@ -512,21 +761,16 @@ impl FilesPanel {
         } else {
             (theme::SUBTLE, "LSP off")
         };
-        item.cursor_pointer()
+        item.aria_expanded(expanded)
+            .cursor_pointer()
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle(ix, Path::new(""), cx)),
             )
-            .child(div().text_color(color(theme::MUTED)).child(if expanded {
-                "▾"
-            } else {
-                "▸"
-            }))
-            .child(view.name.clone())
             .child(div().flex_1())
             .child(
                 chip()
                     .id(id(format!("lsp-{}", view.name)))
-                    .font_weight(FontWeight::NORMAL)
+                    .h(size(theme::STATE_CHIP_HEIGHT))
                     .child(dot(dot_token, theme::DOT_SIZE_SMALL))
                     .child(label)
                     .test_support(),
@@ -537,86 +781,226 @@ impl FilesPanel {
 
     fn render_row(&self, ix: usize, tree_row: &TreeRow, cx: &mut Context<Self>) -> AnyElement {
         let view = &self.projects[ix];
-        let depth = f32::from(tree_row.depth);
+        let depth = usize::from(tree_row.depth);
         let key = tree_row.path.to_string_lossy().replace('\\', "/");
         let is_selected = self
             .selected
             .as_ref()
             .is_some_and(|(id, rel)| *id == view.id && *rel == tree_row.path);
-        let letter = match tree_row.kind {
-            RowKind::File => view.letters.get(&tree_row.path).copied(),
-            _ => None,
-        };
         let path = tree_row.path.clone();
+        let base = sidebar::tree_row(depth)
+            .when(is_selected, |this| this.bg(color(theme::SELECTED)))
+            .when(!is_selected, |this| {
+                this.hover(|style| style.bg(color(theme::ELEVATED)))
+            });
         match tree_row.kind {
-            RowKind::Message => row()
+            RowKind::Message => base
                 .id(id(format!(
                     "files-msg-{}-{}",
                     view.name,
                     key.trim_end_matches("/.")
                 )))
-                .pl(size(theme::TREE_FILE_INSET + theme::TREE_INDENT * depth))
                 .text_color(color(theme::MUTED))
+                .child(sidebar::twisty(None))
                 .child(tree_row.name.clone())
                 .test_support()
                 .into_any_element(),
-            RowKind::Dir { expanded, cycle } => row()
-                .id(id(format!("files-row-{}-{key}", view.name)))
-                .pl(size(theme::TREE_DIR_INSET + theme::TREE_INDENT * depth))
-                .cursor_pointer()
-                .when(is_selected, |this| this.bg(color(theme::SELECTED)))
-                .when(tree_row.ignored, |this| {
-                    this.text_color(color(theme::MUTED))
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.select(ix, &path, cx);
-                    this.toggle(ix, &path, cx);
-                }))
-                .child(
-                    div()
-                        .text_color(color(if cycle { theme::SUBTLE } else { theme::MUTED }))
-                        .child(if expanded { "▾" } else { "▸" }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(tree_row.name.clone()),
-                )
-                .test_support()
-                .into_any_element(),
-            RowKind::File => row()
-                .id(id(format!("files-row-{}-{key}", view.name)))
-                .pl(size(theme::TREE_FILE_INSET + theme::TREE_INDENT * depth))
-                .cursor_pointer()
-                .when(is_selected, |this| this.bg(color(theme::SELECTED)))
-                .when_some(letter, |this, (_, kind)| {
-                    this.text_color(color(kind_color(kind)))
-                })
-                .when(letter.is_none() && tree_row.ignored, |this| {
-                    this.text_color(color(theme::MUTED))
-                })
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.select(ix, &path, cx);
-                    window.focus(&this.focus, cx);
-                    if event.click_count() >= 2 {
+            RowKind::Dir { expanded, cycle } => {
+                let change = view.dir_changes.get(&tree_row.path).copied();
+                let token = match change {
+                    _ if cycle || tree_row.ignored => theme::SUBTLE,
+                    Some(kind) => kind_color(kind),
+                    None => theme::FOREGROUND,
+                };
+                base.id(id(format!("files-row-{}-{key}", view.name)))
+                    .cursor_pointer()
+                    .role(Role::TreeItem)
+                    .aria_label(tree_row.name.clone())
+                    .aria_expanded(expanded)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.select(ix, &path, cx);
+                        this.toggle(ix, &path, cx);
+                    }))
+                    .child(sidebar::twisty(Some(expanded)))
+                    .child(icons::material(icons::folder_icon(
+                        &tree_row.name,
+                        expanded,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color(token))
+                            .child(tree_row.name.clone()),
+                    )
+                    .when_some(change, |this, kind| {
+                        this.child(
+                            dot(kind_color(kind), theme::DOT_SIZE_SMALL)
+                                .opacity(theme::CHANGE_DOT_OPACITY)
+                                .mr(size(theme::SPACE_2)),
+                        )
+                    })
+                    .test_support()
+                    .into_any_element()
+            }
+            RowKind::File => {
+                let letter = view.letters.get(&tree_row.path).copied();
+                let token = match letter {
+                    Some((_, kind)) => kind_color(kind),
+                    None if tree_row.ignored => theme::SUBTLE,
+                    None => theme::FOREGROUND,
+                };
+                base.id(id(format!("files-row-{}-{key}", view.name)))
+                    .cursor_pointer()
+                    .role(Role::TreeItem)
+                    .aria_label(tree_row.name.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.select(ix, &path, cx);
+                        window.focus(&this.focus, cx);
+                        // One click opens the file, as in the design.
                         this.open_selected(cx);
-                    }
-                }))
-                // Long names end in an ellipsis instead of pushing the letter out.
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(tree_row.name.clone()),
-                )
-                .when_some(letter, |this, (letter, _)| this.child(letter.to_string()))
-                .test_support()
-                .into_any_element(),
+                    }))
+                    .child(sidebar::twisty(None))
+                    .child(icons::material(icons::file_icon(&tree_row.name)))
+                    // Long names end in an ellipsis instead of pushing the letter out.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color(token))
+                            .child(tree_row.name.clone()),
+                    )
+                    .when_some(letter, |this, (letter, kind)| {
+                        this.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(size(theme::SPACE_10))
+                                .flex()
+                                .justify_center()
+                                .text_size(size(theme::TEXT_SM))
+                                .text_color(color(kind_color(kind)))
+                                .child(letter.to_string()),
+                        )
+                    })
+                    .test_support()
+                    .into_any_element()
+            }
         }
     }
+
+    fn title_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            sidebar::action("files-new-file", "New File...", Codicon::NewFile)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.start_new_entry(NewEntry::File, window, cx)
+                }))
+                .test_support()
+                .into_any_element(),
+            sidebar::action("files-new-folder", "New Folder...", Codicon::NewFolder)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.start_new_entry(NewEntry::Folder, window, cx)
+                }))
+                .test_support()
+                .into_any_element(),
+            sidebar::action("files-refresh", "Refresh Explorer", Codicon::Refresh)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)))
+                .test_support()
+                .into_any_element(),
+            sidebar::action(
+                "files-collapse",
+                "Collapse Folders in Explorer",
+                Codicon::CollapseAll,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.collapse_all(cx)))
+            .test_support()
+            .into_any_element(),
+            sidebar::action("files-more", "More Actions...", Codicon::Ellipsis)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.menu_open = !this.menu_open;
+                    cx.notify();
+                }))
+                .test_support()
+                .into_any_element(),
+        ]
+    }
+
+    /// The "…" menu of the title row.
+    fn render_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.menu_open = false;
+            cx.notify();
+        };
+        let menu = div()
+            .id("files-menu")
+            .absolute()
+            .top(size(theme::SIDEBAR_TITLE_HEIGHT))
+            .right(size(theme::SPACE_8))
+            .w(size(theme::MENU_WIDTH))
+            .py(size(theme::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .bg(color(theme::ELEVATED))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .rounded(size(theme::RADIUS_CARD))
+            .shadow_lg()
+            .text_size(size(theme::TEXT_BASE))
+            .child(workspace_menu::item(
+                "files-menu-add-folder",
+                "Add folder to workspace…",
+                true,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    close(this, cx);
+                    cx.emit(FilesEvent::AddFolder);
+                }),
+            ))
+            .child(workspace_menu::item(
+                "files-menu-save-as",
+                "Save workspace as…",
+                !self.projects.is_empty(),
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    close(this, cx);
+                    cx.emit(FilesEvent::SaveWorkspace);
+                }),
+            ));
+        div()
+            .id("files-menu-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| close(this, cx)))
+            .child(menu)
+            .test_support()
+            .into_any_element()
+    }
+}
+
+/// The change that colours a directory: the most pressing change below it
+/// (a conflict or modification, then a deletion, then an addition), as
+/// VS Code colours folders.
+fn dir_changes(letters: &HashMap<PathBuf, (char, ChangeKind)>) -> HashMap<PathBuf, ChangeKind> {
+    let rank = |kind: ChangeKind| match kind {
+        ChangeKind::Conflicted => 3,
+        ChangeKind::Modified => 2,
+        ChangeKind::Deleted => 1,
+        _ => 0,
+    };
+    let mut dirs: HashMap<PathBuf, ChangeKind> = HashMap::new();
+    for (path, (_, kind)) in letters {
+        for dir in path.ancestors().skip(1) {
+            if dir.as_os_str().is_empty() {
+                break;
+            }
+            let entry = dirs.entry(dir.to_path_buf()).or_insert(*kind);
+            if rank(*kind) > rank(*entry) {
+                *entry = *kind;
+            }
+        }
+    }
+    dirs
 }
 
 /// Git status letters of the files of one folder, by path relative to the
@@ -645,32 +1029,23 @@ fn id(text: String) -> ElementId {
     ElementId::Name(text.into())
 }
 
-fn row() -> Div {
-    div()
-        .h(size(theme::ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .gap(size(theme::SPACE_6))
-        .pr(size(theme::SPACE_10))
-        .whitespace_nowrap()
-        .text_size(size(theme::TEXT_BASE))
-}
-
 impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let actions = self.title_actions(cx);
         div()
             .id("files-view")
+            .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "enter" {
+                if event.keystroke.key == "enter" && this.new_entry.is_none() {
                     this.open_selected(cx);
                 }
             }))
             .flex_1()
             .min_h_0()
-            .pt(size(theme::SPACE_6))
             .flex()
             .flex_col()
+            .child(sidebar::title_row(self.title.clone(), actions))
             .child(
                 uniform_list(
                     "files-list",
@@ -682,6 +1057,7 @@ impl Render for FilesPanel {
                 .flex_1()
                 .min_h_0(),
             )
+            .when(self.menu_open, |this| this.child(self.render_menu(cx)))
             .test_support()
     }
 }
@@ -755,7 +1131,7 @@ pub(crate) mod tests {
         let cargo = y(cx, o.window, "files-row-proj-Cargo.toml");
         assert!(root < src && src < gitignore && gitignore < cargo);
         assert!(!present(cx, o.window, "files-row-proj-target"));
-        assert!(present(cx, o.window, "files-add-folder"));
+        assert!(present(cx, o.window, "files-more"));
     }
 
     #[gpui_kit::test]
@@ -833,6 +1209,86 @@ pub(crate) mod tests {
             FsEvent::DirChanged(o.proj().join("src")),
         );
         assert!(!present(cx, o.window, "files-row-proj-src/main.rs"));
+    }
+
+    /// Types `name` in the open New File or New Folder field, then Enter.
+    fn name_entry(cx: &mut TestAppContext, o: &Opened, name: &str) {
+        let input = cx.update(|cx| {
+            let files = o.shell.read(cx).files.read(cx);
+            files
+                .new_entry
+                .as_ref()
+                .expect("the field is open")
+                .input
+                .clone()
+        });
+        let name = name.to_owned();
+        with(cx, o.window, |window, cx| {
+            input.update(cx, |input, cx| input.set_value(name, window, cx));
+        });
+        with(cx, o.window, |window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn new_file_and_new_folder_create_entries_beside_the_selection(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        click(cx, o.window, "files-row-proj-src");
+        click(cx, o.window, "files-new-file");
+        assert!(present(cx, o.window, "files-new-entry"));
+        name_entry(cx, &o, "lib.rs");
+        assert!(o.proj().join("src/lib.rs").is_file());
+        assert!(!present(cx, o.window, "files-new-entry"));
+        assert!(present(cx, o.window, "files-row-proj-src/lib.rs"));
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            assert!(matches!(shell.center, crate::CenterTab::File(_)));
+        });
+
+        // The new file is selected: a folder goes beside it, nested names too.
+        click(cx, o.window, "files-new-folder");
+        name_entry(cx, &o, "api/v1");
+        assert!(o.proj().join("src/api/v1").is_dir());
+        assert!(present(cx, o.window, "files-row-proj-src/api/v1"));
+
+        // A name that is taken keeps the field open with the reason; Escape
+        // closes it and creates nothing.
+        click(cx, o.window, "files-row-proj-Cargo.toml");
+        click(cx, o.window, "files-new-file");
+        name_entry(cx, &o, "Cargo.toml");
+        assert!(present(cx, o.window, "files-new-entry-error"));
+        assert!(present(cx, o.window, "files-new-entry"));
+        with(cx, o.window, |window, cx| window.press("escape", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "files-new-entry"));
+        assert_eq!(
+            std::fs::read_to_string(o.proj().join("Cargo.toml")).unwrap(),
+            ""
+        );
+    }
+
+    #[gpui_kit::test]
+    fn collapse_refresh_and_the_more_menu(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        click(cx, o.window, "files-row-proj-src");
+        assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
+        click(cx, o.window, "files-collapse");
+        assert!(!present(cx, o.window, "files-row-proj-src"));
+        click(cx, o.window, "files-root-proj");
+        assert!(present(cx, o.window, "files-row-proj-src"));
+        assert!(!present(cx, o.window, "files-row-proj-src/main.rs"));
+
+        // Refresh reads again what the watcher did not report.
+        write(&o.proj(), "added.rs", "");
+        assert!(!present(cx, o.window, "files-row-proj-added.rs"));
+        click(cx, o.window, "files-refresh");
+        assert!(present(cx, o.window, "files-row-proj-added.rs"));
+
+        click(cx, o.window, "files-more");
+        assert!(present(cx, o.window, "files-menu-add-folder"));
+        assert!(present(cx, o.window, "files-menu-save-as"));
+        click(cx, o.window, "files-more");
+        assert!(!present(cx, o.window, "files-menu"));
     }
 
     #[cfg(unix)]

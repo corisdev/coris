@@ -1,5 +1,5 @@
 //! Assets the window draws: the Coris mark and the icons beyond the default
-//! component set.
+//! component set, and the Codicons and Material icons of `crate::icons`.
 
 use std::borrow::Cow;
 
@@ -16,6 +16,9 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(data) = crate::icons::load(path) {
+            return Ok(Some(data));
+        }
         if let Some(data) = ExtraIcons.load(path)? {
             return Ok(Some(data));
         }
@@ -23,7 +26,11 @@ impl AssetSource for Assets {
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut paths = ExtraIcons.list(path)?;
+        let mut paths: Vec<SharedString> = crate::icons::list(path)
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        paths.extend(ExtraIcons.list(path)?);
         paths.extend(gpui_kit::assets::Assets.list(path)?);
         Ok(paths)
     }

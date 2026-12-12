@@ -68,7 +68,7 @@ The center column shows the selected session as a chat: the user's prompt, the a
 
 ### User Story 4 - The right sidebar switches between Files, Changes and Search (Priority: P2)
 
-The right sidebar has three tabs. Files shows a tree, Changes shows the git panel, Search shows a placeholder.
+The right sidebar has three tabs. Files shows a tree, Changes shows the git panel, Search shows a placeholder. Since design `fc62caf` the tabs are an icon bar (36 high) at the bottom of the sidebar, Explorer, Search and Source Control, with the count of changed files on Source Control and a 2 px `primary` line on the active one; each view draws its own title row (`001-app-shell`, `010-search`, `004-git-panel`).
 
 **Why this priority**: Review tools matter, but the window is usable for a demonstration without them.
 

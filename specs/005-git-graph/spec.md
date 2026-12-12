@@ -76,6 +76,7 @@ The developer reads the changes to a file either as one interleaved column or as
 4. **Given** Split mode, **When** the diff renders, **Then** the old side and the new side are two equal columns divided by `border`, each with a 28-high header (the old side's commit; the new side's name and its added and removed counts), and a line present on one side only is faced by an empty row on `panel`.
 5. **Given** a hunk, **When** the user presses Stage hunk or Discard hunk, **Then** only that hunk is staged or discarded (Part B).
 6. **Given** a hunk, **When** the user presses Comment to agent, **Then** the user can write a comment that is sent to the session that made the change (Part B, M6).
+7. **Given** a change row in the Source Control view (`004-git-panel`), **When** the user clicks it once, **Then** the diff pane opens on that file (working tree against the index for Changes, index against HEAD for Staged Changes). `004` leaves this to be wired here: today the click only selects the row. View Changes and View Staged Changes on the group headers of `004` open the same pane over every file of their group (VS Code's multi-file diff) and are also wired here.
 
 ---
 

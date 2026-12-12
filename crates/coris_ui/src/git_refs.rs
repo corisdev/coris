@@ -4,7 +4,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{RefEntry, RefKind};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -13,9 +12,11 @@ use gpui_kit::{
     div,
 };
 
-use crate::git_panel::{GitPanel, icon_button};
+use crate::git_panel::GitPanel;
+use crate::icons::{Codicon, codicon};
+use crate::sidebar;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, dot, icon};
+use crate::widgets::{Fonts, dot};
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
@@ -25,16 +26,39 @@ const MONTH: i64 = 30 * DAY;
 const YEAR: i64 = 365 * DAY;
 
 /// The tab's title, its tooltip, its icon and the empty line.
-fn tab(kind: RefKind) -> (&'static str, &'static str, IconName, &'static str) {
+fn tab(kind: RefKind) -> (&'static str, &'static str, Codicon, &'static str) {
     match kind {
-        RefKind::Branch => ("Branches", "Branches", IconName::GitBranch, "No branches"),
-        RefKind::Remote => ("Remotes", "Remotes", IconName::Cloud, "No remotes"),
-        RefKind::Stash => ("Stashes", "Stashes", IconName::Inbox, "No stashes"),
-        RefKind::Tag => ("Tags", "Tags", IconName::Tag, "No tags"),
+        RefKind::Branch => ("Branches", "Branches", Codicon::GitBranch, "No branches"),
+        RefKind::Remote => ("Remotes", "Remotes", Codicon::Cloud, "No remotes"),
+        RefKind::Stash => ("Stashes", "Stashes", Codicon::Archive, "No stashes"),
+        RefKind::Tag => ("Tags", "Tags", Codicon::Tag, "No tags"),
     }
 }
 
+/// The Repositories section: its header, then the tabs and the list while
+/// it is open.
 pub fn render(panel: &GitPanel, cx: &mut Context<GitPanel>) -> impl IntoElement {
+    let open = panel.refs_open;
+    let section = div()
+        .id("git-refs")
+        .when(open, |this| this.h(size(theme::REF_PANEL_HEIGHT)))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .border_t_1()
+        .border_color(color(theme::BORDER))
+        .child(
+            sidebar::section_header("git-section-refs", "Repositories", open)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.refs_open = !this.refs_open;
+                    cx.notify();
+                }))
+                .test_support(),
+        );
+    if !open {
+        return section.test_support();
+    }
     let (title, _, _, empty) = tab(panel.ref_kind);
     let mut header = div()
         .h(size(theme::REF_TAB_SIZE))
@@ -42,7 +66,7 @@ pub fn render(panel: &GitPanel, cx: &mut Context<GitPanel>) -> impl IntoElement 
         .flex()
         .items_center()
         .gap(size(theme::SPACE_2))
-        .pl(size(theme::SPACE_4))
+        .pl(size(theme::SPACE_12))
         .pr(size(theme::SPACE_6))
         .border_b_1()
         .border_color(color(theme::BORDER));
@@ -63,7 +87,10 @@ pub fn render(panel: &GitPanel, cx: &mut Context<GitPanel>) -> impl IntoElement 
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .child(icon(glyph, theme::ICON_SIZE, token))
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(active)
+                .child(codicon(glyph, theme::TREE_ICON_SIZE, token))
                 .when(active, |this| {
                     this.child(
                         div()
@@ -97,13 +124,11 @@ pub fn render(panel: &GitPanel, cx: &mut Context<GitPanel>) -> impl IntoElement 
         )
         .child(div().flex_1())
         .child(
-            icon_button(
-                "refs-refresh".into(),
-                "Refresh",
-                icon(IconName::RotateCw, theme::ICON_SIZE_SMALL, theme::MUTED),
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload_refs(window, cx)))
-            .test_support(),
+            sidebar::action("refs-refresh", "Refresh", Codicon::Refresh)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.reload_refs(window, cx)),
+                )
+                .test_support(),
         );
 
     let now = now();
@@ -123,17 +148,9 @@ pub fn render(panel: &GitPanel, cx: &mut Context<GitPanel>) -> impl IntoElement 
                 .id(ElementId::Name(format!("ref-repo-{}", block.name).into()))
                 .px(size(theme::SPACE_8))
                 .cursor_pointer()
-                .child(
-                    div()
-                        .w(size(theme::SPACE_10))
-                        .text_color(color(theme::MUTED))
-                        .child(if open { "▾" } else { "▸" }),
-                )
-                .child(icon(
-                    IconName::BookMarked,
-                    theme::ICON_SIZE_SMALL,
-                    theme::MUTED,
-                ))
+                .aria_expanded(open)
+                .child(sidebar::twisty(Some(open)))
+                .child(codicon(Codicon::Repo, theme::ICON_SIZE_SMALL, theme::MUTED))
                 .child(
                     div()
                         .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -174,18 +191,7 @@ pub fn render(panel: &GitPanel, cx: &mut Context<GitPanel>) -> impl IntoElement 
         }
     }
 
-    div()
-        .id("git-refs")
-        .h(size(theme::REF_PANEL_HEIGHT))
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .border_t_1()
-        .border_color(color(theme::BORDER))
-        .child(header)
-        .child(list)
-        .test_support()
+    section.child(header).child(list).test_support()
 }
 
 fn row() -> gpui_kit::Div {

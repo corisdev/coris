@@ -817,6 +817,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "ignore",
  "notify",
+ "regex",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -850,6 +851,8 @@ dependencies = [
  "coris_workspace",
  "futures",
  "gpui-kit",
+ "image",
+ "serde_json",
  "tempfile",
 ]
 

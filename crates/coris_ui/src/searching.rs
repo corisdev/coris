@@ -1,0 +1,106 @@
+//! What the shell does with the Search tab (`specs/010-search`): feed it the
+//! folders, open a match in the editor, and the keys that reach it.
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{App, Context, KeyBinding, Window, actions};
+
+use crate::editing::CONTEXT;
+use crate::git_panel::unique_names;
+use crate::search::{OpenMatch, SearchFolder};
+use crate::{RightTab, Shell};
+
+actions!(search, [FindInWorkspace, NextMatch, PreviousMatch]);
+
+#[cfg(target_os = "macos")]
+const FIND_KEY: &str = "cmd-shift-f";
+#[cfg(not(target_os = "macos"))]
+const FIND_KEY: &str = "ctrl-shift-f";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(FIND_KEY, FindInWorkspace, Some(CONTEXT)),
+        KeyBinding::new("f4", NextMatch, Some(CONTEXT)),
+        KeyBinding::new("shift-f4", PreviousMatch, Some(CONTEXT)),
+    ]);
+}
+
+impl Shell {
+    /// Hands the search the folders it may cover, with each one's "Hide
+    /// ignored files".
+    pub(crate) fn sync_search(&mut self, cx: &mut Context<Self>) {
+        let names = unique_names(self.workspace.projects.iter().map(|p| p.name.as_str()));
+        let folders = self
+            .workspace
+            .projects
+            .iter()
+            .zip(names)
+            .filter(|(p, _)| p.available)
+            .map(|(p, name)| SearchFolder {
+                id: p.id,
+                name,
+                root: p.root.clone(),
+                hide_ignored: self.settings.resolve(Some(&p.root)).files.hide_ignored,
+            })
+            .collect();
+        self.search
+            .update(cx, |search, cx| search.set_folders(folders, cx));
+    }
+
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.focus(window, cx));
+    }
+
+    /// Opens the file of a match with its matches highlighted.
+    pub(crate) fn open_match(
+        &mut self,
+        found: OpenMatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = self
+            .editors
+            .update(cx, |editors, cx| editors.open(&found.path, window, cx));
+        let id = match opened {
+            Ok(id) => id,
+            Err(e) => {
+                window.push_notification(Notification::warning(e.to_string()), cx);
+                return;
+            }
+        };
+        self.select_doc(id, window, cx);
+        self.editors.update(cx, |editors, cx| {
+            editors.show_match(id, &found.matcher, found.line, found.column, window, cx)
+        });
+    }
+
+    pub(crate) fn find_in_workspace(
+        &mut self,
+        _: &FindInWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_right(RightTab::Search, cx);
+        self.focus_search(window, cx);
+    }
+
+    pub(crate) fn next_match(&mut self, _: &NextMatch, _: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| search.step(true, cx));
+    }
+
+    pub(crate) fn previous_match(
+        &mut self,
+        _: &PreviousMatch,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search.update(cx, |search, cx| search.step(false, cx));
+    }
+
+    /// The active file's cursor for the status bar.
+    pub(crate) fn cursor_position(&self, cx: &App) -> Option<(u32, u32)> {
+        let id = self.active_doc()?;
+        self.editors.read(cx).position(id, cx)
+    }
+}

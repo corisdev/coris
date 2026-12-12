@@ -15,9 +15,8 @@ use std::sync::Arc;
 
 use coris_git::{
     ChangeKind, ChangeView, FileChange, GitError, Group, RefEntry, RefKind, RepoStatus, Repository,
-    Row,
+    Row, StashScope,
 };
-use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -30,10 +29,12 @@ use gpui_kit::{
 };
 
 use crate::dialog::{self, Destructive, Failure};
+use crate::icons::{self, Codicon, codicon};
 use crate::sample;
 use crate::sample_repo::SampleRepository;
+use crate::sidebar;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, icon};
+use crate::widgets::Fonts;
 
 actions!(git_panel, [Commit]);
 
@@ -88,6 +89,9 @@ pub struct GitPanel {
     pub selected: Option<(RepoId, PathBuf, Group)>,
     /// Branches an agent created: drawn with the agent dot.
     pub agent_branches: HashSet<(RepoId, String)>,
+    /// The Changes and Repositories sections are open.
+    pub changes_open: bool,
+    pub refs_open: bool,
     subscriptions: Vec<Subscription>,
 }
 
@@ -100,7 +104,10 @@ enum Op {
     Stage(PathBuf),
     Unstage(PathBuf),
     StageAll,
+    UnstageAll,
     Discard(PathBuf),
+    DiscardAll,
+    Stash(StashScope),
     Commit(String),
     Sync,
 }
@@ -120,15 +127,19 @@ impl Op {
             Op::Stage(path) => repo.stage(path),
             Op::Unstage(path) => repo.unstage(path),
             Op::StageAll => repo.stage_all(),
+            Op::UnstageAll => repo.unstage_all(),
             Op::Discard(path) => repo.discard(path),
+            Op::DiscardAll => repo.discard_all(),
+            Op::Stash(scope) => repo.stash(*scope),
             Op::Commit(message) => repo.commit(message).map(drop),
             Op::Sync => repo.sync(),
         }
     }
 
-    /// Sync moves branches, so the ref list is read again after it.
+    /// Sync moves branches and a stash adds an entry, so the ref list is
+    /// read again after them.
     fn reloads_refs(&self) -> bool {
-        matches!(self, Op::Status | Op::Sync)
+        matches!(self, Op::Status | Op::Sync | Op::Stash(_))
     }
 }
 
@@ -159,6 +170,8 @@ impl GitPanel {
             ref_expanded,
             selected: None,
             agent_branches: HashSet::new(),
+            changes_open: true,
+            refs_open: true,
             subscriptions: Vec::new(),
         };
         for ix in 0..panel.repos.len() {
@@ -338,6 +351,13 @@ impl GitPanel {
         cx.notify();
     }
 
+    /// Reads every repository's status and refs again (Refresh).
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for ix in 0..self.repos.len() {
+            self.run(ix, Op::Status, window, cx);
+        }
+    }
+
     fn set_view(&mut self, view: ChangeView, cx: &mut Context<Self>) {
         self.view = view;
         cx.notify();
@@ -406,6 +426,42 @@ impl GitPanel {
                 names: vec![name.into()],
                 consequence: "goes back to the last commit. This can't be undone.".into(),
                 confirm: "Discard 1 file".into(),
+                on_confirm,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Discard All Changes: asks first, naming every file of the Changes group.
+    fn discard_all(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = &self.repos[ix].status else {
+            return;
+        };
+        let names: Vec<SharedString> = status
+            .changes
+            .iter()
+            .filter(|c| coris_git::group(c) == Group::Unstaged)
+            .map(|c| file_name(&c.path).into())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let count = names.len();
+        let files = if count == 1 { "file" } else { "files" };
+        let this = cx.entity().downgrade();
+        let on_confirm = Rc::new(move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.run(ix, Op::DiscardAll, window, cx))
+                .ok();
+        });
+        dialog::destructive(
+            Destructive {
+                title: format!("Discard changes in {count} {files}?").into(),
+                names,
+                consequence:
+                    "go back to the last commit; new files are deleted. This can't be undone."
+                        .into(),
+                confirm: format!("Discard {count} {files}").into(),
                 on_confirm,
             },
             window,
@@ -485,7 +541,10 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::Stage(_) => "Stage failed",
         Op::Unstage(_) => "Unstage failed",
         Op::StageAll => "Stage all failed",
+        Op::UnstageAll => "Unstage all failed",
         Op::Discard(_) => "Discard failed",
+        Op::DiscardAll => "Discard all failed",
+        Op::Stash(_) => "Stash failed",
         Op::Commit(_) => "Commit failed",
         Op::Sync => "Sync failed",
     };
@@ -563,20 +622,34 @@ pub(crate) fn icon_button(
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
 }
 
-fn small_icon(name: IconName, token: u32) -> impl IntoElement {
-    icon(name, theme::ICON_SIZE_SMALL, token)
+fn small_icon(name: Codicon, token: u32) -> impl IntoElement {
+    codicon(name, theme::ICON_SIZE_SMALL, token)
+}
+
+/// The hover group of a change row: its actions show while it is hovered.
+const CHANGE_ROW: &str = "change-row";
+/// The hover group of a group header (Changes, Staged Changes).
+const GROUP_ROW: &str = "group-row";
+
+/// Why a drawn control does nothing yet.
+const NOT_YET: &str = "not available yet";
+
+/// Commits behind and ahead of the upstream, when the branch list knows them.
+fn sync_counts(block: &RepoBlock) -> Option<(usize, usize)> {
+    block
+        .refs
+        .iter()
+        .find(|r| r.kind == RefKind::Branch && r.current && r.detail.upstream.is_some())
+        .map(|r| (r.detail.behind, r.detail.ahead))
 }
 
 impl GitPanel {
-    fn render_block(&self, ix: usize, first_toolbar: bool, cx: &mut Context<Self>) -> Div {
+    fn render_block(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let block = &self.repos[ix];
         let name = block.name.clone();
         let has_changes = block.status.as_ref().is_some_and(|s| s.dirty());
         let open = block.expanded && has_changes;
-        let mut out = div()
-            .flex()
-            .flex_col()
-            .child(self.render_header(ix, first_toolbar, cx));
+        let mut out = div().flex().flex_col().child(self.render_header(ix, cx));
         if open && let Some(status) = &block.status {
             out = out.child(self.render_commit(ix, status, cx));
             for row in coris_git::rows(&status.changes, self.view) {
@@ -586,59 +659,40 @@ impl GitPanel {
         out
     }
 
-    fn render_header(
-        &self,
-        ix: usize,
-        with_view: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_header(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let block = &self.repos[ix];
         let name = &block.name;
         let status = block.status.as_ref();
         let has_changes = status.is_some_and(|s| s.dirty());
-        let arrow = if block.expanded && has_changes {
-            "▾"
-        } else {
-            "▸"
-        };
-        let branch = status
+        let open = block.expanded && has_changes;
+        let paths = status
             .map(|s| {
-                let mark = if s.dirty() { "*" } else { "" };
-                format!("{}{mark}", s.head.label())
+                s.changes
+                    .iter()
+                    .map(|c| &c.path)
+                    .collect::<HashSet<_>>()
+                    .len()
             })
             .unwrap_or_default();
         let toggle =
             div()
                 .id(id(format!("repo-toggle-{name}")))
-                .min_w_0()
+                .h(size(theme::TREE_ROW_HEIGHT))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(size(theme::SPACE_6))
+                .gap(size(theme::SPACE_5))
                 .cursor_pointer()
                 .role(Role::Button)
                 .aria_label(name.clone())
-                .aria_expanded(block.expanded && has_changes)
-                .child(
-                    div()
-                        .w(size(theme::SPACE_10))
-                        .text_color(color(theme::MUTED))
-                        .child(arrow),
-                )
-                .child(small_icon(IconName::BookMarked, theme::MUTED))
+                .aria_expanded(open)
+                .child(sidebar::twisty(Some(open)))
+                .child(small_icon(Codicon::Repo, theme::MUTED))
                 .child(
                     div()
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name.clone()),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(Fonts::mono(cx))
-                        .text_size(size(theme::TEXT_BRANCH))
-                        .text_color(color(theme::MUTED))
-                        .child(branch),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.toggle_repo(ix, window, cx)
@@ -646,93 +700,120 @@ impl GitPanel {
                 .test_support();
         let mut header = div()
             .id(id(format!("repo-{name}")))
-            .h(size(theme::ROW_HEIGHT))
-            .px(size(theme::SPACE_6))
+            .h(size(theme::REPO_HEADER_HEIGHT))
+            .flex_shrink_0()
+            .pl(size(theme::SPACE_4))
+            .pr(size(theme::SPACE_6))
             .flex()
             .items_center()
-            .gap(size(theme::SPACE_6))
+            .gap(size(theme::SPACE_4))
+            .text_size(size(theme::TEXT_BASE))
             .whitespace_nowrap()
             .child(toggle)
-            .child(div().flex_1());
-        match status {
-            Some(status) if !status.dirty() => {
-                header = header.child(
+            .when(!open && paths > 0, |this| {
+                this.child(sidebar::badge(paths.to_string()))
+            })
+            .child(div().flex_1().min_w(size(theme::SPACE_6)));
+        let Some(status) = status else {
+            return header.test_support();
+        };
+        let branch = format!(
+            "{}{}",
+            status.head.label(),
+            if status.dirty() { "*" } else { "" }
+        );
+        header = header.child(
+            div()
+                .id(id(format!("branch-{name}")))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(size(3.))
+                .text_color(color(theme::MUTED))
+                .aria_label(branch.clone())
+                .child(codicon(
+                    Codicon::GitBranch,
+                    theme::BRANCH_ICON_SIZE,
+                    theme::MUTED,
+                ))
+                .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::MUTED))
-                        .child("No changes"),
-                );
-            }
-            Some(status) => {
-                if with_view {
-                    for (view, element, label, glyph) in [
-                        (
-                            ChangeView::List,
-                            "view-list",
-                            "View as list",
-                            IconName::List,
-                        ),
-                        (
-                            ChangeView::Tree,
-                            "view-tree",
-                            "View as tree",
-                            IconName::ListTree,
-                        ),
-                    ] {
-                        let token = if self.view == view {
-                            theme::PRIMARY
-                        } else {
-                            theme::MUTED
-                        };
-                        header = header.child(
-                            icon_button(element.into(), label, small_icon(glyph, token))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.set_view(view, cx)
-                                }))
-                                .test_support(),
-                        );
-                    }
+                        .min_w_0()
+                        .truncate()
+                        .font_family(Fonts::mono(cx))
+                        .text_size(size(theme::TEXT_BRANCH))
+                        .child(branch),
+                )
+                .tooltip(|window, cx| {
+                    Tooltip::new(format!("Checkout branch ({NOT_YET})")).build(window, cx)
+                })
+                .test_support(),
+        );
+        let reason = sync_tooltip(status);
+        let counts = sync_counts(block);
+        let sync = div()
+            .id(id(format!("sync-{name}")))
+            .h(size(theme::ICON_BUTTON_SIZE_SMALL))
+            .px(size(3.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(size(3.))
+            .rounded(size(theme::RADIUS_CHIP))
+            .text_size(size(theme::TEXT_XS))
+            .text_color(color(theme::MUTED))
+            .role(Role::Button)
+            .aria_label(match counts {
+                Some((behind, ahead)) => {
+                    format!("Synchronize Changes, {behind} behind, {ahead} ahead")
                 }
-                let sync = icon_button(
-                    id(format!("sync-{name}")),
-                    sync_tooltip(status).unwrap_or("Sync"),
-                    small_icon(IconName::RefreshCw, theme::MUTED),
-                );
-                let can_sync = status.head.can_sync();
-                let sync = match sync_tooltip(status) {
-                    None => sync.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.run(ix, Op::Sync, window, cx)
-                    })),
-                    Some(reason) => sync
-                        .opacity(theme::DISABLED_OPACITY)
-                        .cursor_default()
-                        .aria_description(reason),
-                };
-                header = header
-                    .child(sync.test_support().a11y_disabled(!can_sync))
-                    .child(
-                        icon_button(
-                            id(format!("stage-all-{name}")),
-                            "Stage all",
-                            small_icon(IconName::Plus, theme::MUTED),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.run(ix, Op::StageAll, window, cx)
-                        }))
-                        .test_support(),
-                    )
-                    .child(
-                        icon_button(
-                            id(format!("more-{name}")),
-                            "More",
-                            small_icon(IconName::Ellipsis, theme::MUTED),
-                        )
-                        .test_support(),
-                    );
-            }
-            None => {}
-        }
-        header.test_support()
+                None => "Synchronize Changes".to_owned(),
+            })
+            .child(codicon(
+                Codicon::Sync,
+                theme::BRANCH_ICON_SIZE,
+                theme::MUTED,
+            ))
+            .when_some(counts, |this, (behind, ahead)| {
+                this.child(format!("{behind}\u{2193} {ahead}\u{2191}"))
+            })
+            .tooltip(move |window, cx| {
+                Tooltip::new(reason.unwrap_or("Synchronize Changes")).build(window, cx)
+            });
+        let sync = match reason {
+            None => sync
+                .cursor_pointer()
+                .hover(|style| style.bg(color(theme::BORDER_STRONG)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.run(ix, Op::Sync, window, cx)
+                })),
+            Some(reason) => sync
+                .opacity(theme::DISABLED_OPACITY)
+                .aria_description(reason),
+        };
+        let can_commit = coris_git::commit_action(status).enabled();
+        let commit = sidebar::action(format!("repo-commit-{name}"), "Commit", Codicon::Check);
+        let commit = if can_commit {
+            commit.on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| this.commit(ix, window, cx)),
+            )
+        } else {
+            commit.opacity(theme::DISABLED_OPACITY).cursor_default()
+        };
+        header
+            .child(sync.test_support().a11y_disabled(reason.is_some()))
+            .child(commit.test_support().a11y_disabled(!can_commit))
+            .child(sidebar::disabled_action(
+                format!("graph-{name}"),
+                "View Git Graph",
+                Codicon::Graph,
+                NOT_YET,
+            ))
+            .child(
+                sidebar::action(format!("more-{name}"), "More Actions", Codicon::Ellipsis)
+                    .test_support(),
+            )
+            .test_support()
     }
 
     fn render_commit(
@@ -761,6 +842,7 @@ impl GitPanel {
                 div().flex_1().min_w_0().child(
                     Input::new(draft)
                         .appearance(false)
+                        .px_0()
                         .text_size(size(theme::TEXT_TAB)),
                 ),
             );
@@ -770,7 +852,7 @@ impl GitPanel {
                 icon_button(
                     id(format!("commit-ai-{name}")),
                     "Ask the agent to write the message",
-                    small_icon(IconName::Sparkle, theme::AGENT),
+                    small_icon(Codicon::Sparkle, theme::AGENT),
                 )
                 .test_support(),
             )
@@ -798,7 +880,7 @@ impl GitPanel {
                     .when(action.enabled(), |this| this.cursor_pointer())
                     .role(Role::Button)
                     .aria_label(action.label())
-                    .child(small_icon(IconName::Check, theme::PANEL))
+                    .child(small_icon(Codicon::Check, theme::PANEL))
                     .child(action.label())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.commit(ix, window, cx)
@@ -815,7 +897,11 @@ impl GitPanel {
                     .justify_center()
                     .border_l_1()
                     .border_color(color(theme::PANEL))
-                    .child("▾")
+                    .child(codicon(
+                        Codicon::ChevronDown,
+                        theme::TREE_CHEVRON_SIZE,
+                        theme::PANEL,
+                    ))
                     .tooltip(|window, cx| Tooltip::new("More commit actions").build(window, cx))
                     .test_support(),
             );
@@ -835,10 +921,12 @@ impl GitPanel {
         let compact = || {
             div()
                 .h(size(theme::ROW_HEIGHT_COMPACT))
+                .flex_shrink_0()
                 .pr(size(theme::SPACE_8))
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_6))
+                .text_size(size(theme::TEXT_BASE))
                 .whitespace_nowrap()
         };
         match row {
@@ -851,40 +939,132 @@ impl GitPanel {
                 compact()
                     .id(id(format!("group-{name}-{}", group_slug(group))))
                     .pl(size(theme::GIT_GROUP_INSET))
+                    .group(GROUP_ROW)
                     .role(Role::Heading)
                     .aria_label(format!("{} {count}", group.title()))
-                    .child(div().text_color(color(theme::MUTED)).child("▾"))
+                    .child(sidebar::twisty(Some(true)))
                     .child(div().text_color(color(title)).child(group.title()))
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .min_w(size(theme::BADGE_MIN_WIDTH))
-                            .h(size(theme::BADGE_SIZE))
-                            .px(size(theme::SPACE_5))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(color(theme::BORDER_STRONG))
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                            .text_size(size(theme::TEXT_XS))
-                            .child(count.to_string()),
-                    )
+                    .child(self.group_actions(ix, name, group, cx))
+                    .child(sidebar::badge(count.to_string()))
                     .test_support()
                     .into_any_element()
             }
-            Row::Dir { label, depth } => compact()
-                .pl(size(inset(depth)))
-                .text_color(color(theme::MUTED))
-                .child("▾")
-                .child(label)
-                .into_any_element(),
+            Row::Dir { label, depth } => {
+                let last = label.rsplit(" / ").next().unwrap_or(&label).to_owned();
+                compact()
+                    .pl(size(inset(depth)))
+                    .text_color(color(theme::MUTED))
+                    .child(sidebar::twisty(Some(true)))
+                    .child(icons::material(icons::folder_icon(&last, true)))
+                    .child(div().min_w_0().truncate().child(label))
+                    .child(div().flex_1())
+                    // A folder holding changes: a dot in the letters' column.
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(size(theme::CHANGE_STATUS_WIDTH))
+                            .flex()
+                            .justify_end()
+                            .child(crate::widgets::dot(theme::MUTED, theme::DOT_SIZE)),
+                    )
+                    .into_any_element()
+            }
             Row::File {
                 change,
                 group,
                 depth,
                 hint,
             } => self.render_file(ix, name, change, group, depth, hint, compact(), cx),
+        }
+    }
+
+    /// The actions of a group header, shown while the pointer is on it, as in
+    /// VS Code: stash, view the changes, discard or unstage, stage.
+    fn group_actions(
+        &self,
+        ix: usize,
+        name: &str,
+        group: Group,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let actions = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .opacity(0.)
+            .group_hover(GROUP_ROW, |style| style.opacity(1.));
+        match group {
+            Group::Merge => actions,
+            Group::Unstaged => actions
+                .child(
+                    sidebar::action(
+                        format!("stash-all-{name}"),
+                        "Stash All Changes",
+                        Codicon::GitStash,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run(ix, Op::Stash(StashScope::All), window, cx)
+                    }))
+                    .test_support(),
+                )
+                .child(sidebar::disabled_action(
+                    format!("view-changes-{name}"),
+                    "View Changes",
+                    Codicon::DiffMultiple,
+                    NOT_YET,
+                ))
+                .child(
+                    sidebar::action(
+                        format!("discard-all-{name}"),
+                        "Discard All Changes",
+                        Codicon::Discard,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.discard_all(ix, window, cx)
+                    }))
+                    .test_support(),
+                )
+                .child(
+                    sidebar::action(
+                        format!("stage-all-{name}"),
+                        "Stage All Changes",
+                        Codicon::Add,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run(ix, Op::StageAll, window, cx)
+                    }))
+                    .test_support(),
+                ),
+            Group::Staged => actions
+                .child(
+                    sidebar::action(
+                        format!("stash-staged-{name}"),
+                        "Stash Staged",
+                        Codicon::GitStash,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run(ix, Op::Stash(StashScope::Staged), window, cx)
+                    }))
+                    .test_support(),
+                )
+                .child(sidebar::disabled_action(
+                    format!("view-staged-{name}"),
+                    "View Staged Changes",
+                    Codicon::DiffMultiple,
+                    NOT_YET,
+                ))
+                .child(
+                    sidebar::action(
+                        format!("unstage-all-{name}"),
+                        "Unstage All Changes",
+                        Codicon::Remove,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run(ix, Op::UnstageAll, window, cx)
+                    }))
+                    .test_support(),
+                ),
         }
     }
 
@@ -908,7 +1088,7 @@ impl GitPanel {
             .selected
             .as_ref()
             .is_some_and(|(r, p, g)| *r == ix && *p == path && *g == group);
-        let mut row = row
+        let row = row
             .id(id(format!("file-{name}-{}-{path_text}", group_slug(group))))
             .pl(size(inset(depth)))
             .cursor_pointer()
@@ -916,7 +1096,14 @@ impl GitPanel {
             .aria_label(file.clone())
             .aria_selected(selected)
             .when_some(hint.clone(), |this, hint| this.aria_description(hint))
-            .when(selected, |this| this.bg(color(theme::SELECTED)))
+            .map(|this| {
+                if selected {
+                    this.bg(color(theme::SELECTED))
+                } else {
+                    this.hover(|style| style.bg(color(theme::ELEVATED)))
+                }
+            })
+            .child(icons::material(icons::file_icon(&file)))
             .child(
                 div()
                     .min_w_0()
@@ -935,54 +1122,64 @@ impl GitPanel {
                 )
             })
             .child(div().flex_1());
-        if selected {
-            row = row.child(
+        // Open file, Discard (Changes only) and the row's action show while
+        // the pointer is on the row; at rest only the status letter shows.
+        let mut actions = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .opacity(0.)
+            .group_hover(CHANGE_ROW, |style| style.opacity(1.))
+            .child(
                 icon_button(
                     id(format!("open-{name}-{path_text}")),
                     "Open file",
-                    small_icon(IconName::File, theme::MUTED),
+                    small_icon(Codicon::GoToFile, theme::MUTED),
                 )
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
                 .test_support(),
             );
-            if group == Group::Unstaged {
-                let target = path.clone();
-                row = row.child(
-                    icon_button(
-                        id(format!("discard-{name}-{path_text}")),
-                        "Discard changes",
-                        small_icon(IconName::Undo2, theme::MUTED),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.discard(ix, target.clone(), window, cx);
-                    }))
-                    .test_support(),
-                );
-            }
+        if group == Group::Unstaged {
+            let target = path.clone();
+            actions = actions.child(
+                icon_button(
+                    id(format!("discard-{name}-{path_text}")),
+                    "Discard changes",
+                    small_icon(Codicon::Discard, theme::MUTED),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.discard(ix, target.clone(), window, cx);
+                }))
+                .test_support(),
+            );
         }
         let (element, label, glyph) = match group {
-            Group::Unstaged => ("stage", format!("Stage {file}"), "+"),
-            Group::Staged => ("unstage", format!("Unstage {file}"), "−"),
-            Group::Merge => ("resolve", format!("Resolve {file}"), "↗"),
+            Group::Unstaged => ("stage", format!("Stage {file}"), Some(Codicon::Add)),
+            Group::Staged => ("unstage", format!("Unstage {file}"), Some(Codicon::Remove)),
+            Group::Merge => ("resolve", format!("Resolve {file}"), None),
+        };
+        let content = match glyph {
+            Some(glyph) => small_icon(glyph, theme::MUTED).into_any_element(),
+            None => div()
+                .text_size(size(theme::TEXT_INPUT))
+                .child("\u{2197}")
+                .into_any_element(),
         };
         let target = path.clone();
-        let action = icon_button(
-            id(format!("{element}-{name}-{path_text}")),
-            label,
-            div().text_size(size(theme::TEXT_INPUT)).child(glyph),
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            let path = target.clone();
-            match group {
-                Group::Unstaged => this.run(ix, Op::Stage(path), window, cx),
-                Group::Staged => this.run(ix, Op::Unstage(path), window, cx),
-                Group::Merge => cx.emit(OpenMerge { repo: ix, path }),
-            }
-        }))
-        .test_support();
-        row.child(action)
+        let action = icon_button(id(format!("{element}-{name}-{path_text}")), label, content)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let path = target.clone();
+                match group {
+                    Group::Unstaged => this.run(ix, Op::Stage(path), window, cx),
+                    Group::Staged => this.run(ix, Op::Unstage(path), window, cx),
+                    Group::Merge => cx.emit(OpenMerge { repo: ix, path }),
+                }
+            }))
+            .test_support();
+        row.group(CHANGE_ROW)
+            .child(actions.child(action))
             .child(
                 div()
                     .flex_shrink_0()
@@ -998,6 +1195,55 @@ impl GitPanel {
             .test_support()
             .into_any_element()
     }
+
+    fn title_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut actions = Vec::new();
+        for (view, element, label, glyph) in [
+            (
+                ChangeView::List,
+                "view-list",
+                "View as List",
+                Codicon::ListFlat,
+            ),
+            (
+                ChangeView::Tree,
+                "view-tree",
+                "View as Tree",
+                Codicon::ListTree,
+            ),
+        ] {
+            let token = if self.view == view {
+                theme::PRIMARY
+            } else {
+                theme::MUTED
+            };
+            actions.push(
+                icon_button(element.into(), label, small_icon(glyph, token))
+                    .aria_selected(self.view == view)
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_view(view, cx)),
+                    )
+                    .test_support()
+                    .into_any_element(),
+            );
+        }
+        actions.push(
+            sidebar::action("git-refresh", "Refresh", Codicon::Refresh)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.refresh(window, cx)))
+                .test_support()
+                .into_any_element(),
+        );
+        actions.push(
+            sidebar::disabled_action(
+                "git-more",
+                "Views and More Actions",
+                Codicon::Ellipsis,
+                NOT_YET,
+            )
+            .into_any_element(),
+        );
+        actions
+    }
 }
 
 /// Where a change row starts: depth 0 under its group, 1 under a directory.
@@ -1011,21 +1257,21 @@ fn inset(depth: u8) -> f32 {
 
 impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let first_toolbar = self
-            .repos
-            .iter()
-            .position(|b| b.status.as_ref().is_some_and(|s| s.dirty()));
-        let mut changes = div()
-            .id("git-changes")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pt(size(theme::SPACE_4))
-            .flex()
-            .flex_col();
-        for ix in 0..self.repos.len() {
-            changes = changes.child(self.render_block(ix, first_toolbar == Some(ix), cx));
-        }
+        let actions = self.title_actions(cx);
+        let changes = self.changes_open.then(|| {
+            let mut changes = div()
+                .id("git-changes")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col();
+            for ix in 0..self.repos.len() {
+                changes = changes.child(self.render_block(ix, cx));
+            }
+            changes.test_support()
+        });
+        let open = self.changes_open;
         div()
             .id("changes-view")
             .key_context(CONTEXT)
@@ -1034,7 +1280,17 @@ impl Render for GitPanel {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(changes.test_support())
+            .child(sidebar::title_row("Source Control", actions))
+            .child(
+                sidebar::section_header("git-section-changes", "Changes", open)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.changes_open = !this.changes_open;
+                        cx.notify();
+                    }))
+                    .test_support(),
+            )
+            .children(changes)
+            .when(!open, |this| this.child(div().flex_1()))
             .child(crate::git_refs::render(self, cx))
             .test_support()
     }
@@ -1168,7 +1424,10 @@ pub(crate) mod tests {
             window.click("right-tab-Changes", cx)
         });
         cx.run_until_parked();
-        assert_eq!(height(cx, window, "repo-api"), px(theme::ROW_HEIGHT));
+        assert_eq!(
+            height(cx, window, "repo-api"),
+            px(theme::REPO_HEADER_HEIGHT)
+        );
         assert_eq!(
             height(cx, window, "group-api-staged"),
             px(theme::ROW_HEIGHT_COMPACT)
@@ -1435,6 +1694,87 @@ pub(crate) mod tests {
             draft_z.focus_handle(cx).is_focused(window)
         });
         assert!(focused);
+    }
+
+    #[gpui_kit::test]
+    fn sections_fold_and_the_header_syncs_and_commits(cx: &mut TestAppContext) {
+        let (window, _) = open_sample(cx);
+        click(cx, window, "git-section-changes");
+        assert!(!present(cx, window, "repo-api"));
+        click(cx, window, "git-section-changes");
+        assert!(present(cx, window, "repo-api"));
+        click(cx, window, "git-section-refs");
+        assert!(!present(cx, window, "refs-title"));
+        assert!(present(cx, window, "git-section-refs"));
+        click(cx, window, "git-section-refs");
+        assert!(present(cx, window, "refs-title"));
+
+        // The current branch's counts come from the branch list.
+        assert_eq!(
+            label(cx, window, "sync-api"),
+            "Synchronize Changes, 0 behind, 1 ahead"
+        );
+        // api has a conflict: its Commit waits, like the button under the field.
+        let commit = with(cx, window, |w, _| w.find("repo-commit-api"));
+        assert_eq!(commit.disabled(), Some(true));
+        // A closed repository with changes shows how many.
+        assert!(present(cx, window, "repo-web"));
+
+        let repo = status(
+            branch(None),
+            vec![FileChange::new("a.rs", ChangeKind::Modified, true)],
+        );
+        let (window, panel) = open_repo(cx, "x", repo.clone());
+        let draft = draft(cx, &panel, 0);
+        type_message(cx, window, &draft, "Fix");
+        click(cx, window, "repo-commit-x");
+        assert!(!present(cx, window, "group-x-staged"));
+        assert_eq!(label(cx, window, "sync-x"), "Synchronize Changes");
+
+        // Refresh reads the status again.
+        repo.set_failing(false);
+        click(cx, window, "git-refresh");
+        assert!(!present(cx, window, "dialog"));
+    }
+
+    #[gpui_kit::test]
+    fn group_headers_unstage_discard_and_stash_everything(cx: &mut TestAppContext) {
+        let changes = || {
+            vec![
+                FileChange::new("a.rs", ChangeKind::Modified, true),
+                FileChange::new("b.rs", ChangeKind::Modified, false),
+                FileChange::new("n.rs", ChangeKind::Untracked, false),
+            ]
+        };
+        let (window, _) = open_repo(cx, "x", status(branch(None), changes()));
+        click(cx, window, "unstage-all-x");
+        assert!(!present(cx, window, "group-x-staged"));
+        assert_eq!(label(cx, window, "group-x-changes"), "Changes 3");
+
+        // Discard All asks first and names the count; Cancel keeps the files.
+        click(cx, window, "discard-all-x");
+        assert_eq!(label(cx, window, "dialog-confirm"), "Discard 3 files");
+        click(cx, window, "dialog-cancel");
+        assert_eq!(label(cx, window, "group-x-changes"), "Changes 3");
+        click(cx, window, "discard-all-x");
+        click(cx, window, "dialog-confirm");
+        assert!(!present(cx, window, "group-x-changes"));
+
+        // Stash Staged keeps the rest; Stash All takes it, and lists the entries.
+        let repo = status(branch(None), changes());
+        let (window, panel) = open_repo(cx, "y", repo.clone());
+        cx.update(|cx| {
+            panel.update(cx, |panel, _| panel.ref_kind = RefKind::Stash);
+        });
+        click(cx, window, "stash-staged-y");
+        assert!(!present(cx, window, "group-y-staged"));
+        assert_eq!(label(cx, window, "group-y-changes"), "Changes 2");
+        click(cx, window, "stash-all-y");
+        assert!(!present(cx, window, "group-y-changes"));
+        assert_eq!(repo.refs(RefKind::Stash).unwrap().len(), 2);
+        assert!(present(cx, window, "ref-item-y-stash@{1}"));
+        // View Changes waits for the diff view of 005.
+        assert!(!present(cx, window, "dialog"));
     }
 
     #[gpui_kit::test]

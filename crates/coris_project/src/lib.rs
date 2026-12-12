@@ -2,18 +2,22 @@
 //!
 //! The Files tab reads a folder through [`read_dir`], keeps what it has read
 //! in a [`FileTree`] (which knows nothing about the screen), and learns about
-//! changes on disk from a [`Watcher`]. Nothing here starts a process or runs
-//! anything from the folder.
+//! changes on disk from a [`Watcher`]. New files and folders are made by
+//! [`create_entry`]. Nothing here starts a process or runs anything from the
+//! folder.
 
+mod create;
 pub mod doc;
 mod ignore_rules;
 mod read;
+pub mod search;
 mod tree;
 mod watch;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+pub use create::{CreateError, NewEntry, create_entry};
 pub use ignore_rules::IgnoreRules;
 pub use read::read_dir;
 pub use tree::{DirState, FileTree, RowKind, TreeRow};

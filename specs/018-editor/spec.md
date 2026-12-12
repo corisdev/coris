@@ -35,7 +35,7 @@ Not part of this feature:
 
 ### Session 2026-12-12
 
-- Q: Single or double click opens a file? → A: A single click selects, a double click opens it in a tab (the Files tab already selects on click). Enter on the selected row also opens it.
+- Q: Single or double click opens a file? → A: A single click selects, a double click opens it in a tab (the Files tab already selects on click). Enter on the selected row also opens it. **Changed 2026-12-12 by the user:** a single click on a file row selects it and opens it; Enter on the selected row still opens it.
 - Q: What does "very large" mean? → A: Files over 5 MiB are refused. The limit is a constant, not a setting.
 - Q: Which encodings? → A: UTF-8 only (with or without BOM). Anything else is treated like a binary file and refused, so nothing is silently corrupted on save.
 - Q: Is a tab a preview that the next open replaces? → A: No. Every open adds a tab; opening a file that is already open selects its tab.
@@ -44,15 +44,15 @@ Not part of this feature:
 
 ### User Story 1 - Open, edit and save a file (Priority: P1)
 
-The developer double-clicks a file in the Files tab. It opens in a tab to the right of Chat and Terminal, with line numbers, a path bar and syntax colours. They type, undo, and press Cmd/Ctrl S to write it to disk.
+The developer clicks a file in the Files tab. It opens in a tab to the right of Chat and Terminal, with line numbers, a path bar and syntax colours. They type, undo, and press Cmd/Ctrl S to write it to disk.
 
 **Why this priority**: Without this there is no editor. Every other story builds on it.
 
-**Independent Test**: Open a folder with a `.rs` file, double-click it, type a character, check the dot on the tab, press Cmd/Ctrl S, and read the file from disk.
+**Independent Test**: Open a folder with a `.rs` file, click it, type a character, check the dot on the tab, press Cmd/Ctrl S, and read the file from disk.
 
 **Acceptance Scenarios**:
 
-1. **Given** the Files tab, **When** the user double-clicks a file row or presses Enter on it, **Then** a tab labelled with the file name opens after the existing center tabs and becomes the active tab.
+1. **Given** the Files tab, **When** the user clicks a file row or presses Enter on it, **Then** a tab labelled with the file name opens after the existing center tabs and becomes the active tab.
 2. **Given** a file that is already open, **When** the user opens it again, **Then** its existing tab is selected and no second tab is added.
 3. **Given** an open file, **When** it renders, **Then** it shows line numbers, a 28 high path bar with the folder names in `muted` and the file name in `foreground-bright`, separated by "›", and colours for the language chosen from the file extension.
 4. **Given** an open file, **When** the user types, deletes, pastes, undoes or redoes, **Then** the text changes accordingly and undo steps back through the edits in order.
@@ -120,11 +120,11 @@ An agent or another tool edits a file that is open in Coris.
 
 ### User Story 5 - Files that are refused (Priority: P2)
 
-The developer double-clicks an image, a build artifact or a huge log.
+The developer clicks an image, a build artifact or a huge log.
 
 **Why this priority**: Opening these as text would freeze the window or corrupt the file.
 
-**Independent Test**: Double-click a PNG, a file over 5 MiB and a file with invalid UTF-8; each shows a message and none opens a tab.
+**Independent Test**: Click a PNG, a file over 5 MiB and a file with invalid UTF-8; each shows a message and none opens a tab.
 
 **Acceptance Scenarios**:
 
@@ -165,7 +165,7 @@ The developer closes Coris and reopens the same workspace.
 
 ### Functional Requirements
 
-- **FR-001**: A double click on a file row, or Enter on the selected row, MUST open the file in a center tab; opening an already open file MUST select its tab.
+- **FR-001**: A click on a file row, or Enter on the selected row, MUST open the file in a center tab; opening an already open file MUST select its tab.
 - **FR-002**: Each open file MUST show line numbers, the path bar of the design, and syntax colours for the language of its extension, plain text when there is none.
 - **FR-003**: The buffer MUST support typing, deleting, selecting, copy, cut, paste, undo and redo.
 - **FR-004**: A buffer that differs from the last saved or loaded text MUST show a dot on its tab; returning to the saved text by undo MUST clear it.

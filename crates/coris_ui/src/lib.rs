@@ -19,14 +19,21 @@ mod editor;
 mod files;
 mod git_panel;
 mod git_refs;
+mod icons;
 mod right_sidebar;
 mod sample;
 mod sample_repo;
+mod search;
+mod searching;
 mod sessions;
+mod sidebar;
 mod startup;
 mod status_bar;
+mod syntax;
 mod theme;
 mod title_bar;
+#[cfg(all(feature = "visual-test", target_os = "macos"))]
+pub mod visual;
 mod widgets;
 mod workspace_actions;
 mod workspace_menu;
@@ -57,6 +64,7 @@ use gpui_kit::{
 use crate::editor::{DocId, Editors, EditorsEvent, FileView, TabInfo};
 use crate::files::{FilesEvent, FilesPanel, SharedWatcher};
 use crate::git_panel::GitPanel;
+use crate::search::{SearchEvent, SearchPanel};
 use crate::startup::Boot;
 use crate::theme::{color, size};
 use crate::widgets::Fonts;
@@ -91,6 +99,7 @@ pub fn run(path: Option<PathBuf>) {
             apply_theme(cx);
             git_panel::init(cx);
             editing::init(cx);
+            searching::init(cx);
             open_main_window(Boot::open(path), cx);
         });
 }
@@ -98,6 +107,7 @@ pub fn run(path: Option<PathBuf>) {
 /// Points the component library's theme at the design tokens, so the parts
 /// it draws (the composer's input) match the rest of the window.
 fn apply_theme(cx: &mut App) {
+    syntax::register_languages();
     Theme::change(ThemeMode::Dark, None, cx);
     let fonts = cx.global::<Fonts>().clone();
     Theme::update(cx, |t| {
@@ -112,6 +122,7 @@ fn apply_theme(cx: &mut App) {
         t.selection = color(theme::SELECTED).into();
         t.title_bar = color(theme::PANEL).into();
         t.title_bar_border = color(theme::BORDER).into();
+        t.highlight_theme = syntax::one_dark_pro();
     });
 }
 
@@ -157,6 +168,7 @@ pub struct Shell {
     composer: Entity<InputState>,
     git: Entity<GitPanel>,
     files: Entity<FilesPanel>,
+    search: Entity<SearchPanel>,
     mark: Arc<Image>,
     workspace: Workspace,
     settings: SettingsStore,
@@ -179,8 +191,21 @@ impl Shell {
             window,
             |this, _, event: &FilesEvent, window, cx| match event {
                 FilesEvent::AddFolder => this.pick_folder_to_add(window, cx),
+                FilesEvent::SaveWorkspace => this.save_as_dialog(window, cx),
                 FilesEvent::Changed => this.save_layout(cx),
                 FilesEvent::Open(path) => this.open_file(path.clone(), window, cx),
+            },
+        )
+        .detach();
+        let search = cx.new(|cx| SearchPanel::new(window, cx));
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, _, event: &SearchEvent, window, cx| match event {
+                SearchEvent::Open(found) => this.open_match(found.clone(), window, cx),
+                SearchEvent::Cleared => this
+                    .editors
+                    .update(cx, |editors, cx| editors.clear_matches(cx)),
             },
         )
         .detach();
@@ -199,6 +224,7 @@ impl Shell {
             },
         )
         .detach();
+        cx.observe(&editors, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.editors
@@ -222,6 +248,7 @@ impl Shell {
             composer: cx.new(|cx| InputState::new(window, cx).placeholder(format!("Ask {agent}"))),
             git: cx.new(|cx| GitPanel::sample(window, cx)),
             files,
+            search,
             mark: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
                 assets::MARK_SVG.to_vec(),
@@ -236,6 +263,7 @@ impl Shell {
         };
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
+        shell.sync_search(cx);
         shell.apply_saved_layout(window, cx);
         shell
     }
@@ -325,6 +353,9 @@ impl Render for Shell {
             .id("shell")
             .key_context(editing::CONTEXT)
             .on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_active(cx)))
+            .on_action(cx.listener(Self::find_in_workspace))
+            .on_action(cx.listener(Self::next_match))
+            .on_action(cx.listener(Self::previous_match))
             .on_action(cx.listener(|this, _: &editing::CloseTab, window, cx| {
                 if let Some(id) = this.active_doc() {
                     this.request_close(id, window, cx);
@@ -359,10 +390,11 @@ impl Render for Shell {
                         self.right,
                         &self.git,
                         &self.files,
+                        &self.search,
                         cx,
                     )),
             )
-            .child(status_bar::render(cx))
+            .child(status_bar::render(self.cursor_position(cx), cx))
             .when(self.menu_open, |this| {
                 let names = self.menu_names();
                 this.child(workspace_menu::render(&self.workspace, &names, cx))
@@ -399,6 +431,7 @@ impl Shell {
                 crumbs: editor::breadcrumb(&roots, &doc.path),
                 state: doc.state.clone(),
                 notice: doc.notice,
+                counter: editors.match_counter(id, cx),
             })
         });
         (tabs, file)
@@ -445,6 +478,7 @@ pub(crate) mod tests {
             apply_theme(cx);
             git_panel::init(cx);
             editing::init(cx);
+            searching::init(cx);
         });
     }
 

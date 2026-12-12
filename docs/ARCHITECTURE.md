@@ -135,7 +135,7 @@ cherry-pick, revert, branch and tag.
 |---|---|---|
 | M0 | Workspace of crates with their boundaries, empty window, CI, docs | **done** |
 | M1 | Multi-folder workspace, Files tab, layered settings, saved layout | a folder opens and its tree can be browsed (**done**) |
-| M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; search and LSP open) | completion and diagnostics from rust-analyzer |
+| M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync | a full commit without leaving the app |
 | M5 | Commit graph | smooth on a repository of 100,000 commits |
