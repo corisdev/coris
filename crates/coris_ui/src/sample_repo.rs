@@ -1,0 +1,372 @@
+//! An in-memory `coris_git::Repository` over the sample data, so the git
+//! panel runs on the design's content before it talks to real repositories
+//! (Part A of `004-git-panel`). It keeps the behavior every implementation
+//! keeps (`specs/004-git-panel/contracts/repository.md`).
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use coris_git::{
+    ChangeKind, CommitId, FileChange, GitError, Head, RefDetail, RefEntry, RefKind, RepoStatus,
+    Repository,
+};
+
+use crate::sample::{SampleRef, SampleRepo};
+
+pub struct SampleRepository {
+    state: Mutex<State>,
+    /// When set, every write fails as git would, so the error dialog can be shown.
+    failing: AtomicBool,
+    commits: AtomicUsize,
+    syncs: AtomicUsize,
+}
+
+struct State {
+    status: RepoStatus,
+    refs: Vec<RefEntry>,
+}
+
+impl SampleRepository {
+    pub fn new(repo: &SampleRepo) -> Self {
+        let status = RepoStatus {
+            head: Head::Branch {
+                name: repo.branch.to_owned(),
+                upstream: repo.upstream.map(str::to_owned),
+            },
+            changes: repo
+                .changes
+                .iter()
+                .map(|c| FileChange::new(c.path, c.kind, c.staged))
+                .collect(),
+        };
+        let now = now();
+        let mut refs = Vec::new();
+        for (kind, list) in [
+            (RefKind::Branch, repo.branches),
+            (RefKind::Remote, repo.remotes),
+            (RefKind::Stash, repo.stashes),
+            (RefKind::Tag, repo.tags),
+        ] {
+            refs.extend(list.iter().map(|r| ref_entry(kind, r, now)));
+        }
+        Self::with(status, refs)
+    }
+
+    /// A repository showing the given status and no refs, for window tests
+    /// of states the sample does not draw (no upstream, a detached HEAD, a
+    /// file both staged and modified again).
+    #[cfg(test)]
+    pub fn from_status(status: RepoStatus) -> Self {
+        Self::with(status, Vec::new())
+    }
+
+    fn with(status: RepoStatus, refs: Vec<RefEntry>) -> Self {
+        Self {
+            state: Mutex::new(State { status, refs }),
+            failing: AtomicBool::new(false),
+            commits: AtomicUsize::new(0),
+            syncs: AtomicUsize::new(0),
+        }
+    }
+
+    /// Makes every write fail with sample git output.
+    #[cfg(test)]
+    pub fn set_failing(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// How many times Sync ran.
+    #[cfg(test)]
+    pub fn sync_count(&self) -> usize {
+        self.syncs.load(Ordering::SeqCst)
+    }
+
+    fn write(
+        &self,
+        path: Option<&Path>,
+        f: impl FnOnce(&mut State) -> Result<(), GitError>,
+    ) -> Result<(), GitError> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(GitError::Command(
+                "error: unable to write the index\nfatal: sample failure".into(),
+            ));
+        }
+        if let Some(path) = path {
+            check_inside(path)?;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut state)
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+fn ref_entry(kind: RefKind, r: &SampleRef, now: i64) -> RefEntry {
+    RefEntry {
+        kind,
+        name: r.name.to_owned(),
+        current: r.current,
+        detail: RefDetail {
+            upstream: r.upstream.map(str::to_owned),
+            ahead: r.ahead,
+            behind: 0,
+            merged: r.merged,
+            url: r.url.map(str::to_owned),
+            message: r.message.map(str::to_owned),
+            time: r.age.map(|age| now - age),
+        },
+    }
+}
+
+/// A path must be relative and stay inside the repository.
+fn check_inside(path: &Path) -> Result<(), GitError> {
+    let inside = path
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if inside {
+        Ok(())
+    } else {
+        Err(GitError::Command(format!(
+            "fatal: {}: is outside repository",
+            path.display()
+        )))
+    }
+}
+
+fn not_changed(path: &Path) -> GitError {
+    GitError::Command(format!(
+        "error: pathspec '{}' did not match any files",
+        path.display()
+    ))
+}
+
+/// Moves the unstaged side of `path` to the index, merging with a staged side.
+fn stage_path(changes: &mut Vec<FileChange>, path: &Path) -> Result<(), GitError> {
+    let ix = changes
+        .iter()
+        .position(|c| c.path == path && !c.staged && c.kind != ChangeKind::Conflicted)
+        .ok_or_else(|| not_changed(path))?;
+    let change = changes.remove(ix);
+    if !changes.iter().any(|c| c.path == path && c.staged) {
+        let kind = match change.kind {
+            ChangeKind::Untracked => ChangeKind::Added,
+            kind => kind,
+        };
+        changes.insert(ix, FileChange::new(change.path, kind, true));
+    }
+    Ok(())
+}
+
+impl Repository for SampleRepository {
+    fn status(&self) -> Result<RepoStatus, GitError> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(state.status.clone())
+    }
+
+    fn stage(&self, path: &Path) -> Result<(), GitError> {
+        self.write(Some(path), |s| stage_path(&mut s.status.changes, path))
+    }
+
+    fn unstage(&self, path: &Path) -> Result<(), GitError> {
+        self.write(Some(path), |s| {
+            let changes = &mut s.status.changes;
+            let ix = changes
+                .iter()
+                .position(|c| c.path == path && c.staged)
+                .ok_or_else(|| not_changed(path))?;
+            let change = changes.remove(ix);
+            if !changes.iter().any(|c| c.path == path && !c.staged) {
+                let kind = match change.kind {
+                    ChangeKind::Added => ChangeKind::Untracked,
+                    kind => kind,
+                };
+                changes.insert(ix, FileChange::new(change.path, kind, false));
+            }
+            Ok(())
+        })
+    }
+
+    fn stage_all(&self) -> Result<(), GitError> {
+        self.write(None, |s| {
+            let paths: Vec<PathBuf> = s
+                .status
+                .changes
+                .iter()
+                .filter(|c| !c.staged && c.kind != ChangeKind::Conflicted)
+                .map(|c| c.path.clone())
+                .collect();
+            for path in paths {
+                stage_path(&mut s.status.changes, &path)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn discard(&self, path: &Path) -> Result<(), GitError> {
+        self.write(Some(path), |s| {
+            let changes = &mut s.status.changes;
+            let ix = changes
+                .iter()
+                .position(|c| c.path == path && !c.staged && c.kind != ChangeKind::Conflicted)
+                .ok_or_else(|| not_changed(path))?;
+            changes.remove(ix);
+            Ok(())
+        })
+    }
+
+    fn commit(&self, message: &str) -> Result<CommitId, GitError> {
+        if message.trim().is_empty() {
+            return Err(GitError::Command(
+                "Aborting commit due to empty commit message.".into(),
+            ));
+        }
+        self.write(None, |s| {
+            let changes = &mut s.status.changes;
+            if changes.iter().any(|c| c.kind == ChangeKind::Conflicted) {
+                return Err(GitError::Command(
+                    "error: Committing is not possible because you have unmerged files.".into(),
+                ));
+            }
+            if !changes.iter().any(|c| c.staged) {
+                return Err(GitError::NothingToCommit);
+            }
+            changes.retain(|c| !c.staged);
+            Ok(())
+        })?;
+        let n = self.commits.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(CommitId(format!("{n:040x}")))
+    }
+
+    fn refs(&self, kind: RefKind) -> Result<Vec<RefEntry>, GitError> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(state
+            .refs
+            .iter()
+            .filter(|r| r.kind == kind)
+            .cloned()
+            .collect())
+    }
+
+    fn sync(&self) -> Result<(), GitError> {
+        self.write(None, |s| match &s.status.head {
+            Head::Detached { .. } => Err(GitError::Command("fatal: not on a branch".into())),
+            Head::Branch { upstream: None, .. } => Err(GitError::Command(
+                "fatal: the current branch has no upstream branch".into(),
+            )),
+            Head::Branch { .. } => Ok(()),
+        })?;
+        self.syncs.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample;
+
+    fn api() -> SampleRepository {
+        SampleRepository::new(&sample::REPOS[0])
+    }
+
+    fn sides(repo: &SampleRepository, path: &str) -> Vec<(ChangeKind, bool)> {
+        repo.status()
+            .unwrap()
+            .changes
+            .into_iter()
+            .filter(|c| c.path == Path::new(path))
+            .map(|c| (c.kind, c.staged))
+            .collect()
+    }
+
+    #[test]
+    fn stage_and_unstage_move_a_file_between_sides() {
+        let repo = api();
+        repo.stage(Path::new("tests/refund.rs")).unwrap();
+        assert_eq!(
+            sides(&repo, "tests/refund.rs"),
+            vec![(ChangeKind::Added, true)]
+        );
+        repo.unstage(Path::new("tests/refund.rs")).unwrap();
+        assert_eq!(
+            sides(&repo, "tests/refund.rs"),
+            vec![(ChangeKind::Untracked, false)]
+        );
+    }
+
+    #[test]
+    fn stage_all_leaves_conflicts() {
+        let repo = api();
+        repo.stage_all().unwrap();
+        let status = repo.status().unwrap();
+        assert!(
+            status
+                .changes
+                .iter()
+                .all(|c| c.staged || c.kind == ChangeKind::Conflicted)
+        );
+        assert_eq!(
+            sides(&repo, "src/routes/mod.rs"),
+            vec![(ChangeKind::Conflicted, false)]
+        );
+    }
+
+    #[test]
+    fn discard_keeps_the_staged_side() {
+        let repo = SampleRepository::from_status(RepoStatus {
+            head: Head::Branch {
+                name: "main".into(),
+                upstream: None,
+            },
+            changes: vec![
+                FileChange::new("a.rs", ChangeKind::Modified, true),
+                FileChange::new("a.rs", ChangeKind::Modified, false),
+            ],
+        });
+        repo.discard(Path::new("a.rs")).unwrap();
+        assert_eq!(sides(&repo, "a.rs"), vec![(ChangeKind::Modified, true)]);
+    }
+
+    #[test]
+    fn commit_needs_staged_files_and_no_conflict() {
+        let repo = api();
+        assert!(matches!(repo.commit("x"), Err(GitError::Command(_))));
+        repo.discard(Path::new("tests/refund.rs")).unwrap();
+        let clean = SampleRepository::new(&sample::REPOS[2]);
+        assert_eq!(clean.commit("x"), Err(GitError::NothingToCommit));
+    }
+
+    #[test]
+    fn paths_outside_the_repository_are_refused() {
+        let repo = api();
+        assert!(repo.stage(Path::new("../other/file")).is_err());
+        assert!(repo.discard(Path::new("/etc/hosts")).is_err());
+    }
+
+    #[test]
+    fn a_failing_repository_fails_every_write() {
+        let repo = api();
+        repo.set_failing(true);
+        assert!(matches!(
+            repo.stage(Path::new("tests/refund.rs")),
+            Err(GitError::Command(_))
+        ));
+        assert_eq!(
+            sides(&repo, "tests/refund.rs"),
+            vec![(ChangeKind::Untracked, false)]
+        );
+    }
+
+    #[test]
+    fn sync_needs_an_upstream() {
+        assert!(api().sync().is_ok());
+        assert!(SampleRepository::new(&sample::REPOS[1]).sync().is_err());
+    }
+}

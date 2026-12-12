@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+coris_git = { path = "crates/coris_git" }
 coris_settings = { path = "crates/coris_settings" }
 coris_ui = { path = "crates/coris_ui" }
 
@@ -23,6 +24,13 @@ gpui-kit = { version = "0.13", features = ["tree-sitter"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+
+# Git: reads through libgit2, built in; writes and the network go through the
+# `git` CLI, so no network or TLS features.
+git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+
+# Development
+tempfile = "3"
 toml = "1"
 
 [workspace.lints.rust]

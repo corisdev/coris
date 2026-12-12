@@ -2,20 +2,22 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
+    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div,
 };
 
-use crate::sample::{self, Change, TreeRow};
+use crate::git_panel::GitPanel;
+use crate::sample::{self, TreeRow};
 use crate::theme::{self, color, size};
 use crate::widgets::{chip, dot};
 use crate::{RightTab, Shell};
 
-pub fn render(tab: RightTab, cx: &mut Context<Shell>) -> impl IntoElement {
+pub fn render(tab: RightTab, git: &Entity<GitPanel>, cx: &mut Context<Shell>) -> impl IntoElement {
+    let changed = git.read(cx).changed_paths();
     let content: AnyElement = match tab {
         RightTab::Files => files().into_any_element(),
-        RightTab::Changes => changes().into_any_element(),
+        RightTab::Changes => git.clone().into_any_element(),
         RightTab::Search => search().into_any_element(),
     };
     div()
@@ -50,7 +52,7 @@ pub fn render(tab: RightTab, cx: &mut Context<Shell>) -> impl IntoElement {
                         .child(
                             chip()
                                 .h(size(theme::CHIP_HEIGHT_SMALL))
-                                .child(sample::CHANGES.len().to_string()),
+                                .child(changed.to_string()),
                         )
                         .test_support(),
                 )
@@ -190,90 +192,6 @@ fn tree_row(entry: &TreeRow) -> impl IntoElement {
         item = item.child(letter);
     }
     item
-}
-
-fn changes() -> impl IntoElement {
-    let staged: Vec<&Change> = sample::CHANGES.iter().filter(|c| c.staged).collect();
-    let unstaged: Vec<&Change> = sample::CHANGES.iter().filter(|c| !c.staged).collect();
-    div()
-        .id("changes-view")
-        .pt(size(theme::SPACE_4))
-        .flex()
-        .flex_col()
-        .child(change_group("Staged Changes", &staged))
-        .child(change_group("Changes", &unstaged))
-        .test_support()
-}
-
-fn change_group(title: &'static str, changes: &[&Change]) -> impl IntoElement {
-    let mut group = div().flex().flex_col().child(
-        div()
-            .h(size(theme::ROW_HEIGHT_COMPACT))
-            .pl(size(theme::SPACE_20))
-            .pr(size(theme::SPACE_8))
-            .flex()
-            .items_center()
-            .gap(size(theme::SPACE_6))
-            .child(div().text_color(color(theme::MUTED)).child("▾"))
-            .child(
-                div()
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(title),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .min_w(size(theme::BADGE_MIN_WIDTH))
-                    .h(size(theme::BADGE_SIZE))
-                    .px(size(theme::SPACE_5))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(color(theme::BORDER_STRONG))
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .text_size(size(theme::TEXT_XS))
-                    .child(changes.len().to_string()),
-            ),
-    );
-    for change in changes {
-        group = group.child(
-            div()
-                .h(size(theme::ROW_HEIGHT_COMPACT))
-                .pl(size(theme::CHANGE_ROW_INSET))
-                .pr(size(theme::SPACE_8))
-                .flex()
-                .items_center()
-                .gap(size(theme::SPACE_6))
-                .whitespace_nowrap()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(color(change.color))
-                        .child(change.name),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::MUTED))
-                        .child(change.dir),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(size(theme::CHANGE_STATUS_WIDTH))
-                        .flex()
-                        .justify_end()
-                        .text_color(color(change.color))
-                        .child(change.status),
-                ),
-        );
-    }
-    group
 }
 
 fn search() -> impl IntoElement {

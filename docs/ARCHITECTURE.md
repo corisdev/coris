@@ -52,7 +52,8 @@ added by the milestone that first uses it.
 | Text buffer | the `gpui-component` editor's own rope | M2 |
 | LSP | `lsp-types` 0.97 (the version `gpui-component` uses), own stdio client | M2 |
 | Terminal | `portable-pty` 0.9, `alacritty_terminal` 0.26 | M3 |
-| Git | `git2` 0.21 for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push | M4 |
+| Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push | in use |
+| Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
 | Agents | `agent-client-protocol` 5 | M6 |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in

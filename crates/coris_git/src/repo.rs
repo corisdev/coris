@@ -1,0 +1,283 @@
+//! `GitRepository`: reads with `git2`, writes and the network through the
+//! `git` CLI, so hooks, filters, signing and credential helpers behave as in
+//! a terminal (research R2).
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Write as _};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::status::git_error;
+use crate::{
+    ChangeKind, CommitId, GitError, Group, Head, RefEntry, RefKind, RepoStatus, Repository, refs,
+    status,
+};
+
+/// A repository on disk. Holds no open handle: every call opens it again, so
+/// one instance can be shared across threads (research R3).
+#[derive(Debug, Clone)]
+pub struct GitRepository {
+    root: PathBuf,
+    git: PathBuf,
+}
+
+impl GitRepository {
+    /// Opens the repository that contains `path`.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, GitError> {
+        let path = path.as_ref();
+        let not_a_repo = || GitError::NotARepository(path.to_path_buf());
+        let repo = git2::Repository::discover(path).map_err(|_| not_a_repo())?;
+        let root = repo.workdir().ok_or_else(not_a_repo)?.to_path_buf();
+        Ok(Self {
+            root,
+            git: PathBuf::from("git"),
+        })
+    }
+
+    /// Uses `git` as the program for writes instead of `git` on `PATH`.
+    pub fn with_git(mut self, git: impl Into<PathBuf>) -> Self {
+        self.git = git.into();
+        self
+    }
+
+    /// The working tree's root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn repo(&self) -> Result<git2::Repository, GitError> {
+        git2::Repository::open(&self.root).map_err(git_error)
+    }
+
+    /// Runs the git program in the root: no shell, no prompt for
+    /// credentials. A non-zero exit returns its output, trimmed.
+    fn run_git<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        stdin: Option<&[u8]>,
+    ) -> Result<String, GitError> {
+        let mut command = Command::new(&self.git);
+        command
+            .args(args)
+            .current_dir(&self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => GitError::GitMissing,
+            _ => GitError::Command(e.to_string()),
+        })?;
+        if let Some(input) = stdin
+            && let Some(mut pipe) = child.stdin.take()
+        {
+            pipe.write_all(input)
+                .map_err(|e| GitError::Command(e.to_string()))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| GitError::Command(e.to_string()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if output.status.success() {
+            return Ok(stdout);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let text = match (stderr.is_empty(), stdout.is_empty()) {
+            (false, false) => format!("{stderr}\n{stdout}"),
+            (false, true) => stderr,
+            (true, _) => stdout,
+        };
+        Err(GitError::Command(text))
+    }
+
+    fn run_on_path(&self, args: &[&str], path: &Path) -> Result<(), GitError> {
+        inside(path)?;
+        let mut all: Vec<OsString> = args.iter().map(OsString::from).collect();
+        all.push("--".into());
+        all.push(path.as_os_str().to_owned());
+        self.run_git(&all, None).map(drop)
+    }
+
+    fn head_is_unborn(&self) -> Result<bool, GitError> {
+        Ok(self.repo()?.head().is_err())
+    }
+
+    /// Whether committing now would record anything: the index differs from
+    /// HEAD (or, before the first commit, holds a file).
+    fn index_differs_from_head(&self) -> Result<bool, GitError> {
+        let repo = self.repo()?;
+        let index = repo.index().map_err(git_error)?;
+        let tree = match repo.head() {
+            Ok(head) => Some(head.peel_to_tree().map_err(git_error)?),
+            Err(_) => return Ok(!index.is_empty()),
+        };
+        let diff = repo
+            .diff_tree_to_index(tree.as_ref(), Some(&index), None)
+            .map_err(git_error)?;
+        Ok(diff.deltas().len() > 0)
+    }
+
+    fn has_conflicts(&self) -> Result<bool, GitError> {
+        let repo = self.repo()?;
+        let index = repo.index().map_err(git_error)?;
+        Ok(index.has_conflicts())
+    }
+}
+
+/// A path must be relative and stay inside the repository.
+fn inside(path: &Path) -> Result<(), GitError> {
+    let ok = path.components().next().is_some()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if ok {
+        Ok(())
+    } else {
+        Err(GitError::Command(format!(
+            "fatal: {}: is outside repository",
+            path.display()
+        )))
+    }
+}
+
+impl Repository for GitRepository {
+    fn status(&self) -> Result<RepoStatus, GitError> {
+        status::read(&self.repo()?)
+    }
+
+    fn stage(&self, path: &Path) -> Result<(), GitError> {
+        self.run_on_path(&["add", "-A"], path)
+    }
+
+    fn unstage(&self, path: &Path) -> Result<(), GitError> {
+        if self.head_is_unborn()? {
+            self.run_on_path(&["rm", "--cached", "-q"], path)
+        } else {
+            self.run_on_path(&["restore", "--staged"], path)
+        }
+    }
+
+    fn stage_all(&self) -> Result<(), GitError> {
+        let status = self.status()?;
+        let mut paths: Vec<u8> = Vec::new();
+        for change in &status.changes {
+            if crate::group(change) == Group::Unstaged {
+                paths.extend_from_slice(change.path.as_os_str().as_encoded_bytes());
+                paths.push(0);
+            }
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.run_git(
+            &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            Some(&paths),
+        )
+        .map(drop)
+    }
+
+    fn discard(&self, path: &Path) -> Result<(), GitError> {
+        inside(path)?;
+        let untracked = self
+            .status()?
+            .changes
+            .iter()
+            .any(|c| c.path == path && c.kind == ChangeKind::Untracked);
+        if untracked {
+            self.run_on_path(&["clean", "-f", "-q"], path)
+        } else {
+            self.run_on_path(&["restore"], path)
+        }
+    }
+
+    fn commit(&self, message: &str) -> Result<CommitId, GitError> {
+        if !self.index_differs_from_head()? {
+            return Err(GitError::NothingToCommit);
+        }
+        self.run_git(&["commit", "-q", "-F", "-"], Some(message.as_bytes()))?;
+        let repo = self.repo()?;
+        let id = repo.refname_to_id("HEAD").map_err(git_error)?;
+        Ok(CommitId(id.to_string()))
+    }
+
+    fn refs(&self, kind: RefKind) -> Result<Vec<RefEntry>, GitError> {
+        refs::read(&mut self.repo()?, kind)
+    }
+
+    fn sync(&self) -> Result<(), GitError> {
+        match status::head(&self.repo()?)? {
+            Head::Detached { .. } => {
+                return Err(GitError::Command("fatal: not on a branch".into()));
+            }
+            Head::Branch {
+                upstream: None,
+                name,
+            } => {
+                return Err(GitError::Command(format!(
+                    "fatal: the branch {name} has no upstream branch"
+                )));
+            }
+            Head::Branch { .. } => {}
+        }
+        if let Err(error) = self.run_git(&["pull", "--no-rebase", "--no-edit"], None) {
+            return Err(if self.has_conflicts()? {
+                GitError::Conflict
+            } else {
+                error
+            });
+        }
+        self.run_git(&["push"], None).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo() -> (tempfile::TempDir, GitRepository) {
+        let dir = tempfile::tempdir().unwrap();
+        git2::Repository::init(dir.path()).unwrap();
+        let repo = GitRepository::open(dir.path()).unwrap();
+        (dir, repo)
+    }
+
+    #[test]
+    fn a_missing_git_is_reported() {
+        let (_dir, repo) = repo();
+        let repo = repo.with_git("/nonexistent/bin/git");
+        std::fs::write(repo.root().join("a.txt"), "a").unwrap();
+        assert_eq!(repo.stage(Path::new("a.txt")), Err(GitError::GitMissing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_never_prompts() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (dir, repo) = repo();
+        let script = dir.path().join("fake-git");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"prompt=$GIT_TERMINAL_PROMPT\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = repo.with_git(&script);
+        let Err(GitError::Command(output)) = repo.stage(Path::new("a.txt")) else {
+            panic!("the script exits 1");
+        };
+        assert_eq!(output, "prompt=0");
+    }
+
+    #[test]
+    fn paths_must_stay_inside() {
+        assert!(inside(Path::new("src/a.rs")).is_ok());
+        assert!(inside(Path::new("../a.rs")).is_err());
+        assert!(inside(Path::new("/etc/hosts")).is_err());
+        assert!(inside(Path::new("")).is_err());
+    }
+}

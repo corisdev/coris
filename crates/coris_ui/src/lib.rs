@@ -12,8 +12,12 @@
 mod assets;
 mod chat;
 mod composer;
+mod dialog;
+mod git_panel;
+mod git_refs;
 mod right_sidebar;
 mod sample;
+mod sample_repo;
 mod sessions;
 mod status_bar;
 mod theme;
@@ -30,6 +34,7 @@ use gpui_kit::{
     WindowOptions, div, point,
 };
 
+use crate::git_panel::GitPanel;
 use crate::theme::{color, size};
 use crate::widgets::Fonts;
 
@@ -60,6 +65,7 @@ pub fn run() {
             gpui_kit::init(cx);
             Fonts::install(cx);
             apply_theme(cx);
+            git_panel::init(cx);
             open_main_window(cx);
         });
 }
@@ -118,6 +124,7 @@ pub struct Shell {
     center: CenterTab,
     right: RightTab,
     composer: Entity<InputState>,
+    git: Entity<GitPanel>,
     mark: Arc<Image>,
 }
 
@@ -128,6 +135,7 @@ impl Shell {
             center: CenterTab::Chat,
             right: RightTab::Files,
             composer: cx.new(|cx| InputState::new(window, cx).placeholder(format!("Ask {agent}"))),
+            git: cx.new(|cx| GitPanel::sample(window, cx)),
             mark: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
                 assets::MARK_SVG.to_vec(),
@@ -166,30 +174,31 @@ impl Render for Shell {
                     .flex()
                     .child(sessions::render(cx))
                     .child(chat::render(self.center, &self.composer, cx))
-                    .child(right_sidebar::render(self.right, cx)),
+                    .child(right_sidebar::render(self.right, &self.git, cx)),
             )
             .child(status_bar::render(cx))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{Entity, Pixels, TestAppContext, WindowHandle, px};
 
     use super::*;
 
-    fn setup(cx: &mut TestAppContext) {
+    pub(crate) fn setup(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             Fonts::install(cx);
             apply_theme(cx);
+            git_panel::init(cx);
         });
     }
 
     /// Opens the shell in a headless window of the given size.
-    fn open(
+    pub(crate) fn open(
         cx: &mut TestAppContext,
         width: f32,
         height: f32,
