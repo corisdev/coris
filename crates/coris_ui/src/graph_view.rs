@@ -852,7 +852,10 @@ fn render_details(
             // The wheel over the files moves only the files while they have
             // more to show: a div does not stop the event, and the table
             // under it would scroll at the same time.
+            // The scrollbar sits on this wrapper, which does not scroll: on
+            // the scrolling list itself it would move away with the files.
             div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -864,7 +867,8 @@ fn render_details(
                         }
                     }
                 })
-                .child(tree.vertical_scrollbar(files_scroll).test_support()),
+                .child(tree.test_support())
+                .vertical_scrollbar(files_scroll),
         )
         .child(
             div()
@@ -1442,6 +1446,7 @@ impl Shell {
         let focus = self.graph.read(cx).focus.clone();
         let graph = self.graph.clone();
         let diffs = self.diffs.clone();
+        let table_scroll = list_state.clone();
         let rows_list = list(list_state, {
             let mono = mono.clone();
             let shell = shell.clone();
@@ -1496,6 +1501,7 @@ impl Shell {
         let empty = rows == 0 && !loading;
         let list_area = div()
             .id("graph-rows")
+            .relative()
             .track_focus(&focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.graph_key(event, cx)))
             .flex_1()
@@ -1533,7 +1539,8 @@ impl Shell {
                         .child("Loading\u{2026}")
                         .test_support(),
                 )
-            });
+            })
+            .when(rows > 0, |this| this.vertical_scrollbar(&table_scroll));
 
         let menu = menu.map(|_| self.graph_menu_backdrop(cx));
         let commit_menu = commit_menu.map(|(id, at)| self.graph_commit_menu(id, at, &shell, cx));
