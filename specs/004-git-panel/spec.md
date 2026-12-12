@@ -40,6 +40,10 @@ This feature is delivered in two parts that can ship separately.
 - Q: Is the single click on a change row still select-only? → A: No: `021-source-control-review` wires it. A click on a row in Changes or Staged Changes opens the diff tab of that file (Merge Changes rows only select); View Changes and View Staged Changes open the group's diff; the header's branch button opens the branch picker.
 - Q: Should the spec mention fetch, when there is no Fetch button or operation? → A: No: fetch is removed; Sync's pull already brings remote changes in, and a Fetch action waits for the More menu's design.
 
+### Session 2026-12-13
+
+- Q: Should Sync always merge, even when the user's git configuration asks pull to rebase? (asked by the user after Sync left an empty merge commit on `main` where `pull.rebase = true` and `merge.ff = false`) → A: No: Sync pulls the way `git pull` does in a terminal and VS Code's Sync with `git.rebaseWhenSync`: it rebases when `branch.<name>.rebase` or `pull.rebase` asks for it, and merges otherwise, as before. If a rebase stops on conflicts, the push does not run, the conflicted files appear under Merge Changes and the rebase stays in progress, to be continued or aborted as in `025-interactive-rebase`. Not built yet (tasks T059, T060).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - See changes per repository (Priority: P1)
@@ -143,7 +147,7 @@ The developer works in a real workspace and the panel reflects the repositories 
 2. **Given** a file changed on disk, **When** the change is saved, **Then** the block updates without the user pressing anything.
 3. **Given** the ref panel, **When** the user presses Refresh, **Then** the refs of the active tab are read again for every repository; the other kinds are read again when their tab is selected.
 4. **Given** "Discard changes" on a file, **When** the user presses it, **Then** the destructive dialog of `Dialogs.dc.html` opens: title "Discard changes in 1 file?" (Discard acts on one file), the file name in the code font and "… go back to the last commit. This can't be undone.", Cancel as the default (focused, Enter and Escape cancel) and a `danger` button that names what is lost ("Discard 1 file"); on confirm the file's unstaged changes are discarded (an untracked file is deleted), on cancel nothing changes
-5. **Given** the Sync button in a repository header, **When** the user presses it, **Then** the current branch is pulled from its upstream and then pushed to it; if the pull stops on conflicts, the push does not run and the conflicted files appear under Merge Changes; when there is nothing to pull or push, Sync ends without a message
+5. **Given** the Sync button in a repository header, **When** the user presses it, **Then** the current branch is pulled from its upstream (rebased when the user's git configuration sets `branch.<name>.rebase` or `pull.rebase`, merged otherwise) and then pushed to it; if the pull stops on conflicts, the push does not run and the conflicted files appear under Merge Changes (a stopped rebase stays in progress); when there is nothing to pull or push, Sync ends without a message
 6. **Given** a commit, pull or push that fails, **When** git reports the error, **Then** the error dialog of `Dialogs.dc.html` opens: what failed and what to do next as the title and text, git's output in a collapsible "Details" block with Copy (the dialog widens from 440 to 520 when it is open), Close, and a next step when there is one (for a rejected push, "Pull and retry"); the commit message and staging stay as they were.
 7. **Given** a folder that is not trusted (`015-settings-permissions`, Trusted folders), **When** the user presses Stage, Unstage, Stage all, Discard, Commit or Sync for the first time, **Then** the warning dialog of `Dialogs.dc.html` opens before git runs, saying that the repository can run its own hooks and commands; Cancel is the default and nothing runs; "Trust and continue" marks the folder Trusted and the action goes on; later writes in that folder do not ask.
 
@@ -188,7 +192,7 @@ The developer works in a real workspace and the panel reflects the repositories 
 - **FR-013**: Pull and push MUST use the user's own git credential helper and SSH agent; Coris stores no credentials (constitution IV).
 - **FR-014**: "Ask the agent to write the message" MUST fill the field with a message proposed by the session's agent for the staged changes, which the user can edit before committing.
 - **FR-015**: Which branches were created by an agent MUST be known from Coris's own session records, not guessed from the branch name.
-- **FR-017**: Sync MUST pull and then push the current branch, and MUST NOT push when the pull fails or leaves conflicts. Sync MUST be disabled, with a tooltip giving the reason, when HEAD is detached or the current branch has no upstream.
+- **FR-017**: Sync MUST pull and then push the current branch, and MUST NOT push when the pull fails or leaves conflicts. The pull MUST rebase when the user's git configuration sets `branch.<name>.rebase` or `pull.rebase` to rebase, and merge otherwise. Sync MUST be disabled, with a tooltip giving the reason, when HEAD is detached or the current branch has no upstream.
 - **FR-019**: In a folder that is not trusted, the first Stage, Unstage, Stage all, Discard, Commit or Sync MUST open the warning dialog before git runs; only "Trust and continue" lets it run, and it MUST save the folder as trusted in the user's data, never in a file inside the folder (constitution III).
 
 ### Key Entities
