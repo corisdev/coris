@@ -38,9 +38,37 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 ## Requirements
 
 - **FR-001**: Every write MUST run through the git program after the trust check of `004-git-panel`, never through hooks the user did not expect (same rule as `005` FR on commit operations).
-- **FR-002**: A failed or conflicting operation MUST leave the repository as it was.
+- **FR-002**: A failed or conflicting Add Tag, Merge or Reset MUST leave the branch, index and working tree as they were. A failed Fetch MUST NOT change the branch, index or working tree; remote-tracking refs that git updated before the failure may stay updated.
 - **FR-003**: Hard reset MUST say how many local changes it throws away before it runs.
 - **FR-004**: Fetch MUST NOT block the window; the walker is rebuilt when it ends.
+
+## Edge Cases
+
+- HEAD is detached: Merge and Reset act on HEAD, and their dialogs say "HEAD" instead of a branch name.
+- The commit is HEAD or already merged: Merge changes nothing and says "<branch> already contains this commit".
+- A merge, cherry-pick or revert is already in progress: git refuses, and Coris does not abort the user's operation.
+- The repository has no remote: Fetch succeeds and does nothing.
+- Fetch needs a credential that the helper or SSH agent does not give: the error dialog shows git's output. Coris never prompts for it (constitution IV).
+- A write is asked for while the repository's block is busy (a fetch or another write is running): the commit menu's write entries are faded and do nothing.
+
+## Success Criteria
+
+- **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
+- **SC-002**: At 1440×900, the find bar is 32 high, and the dialogs use the sizes and tokens of `Dialogs.dc.html` within 1 px.
+- **SC-003**: Every conflicting or failed operation in `tests/operations.rs` leaves HEAD, the index and the working tree unchanged (FR-002).
+- **SC-004**: While a Fetch is running, the graph still scrolls and selects rows.
+
+## Deviations from the design
+
+| Where | Design | Built | Why |
+|---|---|---|---|
+| Add Tag, Merge, Reset dialogs | Not drawn; `Dialogs.dc.html` has only alert levels | The alert frame: Add Tag and Merge at the info level (the badge of "Claude Code was updated"), Reset at the warning level; a name field and a message field for the tag, three radios for the reset | Same tokens as the designed dialogs. |
+| Find | Only the button is drawn | A 32-high bar under the toolbar; it matches the loaded rows only, and the count reads "N of M+" while more history can load | The walk is paged; searching unloaded history would read every commit (research R5). |
+| Fetch progress | Not drawn | The cloud icon turns into a loader icon (not animated) with the tooltip "Fetching…", and the button does nothing until the fetch ends | It is the smallest sign of progress that fits the icon button and keeps window tests free of a running animation. |
+| Merge | Not drawn | Always `--no-ff`, with git's default message | Acceptance scenario 2 asks for a merge commit. |
+| Keymap | `017` FR-008 lists the defaults | Adds the action "Find in Git Graph" (Cmd+F on macOS, Ctrl+F on Linux) in the graph's key context | The design draws a Find button with no key. |
+| Prune | "with prune as an option" | `fetch(prune)` in `coris_git`; the button passes `false`, so git's `fetch.prune` config decides | `026-settings-git` owns the setting. |
+| Commit menu while busy | Not drawn | The write entries are faded while the repository's block runs a git call | A write pressed then would otherwise do nothing without saying so. |
 
 ## Out of scope
 
