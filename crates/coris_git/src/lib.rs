@@ -8,13 +8,18 @@
 //!
 //! No `git2` type appears in this crate's public API (constitution V).
 
+mod branch;
+mod diff;
 mod refs;
 mod repo;
 mod rules;
 mod status;
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+pub use branch::is_valid_branch_name;
+pub use diff::hunk_patch;
 pub use repo::GitRepository;
 pub use rules::{commit_action, group, rows, status_letter};
 
@@ -237,6 +242,98 @@ pub struct RefDetail {
     pub time: Option<i64>,
 }
 
+/// Which two versions of a file a diff compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DiffSide {
+    /// The index against the working tree (the Changes group).
+    Unstaged,
+    /// HEAD against the index (the Staged Changes group).
+    Staged,
+}
+
+impl DiffSide {
+    /// The side of a panel group; Merge Changes has no diff.
+    pub fn from_group(group: Group) -> Option<DiffSide> {
+        match group {
+            Group::Unstaged => Some(DiffSide::Unstaged),
+            Group::Staged => Some(DiffSide::Staged),
+            Group::Merge => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub old_no: Option<u32>,
+    pub new_no: Option<u32>,
+    /// Without the trailing newline.
+    pub text: String,
+    /// The line has no newline at the end of the file.
+    pub no_newline: bool,
+    /// Byte range of the line in [`FileDiff::old_text`].
+    pub old_range: Option<Range<usize>>,
+    /// Byte range of the line in [`FileDiff::new_text`].
+    pub new_range: Option<Range<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hunk {
+    pub index: usize,
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    /// The full `@@ ... @@` line, with the section text git adds.
+    pub header: String,
+    pub lines: Vec<DiffLine>,
+}
+
+/// One file's diff on one side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: PathBuf,
+    pub old_path: Option<PathBuf>,
+    pub side: DiffSide,
+    pub status: ChangeKind,
+    pub binary: bool,
+    pub hunks: Vec<Hunk>,
+    pub old_text: Option<String>,
+    pub new_text: Option<String>,
+    pub added: usize,
+    pub removed: usize,
+    pub new_file: bool,
+    pub deleted_file: bool,
+    pub old_mode: u32,
+    pub new_mode: u32,
+}
+
+/// A branch the picker offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchChoice {
+    /// `main`, or `origin/feature` for a remote branch.
+    pub name: String,
+    pub remote: bool,
+    pub current: bool,
+    pub upstream: Option<String>,
+    /// Seconds since the epoch of the last commit.
+    pub time: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchOutcome {
+    Switched,
+    /// Migrate Changes applied the stash with conflicts; the stash is kept.
+    MigratedWithConflicts,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitError {
     #[error("not a git repository: {0}")]
@@ -255,6 +352,15 @@ pub enum GitError {
     Conflict,
     #[error("nothing to commit: the index equals HEAD")]
     NothingToCommit,
+    /// A switch refused because these local or untracked files would be
+    /// overwritten.
+    #[error("local changes would be overwritten: {}", .files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "))]
+    WouldOverwrite { files: Vec<PathBuf> },
+    #[error("{0}")]
+    InvalidBranchName(String),
+    /// The implementation does not offer this call (test doubles).
+    #[error("not supported by this repository")]
+    Unsupported,
 }
 
 /// One repository in the workspace, as the git panel uses it.
@@ -298,6 +404,20 @@ pub trait Repository: Send + Sync {
     /// its upstream. `Err(Conflict)` without pushing when the pull leaves
     /// conflicts.
     fn sync(&self) -> Result<(), GitError>;
+    /// One file's diff on one side.
+    fn diff(&self, path: &Path, side: DiffSide) -> Result<FileDiff, GitError>;
+    fn branch_choices(&self) -> Result<Vec<BranchChoice>, GitError>;
+    /// Stages one hunk of an `Unstaged` diff.
+    fn stage_hunk(&self, diff: &FileDiff, hunk: usize) -> Result<(), GitError>;
+    /// Unstages one hunk of a `Staged` diff.
+    fn unstage_hunk(&self, diff: &FileDiff, hunk: usize) -> Result<(), GitError>;
+    /// Discards one hunk of an `Unstaged` diff from the working tree.
+    fn discard_hunk(&self, diff: &FileDiff, hunk: usize) -> Result<(), GitError>;
+    fn switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
+    fn create_branch(&self, name: &str, start: Option<&str>) -> Result<(), GitError>;
+    fn stash_and_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
+    fn migrate_and_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
+    fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
 }
 
 /// One row of the commit graph (`005-git-graph`).

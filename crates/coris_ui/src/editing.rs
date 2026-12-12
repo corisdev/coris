@@ -117,7 +117,7 @@ impl Shell {
                     self.previous
                 }
                 CenterTab::File(_) => CenterTab::Chat,
-                other => other,
+                other => self.live_tab(other, cx),
             };
             self.center = back;
         }

@@ -37,6 +37,7 @@ This feature is delivered in two parts that can ship separately.
 - Q: Do Discard (with its destructive dialog) and the error dialog belong to Part A, on sample data, or to Part B? → A: Part A: both run on the sample repository, which can be made to fail so the error dialog can be tested; User Story 5 keeps their behavior on real repositories.
 - Q: Which actions does a change row show? (asked by the user after design `fc62caf`) → A: At rest only the status letter. While the pointer is on the row, all of its actions show: Open file, Discard changes (rows in Changes only) and the row's `+`, `−` or `↗`.
 - Q: What does a single click on a change row do? → A: It opens the compare (diff) view of that file, from `005-git-graph`. Until that view exists the click only selects the row; wire it up when `005` builds the diff pane.
+- Q: Is the single click on a change row still select-only? → A: No: `021-source-control-review` wires it. A click on a row in Changes or Staged Changes opens the diff tab of that file (Merge Changes rows only select); View Changes and View Staged Changes open the group's diff; the header's branch button opens the branch picker.
 - Q: Should the spec mention fetch, when there is no Fetch button or operation? → A: No: fetch is removed; Sync's pull already brings remote changes in, and a Fetch action waits for the More menu's design.
 
 ## User Scenarios & Testing *(mandatory)*

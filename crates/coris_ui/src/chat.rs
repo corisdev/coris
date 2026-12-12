@@ -8,6 +8,7 @@ use gpui_kit::{
     TestSupportExt as _, div,
 };
 
+use crate::diff_view::DiffTabInfo;
 use crate::editor::{self, FileView, TabInfo, file_view};
 use crate::sample;
 use crate::terminals::{self, TerminalList};
@@ -15,9 +16,12 @@ use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot};
 use crate::{CenterTab, RightTab, Shell, composer};
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     tab: CenterTab,
     tabs: &[TabInfo],
+    diff_tabs: &[DiffTabInfo],
+    diff_body: Option<AnyElement>,
     scroll: &ScrollHandle,
     file: Option<&FileView>,
     input: &Entity<InputState>,
@@ -26,6 +30,7 @@ pub fn render(
 ) -> impl IntoElement {
     let content: AnyElement = match (tab, file) {
         (CenterTab::Terminal, _) => terminals::render(terminals, cx).into_any_element(),
+        (CenterTab::Diff(_), _) if diff_body.is_some() => diff_body.expect("checked by the guard"),
         (CenterTab::File(_), Some(view)) => file_view(view, cx),
         _ => chat(input, cx).into_any_element(),
     };
@@ -35,7 +40,7 @@ pub fn render(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(tab_bar(tab, tabs, scroll, cx))
+        .child(tab_bar(tab, tabs, diff_tabs, scroll, cx))
         .child(content)
         .test_support()
 }
@@ -43,6 +48,7 @@ pub fn render(
 fn tab_bar(
     active: CenterTab,
     tabs: &[TabInfo],
+    diff_tabs: &[DiffTabInfo],
     scroll: &ScrollHandle,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
@@ -54,6 +60,9 @@ fn tab_bar(
         .track_scroll(scroll);
     for tab in tabs {
         files = files.child(file_tab(tab, active, cx));
+    }
+    for tab in diff_tabs {
+        files = files.child(diff_tab(tab, active, cx));
     }
     div()
         .h(size(theme::TAB_BAR_HEIGHT))
@@ -163,6 +172,62 @@ fn file_tab(tab: &TabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl I
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.request_close(id, window, cx)
                 }))
+                .test_support(),
+        )
+}
+
+/// The tab of an open diff: its label and a close mark.
+fn diff_tab(tab: &DiffTabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
+    let id = tab.id;
+    let is_active = active == CenterTab::Diff(id);
+    div()
+        .relative()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .pl(size(theme::SPACE_14))
+        .pr(size(theme::SPACE_10))
+        .border_r_1()
+        .border_color(color(theme::BORDER))
+        .text_color(color(if is_active {
+            theme::FOREGROUND_BRIGHT
+        } else {
+            theme::MUTED
+        }))
+        .when(is_active, |this| {
+            this.bg(color(theme::BACKGROUND)).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(size(theme::INDICATOR_THICKNESS))
+                    .bg(color(theme::PRIMARY)),
+            )
+        })
+        .child(
+            div()
+                .id(ElementId::Name(
+                    editor::center_tab_id(CenterTab::Diff(id)).into(),
+                ))
+                .h_full()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .child(tab.label.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.select_center(CenterTab::Diff(id), cx)
+                }))
+                .test_support(),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("close-diff-{}", id.0).into()))
+                .cursor_pointer()
+                .text_color(color(theme::MUTED))
+                .child("\u{d7}")
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.close_diff(id, cx)))
                 .test_support(),
         )
 }

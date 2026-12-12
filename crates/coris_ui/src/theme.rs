@@ -251,6 +251,18 @@ pub const MENU_ITEM_HEIGHT: f32 = 28.;
 /// Not in the design: where the workspace menu opens, below the chip.
 pub const WORKSPACE_MENU_LEFT: f32 = 96.;
 
+/// The diff tab (`SourceControl.dc.html` @ `fc62caf`): its header, the
+/// Split column headers, the line number column, the inset of hunk headers,
+/// the mode chips; the branch picker's width (`specs/021-source-control-review`).
+pub const DIFF_HEADER_HEIGHT: f32 = 36.;
+pub const SPLIT_HEADER_HEIGHT: f32 = 28.;
+pub const LINE_NUMBER_WIDTH: f32 = 34.;
+pub const DIFF_HUNK_INSET: f32 = 52.;
+pub const DIFF_CHIP_HEIGHT: f32 = 24.;
+pub const PICKER_WIDTH: f32 = 520.;
+/// Not in the design: the tallest the picker's list grows before it scrolls.
+pub const PICKER_LIST_HEIGHT: f32 = 320.;
+
 /// The Search view (`Main.dc.html` @ `fc62caf`): the search and replace
 /// fields (`.si`), the include and exclude fields, the toggles in them
 /// (`.sb`) and an active toggle's fill, the Toggle Replace and Toggle Search
