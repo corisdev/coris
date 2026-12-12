@@ -29,7 +29,9 @@ use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, icon};
 use crate::{CenterTab, Shell};
 use crate::{icons, sidebar};
+use gpui_kit::ScrollHandle;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 actions!(graph, [ShowGraph]);
 
@@ -74,6 +76,8 @@ pub struct Graph {
     pub tree: bool,
     /// Folders of the details row that are folded, by path.
     pub folded: HashSet<String>,
+    /// Where the file list of the details row is scrolled to.
+    files_scroll: ScrollHandle,
     pub rows: Vec<GraphRow>,
     walker: Option<Arc<Mutex<GraphWalker>>>,
     /// Commits the walk reaches.
@@ -102,6 +106,7 @@ impl Graph {
             remotes: true,
             tree: true,
             folded: HashSet::new(),
+            files_scroll: ScrollHandle::new(),
             rows: Vec::new(),
             walker: None,
             total: 0,
@@ -541,6 +546,7 @@ fn render_details(
     files: &[FileDiff],
     tree_view: bool,
     folded: &HashSet<String>,
+    files_scroll: &ScrollHandle,
     mono: &SharedString,
     shell: &Entity<Shell>,
 ) -> AnyElement {
@@ -651,8 +657,10 @@ fn render_details(
 
     let mut tree = div()
         .id("graph-details-files")
+        .relative()
         .flex_1()
         .min_w_0()
+        .track_scroll(files_scroll)
         .overflow_y_scroll()
         .border_l_1()
         .border_color(color(theme::BORDER))
@@ -839,7 +847,7 @@ fn render_details(
                 })),
         )
         .child(facts)
-        .child(tree)
+        .child(tree.vertical_scrollbar(files_scroll).test_support())
         .child(
             div()
                 .w(size(theme::GRAPH_DETAILS_STRIP))
@@ -1030,6 +1038,7 @@ impl Shell {
             graph.selected = id;
             graph.diff = diff;
             graph.folded.clear();
+            graph.files_scroll.set_offset(point(px(0.), px(0.)));
             graph.commit_menu = None;
             for at in [old, graph.selected_index()].into_iter().flatten() {
                 graph.list.splice(at..at + 1, 1);
@@ -1200,9 +1209,18 @@ impl Shell {
         let repo_name = repo
             .and_then(|r| self.git.read(cx).repos.get(r).map(|b| b.name.clone()))
             .unwrap_or_default();
-        let toolbar_chip =
+        let open = self.graph.read(cx).menu;
+        let mut list = open.map(|menu| (menu, self.graph_menu_list(menu, cx)));
+        let mut toolbar_chip =
             |id: &'static str, text: String, menu: GraphMenu, cx: &mut Context<Shell>| {
-                chip()
+                let below = list.take_if(|(open, _)| *open == menu).map(|(_, list)| {
+                    div()
+                        .absolute()
+                        .top(size(theme::DIFF_CHIP_HEIGHT + theme::SPACE_4))
+                        .left_0()
+                        .child(deferred(list))
+                });
+                let chip = chip()
                     .id(id)
                     .h(size(theme::DIFF_CHIP_HEIGHT))
                     .text_size(size(theme::TEXT_SM))
@@ -1213,7 +1231,8 @@ impl Shell {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.graph_toggle_menu(menu, cx)
                     }))
-                    .test_support()
+                    .test_support();
+                div().relative().flex_shrink_0().child(chip).children(below)
             };
         let legend = |tint: u32, text: &'static str| {
             chip()
@@ -1292,7 +1311,8 @@ impl Shell {
             .into_any_element()
     }
 
-    fn graph_menu(&mut self, menu: GraphMenu, cx: &mut Context<Self>) -> AnyElement {
+    /// The list a toolbar chip opens, drawn under that chip.
+    fn graph_menu_list(&mut self, menu: GraphMenu, cx: &mut Context<Self>) -> AnyElement {
         let (repo, filter, branches) = {
             let graph = self.graph.read(cx);
             (graph.repo, graph.filter.clone(), graph.branches.clone())
@@ -1300,9 +1320,6 @@ impl Shell {
         let mut list = div()
             .id("graph-menu")
             .occlude()
-            .absolute()
-            .top(size(theme::GRAPH_TOOLBAR_HEIGHT))
-            .left(size(theme::SPACE_12))
             .min_w(size(theme::GRAPH_AUTHOR_WIDTH + theme::GRAPH_DATE_WIDTH))
             .max_h(size(theme::PICKER_LIST_HEIGHT))
             .overflow_y_scroll()
@@ -1363,22 +1380,22 @@ impl Shell {
                 }
             }
         }
+        list.test_support().into_any_element()
+    }
+
+    /// Closes the open toolbar list on a click anywhere else in the tab.
+    fn graph_menu_backdrop(&mut self, cx: &mut Context<Self>) -> AnyElement {
         div()
+            .id("graph-menu-backdrop")
             .absolute()
             .inset_0()
-            .child(
-                div()
-                    .id("graph-menu-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.graph.update(cx, |graph, cx| {
-                            graph.menu = None;
-                            cx.notify();
-                        })
-                    })),
-            )
-            .child(list)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.graph.update(cx, |graph, cx| {
+                    graph.menu = None;
+                    cx.notify();
+                })
+            }))
+            .test_support()
             .into_any_element()
     }
 
@@ -1412,7 +1429,7 @@ impl Shell {
             let shell = shell.clone();
             move |at, _, cx| {
                 let now = now();
-                let (row, selected, diff, near_end, tree_view, folded) = {
+                let (row, selected, diff, near_end, tree_view, folded, files_scroll) = {
                     let graph = graph.read(cx);
                     let Some(row) = graph.rows.get(at).cloned() else {
                         return div().into_any_element();
@@ -1424,6 +1441,7 @@ impl Shell {
                         at + NEAR_END >= graph.rows.len(),
                         graph.tree,
                         graph.folded.clone(),
+                        graph.files_scroll.clone(),
                     )
                 };
                 if near_end {
@@ -1443,7 +1461,13 @@ impl Shell {
                     .flex_col()
                     .child(line)
                     .child(render_details(
-                        &row, &files, tree_view, &folded, &mono, &shell,
+                        &row,
+                        &files,
+                        tree_view,
+                        &folded,
+                        &files_scroll,
+                        &mono,
+                        &shell,
                     ))
                     .into_any_element()
             }
@@ -1493,7 +1517,7 @@ impl Shell {
                 )
             });
 
-        let menu = menu.map(|menu| self.graph_menu(menu, cx));
+        let menu = menu.map(|_| self.graph_menu_backdrop(cx));
         let commit_menu = commit_menu.map(|(id, at)| self.graph_commit_menu(id, at, &shell, cx));
         let toolbar = self.graph_toolbar(cx);
         div()
@@ -2027,6 +2051,57 @@ mod tests {
         assert!(present(cx, o.window, "graph-file-crates/b/x/y/mod.rs"));
         click(cx, o.window, "graph-dir-crates/a");
         assert!(present(cx, o.window, "graph-file-crates/a/src/lib.rs"));
+    }
+
+    #[gpui_kit::test]
+    fn the_files_of_the_details_row_scroll_and_the_table_stays(cx: &mut TestAppContext) {
+        let o = open_graph(cx, |proj| {
+            init(proj);
+            write(proj, "base.txt", "0\n");
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "base"]);
+            for i in 0..20 {
+                write(proj, &format!("f{i:02}.txt"), "1\n");
+            }
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "many"]);
+        });
+        select(cx, &o, "many");
+        let top = |cx: &mut TestAppContext, id: &str| {
+            let id = id.to_owned();
+            with(cx, o.window, |window, _| window.find(id).bounds().origin.y)
+        };
+        let (file, row) = (top(cx, "graph-file-f10.txt"), top(cx, "graph-row-1"));
+        with(cx, o.window, |window, cx| {
+            window.scroll(
+                "graph-details-files",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-100.))),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(top(cx, "graph-file-f10.txt") < file, "the files scrolled");
+        assert_eq!(top(cx, "graph-row-1"), row, "the table did not");
+    }
+
+    #[gpui_kit::test]
+    fn a_toolbar_list_opens_under_its_chip(cx: &mut TestAppContext) {
+        let o = open_graph(cx, two_branches);
+        let bounds = |cx: &mut TestAppContext, id: &str| {
+            let id = id.to_owned();
+            with(cx, o.window, |window, _| window.find(id).bounds())
+        };
+        for chip in ["graph-repo", "graph-filter"] {
+            click(cx, o.window, chip);
+            let (under, list) = (bounds(cx, chip), bounds(cx, "graph-menu"));
+            assert_eq!(list.origin.x, under.origin.x, "{chip}");
+            assert!(
+                list.origin.y >= under.origin.y + under.size.height,
+                "{chip}"
+            );
+            click(cx, o.window, "graph-menu-backdrop");
+            assert!(!present(cx, o.window, "graph-menu"));
+        }
     }
 
     #[gpui_kit::test]
