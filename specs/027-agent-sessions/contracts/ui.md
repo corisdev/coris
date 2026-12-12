@@ -1,0 +1,100 @@
+# Contract: interface
+
+Layout, sizes and wording come from the specs named in [spec.md](../spec.md) (`003`, `006`, `011`, `012`, `013`) and from the screens at `26e4c8c`. Where they are silent, the chat follows the spec's Look and feel section, as detailed in research R15. New sizes go into `theme.rs`.
+
+## Sessions sidebar (`sessions.rs`)
+
+- **Groups**: one per workspace folder, in workspace order, with that folder's sessions newest first. Sessions whose folder has left the workspace go under "Other".
+- **Row**:
+  - title (ellipsis), agent name, and the branch or "in your working copy";
+  - `+added −removed` from the review tally, and the "own worktree" chip;
+  - the state at the end: a spinner and the elapsed time for Running, the Approve chip for Needs approval, "Starting…", "Idle", "Done", or "Failed" in `danger`.
+  - A small hollow dot marks a session whose agent process is stopped; it reconnects on demand.
+- **Click** selects the session.
+- **Menu** (right-click or "⋯"): Rename, Open in terminal, Show ACP log, End session (live sessions), Reconnect (disconnected), Restart (Failed), Remove worktree (ended worktree sessions), Remove from list (ended).
+- **"+ New session"** opens the dialog.
+
+## Title bar and status bar
+
+- Counters show the running sessions and the pending requests across the workspace. Clicking the approval counter selects the oldest session with a pending request.
+
+## New session dialog (`new_session.rs`, new)
+
+Built to `006-new-session` and `NewSession.dc.html`:
+
+- **AGENT**:
+  - Each card shows "Found on this computer", or "Will be fetched on first start" for the `npx` fallback.
+  - A missing agent is dimmed and reads "Not installed: `<program>` not found".
+  - A missing built-in agent also has **Install**: it runs the pinned `npm install` on the background executor, shows an inline progress line, and then shows npm's error or makes the card selectable.
+  - When no agent is found, Start session is disabled.
+- **FOLDER**: chips. The preselected folder is the selected session's, else the first.
+- **RUN AS**: Chat (disabled without `acp`) and Terminal (disabled without `cli`).
+- **WHERE IT WORKS**:
+  - New git worktree, with the branch field (suggested name, R11) and the base chip (default branch preselected). Disabled for a folder that is not a git repository.
+  - In the folder itself, with the warning "Another session already works in this folder's working copy." when one does.
+- **TASK**: multi-line. ⌘/Ctrl+⏎ starts.
+- **Start session**: validation messages appear under the branch field. Worktree creation runs in the background. The dialog closes once the session exists.
+
+## Chat (`chat.rs`)
+
+A virtualised `gpui::list`, max 760 wide, centred. The entries follow R15:
+
+| Entry | Rendering |
+|---|---|
+| User | Soft bubble on `selected`, right-aligned, max 520 |
+| Agent | Unframed Markdown `TextView`. Code blocks on `sunken` with a copy button on hover. A caret at the end while streaming |
+| Thought | One muted line, "Thought for <n>s ›", collapsed; click expands the text in `muted` |
+| Plan | A checklist with ○ / ◐ / ✓, updated in place; done items are struck through in `muted` |
+| Tool call | One row 32 high: glyph (spinner, ✓ `success`, ✕ `danger`, – cancelled), verb, target (code font, `muted`), and on the right `+n −m`, the exit status or the match count. Consecutive calls share one quiet frame. Click expands the output (200 lines, "Show all"); "Open" opens a file target |
+| Edit tool call | The row plus an inline unified diff of up to 12 lines, with "Show full diff" |
+| Permission | An inline card at the end of the transcript: the title, the command in a code block or the diff, and buttons from the option kinds with number hints ("1 Allow once", "2 Always allow cargo test", "3 Deny"). ⏎ picks the first allow option and Esc the first reject option. After a decision, a single muted line takes its place ("Allowed once", "Denied", "Cancelled") |
+| Turn summary | "<n> files changed +a −r · Review · Keep all · Reject all"; after a decision, "Kept" / "Rejected 2 of 5 hunks" |
+| Notices | "Stopped by you"; "Still starting… · Cancel"; "Disconnected: <hint> · Reconnect"; failure box with the hint, "Show output", Retry and Open in terminal; "Login needed" with the agent's methods (a terminal method opens a terminal tab); "Cannot continue this conversation · Start new conversation"; "New conversation" divider |
+
+- The view follows the bottom while the user is at the bottom. Scrolling up stops it, and a "↓ New messages" pill returns to the end.
+- Expanding and collapsing fades over 120 ms, and nothing jumps while text streams.
+- Number keys, ⏎ and Esc act on the oldest pending request when the composer is empty (US3.8).
+
+## Review (`diff_view.rs`)
+
+- **Review** opens a diff tab for the turn: the files on the left, the unified diff on the right, with **Keep** and **Reject** on each hunk header and each file, and Keep all and Reject all in the tab's bar.
+- When a reject no longer applies, a toast says "<file> changed since; this hunk no longer applies."
+- An open editor tab of a changed file marks the agent's pending hunks in the gutter, with Keep and Reject in place (⌘Y / ⌘N).
+
+## Composer (`composer.rs`)
+
+- One rounded field, with the controls on its bottom row inside it. The placeholder is "Ask <agent name>".
+- ⏎ sends and ⇧⏎ adds a newline.
+- Disabled with a reason in Starting ("Starting…"), Done (resumable: "Send a message to continue") and Failed.
+- Send becomes Stop while a turn runs, and Esc in an empty composer stops it.
+- **Agent**: the session's agent, fixed. **Model**: the agent's `model` option, hidden when absent. **Mode**: the agent's modes, with a mode that skips permissions confirmed once.
+- The draft is kept per session.
+
+## Permission from another session (`dialog.rs`)
+
+- Uses the `013` "agent permission" dialog, opened when a request arrives for a session that no pane shows.
+- One dialog at a time, oldest first. It has Open session, Deny and Allow once.
+
+## Split view
+
+- Each Chat pane is bound to its own session. Selecting a session in the sidebar binds it to the focused pane.
+
+## Terminal sessions
+
+- RUN AS Terminal opens a `020` terminal tab running the agent's CLI in the working directory. For Claude Code and Codex the task is passed as an argument.
+- The session row follows the terminal's process.
+
+## ACP log
+
+- "Show ACP log" opens a read-only tab with the redacted traffic and stderr of the session's agent process (R16).
+
+## Quit
+
+- With live sessions, quitting asks for confirmation through `013`: "Quit Coris? <n> agent sessions are running and will be stopped."
+- On confirmation, every process is shut down with the stop sequence and the sessions are saved.
+
+## Editor integration
+
+- `FileReadRequested`: answered with the dirty buffer's text, or `None`.
+- `FileWriteRequested`: for an open buffer, the text is applied as one edit transaction, the buffer is saved, and the request is answered `written: true`; otherwise it is answered `false`.
+- `FileChanged`: a clean tab of that file reloads.
