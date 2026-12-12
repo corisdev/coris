@@ -36,6 +36,7 @@ impl GraphWalker {
         repo: &git2::Repository,
         root: &Path,
         filter: Option<&str>,
+        remotes: bool,
     ) -> Result<Self, GitError> {
         let head = repo
             .head()
@@ -59,7 +60,7 @@ impl GraphWalker {
             let (short, kind) = if let Some(rest) = name.strip_prefix("refs/heads/") {
                 (rest, RefLabelKind::Branch)
             } else if let Some(rest) = name.strip_prefix("refs/remotes/") {
-                if rest.ends_with("/HEAD") {
+                if !remotes || rest.ends_with("/HEAD") {
                     continue;
                 }
                 (rest, RefLabelKind::Remote)
@@ -154,6 +155,13 @@ impl GraphWalker {
                 .map(|p| CommitId(p.to_string()))
                 .collect();
             let author = commit.author();
+            let committer = commit.committer();
+            let message = commit.message().unwrap_or_default();
+            let body = message
+                .split_once('\n')
+                .map_or("", |(_, rest)| rest)
+                .trim()
+                .to_owned();
             let author_kind = match (author.email().ok(), self.email.as_deref()) {
                 (Some(a), Some(me)) if a.eq_ignore_ascii_case(me) => AuthorKind::You,
                 _ => AuthorKind::Other,
@@ -171,8 +179,13 @@ impl GraphWalker {
                         .unwrap_or_default()
                         .to_owned(),
                     author: author.name().unwrap_or_default().to_owned(),
+                    author_email: author.email().unwrap_or_default().to_owned(),
                     author_kind,
+                    committer: committer.name().unwrap_or_default().to_owned(),
+                    committer_email: committer.email().unwrap_or_default().to_owned(),
                     time: author.when().seconds(),
+                    offset_minutes: author.when().offset_minutes(),
+                    body,
                 },
                 refs: self.labels.get(&oid).cloned().unwrap_or_default(),
                 lane: lane.lane,
