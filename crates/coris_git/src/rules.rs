@@ -1,10 +1,9 @@
 //! Pure rules the git panel draws from: which group a change goes in, what
 //! the Commit button does, the status letter, and the rows of a block.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::{ChangeKind, ChangeView, CommitAction, FileChange, Group, RepoStatus, Row};
+use crate::{ChangeKind, ChangeView, CommitAction, FileChange, Group, RepoStatus, Row, TreeEntry};
 
 /// Conflicted files go to Merge whatever their `staged` flag says; the rest
 /// by their side.
@@ -52,9 +51,9 @@ pub fn status_letter(kind: ChangeKind) -> char {
 /// Groups come in the order Merge, Staged, Changes. As the design draws them,
 /// Merge and Staged have a header only when they hold a file; Changes always
 /// has one. In list view each file sits at depth 0 with its directory as a
-/// hint, in path order. In tree view the files at the root come first at
-/// depth 0, then each directory, in first-seen order, as a row "a / b" at
-/// depth 0 followed by its files at depth 1.
+/// hint, in path order. In tree view the rows are laid out as VS Code does
+/// (`crate::tree`): folders before files, a chain of single folders as one
+/// row "a / b", and a level of depth for each folder a row sits in.
 pub fn rows(changes: &[FileChange], view: ChangeView) -> Vec<Row> {
     let mut out = Vec::new();
     for group_kind in [Group::Merge, Group::Staged, Group::Unstaged] {
@@ -80,29 +79,14 @@ pub fn rows(changes: &[FileChange], view: ChangeView) -> Vec<Row> {
                 }
             }
             ChangeView::Tree => {
-                // Directories keep the order their first file appears in.
-                let mut order: Vec<String> = Vec::new();
-                let mut by_dir: BTreeMap<String, Vec<&FileChange>> = BTreeMap::new();
-                for change in members {
-                    let dir = dir_label(&change.path).unwrap_or_default();
-                    if !by_dir.contains_key(&dir) {
-                        order.push(dir.clone());
-                    }
-                    by_dir.entry(dir).or_default().push(change);
-                }
-                if let Some(root) = by_dir.get("") {
-                    for change in root {
-                        out.push(file_row(change, group_kind, 0));
-                    }
-                }
-                for dir in order.iter().filter(|d| !d.is_empty()) {
-                    out.push(Row::Dir {
-                        label: dir.clone(),
-                        depth: 0,
+                let paths: Vec<&Path> = members.iter().map(|c| c.path.as_path()).collect();
+                for entry in crate::tree::layout(&paths) {
+                    out.push(match entry {
+                        TreeEntry::Dir { label, path, depth } => Row::Dir { label, path, depth },
+                        TreeEntry::File { index, depth } => {
+                            file_row(members[index], group_kind, depth)
+                        }
                     });
-                    for change in &by_dir[dir] {
-                        out.push(file_row(change, group_kind, 1));
-                    }
                 }
             }
         }
@@ -284,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_view_puts_root_files_first_then_directories_in_first_seen_order() {
+    fn tree_view_nests_folders_before_files_and_joins_chains() {
         let rows = rows(
             &[
                 change("src/routes/mod.rs", ChangeKind::Modified, false),
@@ -298,7 +282,7 @@ mod tests {
             .iter()
             .map(|r| match r {
                 Row::GroupHeader { group, count } => format!("{}:{count}", group.title()),
-                Row::Dir { label, depth } => format!("dir {label} @{depth}"),
+                Row::Dir { label, depth, .. } => format!("dir {label} @{depth}"),
                 Row::File { change, depth, .. } => {
                     format!("{} @{depth}", change.path.to_string_lossy())
                 }
@@ -308,12 +292,12 @@ mod tests {
             shape,
             vec![
                 "Changes:4",
-                "Cargo.lock @0",
                 "dir src / routes @0",
                 "src/routes/mod.rs @1",
                 "src/routes/payments.rs @1",
                 "dir tests @0",
                 "tests/refund.rs @1",
+                "Cargo.lock @0",
             ]
         );
     }

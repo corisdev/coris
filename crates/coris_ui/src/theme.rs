@@ -176,9 +176,8 @@ pub const SEARCH_LINE_INSET: f32 = 48.;
 /// The change list: where a file row's name starts, and the status letter's column.
 pub const CHANGE_ROW_INSET: f32 = 34.;
 pub const CHANGE_STATUS_WIDTH: f32 = 12.;
-/// The git panel: where a group header starts, and a file under a directory in tree view.
+/// The git panel: where a group header starts.
 pub const GIT_GROUP_INSET: f32 = 20.;
-pub const GIT_NESTED_INSET: f32 = 50.;
 /// Square icon buttons in the git panel's rows and headers.
 pub const ICON_BUTTON_SIZE_SMALL: f32 = 22.;
 /// Icons inside small icon buttons.
@@ -229,6 +228,10 @@ pub const GRAPH_DETAILS_HEIGHT: f32 = 178.;
 /// The width at the left of the details row where the lanes go on.
 pub const GRAPH_DETAILS_LANES: f32 = 72.;
 pub const GRAPH_COMMIT_MENU_WIDTH: f32 = 290.;
+/// Where the first level of the details row's file tree starts.
+pub const GRAPH_TREE_INSET: f32 = 8.;
+pub const GRAPH_CHECKBOX: f32 = 14.;
+pub const RADIUS_CHECKBOX: f32 = 3.;
 pub const GRAPH_DETAILS_STRIP: f32 = 34.;
 pub const GRAPH_FILE_INDENT: f32 = 30.;
 pub const TEXT_GRAPH_HEADER: f32 = 11.;

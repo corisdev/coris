@@ -16,6 +16,7 @@ mod refs;
 mod repo;
 mod rules;
 mod status;
+mod tree;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ pub use graph::GraphWalker;
 pub use lanes::{LaneRow, LaneState};
 pub use repo::GitRepository;
 pub use rules::{commit_action, group, rows, status_letter};
+pub use tree::{TreeEntry, layout as tree_layout};
 
 /// A full commit hash in hex.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -178,6 +180,9 @@ pub enum Row {
     /// A directory in tree view, its parts joined with " / ".
     Dir {
         label: String,
+        /// The directory's full path, `/`-separated: its name when folded.
+        path: String,
+        /// How many directories it sits in.
         depth: u8,
     },
     File {
@@ -425,7 +430,7 @@ pub trait Repository: Send + Sync {
     fn migrate_and_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
     fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError>;
     /// The history for the graph: every branch and tag, or only `filter`.
-    fn graph(&self, filter: Option<&str>) -> Result<GraphWalker, GitError>;
+    fn graph(&self, filter: Option<&str>, remotes: bool) -> Result<GraphWalker, GitError>;
     /// What a commit changed against its first parent.
     fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError>;
     /// Detaches HEAD at the commit.
@@ -454,9 +459,16 @@ pub struct CommitInfo {
     /// First line of the message.
     pub summary: String,
     pub author: String,
+    pub author_email: String,
     pub author_kind: AuthorKind,
+    pub committer: String,
+    pub committer_email: String,
     /// Author time, seconds since the Unix epoch.
     pub time: i64,
+    /// The author's offset from UTC, in minutes.
+    pub offset_minutes: i32,
+    /// The message after its first line, without the blank line between.
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

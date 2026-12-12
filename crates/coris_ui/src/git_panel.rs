@@ -1126,26 +1126,32 @@ impl GitPanel {
             // Rows under a closed group header or directory are skipped.
             let mut current = Group::Unstaged;
             let mut group_open = true;
-            let mut dir_open = true;
+            // The depth of the folded directory whose rows are being skipped.
+            let mut folded: Option<u8> = None;
             for row in coris_git::rows(&status.changes, self.view) {
                 let open = match &row {
                     Row::GroupHeader { group, .. } => {
                         current = *group;
                         group_open = self.is_open(ix, *group, "");
-                        dir_open = true;
+                        folded = None;
                         group_open
                     }
-                    Row::Dir { label, .. } => {
-                        if !group_open {
+                    Row::Dir { path, depth, .. } => {
+                        if !group_open || folded.is_some_and(|d| *depth > d) {
                             continue;
                         }
-                        dir_open = self.is_open(ix, current, label);
-                        dir_open
+                        folded = None;
+                        let open = self.is_open(ix, current, path);
+                        if !open {
+                            folded = Some(*depth);
+                        }
+                        open
                     }
                     Row::File { depth, .. } => {
-                        if !group_open || (*depth > 0 && !dir_open) {
+                        if !group_open || folded.is_some_and(|d| *depth > d) {
                             continue;
                         }
+                        folded = None;
                         true
                     }
                 };
@@ -1467,12 +1473,12 @@ impl GitPanel {
                     .test_support()
                     .into_any_element()
             }
-            Row::Dir { label, depth } => {
+            Row::Dir { label, path, depth } => {
                 let last = label.rsplit(" / ").next().unwrap_or(&label).to_owned();
-                let key = label.clone();
+                let key = path;
                 compact()
                     .id(id(format!("dir-{name}-{}-{label}", group_slug(group))))
-                    .pl(size(inset(depth)))
+                    .pl(size(inset(depth, true, false)))
                     .text_color(color(theme::MUTED))
                     .cursor_pointer()
                     .hover(|style| style.bg(color(theme::ELEVATED)))
@@ -1635,7 +1641,7 @@ impl GitPanel {
             .is_some_and(|(r, p, g)| *r == ix && *p == path && *g == group);
         let row = row
             .id(id(format!("file-{name}-{}-{path_text}", group_slug(group))))
-            .pl(size(inset(depth)))
+            .pl(size(inset(depth, self.view == ChangeView::Tree, true)))
             .cursor_pointer()
             .role(Role::ListItem)
             .aria_label(file.clone())
@@ -1800,12 +1806,16 @@ impl GitPanel {
 }
 
 /// Where a change row starts: depth 0 under its group, 1 under a directory.
-fn inset(depth: u8) -> f32 {
-    if depth == 0 {
-        theme::CHANGE_ROW_INSET
-    } else {
-        theme::GIT_NESTED_INSET
+/// Where a row's content starts. In tree view each level of depth is one
+/// twisty further right, and a file leaves the room a folder keeps for its
+/// twisty, so a file's icon lines up with its sibling folders' icons.
+fn inset(depth: u8, tree: bool, file: bool) -> f32 {
+    if !tree {
+        return theme::CHANGE_ROW_INSET;
     }
+    theme::CHANGE_ROW_INSET
+        + theme::TREE_TWISTY_SIZE * f32::from(depth)
+        + if file { theme::TREE_TWISTY_SIZE } else { 0. }
 }
 
 impl Render for GitPanel {

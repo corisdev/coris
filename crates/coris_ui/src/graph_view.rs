@@ -6,12 +6,13 @@
 //! `021` and the actions run through the git panel, which owns the trust
 //! check, the busy state and the error dialog.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
     AuthorKind, ChangeKind, CommitId, FileDiff, GitError, GraphRow, GraphWalker, RefLabelKind,
-    Repository, SegmentKind,
+    Repository, SegmentKind, TreeEntry,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -25,8 +26,10 @@ use gpui_kit::{
 use crate::diff_view::{DiffId, DiffKey};
 use crate::git_panel::{CommitOp, RepoId};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot};
+use crate::widgets::{Fonts, chip, dot, icon};
 use crate::{CenterTab, Shell};
+use crate::{icons, sidebar};
+use gpui_kit::assets::IconName;
 
 actions!(graph, [ShowGraph]);
 
@@ -65,6 +68,12 @@ pub struct Graph {
     pub repo: Option<RepoId>,
     /// The branch the walk is limited to; `None` shows every branch.
     pub filter: Option<String>,
+    /// Whether remote branches take part in the walk and show as labels.
+    pub remotes: bool,
+    /// The files of the details row as a tree of folders, else as a list.
+    pub tree: bool,
+    /// Folders of the details row that are folded, by path.
+    pub folded: HashSet<String>,
     pub rows: Vec<GraphRow>,
     walker: Option<Arc<Mutex<GraphWalker>>>,
     /// Commits the walk reaches.
@@ -90,6 +99,9 @@ impl Graph {
         Self {
             repo: None,
             filter: None,
+            remotes: true,
+            tree: true,
+            folded: HashSet::new(),
             rows: Vec::new(),
             walker: None,
             total: 0,
@@ -133,8 +145,9 @@ impl Graph {
         self.error = None;
         let generation = self.generation;
         let filter = self.filter.clone();
+        let remotes = self.remotes;
         let task = cx.background_executor().spawn(async move {
-            let mut walker = source.graph(filter.as_deref())?;
+            let mut walker = source.graph(filter.as_deref(), remotes)?;
             let rows = walker.next_page(PAGE)?;
             let branches = source
                 .branch_choices()
@@ -395,14 +408,16 @@ fn author_name(row: &GraphRow) -> String {
     }
 }
 
-/// "Sat Dec 12 2026 09:45:59 UTC" for seconds since the Unix epoch.
-pub fn full_date(time: i64) -> String {
+/// "Sat Dec 12 2026 16:45:59 GMT+0700": `time` seconds since the Unix epoch,
+/// shown at `offset` minutes from UTC.
+pub fn full_date(time: i64, offset: i32) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let days = time.div_euclid(86_400);
-    let secs = time.rem_euclid(86_400);
+    let local = time + i64::from(offset) * 60;
+    let days = local.div_euclid(86_400);
+    let secs = local.rem_euclid(86_400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -413,12 +428,15 @@ pub fn full_date(time: i64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!(
-        "{} {} {day:02} {year} {:02}:{:02}:{:02} UTC",
+        "{} {} {day:02} {year} {:02}:{:02}:{:02} GMT{}{:02}{:02}",
         DAYS[(days + 4).rem_euclid(7) as usize],
         MONTHS[(month - 1) as usize],
         secs / 3_600,
         secs % 3_600 / 60,
-        secs % 60
+        secs % 60,
+        if offset < 0 { '-' } else { '+' },
+        offset.abs() / 60,
+        offset.abs() % 60
     )
 }
 
@@ -521,6 +539,8 @@ fn render_row(
 fn render_details(
     row: &GraphRow,
     files: &[FileDiff],
+    tree_view: bool,
+    folded: &HashSet<String>,
     mono: &SharedString,
     shell: &Entity<Shell>,
 ) -> AnyElement {
@@ -586,14 +606,31 @@ fn render_details(
                 .flex()
                 .gap(size(theme::SPACE_5))
                 .child(label("Author:"))
-                .child(author_name(row)),
+                .child(author_name(row))
+                .child(
+                    div()
+                        .text_color(color(theme::MUTED))
+                        .child(format!("<{}>", row.commit.author_email)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(size(theme::SPACE_5))
+                .child(label("Committer:"))
+                .child(row.commit.committer.clone())
+                .child(
+                    div()
+                        .text_color(color(theme::MUTED))
+                        .child(format!("<{}>", row.commit.committer_email)),
+                ),
         )
         .child(
             div()
                 .flex()
                 .gap(size(theme::SPACE_5))
                 .child(label("Date:"))
-                .child(full_date(row.commit.time)),
+                .child(full_date(row.commit.time, row.commit.offset_minutes)),
         )
         .child(
             div()
@@ -601,7 +638,16 @@ fn render_details(
                 .truncate()
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child(row.commit.summary.clone()),
-        );
+        )
+        .when(!row.commit.body.is_empty(), |this| {
+            this.child(
+                div()
+                    .mt(size(theme::SPACE_4))
+                    .truncate()
+                    .text_color(color(theme::MUTED))
+                    .child(row.commit.body.clone()),
+            )
+        });
 
     let mut tree = div()
         .id("graph-details-files")
@@ -613,27 +659,7 @@ fn render_details(
         .py(size(theme::SPACE_10))
         .flex()
         .flex_col();
-    let mut folder: Option<std::path::PathBuf> = None;
-    for file in files {
-        let dir = file.path.parent().map(std::path::Path::to_path_buf);
-        if dir != folder {
-            folder = dir.clone();
-            if let Some(dir) = dir.filter(|d| !d.as_os_str().is_empty()) {
-                let parts: Vec<String> = dir
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                tree = tree.child(
-                    div()
-                        .h(size(theme::SPACE_24))
-                        .pl(size(theme::SPACE_8))
-                        .flex()
-                        .items_center()
-                        .text_color(color(theme::MUTED))
-                        .child(parts.join(" / ")),
-                );
-            }
-        }
+    let file_row = |file: &FileDiff, inset: f32, show_dir: bool| {
         let (letter, tint) = match file.status {
             ChangeKind::Added | ChangeKind::Untracked => ("A", theme::SUCCESS),
             ChangeKind::Deleted => ("D", theme::DANGER),
@@ -644,39 +670,142 @@ fn render_details(
             .path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let dir = file
+            .path
+            .parent()
+            .map(|d| d.display().to_string())
+            .filter(|d| !d.is_empty());
         let (open_shell, open_id, open_path) =
             (shell.clone(), row.commit.id.clone(), file.path.clone());
-        tree = tree.child(
-            div()
-                .id(ElementId::Name(
-                    format!("graph-file-{}", file.path.display()).into(),
-                ))
-                .h(size(theme::SPACE_24))
-                .pl(size(theme::GRAPH_FILE_INDENT))
-                .pr(size(theme::SPACE_8))
-                .flex()
-                .items_center()
-                .gap(size(theme::SPACE_6))
-                .cursor_pointer()
-                .hover(|style| style.bg(color(theme::SELECTED)))
-                .child(div().text_color(color(tint)).child(name))
-                .child(
+        div()
+            .id(ElementId::Name(
+                format!("graph-file-{}", file.path.display()).into(),
+            ))
+            .h(size(theme::TREE_ROW_HEIGHT))
+            .flex_shrink_0()
+            .pl(size(inset))
+            .pr(size(theme::SPACE_8))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_6))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|style| style.bg(color(theme::ELEVATED)))
+            .child(icons::material(icons::file_icon(&name)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color(tint))
+                    .child(name),
+            )
+            .when_some(dir.filter(|_| show_dir), |this, dir| {
+                this.child(
                     div()
-                        .text_size(size(theme::TEXT_BRANCH))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(size(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
-                        .child(format!("+{}", file.added)),
+                        .child(dir),
                 )
-                .child(div().flex_1())
-                .child(div().text_color(color(tint)).child(letter))
-                .on_click(move |_: &ClickEvent, _, cx| {
-                    let (id, path) = (open_id.clone(), open_path.clone());
-                    open_shell.update(cx, |this, cx| this.graph_open_file(id, path, cx))
-                })
-                .test_support(),
-        );
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(size(theme::SPACE_4))
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child("(")
+                    .child(
+                        div()
+                            .text_color(color(theme::SUCCESS))
+                            .child(format!("+{}", file.added)),
+                    )
+                    .child("|")
+                    .child(
+                        div()
+                            .text_color(color(theme::DANGER))
+                            .child(format!("-{}", file.removed)),
+                    )
+                    .child(")"),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .w(size(theme::CHANGE_STATUS_WIDTH))
+                    .flex_shrink_0()
+                    .text_color(color(tint))
+                    .child(letter),
+            )
+            .on_click(move |_: &ClickEvent, _, cx| {
+                let (id, path) = (open_id.clone(), open_path.clone());
+                open_shell.update(cx, |this, cx| this.graph_open_file(id, path, cx))
+            })
+            .test_support()
+    };
+    if tree_view {
+        let paths: Vec<&std::path::Path> = files.iter().map(|f| f.path.as_path()).collect();
+        // The depth of the folded folder whose rows are being skipped.
+        let mut skipping: Option<u8> = None;
+        for entry in coris_git::tree_layout(&paths) {
+            match entry {
+                TreeEntry::Dir { label, path, depth } => {
+                    if skipping.is_some_and(|d| depth > d) {
+                        continue;
+                    }
+                    skipping = None;
+                    let open = !folded.contains(&path);
+                    if !open {
+                        skipping = Some(depth);
+                    }
+                    let last = label.rsplit(" / ").next().unwrap_or(&label).to_owned();
+                    let (toggle_shell, key) = (shell.clone(), path.clone());
+                    tree = tree.child(
+                        div()
+                            .id(ElementId::Name(format!("graph-dir-{path}").into()))
+                            .h(size(theme::TREE_ROW_HEIGHT))
+                            .flex_shrink_0()
+                            .pl(size(
+                                theme::GRAPH_TREE_INSET
+                                    + theme::TREE_TWISTY_SIZE * f32::from(depth),
+                            ))
+                            .pr(size(theme::SPACE_8))
+                            .flex()
+                            .items_center()
+                            .gap(size(theme::SPACE_6))
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .text_color(color(theme::FOREGROUND))
+                            .hover(|style| style.bg(color(theme::ELEVATED)))
+                            .child(sidebar::twisty(Some(open)))
+                            .child(icons::material(icons::folder_icon(&last, open)))
+                            .child(div().min_w_0().truncate().child(label))
+                            .on_click(move |_: &ClickEvent, _, cx| {
+                                let key = key.clone();
+                                toggle_shell.update(cx, |this, cx| this.graph_toggle_dir(key, cx))
+                            })
+                            .test_support(),
+                    );
+                }
+                TreeEntry::File { index, depth } => {
+                    if skipping.is_some_and(|d| depth > d) {
+                        continue;
+                    }
+                    skipping = None;
+                    let inset =
+                        theme::GRAPH_TREE_INSET + theme::TREE_TWISTY_SIZE * (f32::from(depth) + 1.);
+                    tree = tree.child(file_row(&files[index], inset, false));
+                }
+            }
+        }
+    } else {
+        let mut sorted: Vec<&FileDiff> = files.iter().collect();
+        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        for file in sorted {
+            tree = tree.child(file_row(file, theme::GRAPH_TREE_INSET, true));
+        }
     }
-
-    let close_shell = shell.clone();
+    let (close_shell, tree_shell, list_shell) = (shell.clone(), shell.clone(), shell.clone());
     div()
         .id("graph-details")
         .w_full()
@@ -719,22 +848,28 @@ fn render_details(
                 .flex_col()
                 .items_center()
                 .pt(size(theme::SPACE_8))
+                .gap(size(theme::SPACE_4))
                 .border_l_1()
                 .border_color(color(theme::BORDER))
                 .child(
-                    div()
-                        .id("graph-details-close")
-                        .size(size(theme::CONTROL_HEIGHT))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(size(theme::RADIUS_BUTTON))
-                        .cursor_pointer()
-                        .text_color(color(theme::MUTED))
-                        .hover(|style| style.bg(color(theme::SELECTED)))
+                    strip_button("graph-details-close", None, false)
                         .child("\u{2715}")
                         .on_click(move |_: &ClickEvent, _, cx| {
                             close_shell.update(cx, |this, cx| this.graph_select(None, cx))
+                        })
+                        .test_support(),
+                )
+                .child(
+                    strip_button("graph-files-tree", Some(IconName::ListTree), tree_view)
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            tree_shell.update(cx, |this, cx| this.graph_files_as(true, cx))
+                        })
+                        .test_support(),
+                )
+                .child(
+                    strip_button("graph-files-list", Some(IconName::List), !tree_view)
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            list_shell.update(cx, |this, cx| this.graph_files_as(false, cx))
                         })
                         .test_support(),
                 ),
@@ -744,6 +879,26 @@ fn render_details(
 }
 
 type MenuAction = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+
+/// A button of the strip at the right of the details row.
+fn strip_button(
+    id: &'static str,
+    glyph: Option<IconName>,
+    active: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let tint = if active { theme::PRIMARY } else { theme::MUTED };
+    div()
+        .id(id)
+        .size(size(theme::CONTROL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(size(theme::RADIUS_BUTTON))
+        .cursor_pointer()
+        .text_color(color(tint))
+        .hover(|style| style.bg(color(theme::SELECTED)))
+        .children(glyph.map(|name| icon(name, theme::ICON_SIZE, tint)))
+}
 
 /// An entry of the commit actions menu; faded and inert when `action` is None.
 fn commit_menu_item(
@@ -874,6 +1029,7 @@ impl Shell {
             let old = graph.selected_index();
             graph.selected = id;
             graph.diff = diff;
+            graph.folded.clear();
             graph.commit_menu = None;
             for at in [old, graph.selected_index()].into_iter().flatten() {
                 graph.list.splice(at..at + 1, 1);
@@ -940,6 +1096,31 @@ impl Shell {
             return;
         };
         self.open_branch_picker_at(repo, Some(id.0), window, cx);
+    }
+
+    /// Folds or unfolds a folder of the details row.
+    fn graph_toggle_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        self.graph.update(cx, |graph, cx| {
+            if !graph.folded.remove(&path) {
+                graph.folded.insert(path);
+            }
+            cx.notify();
+        });
+    }
+
+    fn graph_files_as(&mut self, tree: bool, cx: &mut Context<Self>) {
+        self.graph.update(cx, |graph, cx| {
+            graph.tree = tree;
+            cx.notify();
+        });
+    }
+
+    /// Show Remote Branches on or off: the walk starts again.
+    fn graph_toggle_remotes(&mut self, cx: &mut Context<Self>) {
+        self.graph.update(cx, |graph, cx| {
+            graph.remotes = !graph.remotes;
+            graph.reload(cx);
+        });
     }
 
     fn graph_close_menu(&mut self, cx: &mut Context<Self>) {
@@ -1012,9 +1193,9 @@ impl Shell {
     }
 
     fn graph_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (repo, filter) = {
+        let (repo, filter, remotes) = {
             let graph = self.graph.read(cx);
-            (graph.repo, graph.filter.clone())
+            (graph.repo, graph.filter.clone(), graph.remotes)
         };
         let repo_name = repo
             .and_then(|r| self.git.read(cx).repos.get(r).map(|b| b.name.clone()))
@@ -1062,9 +1243,52 @@ impl Shell {
                 GraphMenu::Filter,
                 cx,
             ))
+            .child(
+                div()
+                    .id("graph-remotes")
+                    .ml(size(theme::SPACE_8))
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_6))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(size(theme::GRAPH_CHECKBOX))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(size(theme::RADIUS_CHECKBOX))
+                            .border_1()
+                            .border_color(color(if remotes {
+                                theme::PRIMARY
+                            } else {
+                                theme::BORDER_STRONG
+                            }))
+                            .when(remotes, |this| {
+                                this.bg(color(theme::PRIMARY)).child(icon(
+                                    IconName::Check,
+                                    theme::SPACE_10,
+                                    theme::PANEL,
+                                ))
+                            }),
+                    )
+                    .child("Show Remote Branches")
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.graph_toggle_remotes(cx)),
+                    )
+                    .test_support(),
+            )
             .child(div().flex_1())
             .child(legend(theme::AGENT, "Agent"))
             .child(legend(theme::PRIMARY, "You"))
+            .child(div().w(size(theme::SPACE_4)))
+            .child(
+                strip_button("graph-refresh", Some(IconName::RefreshCw), false)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.graph.update(cx, |graph, cx| graph.reload(cx))
+                    }))
+                    .test_support(),
+            )
             .into_any_element()
     }
 
@@ -1188,7 +1412,7 @@ impl Shell {
             let shell = shell.clone();
             move |at, _, cx| {
                 let now = now();
-                let (row, selected, diff, near_end) = {
+                let (row, selected, diff, near_end, tree_view, folded) = {
                     let graph = graph.read(cx);
                     let Some(row) = graph.rows.get(at).cloned() else {
                         return div().into_any_element();
@@ -1198,6 +1422,8 @@ impl Shell {
                         graph.selected.as_ref() == Some(&row.commit.id),
                         graph.diff,
                         at + NEAR_END >= graph.rows.len(),
+                        graph.tree,
+                        graph.folded.clone(),
                     )
                 };
                 if near_end {
@@ -1216,7 +1442,9 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(line)
-                    .child(render_details(&row, &files, &mono, &shell))
+                    .child(render_details(
+                        &row, &files, tree_view, &folded, &mono, &shell,
+                    ))
                     .into_any_element()
             }
         })
@@ -1749,12 +1977,81 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn the_toolbar_toggles_remote_branches_and_reads_again(cx: &mut TestAppContext) {
+        let o = open_graph(cx, two_branches);
+        let remotes =
+            |cx: &mut TestAppContext| cx.update(|cx| o.shell.read(cx).graph.read(cx).remotes);
+        assert!(remotes(cx));
+        let before = rows(cx, &o);
+        click(cx, o.window, "graph-remotes");
+        assert!(!remotes(cx));
+        assert_eq!(rows(cx, &o), before, "no remote here, the same rows");
+        click(cx, o.window, "graph-remotes");
+        assert!(remotes(cx));
+        git(&o.proj(), &["commit", "-q", "--allow-empty", "-m", "late"]);
+        click(cx, o.window, "graph-refresh");
+        // The read runs on a background thread.
+        for _ in 0..100 {
+            if rows(cx, &o).iter().any(|(s, _)| s == "late") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+        assert!(rows(cx, &o).iter().any(|(s, _)| s == "late"));
+    }
+
+    #[gpui_kit::test]
+    fn folders_of_the_details_row_nest_join_and_fold(cx: &mut TestAppContext) {
+        let o = open_graph(cx, |proj| {
+            init(proj);
+            write(proj, "crates/a/src/lib.rs", "1\n");
+            write(proj, "crates/b/x/y/mod.rs", "2\n");
+            write(proj, "crates/a/tests/t.rs", "3\n");
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "nested"]);
+        });
+        select(cx, &o, "nested");
+        assert!(present(cx, o.window, "graph-dir-crates"));
+        assert!(present(cx, o.window, "graph-dir-crates/a"));
+        assert!(present(cx, o.window, "graph-dir-crates/a/src"));
+        // A chain of folders with one folder each is one row.
+        assert!(present(cx, o.window, "graph-dir-crates/b/x/y"));
+        assert!(!present(cx, o.window, "graph-dir-crates/b"));
+        assert!(present(cx, o.window, "graph-file-crates/a/src/lib.rs"));
+        click(cx, o.window, "graph-dir-crates/a");
+        assert!(present(cx, o.window, "graph-dir-crates/a"));
+        assert!(!present(cx, o.window, "graph-dir-crates/a/src"));
+        assert!(!present(cx, o.window, "graph-file-crates/a/src/lib.rs"));
+        assert!(present(cx, o.window, "graph-file-crates/b/x/y/mod.rs"));
+        click(cx, o.window, "graph-dir-crates/a");
+        assert!(present(cx, o.window, "graph-file-crates/a/src/lib.rs"));
+    }
+
+    #[gpui_kit::test]
+    fn the_details_row_lists_its_files_as_a_tree_or_a_list(cx: &mut TestAppContext) {
+        let o = open_graph(cx, two_branches);
+        select(cx, &o, "topic work");
+        let tree = |cx: &mut TestAppContext| cx.update(|cx| o.shell.read(cx).graph.read(cx).tree);
+        assert!(tree(cx));
+        click(cx, o.window, "graph-files-list");
+        assert!(!tree(cx));
+        assert!(present(cx, o.window, "graph-file-t.txt"));
+        click(cx, o.window, "graph-files-tree");
+        assert!(tree(cx));
+    }
+
     #[test]
     fn dates_read_in_full() {
-        assert_eq!(super::full_date(0), "Thu Jan 01 1970 00:00:00 UTC");
+        assert_eq!(super::full_date(0, 0), "Thu Jan 01 1970 00:00:00 GMT+0000");
         assert_eq!(
-            super::full_date(1_000_000_000),
-            "Sun Sep 09 2001 01:46:40 UTC"
+            super::full_date(1_000_000_000, 420),
+            "Sun Sep 09 2001 08:46:40 GMT+0700"
+        );
+        assert_eq!(
+            super::full_date(0, -90),
+            "Wed Dec 31 1969 22:30:00 GMT-0130"
         );
     }
 

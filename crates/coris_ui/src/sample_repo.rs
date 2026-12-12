@@ -340,7 +340,11 @@ impl Repository for SampleRepository {
         Err(GitError::Unsupported)
     }
 
-    fn graph(&self, _filter: Option<&str>) -> Result<coris_git::GraphWalker, GitError> {
+    fn graph(
+        &self,
+        _filter: Option<&str>,
+        _remotes: bool,
+    ) -> Result<coris_git::GraphWalker, GitError> {
         Err(GitError::Unsupported)
     }
 

@@ -28,7 +28,7 @@ fn forked() -> Fixture {
 }
 
 fn all(f: &Fixture, filter: Option<&str>) -> Vec<GraphRow> {
-    let mut walker = f.repo.graph(filter).unwrap();
+    let mut walker = f.repo.graph(filter, true).unwrap();
     let rows = walker.next_page(1000).unwrap();
     assert!(walker.done());
     rows
@@ -140,7 +140,7 @@ fn pages_have_boundaries_and_the_walker_knows_when_it_is_done() {
         f.write("a", &format!("{i}\n"));
         f.commit_all(&format!("c{i}"));
     }
-    let mut walker = f.repo.graph(None).unwrap();
+    let mut walker = f.repo.graph(None, true).unwrap();
     assert_eq!(
         (walker.shown(), walker.total(), walker.done()),
         (0, 5, false)
@@ -160,7 +160,7 @@ fn pages_have_boundaries_and_the_walker_knows_when_it_is_done() {
 #[test]
 fn an_empty_repository_has_no_commits() {
     let f = Fixture::new();
-    let mut walker = f.repo.graph(None).unwrap();
+    let mut walker = f.repo.graph(None, true).unwrap();
     assert_eq!(walker.total(), 0);
     assert!(walker.done());
     assert!(walker.next_page(10).unwrap().is_empty());
@@ -185,7 +185,7 @@ fn a_branch_filter_shows_only_what_the_branch_reaches() {
     let f = forked();
     let rows = all(&f, Some("topic"));
     assert_eq!(summaries(&rows), ["topic work", "base"]);
-    let err = f.repo.graph(Some("nope")).unwrap_err();
+    let err = f.repo.graph(Some("nope"), true).unwrap_err();
     assert!(matches!(err, GitError::Git(_)));
 }
 
@@ -381,10 +381,79 @@ fn a_history_of_100000_commits_opens_in_under_a_second() {
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), stream.as_bytes()).unwrap();
     assert!(child.wait().unwrap().success());
     let start = std::time::Instant::now();
-    let mut walker = f.repo.graph(None).unwrap();
+    let mut walker = f.repo.graph(None, true).unwrap();
     let rows = walker.next_page(200).unwrap();
     let took = start.elapsed();
     assert_eq!(rows.len(), 200);
     assert_eq!(walker.total(), 100_000);
     assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
+}
+
+#[test]
+fn remote_branches_can_be_left_out_of_the_walk_and_the_labels() {
+    let f = forked();
+    f.with_origin();
+    f.git(&["fetch", "-q", "origin"]);
+    // A commit only a remote branch has.
+    f.git(&["switch", "-q", "-c", "far", "main"]);
+    f.write("far.txt", "far\n");
+    f.commit_all("far work");
+    f.git(&["push", "-q", "origin", "far"]);
+    f.git(&["switch", "-q", "main"]);
+    f.git(&["branch", "-q", "-D", "far"]);
+    let walk = |remotes: bool| {
+        let mut walker = f.repo.graph(None, remotes).unwrap();
+        walker.next_page(1000).unwrap()
+    };
+    let with = walk(true);
+    assert!(summaries(&with).contains(&"far work"));
+    assert!(
+        with.iter()
+            .flat_map(|r| &r.refs)
+            .any(|r| r.name == "origin/far")
+    );
+    let without = walk(false);
+    assert!(!summaries(&without).contains(&"far work"));
+    assert!(
+        without
+            .iter()
+            .flat_map(|r| &r.refs)
+            .all(|r| r.kind != RefLabelKind::Remote)
+    );
+    assert_eq!(without[0].refs[0].name, "HEAD");
+}
+
+#[test]
+fn a_commit_carries_its_people_its_offset_and_the_rest_of_its_message() {
+    let f = Fixture::new();
+    f.write("a", "1\n");
+    f.git(&["add", "-A"]);
+    f.git(&[
+        "-c",
+        "user.name=Committer",
+        "-c",
+        "user.email=c@example.com",
+        "commit",
+        "-q",
+        "--author=Ann <ann@example.com>",
+        "--date=2026-12-12T16:45:59+0700",
+        "-m",
+        "Subject line",
+        "-m",
+        "First paragraph.\n\nSecond.",
+    ]);
+    let rows = all(&f, None);
+    let commit = &rows[0].commit;
+    assert_eq!(commit.summary, "Subject line");
+    assert_eq!(commit.body, "First paragraph.\n\nSecond.");
+    assert_eq!(
+        (commit.author.as_str(), commit.author_email.as_str()),
+        ("Ann", "ann@example.com")
+    );
+    assert_eq!(
+        (commit.committer.as_str(), commit.committer_email.as_str()),
+        ("Committer", "c@example.com")
+    );
+    assert_eq!(commit.offset_minutes, 420);
+    assert_eq!(commit.time, 1_797_068_759);
 }

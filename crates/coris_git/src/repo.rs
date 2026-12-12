@@ -496,8 +496,8 @@ impl Repository for GitRepository {
         Ok(SwitchOutcome::Switched)
     }
 
-    fn graph(&self, filter: Option<&str>) -> Result<crate::GraphWalker, GitError> {
-        crate::GraphWalker::open(&self.repo()?, &self.root, filter)
+    fn graph(&self, filter: Option<&str>, remotes: bool) -> Result<crate::GraphWalker, GitError> {
+        crate::GraphWalker::open(&self.repo()?, &self.root, filter, remotes)
     }
 
     fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError> {
