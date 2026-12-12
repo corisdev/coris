@@ -76,6 +76,17 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
+        // `graph=filter` opens the Branches list.
+        if query == "filter" {
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.graph.update(cx, |graph, cx| {
+                        graph.menu = Some(crate::graph_view::GraphMenu::Filter);
+                        cx.notify();
+                    })
+                })
+            });
+        }
         // `graph=N` opens the details of the Nth commit.
         if let Ok(at) = query.parse::<usize>() {
             cx.update(|cx| {
