@@ -64,6 +64,23 @@ pub fn is_valid_branch_name(name: &str) -> Result<(), GitError> {
     }
 }
 
+/// Checks a tag name as `git tag` would: not empty, not an option, and a
+/// valid name under `refs/tags/`.
+pub fn is_valid_tag_name(name: &str) -> Result<(), GitError> {
+    if name.is_empty() {
+        return Err(GitError::InvalidTagName("Enter a tag name".into()));
+    }
+    let valid =
+        !name.starts_with('-') && git2::Reference::is_valid_name(&format!("refs/tags/{name}"));
+    if valid {
+        Ok(())
+    } else {
+        Err(GitError::InvalidTagName(format!(
+            "\u{201c}{name}\u{201d} isn\u{2019}t a valid tag name"
+        )))
+    }
+}
+
 /// The files of git's "would be overwritten by checkout" refusal, for local
 /// changes and for untracked files; `None` for any other output.
 pub(crate) fn parse_would_overwrite(output: &str) -> Option<Vec<PathBuf>> {
@@ -86,6 +103,23 @@ pub(crate) fn parse_would_overwrite(output: &str) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_names_are_checked() {
+        for good in ["v1.0.0", "release/2026-12"] {
+            assert_eq!(is_valid_tag_name(good), Ok(()), "{good:?}");
+        }
+        assert_eq!(
+            is_valid_tag_name(""),
+            Err(GitError::InvalidTagName("Enter a tag name".into()))
+        );
+        for bad in ["-x", "a b", "a..b", "x.lock"] {
+            assert!(
+                matches!(is_valid_tag_name(bad), Err(GitError::InvalidTagName(_))),
+                "{bad:?}"
+            );
+        }
+    }
 
     #[test]
     fn names_are_checked() {

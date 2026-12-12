@@ -10,8 +10,8 @@ use std::process::{Command, Stdio};
 use crate::status::git_error;
 use crate::{
     BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileDiff, GitError, Group, Head,
-    RefEntry, RefKind, RepoStatus, Repository, StashScope, SwitchOutcome, branch, diff, refs,
-    status,
+    RefEntry, RefKind, RepoStatus, Repository, ResetMode, StashScope, SwitchOutcome, branch, diff,
+    refs, status,
 };
 
 /// A repository on disk. Holds no open handle: every call opens it again, so
@@ -96,7 +96,9 @@ impl GitRepository {
     }
 
     /// `git cherry-pick` or `git revert` of one commit (`-m 1` for a merge).
-    /// A failure is aborted, so the repository is left as it was.
+    /// A failure that leaves the operation in progress is aborted, so the
+    /// repository is left as it was; one the user had already started is
+    /// left alone.
     fn pick_or_revert(
         &self,
         id: &CommitId,
@@ -113,8 +115,9 @@ impl GitRepository {
             args.extend(["-m", "1"]);
         }
         args.push(id.0.as_str());
+        let started_before = repo.path().join(state_file).exists();
         let result = self.run_git(&args, None).map(drop);
-        if result.is_err() && repo.path().join(state_file).exists() {
+        if result.is_err() && !started_before && repo.path().join(state_file).exists() {
             let _ = self.run_git(&[command, "--abort"], None);
         }
         result
@@ -522,6 +525,54 @@ impl Repository for GitRepository {
 
     fn revert_commit(&self, id: &CommitId) -> Result<(), GitError> {
         self.pick_or_revert(id, "revert", "REVERT_HEAD", &["--no-edit"])
+    }
+
+    fn create_tag(&self, id: &CommitId, name: &str, message: Option<&str>) -> Result<(), GitError> {
+        branch::is_valid_tag_name(name)?;
+        let message = message.map(str::trim).filter(|m| !m.is_empty());
+        match message {
+            None => self.run_git(&["tag", name, id.0.as_str()], None),
+            Some(message) => self.run_git(
+                &["tag", "-a", "-F", "-", name, id.0.as_str()],
+                Some(message.as_bytes()),
+            ),
+        }
+        .map(drop)
+    }
+
+    fn merge_commit(&self, id: &CommitId) -> Result<(), GitError> {
+        let repo = self.repo()?;
+        let oid = git2::Oid::from_str(&id.0).map_err(git_error)?;
+        let head =
+            repo.head().ok().and_then(|h| h.target()).ok_or_else(|| {
+                GitError::Command("fatal: HEAD has no commit to merge into".into())
+            })?;
+        if head == oid || repo.graph_descendant_of(head, oid).map_err(git_error)? {
+            return Err(GitError::AlreadyMerged);
+        }
+        let merge_head = repo.path().join("MERGE_HEAD");
+        let started_before = merge_head.exists();
+        match self.run_git(&["merge", "--no-ff", "--no-edit", id.0.as_str()], None) {
+            Ok(_) => Ok(()),
+            Err(GitError::Command(output)) if !started_before && merge_head.exists() => {
+                let _ = self.run_git(&["merge", "--abort"], None);
+                Err(GitError::MergeConflict(output))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn reset(&self, id: &CommitId, mode: ResetMode) -> Result<(), GitError> {
+        self.run_git(&["reset", "-q", mode.flag(), id.0.as_str()], None)
+            .map(drop)
+    }
+
+    fn fetch(&self, prune: bool) -> Result<(), GitError> {
+        let mut args = vec!["fetch", "--all", "-q"];
+        if prune {
+            args.push("--prune");
+        }
+        self.run_git(&args, None).map(drop)
     }
 
     fn force_switch(&self, branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {

@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use coris_git::{
     BranchChoice, ChangeKind, ChangeView, CommitId, DiffSide, FileChange, FileDiff, GitError,
-    Group, RefEntry, RefKind, RepoStatus, Repository, Row, StashScope, SwitchOutcome,
+    Group, RefEntry, RefKind, RepoStatus, Repository, ResetMode, Row, StashScope, SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -147,6 +147,8 @@ pub struct RepoBlock {
     pub draft: Option<Entity<InputState>>,
     /// A git call is running; the block's actions wait for it.
     pub busy: bool,
+    /// The running call is a fetch: the graph's Fetch button shows it.
+    pub fetching: bool,
     /// The last failure, shown in the error dialog.
     pub error: Option<GitError>,
 }
@@ -223,12 +225,18 @@ pub(crate) enum BranchOp {
     Create { name: String, start: Option<String> },
 }
 
-/// What a commit's action does (`005-git-graph`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a commit's action does (`005-git-graph`, `023-graph-git-operations`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommitOp {
     Checkout,
     CherryPick,
     Revert,
+    Tag {
+        name: String,
+        message: Option<String>,
+    },
+    Merge,
+    Reset(ResetMode),
 }
 
 /// A git call of one block.
@@ -248,13 +256,24 @@ enum Op {
     UnstageHunk(FileDiff, usize),
     DiscardHunk(FileDiff, usize),
     Switch(BranchChoice),
-    CreateBranch { name: String, start: Option<String> },
+    CreateBranch {
+        name: String,
+        start: Option<String>,
+    },
     StashAndSwitch(BranchChoice),
     MigrateAndSwitch(BranchChoice),
     ForceSwitch(BranchChoice),
     CheckoutCommit(CommitId),
     CherryPick(CommitId),
     RevertCommit(CommitId),
+    AddTag {
+        id: CommitId,
+        name: String,
+        message: Option<String>,
+    },
+    Merge(CommitId),
+    Reset(CommitId, ResetMode),
+    Fetch,
 }
 
 /// What a finished call brings back: its own result, then the status and
@@ -290,6 +309,11 @@ impl Op {
             Op::CheckoutCommit(id) => repo.checkout_commit(id),
             Op::CherryPick(id) => repo.cherry_pick(id),
             Op::RevertCommit(id) => repo.revert_commit(id),
+            Op::AddTag { id, name, message } => repo.create_tag(id, name, message.as_deref()),
+            Op::Merge(id) => repo.merge_commit(id),
+            Op::Reset(id, mode) => repo.reset(id, *mode),
+            // The toolbar leaves pruning to git's own `fetch.prune`.
+            Op::Fetch => repo.fetch(false),
             Op::StageHunk(diff, hunk) => repo.stage_hunk(diff, *hunk),
             Op::UnstageHunk(diff, hunk) => repo.unstage_hunk(diff, *hunk),
             Op::DiscardHunk(diff, hunk) => repo.discard_hunk(diff, *hunk),
@@ -320,6 +344,10 @@ impl Op {
                 | Op::CheckoutCommit(_)
                 | Op::CherryPick(_)
                 | Op::RevertCommit(_)
+                | Op::AddTag { .. }
+                | Op::Merge(_)
+                | Op::Reset(..)
+                | Op::Fetch
         )
     }
 
@@ -355,6 +383,7 @@ fn block(id: RepoId, name: String, source: Source) -> RepoBlock {
         expanded: source.expanded.unwrap_or(false),
         draft: None,
         busy: false,
+        fetching: false,
         error: None,
     }
 }
@@ -518,6 +547,7 @@ impl GitPanel {
         }
         let block = &mut self.repos[ix];
         block.busy = true;
+        block.fetching = op == Op::Fetch;
         block.stale = false;
         block.error = None;
         cx.notify();
@@ -559,6 +589,7 @@ impl GitPanel {
     ) {
         let block = &mut self.repos[ix];
         block.busy = false;
+        block.fetching = false;
         // A failed call leaves the files as they were, but the status read
         // after it is still the truth.
         if let Ok(status) = outcome.status.clone() {
@@ -696,8 +727,16 @@ impl GitPanel {
             CommitOp::Checkout => Op::CheckoutCommit(id),
             CommitOp::CherryPick => Op::CherryPick(id),
             CommitOp::Revert => Op::RevertCommit(id),
+            CommitOp::Tag { name, message } => Op::AddTag { id, name, message },
+            CommitOp::Merge => Op::Merge(id),
+            CommitOp::Reset(mode) => Op::Reset(id, mode),
         };
         self.run(ix, op, window, cx);
+    }
+
+    /// Fetch from the graph's toolbar: every remote of block `ix`.
+    pub(crate) fn run_fetch(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(ix, Op::Fetch, window, cx);
     }
 
     /// A switch or create asked for by the branch picker.
@@ -1010,6 +1049,10 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::CheckoutCommit(_) => "Couldn\u{2019}t check out the commit",
         Op::CherryPick(_) => "Couldn\u{2019}t cherry-pick the commit",
         Op::RevertCommit(_) => "Couldn\u{2019}t revert the commit",
+        Op::AddTag { .. } => "Couldn\u{2019}t add the tag",
+        Op::Merge(_) => "Couldn\u{2019}t merge the commit",
+        Op::Reset(..) => "Couldn\u{2019}t reset the branch",
+        Op::Fetch => "Fetch failed",
         Op::Switch(_) | Op::StashAndSwitch(_) | Op::MigrateAndSwitch(_) | Op::ForceSwitch(_) => {
             "Couldn\u{2019}t switch branch"
         }
@@ -1023,6 +1066,12 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
             "Install git and make sure it is on PATH, then try again.".to_owned()
         }
         GitError::NothingToCommit => "Stage a change first, then commit.".to_owned(),
+        GitError::MergeConflict(_) => {
+            "The merge stopped on conflicts and was undone. Nothing changed.".to_owned()
+        }
+        GitError::AlreadyMerged => {
+            format!("{branch} already contains this commit. Nothing was merged.")
+        }
         _ => "Git stopped with the output below. Fix the cause, then try again.".to_owned(),
     };
     Failure {

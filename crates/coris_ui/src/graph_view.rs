@@ -7,22 +7,27 @@
 //! check, the busy state and the error dialog.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
-    AuthorKind, ChangeKind, CommitId, FileDiff, GitError, GraphRow, GraphWalker, RefLabelKind,
-    Repository, SegmentKind, TreeEntry,
+    AuthorKind, ChangeKind, CommitId, FileDiff, GitError, GraphRow, GraphWalker, Head,
+    RefLabelKind, Repository, ResetMode, SegmentKind, TreeEntry,
 };
+use gpui_kit::AppContext as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, Corners, ElementId, Entity,
     EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement as _, PathBuilder, Pixels,
-    Point, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    actions, anchored, canvas, deferred, div, fill, list, point, px,
+    Point, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window, actions, anchored, canvas, deferred, div, fill, list, point, px,
 };
 
+use crate::dialog;
 use crate::diff_view::{DiffId, DiffKey};
 use crate::git_panel::{CommitOp, RepoId};
 use crate::theme::{self, color, size};
@@ -33,9 +38,16 @@ use gpui_kit::ScrollHandle;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 
-actions!(graph, [ShowGraph]);
+actions!(graph, [ShowGraph, FindInGraph]);
 
 const SHOW_KEY: &str = "ctrl-shift-g";
+/// Opens Find while the Graph tab has focus.
+#[cfg(target_os = "macos")]
+pub(crate) const FIND_KEY: &str = "cmd-f";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const FIND_KEY: &str = "ctrl-f";
+/// The key context of the Graph tab.
+const CONTEXT: &str = "GitGraph";
 
 /// Rows read at once.
 pub const PAGE: usize = 200;
@@ -43,11 +55,23 @@ pub const PAGE: usize = 200;
 const NEAR_END: usize = 40;
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([gpui_kit::KeyBinding::new(
-        SHOW_KEY,
-        ShowGraph,
-        Some(crate::editing::CONTEXT),
-    )]);
+    cx.bind_keys([
+        gpui_kit::KeyBinding::new(SHOW_KEY, ShowGraph, Some(crate::editing::CONTEXT)),
+        gpui_kit::KeyBinding::new(FIND_KEY, FindInGraph, Some(CONTEXT)),
+    ]);
+}
+
+/// Find (`023-graph-git-operations`): the field above the table and the
+/// loaded rows whose commit matches it.
+pub struct Find {
+    pub query: Entity<InputState>,
+    /// Indices into `Graph::rows`, ascending.
+    pub matches: Vec<usize>,
+    /// Index into `matches`.
+    pub current: Option<usize>,
+    /// The commit of the current match, kept across reloads.
+    current_id: Option<CommitId>,
+    _changes: Subscription,
 }
 
 /// Which toolbar menu is open.
@@ -89,6 +113,8 @@ pub struct Graph {
     pub menu: Option<GraphMenu>,
     /// The commit a right-click opened the actions menu on, and where.
     pub commit_menu: Option<(CommitId, Point<Pixels>)>,
+    /// The Find bar, when open.
+    pub find: Option<Find>,
     pub error: Option<String>,
     /// Local branches, for the filter menu.
     pub branches: Vec<String>,
@@ -115,6 +141,7 @@ impl Graph {
             diff: None,
             menu: None,
             commit_menu: None,
+            find: None,
             error: None,
             branches: Vec::new(),
             source: None,
@@ -191,6 +218,7 @@ impl Graph {
                 {
                     self.selected = None;
                 }
+                self.refresh_matches(false, cx);
             }
             Err(error) => {
                 self.rows.clear();
@@ -238,6 +266,7 @@ impl Graph {
                         let old = this.rows.len();
                         this.rows.extend(rows);
                         this.list.splice(old..old, this.rows.len() - old);
+                        this.refresh_matches(false, cx);
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -251,6 +280,125 @@ impl Graph {
     fn selected_index(&self) -> Option<usize> {
         let id = self.selected.as_ref()?;
         self.rows.iter().position(|r| r.commit.id == *id)
+    }
+
+    /// Opens the Find bar, or focuses its field when it is open.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            let query = find.query.clone();
+            query.update(cx, |query, cx| query.focus(window, cx));
+            return;
+        }
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find by message, author or hash"));
+        let changes = cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refresh_matches(true, cx);
+            }
+        });
+        query.update(cx, |query, cx| query.focus(window, cx));
+        self.find = Some(Find {
+            query,
+            matches: Vec::new(),
+            current: None,
+            current_id: None,
+            _changes: changes,
+        });
+        cx.notify();
+    }
+
+    /// Closes the Find bar and clears its marks.
+    pub fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find = None;
+        cx.notify();
+    }
+
+    /// Matches the loaded rows against the query again. The current match
+    /// stays on its commit; else it is the first match at or after the old
+    /// row. `reveal` scrolls it into view.
+    fn refresh_matches(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else {
+            return;
+        };
+        let query = find.query.read(cx).value().to_string();
+        let old_row = find.current.and_then(|c| find.matches.get(c)).copied();
+        let current_id = find.current_id.clone();
+        let matches: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.commit.matches(&query))
+            .map(|(at, _)| at)
+            .collect();
+        let current = current_id
+            .and_then(|id| matches.iter().position(|&at| self.rows[at].commit.id == id))
+            .or_else(|| {
+                let from = old_row.unwrap_or(0);
+                matches.iter().position(|&at| at >= from)
+            })
+            .or((!matches.is_empty()).then_some(0));
+        let current_row = current.map(|c| matches[c]);
+        let find = self.find.as_mut().expect("checked above");
+        find.matches = matches;
+        find.current = current;
+        find.current_id = current_row.map(|at| self.rows[at].commit.id.clone());
+        if reveal && let Some(at) = current_row {
+            self.list.scroll_to_reveal_item(at);
+        }
+        cx.notify();
+    }
+
+    /// Enter and Shift+Enter: the next or the previous match, wrapping.
+    /// The selection does not change.
+    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let count = find.matches.len();
+        if count == 0 {
+            return;
+        }
+        let next = match find.current {
+            Some(c) if forward => (c + 1) % count,
+            Some(c) => (c + count - 1) % count,
+            None => 0,
+        };
+        find.current = Some(next);
+        let at = find.matches[next];
+        find.current_id = Some(self.rows[at].commit.id.clone());
+        self.list.scroll_to_reveal_item(at);
+        cx.notify();
+    }
+
+    /// "N of M", "N of M+" while more history can load, "No results", or
+    /// nothing before a query is typed.
+    pub fn find_count(&self, cx: &App) -> String {
+        let Some(find) = &self.find else {
+            return String::new();
+        };
+        if find.query.read(cx).value().trim().is_empty() {
+            return String::new();
+        }
+        if find.matches.is_empty() {
+            return if self.done() {
+                "No results".into()
+            } else {
+                "No results yet".into()
+            };
+        }
+        format!(
+            "{} of {}{}",
+            find.current.map_or(0, |c| c + 1),
+            find.matches.len(),
+            if self.done() { "" } else { "+" }
+        )
+    }
+
+    /// How row `at` is marked by Find: `None`, a match, or the current one.
+    fn find_mark(&self, at: usize) -> Option<bool> {
+        let find = self.find.as_ref()?;
+        let index = find.matches.binary_search(&at).ok()?;
+        Some(find.current == Some(index))
     }
 }
 
@@ -449,6 +597,7 @@ fn render_row(
     at: usize,
     row: &GraphRow,
     selected: bool,
+    mark: Option<bool>,
     now: i64,
     mono: &SharedString,
     shell: &Entity<Shell>,
@@ -471,8 +620,25 @@ fn render_row(
         .cursor_pointer()
         .text_size(size(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND))
+        .relative()
         .when(selected, |this| this.bg(color(theme::SELECTED)))
+        .when(mark.is_some(), |this| {
+            this.bg(color(theme::MATCH_HIGHLIGHT))
+        })
         .hover(|style| style.bg(color(theme::SELECTED)))
+        .when(mark == Some(true), |this| {
+            this.child(
+                div()
+                    .id("graph-find-current")
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(size(theme::GRAPH_FIND_MARK))
+                    .bg(color(theme::PRIMARY))
+                    .test_support(),
+            )
+        })
         .child(cell(row))
         .child(
             div()
@@ -910,6 +1076,48 @@ fn render_details(
 
 type MenuAction = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
+/// After the fresh status read of a Hard reset: ask when it throws local
+/// changes away, run it when it does not, and reset nothing when the read
+/// failed.
+fn confirm_hard_reset(
+    status: Result<coris_git::RepoStatus, GitError>,
+    run: dialog::ResetAction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match status {
+        Ok(status) => {
+            let count = status.discarded_by_hard_reset();
+            if count == 0 {
+                run(ResetMode::Hard, window, cx);
+                return;
+            }
+            let files = if count == 1 { "file" } else { "files" };
+            dialog::destructive(
+                dialog::Destructive {
+                    title: format!("Discard local changes to {count} {files}?").into(),
+                    names: Vec::new(),
+                    consequence: "This can\u{2019}t be undone. Untracked files are kept.".into(),
+                    confirm: "Reset and discard".into(),
+                    on_confirm: Rc::new(move |window, cx| run(ResetMode::Hard, window, cx)),
+                },
+                window,
+                cx,
+            );
+        }
+        Err(error) => dialog::failure(
+            dialog::Failure {
+                title: "Could not read the repository".into(),
+                message: "Nothing was reset.".into(),
+                details: error.to_string().into(),
+                next: None,
+            },
+            window,
+            cx,
+        ),
+    }
+}
+
 /// A button of the strip at the right of the details row.
 fn strip_button(
     id: &'static str,
@@ -1129,6 +1337,233 @@ impl Shell {
         self.open_branch_picker_at(repo, Some(id.0), window, cx);
     }
 
+    /// Whether the shown repository's block is running a git call.
+    fn graph_busy(&self, cx: &App) -> bool {
+        self.graph
+            .read(cx)
+            .repo
+            .and_then(|r| self.git.read(cx).repos.get(r).map(|b| b.busy))
+            .unwrap_or(false)
+    }
+
+    /// The facts a commit dialog names: the repository, the commit's short id
+    /// and summary, and the current branch ("HEAD" when detached).
+    fn graph_dialog_facts(
+        &self,
+        id: &CommitId,
+        cx: &App,
+    ) -> Option<(RepoId, SharedString, SharedString, SharedString)> {
+        let graph = self.graph.read(cx);
+        let repo = graph.repo?;
+        let row = graph.rows.iter().find(|r| r.commit.id == *id)?;
+        let branch = match self
+            .git
+            .read(cx)
+            .repos
+            .get(repo)
+            .and_then(|b| b.status.as_ref())
+            .map(|s| &s.head)
+        {
+            Some(Head::Branch { name, .. }) => name.clone(),
+            _ => "HEAD".to_owned(),
+        };
+        Some((
+            repo,
+            row.commit.short_id.clone().into(),
+            row.commit.summary.clone().into(),
+            branch.into(),
+        ))
+    }
+
+    /// Add Tag: the dialog, then the write through the git panel.
+    fn graph_tag(&mut self, id: CommitId, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let Some((repo, short_id, _, _)) = self.graph_dialog_facts(&id, cx) else {
+            return;
+        };
+        let git = self.git.clone();
+        dialog::add_tag(
+            dialog::AddTag {
+                short_id,
+                on_add: Rc::new(move |name, message, window, cx| {
+                    git.update(cx, |git, cx| {
+                        git.run_commit_op(
+                            repo,
+                            CommitOp::Tag { name, message },
+                            id.clone(),
+                            window,
+                            cx,
+                        )
+                    })
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Merge into current branch: confirm, then merge.
+    fn graph_merge(&mut self, id: CommitId, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let Some((repo, short_id, summary, branch)) = self.graph_dialog_facts(&id, cx) else {
+            return;
+        };
+        let git = self.git.clone();
+        dialog::merge(
+            dialog::Merge {
+                short_id,
+                branch,
+                summary,
+                on_merge: Rc::new(move |window, cx| {
+                    git.update(cx, |git, cx| {
+                        git.run_commit_op(repo, CommitOp::Merge, id.clone(), window, cx)
+                    })
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Reset current branch: the mode, and for Hard over local changes a
+    /// second confirmation whose count comes from a fresh status read
+    /// (FR-003).
+    fn graph_reset(&mut self, id: CommitId, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let Some((repo, short_id, _, branch)) = self.graph_dialog_facts(&id, cx) else {
+            return;
+        };
+        let Some(source) = self.git.read(cx).repos.get(repo).map(|b| b.repo.clone()) else {
+            return;
+        };
+        let git = self.git.clone();
+        let run: dialog::ResetAction = Rc::new(move |mode, window, cx| {
+            git.update(cx, |git, cx| {
+                git.run_commit_op(repo, CommitOp::Reset(mode), id.clone(), window, cx)
+            })
+        });
+        dialog::reset(
+            dialog::Reset {
+                short_id,
+                branch,
+                on_reset: Rc::new(move |mode, window, cx| {
+                    if mode != ResetMode::Hard {
+                        run(mode, window, cx);
+                        return;
+                    }
+                    let source = source.clone();
+                    let read = cx
+                        .background_executor()
+                        .spawn(async move { source.status() });
+                    let run = run.clone();
+                    window
+                        .spawn(cx, async move |cx| {
+                            let status = read.await;
+                            cx.update(|window, cx| confirm_hard_reset(status, run, window, cx))
+                                .ok();
+                        })
+                        .detach();
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Fetch from the toolbar: every remote of the shown repository.
+    fn graph_fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        self.git
+            .update(cx, |git, cx| git.run_fetch(repo, window, cx));
+    }
+
+    fn graph_open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph
+            .update(cx, |graph, cx| graph.open_find(window, cx));
+    }
+
+    /// Escape in the Find bar: it closes and the table takes the focus.
+    fn graph_close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph.update(cx, |graph, cx| graph.close_find(cx));
+        self.graph_focus(window, cx);
+    }
+
+    /// The Find bar between the toolbar and the header, when open.
+    fn graph_find_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let graph = self.graph.read(cx);
+        let query = graph.find.as_ref()?.query.clone();
+        let count = graph.find_count(cx);
+        Some(
+            div()
+                .id("graph-find-bar")
+                .h(size(theme::GRAPH_FIND_HEIGHT))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_6))
+                .pl(size(theme::SPACE_12))
+                .pr(size(theme::SPACE_10))
+                .border_b_1()
+                .border_color(color(theme::BORDER))
+                .text_size(size(theme::TEXT_SM))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "enter" => {
+                            let forward = !event.keystroke.modifiers.shift;
+                            this.graph
+                                .update(cx, |graph, cx| graph.find_step(forward, cx));
+                        }
+                        "escape" => this.graph_close_find(window, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&query)
+                            .id("graph-find-input")
+                            .h(size(theme::DIFF_CHIP_HEIGHT)),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("graph-find-count")
+                        .aria_label(count.clone())
+                        .flex_shrink_0()
+                        .text_color(color(theme::MUTED))
+                        .child(count)
+                        .test_support(),
+                )
+                .child(
+                    strip_button("graph-find-prev", Some(IconName::ChevronUp), false)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.graph
+                                .update(cx, |graph, cx| graph.find_step(false, cx))
+                        }))
+                        .test_support(),
+                )
+                .child(
+                    strip_button("graph-find-next", Some(IconName::ChevronDown), false)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.graph.update(cx, |graph, cx| graph.find_step(true, cx))
+                        }))
+                        .test_support(),
+                )
+                .child(
+                    strip_button("graph-find-close", None, false)
+                        .child("\u{2715}")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.graph_close_find(window, cx)
+                        }))
+                        .test_support(),
+                )
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
     /// Folds or unfolds a folder of the details row.
     fn graph_toggle_dir(&mut self, path: String, cx: &mut Context<Self>) {
         self.graph.update(cx, |graph, cx| {
@@ -1224,10 +1659,18 @@ impl Shell {
     }
 
     fn graph_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (repo, filter, remotes) = {
+        let (repo, filter, remotes, find_open) = {
             let graph = self.graph.read(cx);
-            (graph.repo, graph.filter.clone(), graph.remotes)
+            (
+                graph.repo,
+                graph.filter.clone(),
+                graph.remotes,
+                graph.find.is_some(),
+            )
         };
+        let fetching = repo
+            .and_then(|r| self.git.read(cx).repos.get(r).map(|b| b.fetching))
+            .unwrap_or(false);
         let repo_name = repo
             .and_then(|r| self.git.read(cx).repos.get(r).map(|b| b.name.clone()))
             .unwrap_or_default();
@@ -1323,6 +1766,41 @@ impl Shell {
             .child(legend(theme::AGENT, "Agent"))
             .child(legend(theme::PRIMARY, "You"))
             .child(div().w(size(theme::SPACE_4)))
+            .child(
+                strip_button("graph-find", Some(IconName::Search), find_open)
+                    .tooltip(|window, cx| Tooltip::new("Find").build(window, cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.graph_open_find(window, cx)
+                    }))
+                    .test_support(),
+            )
+            .child(
+                strip_button(
+                    "graph-fetch",
+                    Some(if fetching {
+                        IconName::LoaderCircle
+                    } else {
+                        IconName::Cloud
+                    }),
+                    fetching,
+                )
+                .tooltip(move |window, cx| {
+                    Tooltip::new(if fetching {
+                        "Fetching\u{2026}"
+                    } else {
+                        "Fetch from remotes"
+                    })
+                    .build(window, cx)
+                })
+                .when(!fetching, |this| {
+                    this.on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.graph_fetch(window, cx)
+                        }),
+                    )
+                })
+                .test_support(),
+            )
             .child(
                 strip_button("graph-refresh", Some(IconName::RefreshCw), false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1452,7 +1930,7 @@ impl Shell {
             let shell = shell.clone();
             move |at, _, cx| {
                 let now = now();
-                let (row, selected, diff, near_end, tree_view, folded, files_scroll) = {
+                let (row, selected, mark, diff, near_end, tree_view, folded, files_scroll) = {
                     let graph = graph.read(cx);
                     let Some(row) = graph.rows.get(at).cloned() else {
                         return div().into_any_element();
@@ -1460,6 +1938,7 @@ impl Shell {
                     (
                         row.clone(),
                         graph.selected.as_ref() == Some(&row.commit.id),
+                        graph.find_mark(at),
                         graph.diff,
                         at + NEAR_END >= graph.rows.len(),
                         graph.tree,
@@ -1471,7 +1950,7 @@ impl Shell {
                     let graph = graph.clone();
                     cx.defer(move |cx| graph.update(cx, |graph, cx| graph.load_more(cx)));
                 }
-                let line = render_row(at, &row, selected, now, &mono, &shell);
+                let line = render_row(at, &row, selected, mark, now, &mono, &shell);
                 if !selected {
                     return line;
                 }
@@ -1545,14 +2024,20 @@ impl Shell {
         let menu = menu.map(|_| self.graph_menu_backdrop(cx));
         let commit_menu = commit_menu.map(|(id, at)| self.graph_commit_menu(id, at, &shell, cx));
         let toolbar = self.graph_toolbar(cx);
+        let find_bar = self.graph_find_bar(cx);
         div()
             .id("graph-view")
+            .key_context(CONTEXT)
+            .on_action(
+                cx.listener(|this, _: &FindInGraph, window, cx| this.graph_open_find(window, cx)),
+            )
             .flex_1()
             .min_h_0()
             .relative()
             .flex()
             .flex_col()
             .child(toolbar)
+            .children(find_bar)
             .child(render_header())
             .child(list_area)
             .children(menu)
@@ -1562,7 +2047,8 @@ impl Shell {
     }
 
     /// The menu of a right-click on a commit. Entries the app cannot run yet
-    /// are drawn faded, as the design lists them.
+    /// are drawn faded, as the design lists them; so are the writes while the
+    /// repository's block is busy.
     fn graph_commit_menu(
         &mut self,
         id: CommitId,
@@ -1579,15 +2065,21 @@ impl Shell {
             .find(|r| r.commit.id == id)
             .map(|r| r.commit.summary.clone())
             .unwrap_or_default();
+        let busy = self.graph_busy(cx);
+        let write = |action: MenuAction| (!busy).then_some(action);
         let op = |kind: CommitOp, id: &CommitId| {
+            if busy {
+                return None;
+            }
             let id = id.clone();
             Some(Box::new(
                 move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                    this.graph_commit_op(kind, id.clone(), window, cx)
+                    this.graph_commit_op(kind.clone(), id.clone(), window, cx)
                 },
             ) as MenuAction)
         };
         let branch_id = id.clone();
+        let (tag_id, merge_id, reset_id) = (id.clone(), id.clone(), id.clone());
         let hash = id.clone();
         let text = summary;
         let menu = div()
@@ -1616,7 +2108,9 @@ impl Shell {
             .child(commit_menu_item(
                 "graph-menu-tag",
                 "Add Tag\u{2026}",
-                None,
+                write(Box::new(move |this, window, cx| {
+                    this.graph_tag(tag_id.clone(), window, cx)
+                })),
                 shell,
             ))
             .child(commit_menu_item(
@@ -1650,7 +2144,9 @@ impl Shell {
             .child(commit_menu_item(
                 "graph-menu-merge",
                 "Merge into current branch\u{2026}",
-                None,
+                write(Box::new(move |this, window, cx| {
+                    this.graph_merge(merge_id.clone(), window, cx)
+                })),
                 shell,
             ))
             .child(commit_menu_item(
@@ -1662,7 +2158,9 @@ impl Shell {
             .child(commit_menu_item(
                 "graph-menu-reset",
                 "Reset current branch to this Commit\u{2026}",
-                None,
+                write(Box::new(move |this, window, cx| {
+                    this.graph_reset(reset_id.clone(), window, cx)
+                })),
                 shell,
             ))
             .child(menu_rule())
@@ -2270,6 +2768,259 @@ mod tests {
         assert!(present(cx, o.window, "dialog"), "the failure dialog");
         assert_eq!(git(&o.proj(), &["status", "--porcelain"]), "");
         assert_eq!(git(&o.proj(), &["rev-parse", "HEAD"]), head);
+    }
+
+    // ---- tag, merge, reset, fetch, find (023) ----
+
+    /// `main`: base, "main changes a" (a.txt = y). From base: `topic` ("topic
+    /// work", adds t.txt) and `clash` ("clash on a", a.txt = x).
+    fn operations(proj: &Path) {
+        init(proj);
+        write(proj, "a.txt", "a\n");
+        git(proj, &["add", "."]);
+        git(proj, &["commit", "-q", "-m", "base"]);
+        git(proj, &["switch", "-q", "-c", "topic"]);
+        write(proj, "t.txt", "t\n");
+        git(proj, &["add", "."]);
+        git(proj, &["commit", "-q", "-m", "topic work"]);
+        git(proj, &["switch", "-q", "-c", "clash", "main"]);
+        write(proj, "a.txt", "x\n");
+        git(proj, &["commit", "-q", "-am", "clash on a"]);
+        git(proj, &["switch", "-q", "main"]);
+        write(proj, "a.txt", "y\n");
+        git(proj, &["commit", "-q", "-am", "main changes a"]);
+    }
+
+    fn type_text(cx: &mut TestAppContext, o: &Opened, text: &str) {
+        let text = text.to_owned();
+        with(cx, o.window, move |window, cx| window.input(&text, cx));
+        cx.run_until_parked();
+    }
+
+    fn press(cx: &mut TestAppContext, o: &Opened, key: &str) {
+        let key = key.to_owned();
+        with(cx, o.window, move |window, cx| window.press(&key, cx));
+        cx.run_until_parked();
+    }
+
+    /// Answers the trust dialog that the first write in the test folder opens.
+    fn trust(cx: &mut TestAppContext, o: &Opened) {
+        assert!(present(cx, o.window, "dialog"), "the first write asks");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+    }
+
+    fn block<R>(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        f: impl FnOnce(&mut crate::git_panel::RepoBlock) -> R,
+    ) -> R {
+        let git = cx.update(|cx| o.shell.read(cx).git.clone());
+        cx.update(|cx| git.update(cx, |git, _| f(&mut git.repos[0])))
+    }
+
+    #[gpui_kit::test]
+    fn add_tag_checks_the_name_and_tags_the_commit(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        menu(cx, &o, "topic work", "graph-menu-tag");
+        assert!(present(cx, o.window, "dialog-tag-name"));
+        assert!(present(cx, o.window, "dialog-tag-message"));
+        type_text(cx, &o, "a b");
+        assert!(label(cx, o.window, "dialog-tag-error").contains("valid tag name"));
+        for _ in 0.."a b".len() {
+            press(cx, &o, "backspace");
+        }
+        type_text(cx, &o, "v0.1");
+        assert_eq!(label(cx, o.window, "dialog-tag-error"), "");
+        press(cx, &o, "enter");
+        trust(cx, &o);
+        let proj = o.proj();
+        assert_eq!(
+            git(&proj, &["rev-parse", "v0.1^{commit}"]),
+            git(&proj, &["rev-parse", "topic"])
+        );
+        assert!(
+            rows(cx, &o)
+                .iter()
+                .any(|(s, r)| s == "topic work" && r.contains(&"v0.1".to_owned()))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn merge_creates_a_merge_commit_and_a_conflict_changes_nothing(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        let proj = o.proj();
+        menu(cx, &o, "topic work", "graph-menu-merge");
+        assert!(present(cx, o.window, "dialog"));
+        // Enter runs the default, Merge, once.
+        press(cx, &o, "enter");
+        trust(cx, &o);
+        assert!(!present(cx, o.window, "dialog"));
+        let all = rows(cx, &o);
+        assert!(all[0].0.starts_with("Merge commit"), "{all:?}");
+        assert_eq!(
+            git(&proj, &["rev-list", "--parents", "-n", "1", "HEAD"])
+                .split(' ')
+                .count(),
+            3
+        );
+
+        let head = git(&proj, &["rev-parse", "HEAD"]);
+        menu(cx, &o, "clash on a", "graph-menu-merge");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(
+            present(cx, o.window, "dialog-details"),
+            "the failure dialog"
+        );
+        assert_eq!(git(&proj, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&proj, &["status", "--porcelain"]), "");
+    }
+
+    #[gpui_kit::test]
+    fn hard_reset_asks_again_with_a_fresh_count(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        let proj = o.proj();
+        write(&proj, "a.txt", "y\nlocal\n");
+        let head = git(&proj, &["rev-parse", "HEAD"]);
+        // The count is read again, not taken from the panel's status.
+        block(cx, &o, |b| b.status = None);
+        menu(cx, &o, "base", "graph-menu-reset");
+        assert!(present(cx, o.window, "dialog-reset-mixed"));
+        click(cx, o.window, "dialog-reset-hard");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog"), "the second confirmation");
+        assert!(!present(cx, o.window, "dialog-reset-hard"));
+        assert_eq!(label(cx, o.window, "dialog-confirm"), "Reset and discard");
+        click(cx, o.window, "dialog-cancel");
+        assert_eq!(git(&proj, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            std::fs::read_to_string(proj.join("a.txt")).unwrap(),
+            "y\nlocal\n"
+        );
+
+        // Mixed asks nothing more and keeps the file.
+        menu(cx, &o, "base", "graph-menu-reset");
+        click(cx, o.window, "dialog-confirm");
+        trust(cx, &o);
+        assert_eq!(
+            git(&proj, &["rev-parse", "main"]),
+            git(&proj, &["rev-parse", "topic~1"])
+        );
+        assert_eq!(
+            std::fs::read_to_string(proj.join("a.txt")).unwrap(),
+            "y\nlocal\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn write_entries_fade_while_the_block_is_busy(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        block(cx, &o, |b| b.busy = true);
+        for item in ["graph-menu-tag", "graph-menu-merge", "graph-menu-reset"] {
+            menu(cx, &o, "base", item);
+            assert!(!present(cx, o.window, "dialog"), "{item} does nothing");
+            if present(cx, o.window, "graph-commit-menu-backdrop") {
+                click(cx, o.window, "graph-commit-menu-backdrop");
+            }
+        }
+        block(cx, &o, |b| b.busy = false);
+        menu(cx, &o, "base", "graph-menu-merge");
+        assert!(present(cx, o.window, "dialog"));
+    }
+
+    #[gpui_kit::test]
+    fn fetch_brings_remote_commits_and_a_failure_opens_the_dialog(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        let proj = o.proj();
+        let origin = o.dir.path().join("origin.git");
+        git(
+            o.dir.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        git(
+            &proj,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&proj, &["push", "-q", "-u", "origin", "main"]);
+        git(
+            o.dir.path(),
+            &["clone", "-q", origin.to_str().unwrap(), "other"],
+        );
+        let other = o.dir.path().join("other");
+        write(&other, "o.txt", "o\n");
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-q", "-m", "from the other clone"]);
+        git(&other, &["push", "-q", "origin", "main"]);
+
+        // While a fetch runs, the button does nothing.
+        block(cx, &o, |b| b.fetching = true);
+        click(cx, o.window, "graph-fetch");
+        assert!(!present(cx, o.window, "dialog"));
+        block(cx, &o, |b| b.fetching = false);
+
+        click(cx, o.window, "graph-fetch");
+        trust(cx, &o);
+        assert!(!block(cx, &o, |b| b.fetching));
+        assert!(
+            rows(cx, &o)
+                .iter()
+                .any(|(s, r)| s == "from the other clone" && r.contains(&"origin/main".to_owned())),
+            "{:?}",
+            rows(cx, &o)
+        );
+
+        git(
+            &proj,
+            &["remote", "set-url", "origin", "/nonexistent/origin.git"],
+        );
+        click(cx, o.window, "graph-fetch");
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog-details"), "Fetch failed");
+    }
+
+    #[gpui_kit::test]
+    fn find_marks_matches_and_steps_through_them(cx: &mut TestAppContext) {
+        let o = open_graph(cx, two_branches);
+        click(cx, o.window, "graph-row-0");
+        let selected = |cx: &mut TestAppContext| {
+            cx.update(|cx| o.shell.read(cx).graph.read(cx).selected_index())
+        };
+        assert_eq!(selected(cx), Some(0));
+        press(cx, &o, super::FIND_KEY);
+        assert!(present(cx, o.window, "graph-find-bar"));
+        assert_eq!(
+            height(cx, &o, "graph-find-bar"),
+            px(theme::GRAPH_FIND_HEIGHT)
+        );
+        type_text(cx, &o, "se");
+        // "second" and "base"; not "topic work".
+        assert_eq!(label(cx, o.window, "graph-find-count"), "1 of 2");
+        assert!(present(cx, o.window, "graph-find-current"));
+        let current = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let graph = o.shell.read(cx).graph.read(cx);
+                let find = graph.find.as_ref().unwrap();
+                graph.rows[find.matches[find.current.unwrap()]]
+                    .commit
+                    .summary
+                    .clone()
+            })
+        };
+        let first = current(cx);
+        press(cx, &o, "enter");
+        assert_eq!(label(cx, o.window, "graph-find-count"), "2 of 2");
+        assert_ne!(current(cx), first);
+        press(cx, &o, "shift-enter");
+        assert_eq!(current(cx), first);
+        assert_eq!(selected(cx), Some(0), "Find leaves the selection");
+        press(cx, &o, "escape");
+        assert!(!present(cx, o.window, "graph-find-bar"));
+        assert!(!present(cx, o.window, "graph-find-current"));
+        assert_eq!(selected(cx), Some(0));
+        click(cx, o.window, "graph-find");
+        assert!(present(cx, o.window, "graph-find-bar"));
     }
 
     // ---- selector and filter ----
