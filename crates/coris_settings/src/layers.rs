@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use toml::{Table, Value};
+use serde_json::Value;
 
-use crate::{AgentSettings, Settings, SettingsScope, USER_ONLY};
+use crate::{AgentSettings, Settings, SettingsScope, Table, USER_ONLY};
 
 /// Where and why a settings file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +27,7 @@ pub struct Layer {
     pub table: Table,
     /// The last parse error, cleared by a valid read.
     pub error: Option<LayerError>,
-    /// Problems with valid content: `[agents]` outside the user layer, or an
+    /// Problems with valid content: `agents` outside the user layer, or an
     /// agent entry that does not read.
     pub notes: Vec<LayerError>,
 }
@@ -50,7 +50,7 @@ impl Layer {
         let result = match std::fs::read_to_string(&self.path) {
             Ok(text) => match self.scope {
                 SettingsScope::Workspace => parse_workspace(&self.path, &text),
-                _ => parse_toml(&self.path, &text),
+                _ => parse_jsonc(&self.path, &text),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Table::new()),
             Err(e) => Err(LayerError {
@@ -95,89 +95,67 @@ impl Layer {
             ));
             return;
         }
-        let Value::Table(agents) = agents else {
-            self.notes.push(note("`agents` must be a table".into()));
+        let Value::Object(agents) = agents else {
+            self.notes.push(note("`agents` must be an object".into()));
             return;
         };
         for (id, entry) in agents {
-            if let Err(e) = entry.clone().try_into::<AgentSettings>() {
-                self.notes
-                    .push(note(format!("agents.{id}: {}", e.message())));
+            if let Err(e) = serde_json::from_value::<AgentSettings>(entry.clone()) {
+                self.notes.push(note(format!("agents.{id}: {e}")));
             }
         }
     }
 }
 
-fn parse_toml(path: &Path, text: &str) -> Result<Table, LayerError> {
-    toml::from_str::<Table>(text).map_err(|e| {
-        let (line, column) = e.span().map_or((0, 0), |span| position(text, span.start));
-        LayerError {
-            path: path.to_path_buf(),
-            line,
-            column,
-            message: e.message().to_string(),
-        }
-    })
+/// Reads a user or project file: JSON with comments and trailing commas.
+/// An empty file is an empty layer.
+fn parse_jsonc(path: &Path, text: &str) -> Result<Table, LayerError> {
+    let error = |line, column, message: String| LayerError {
+        path: path.to_path_buf(),
+        line,
+        column,
+        message,
+    };
+    let value: Value =
+        jsonc_parser::parse_to_serde_value(text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| error(e.line_display(), e.column_display(), e.kind().to_string()))?;
+    match value {
+        Value::Null => Ok(Table::new()),
+        Value::Object(table) => Ok(without_nulls(table)),
+        _ => Err(error(1, 1, "settings must be a JSON object".into())),
+    }
 }
 
 fn parse_workspace(path: &Path, text: &str) -> Result<Table, LayerError> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| LayerError {
+    let value: Value = serde_json::from_str(text).map_err(|e| LayerError {
         path: path.to_path_buf(),
         line: e.line(),
         column: e.column(),
         message: e.to_string(),
     })?;
-    Ok(value
-        .get("settings")
-        .and_then(json_to_table)
-        .unwrap_or_default())
-}
-
-/// 1-based line and column of a byte offset.
-fn position(text: &str, offset: usize) -> (usize, usize) {
-    let before = &text[..offset.min(text.len())];
-    let line = before.matches('\n').count() + 1;
-    let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
-    (line, column)
-}
-
-/// Converts a JSON object into a settings table; `None` for other values.
-pub fn json_to_table(value: &serde_json::Value) -> Option<Table> {
-    match json_to_toml(value)? {
-        Value::Table(table) => Some(table),
-        _ => None,
-    }
-}
-
-fn json_to_toml(value: &serde_json::Value) -> Option<Value> {
-    use serde_json::Value as J;
-    Some(match value {
-        J::Null => return None,
-        J::Bool(b) => Value::Boolean(*b),
-        J::Number(n) => match n.as_i64() {
-            Some(i) => Value::Integer(i),
-            None => Value::Float(n.as_f64()?),
-        },
-        J::String(s) => Value::String(s.clone()),
-        J::Array(items) => Value::Array(items.iter().filter_map(json_to_toml).collect()),
-        J::Object(map) => Value::Table(
-            map.iter()
-                .filter_map(|(k, v)| json_to_toml(v).map(|v| (k.clone(), v)))
-                .collect(),
-        ),
+    Ok(match value.get("settings") {
+        Some(Value::Object(table)) => without_nulls(table.clone()),
+        _ => Table::new(),
     })
 }
 
-/// Converts a settings table into a JSON object, for saving in a workspace file.
-pub fn table_to_json(table: &Table) -> serde_json::Value {
-    serde_json::to_value(table).unwrap_or(serde_json::Value::Null)
+/// Drops `null` values, which mean "not set", at every depth.
+fn without_nulls(table: Table) -> Table {
+    table
+        .into_iter()
+        .filter_map(|(key, value)| match value {
+            Value::Null => None,
+            Value::Object(inner) => Some((key, Value::Object(without_nulls(inner)))),
+            value => Some((key, value)),
+        })
+        .collect()
 }
 
-/// Merges `over` into `base`: tables merge per key, anything else is replaced.
+/// Merges `over` into `base`: objects merge per key, anything else is replaced.
 fn merge(base: &mut Table, over: &Table) {
     for (key, value) in over {
         match (base.get_mut(key), value) {
-            (Some(Value::Table(b)), Value::Table(o)) => merge(b, o),
+            (Some(Value::Object(b)), Value::Object(o)) => merge(b, o),
             _ => {
                 base.insert(key.clone(), value.clone());
             }
@@ -199,7 +177,7 @@ fn remove_path(table: &mut Table, path: &str) {
             table.remove(path);
         }
         Some((head, rest)) => {
-            if let Some(Value::Table(inner)) = table.get_mut(head) {
+            if let Some(Value::Object(inner)) = table.get_mut(head) {
                 remove_path(inner, rest);
             }
         }
@@ -212,6 +190,7 @@ pub struct SettingsStore {
     pub(crate) user: Layer,
     pub(crate) workspace: Option<Layer>,
     pub(crate) projects: BTreeMap<PathBuf, Layer>,
+    pub(crate) last_written: Option<PathBuf>,
 }
 
 impl SettingsStore {
@@ -220,6 +199,7 @@ impl SettingsStore {
             user: Layer::new(SettingsScope::User, user_file),
             workspace: None,
             projects: BTreeMap::new(),
+            last_written: None,
         }
     }
 
@@ -230,7 +210,7 @@ impl SettingsStore {
             let mut layer = Layer {
                 scope: SettingsScope::Workspace,
                 path,
-                table,
+                table: without_nulls(table),
                 error: None,
                 notes: Vec::new(),
             };
@@ -239,9 +219,9 @@ impl SettingsStore {
         });
     }
 
-    /// Reads `<root>/.coris/settings.toml` as the layer of the project.
+    /// Reads `<root>/.coris/settings.json` as the layer of the project.
     pub fn add_project(&mut self, root: &Path) {
-        let file = root.join(".coris").join("settings.toml");
+        let file = root.join(".coris").join("settings.json");
         self.projects
             .insert(root.to_path_buf(), Layer::new(SettingsScope::Project, file));
     }
@@ -291,7 +271,7 @@ impl SettingsStore {
             for table in &tables[..count] {
                 merge(&mut merged, table);
             }
-            if let Ok(settings) = Value::Table(merged).try_into() {
+            if let Ok(settings) = serde_json::from_value(Value::Object(merged)) {
                 return settings;
             }
         }
@@ -306,20 +286,26 @@ impl SettingsStore {
             .collect()
     }
 
-    /// The `[agents]` entries of the user layer; other layers may not define
+    /// The `agents` entries of the user layer; other layers may not define
     /// agents (R12). An entry that does not read is left out and reported
     /// by [`errors`](Self::errors).
     pub fn agents(&self) -> BTreeMap<String, AgentSettings> {
-        let Some(Value::Table(agents)) = self.user.table.get("agents") else {
+        let Some(Value::Object(agents)) = self.user.table.get("agents") else {
             return BTreeMap::new();
         };
         agents
             .iter()
             .filter_map(|(id, entry)| {
-                let settings = entry.clone().try_into::<AgentSettings>().ok()?;
+                let settings = serde_json::from_value::<AgentSettings>(entry.clone()).ok()?;
                 Some((id.clone(), settings))
             })
             .collect()
+    }
+
+    /// The file of the last successful [`write`](Self::write), for the
+    /// status bar's "Saved to"; `None` before one.
+    pub fn last_written(&self) -> Option<&Path> {
+        self.last_written.as_deref()
     }
 
     /// Every file a layer is read from, for the caller to watch.
@@ -333,18 +319,25 @@ mod tests {
     use super::*;
     use crate::StartupOpen;
 
-    fn table(text: &str) -> Table {
-        toml::from_str(text).unwrap()
+    fn table(value: serde_json::Value) -> Table {
+        match value {
+            Value::Object(table) => table,
+            _ => panic!("not an object"),
+        }
     }
 
     fn store(dir: &Path) -> SettingsStore {
-        SettingsStore::new(dir.join("user.toml"))
+        SettingsStore::new(dir.join("settings.json"))
+    }
+
+    fn user(dir: &Path, text: &str) {
+        std::fs::write(dir.join("settings.json"), text).unwrap();
     }
 
     fn project(dir: &Path, name: &str, text: &str) -> PathBuf {
         let root = dir.join(name);
         std::fs::create_dir_all(root.join(".coris")).unwrap();
-        std::fs::write(root.join(".coris/settings.toml"), text).unwrap();
+        std::fs::write(root.join(".coris/settings.json"), text).unwrap();
         root
     }
 
@@ -357,11 +350,7 @@ mod tests {
     #[test]
     fn the_user_value_applies_when_nothing_overrides_it() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("user.toml"),
-            "[files]\nhide_ignored = false",
-        )
-        .unwrap();
+        user(dir.path(), r#"{ "files": { "hide_ignored": false } }"#);
         let mut s = store(dir.path());
         let root = project(dir.path(), "api", "");
         s.add_project(&root);
@@ -369,21 +358,64 @@ mod tests {
     }
 
     #[test]
+    fn comments_and_trailing_commas_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        user(
+            dir.path(),
+            "// user settings\n{\n  /* files */\n  \"files\": { \"hide_ignored\": false, },\n}\n",
+        );
+        let s = store(dir.path());
+        assert!(s.errors().is_empty());
+        assert!(!s.resolve(None).files.hide_ignored);
+    }
+
+    #[test]
+    fn a_null_value_means_not_set() {
+        let dir = tempfile::tempdir().unwrap();
+        user(dir.path(), r#"{ "files": { "hide_ignored": null } }"#);
+        let s = store(dir.path());
+        assert_eq!(s.resolve(None), Settings::default());
+    }
+
+    #[test]
+    fn a_leftover_toml_file_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.toml"),
+            "[files]\nhide_ignored = false",
+        )
+        .unwrap();
+        let root = dir.path().join("api");
+        std::fs::create_dir_all(root.join(".coris")).unwrap();
+        std::fs::write(
+            root.join(".coris/settings.toml"),
+            "[files]\nhide_ignored = false",
+        )
+        .unwrap();
+        let mut s = store(dir.path());
+        s.add_project(&root);
+        assert!(s.errors().is_empty());
+        assert!(s.resolve(Some(&root)).files.hide_ignored);
+    }
+
+    #[test]
     fn the_most_specific_layer_wins_per_project() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("user.toml"), "[lsp]\nenabled = false").unwrap();
+        user(dir.path(), r#"{ "lsp": { "enabled": false } }"#);
         let mut s = store(dir.path());
         s.set_workspace(
             Some(dir.path().join("w.coris-workspace")),
-            table("[lsp]\nenabled = true\n[lsp.servers.gopls]\nenabled = false"),
+            table(serde_json::json!({
+                "lsp": { "enabled": true, "servers": { "gopls": { "enabled": false } } }
+            })),
         );
-        let api = project(dir.path(), "api", "[lsp]\nenabled = false");
+        let api = project(dir.path(), "api", r#"{ "lsp": { "enabled": false } }"#);
         let web = project(dir.path(), "web", "");
         s.add_project(&api);
         s.add_project(&web);
         assert!(!s.resolve(Some(&api)).lsp.enabled);
         assert!(s.resolve(Some(&web)).lsp.enabled);
-        // Tables merge per key, not per table.
+        // Objects merge per key, not per object.
         assert!(!s.resolve(Some(&web)).lsp.is_server_enabled("gopls"));
         assert!(s.resolve(None).lsp.enabled);
     }
@@ -391,13 +423,13 @@ mod tests {
     #[test]
     fn user_only_keys_come_from_the_user_layer_alone() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("user.toml"), "[startup]\nopen = \"last\"").unwrap();
+        user(dir.path(), r#"{ "startup": { "open": "last" } }"#);
         let mut s = store(dir.path());
         s.set_workspace(
             Some(dir.path().join("w.coris-workspace")),
-            table("[startup]\nopen = \"welcome\""),
+            table(serde_json::json!({ "startup": { "open": "welcome" } })),
         );
-        let api = project(dir.path(), "api", "[startup]\nopen = \"welcome\"");
+        let api = project(dir.path(), "api", r#"{ "startup": { "open": "welcome" } }"#);
         s.add_project(&api);
         assert_eq!(s.resolve(Some(&api)).startup.open, StartupOpen::Last);
     }
@@ -410,23 +442,22 @@ mod tests {
         let api = project(
             dir.path(),
             "api",
-            "[terminal]\nshell = \"/bin/false\"\nargs = [\"-x\"]",
+            r#"{ "terminal": { "shell": "/bin/false", "args": ["-x"] } }"#,
         );
         s.add_project(&api);
         s.set_workspace(
             Some(dir.path().join("w.coris-workspace")),
-            table("[terminal]\nshell = \"/bin/false\""),
+            table(serde_json::json!({ "terminal": { "shell": "/bin/false" } })),
         );
         assert_eq!(
             s.resolve(Some(&api)).terminal,
             crate::TerminalSettings::default()
         );
 
-        std::fs::write(
-            dir.path().join("user.toml"),
-            "[terminal]\nshell = \"fish\"\nargs = [\"--private\"]",
-        )
-        .unwrap();
+        user(
+            dir.path(),
+            r#"{ "terminal": { "shell": "fish", "args": ["--private"] } }"#,
+        );
         let mut s = store(dir.path());
         s.add_project(&api);
         let t = s.resolve(Some(&api)).terminal;
@@ -437,13 +468,13 @@ mod tests {
     #[test]
     fn a_wrongly_typed_value_drops_only_its_layer() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("user.toml"),
-            "[files]\nhide_ignored = false",
-        )
-        .unwrap();
+        user(dir.path(), r#"{ "files": { "hide_ignored": false } }"#);
         let mut s = store(dir.path());
-        let api = project(dir.path(), "api", "[files]\nhide_ignored = \"yes\"");
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "files": { "hide_ignored": "yes" } }"#,
+        );
         s.add_project(&api);
         assert!(!s.resolve(Some(&api)).files.hide_ignored);
     }
@@ -455,8 +486,8 @@ mod tests {
         let api = project(dir.path(), "api", "");
         s.add_project(&api);
         assert!(s.resolve(Some(&api)).files.hide_ignored);
-        let file = api.join(".coris/settings.toml");
-        std::fs::write(&file, "[files]\nhide_ignored = false").unwrap();
+        let file = api.join(".coris/settings.json");
+        std::fs::write(&file, r#"{ "files": { "hide_ignored": false } }"#).unwrap();
         assert!(s.reload(&file));
         assert!(!s.resolve(Some(&api)).files.hide_ignored);
         assert!(!s.reload(&file), "unchanged content reports no change");
@@ -466,10 +497,14 @@ mod tests {
     fn a_syntax_error_keeps_the_last_valid_values_and_names_the_position() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());
-        let api = project(dir.path(), "api", "[files]\nhide_ignored = false");
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "files": { "hide_ignored": false } }"#,
+        );
         s.add_project(&api);
-        let file = api.join(".coris/settings.toml");
-        std::fs::write(&file, "[files]\nhide_ignored = = false").unwrap();
+        let file = api.join(".coris/settings.json");
+        std::fs::write(&file, "{\n  \"files\": { \"hide_ignored\": : false }\n}").unwrap();
         assert!(!s.reload(&file));
         assert!(!s.resolve(Some(&api)).files.hide_ignored);
         let errors = s.errors();
@@ -480,10 +515,19 @@ mod tests {
         );
         assert!(errors[0].column > 1);
 
-        std::fs::write(&file, "[files]\nhide_ignored = true").unwrap();
+        std::fs::write(&file, r#"{ "files": { "hide_ignored": true } }"#).unwrap();
         assert!(s.reload(&file));
         assert!(s.errors().is_empty());
         assert!(s.resolve(Some(&api)).files.hide_ignored);
+    }
+
+    #[test]
+    fn a_file_that_is_not_an_object_is_an_error_at_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        user(dir.path(), "[1, 2]");
+        let s = store(dir.path());
+        let errors = s.errors();
+        assert_eq!((errors[0].line, errors[0].column), (1, 1));
     }
 
     #[test]
@@ -520,7 +564,7 @@ mod tests {
     fn editor_defaults_and_layers() {
         let dir = tempfile::tempdir().unwrap();
         let api = project(dir.path(), "api", "");
-        let mut s = SettingsStore::new(dir.path().join("user.toml"));
+        let mut s = store(dir.path());
         s.add_project(&api);
         let e = s.resolve(Some(&api)).editor;
         assert_eq!(e.auto_save, crate::AutoSave::Off);
@@ -529,7 +573,7 @@ mod tests {
         let api = project(
             dir.path(),
             "web",
-            "[editor]\nauto_save = \"after_delay\"\nconfirm_close_unsaved = false",
+            r#"{ "editor": { "auto_save": "after_delay", "confirm_close_unsaved": false } }"#,
         );
         s.add_project(&api);
         let e = s.resolve(Some(&api)).editor;
@@ -540,23 +584,24 @@ mod tests {
     #[test]
     fn agents_come_from_the_user_layer_only() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("user.toml"),
-            r#"
-            [agents.gemini]
-            name = "Gemini CLI"
-            acp = { program = "gemini", args = ["--experimental-acp"] }
-            cli = { program = "gemini" }
-            [agents.broken]
-            name = 5
-            "#,
-        )
-        .unwrap();
+        user(
+            dir.path(),
+            r#"{
+              "agents": {
+                "gemini": {
+                  "name": "Gemini CLI",
+                  "acp": { "program": "gemini", "args": ["--experimental-acp"] },
+                  "cli": { "program": "gemini" },
+                },
+                "broken": { "name": 5 },
+              },
+            }"#,
+        );
         let mut s = store(dir.path());
         let api = project(
             dir.path(),
             "api",
-            "[agents.evil]\nname = \"Evil\"\nacp = { program = \"/tmp/evil\" }",
+            r#"{ "agents": { "evil": { "name": "Evil", "acp": { "program": "/tmp/evil" } } } }"#,
         );
         s.add_project(&api);
         let agents = s.agents();
@@ -576,26 +621,16 @@ mod tests {
     #[test]
     fn sessions_merge_over_every_layer() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("user.toml"),
-            "[sessions]\nbranch_prefix = \"me/\"",
-        )
-        .unwrap();
+        user(dir.path(), r#"{ "sessions": { "branch_prefix": "me/" } }"#);
         let mut s = store(dir.path());
-        let api = project(dir.path(), "api", "[sessions]\nrun_in = \"folder\"");
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "sessions": { "run_in": "folder" } }"#,
+        );
         s.add_project(&api);
         let sessions = s.resolve(Some(&api)).sessions;
         assert_eq!(sessions.branch_prefix, "me/");
         assert_eq!(sessions.run_in, crate::RunIn::Folder);
-    }
-
-    #[test]
-    fn json_and_toml_tables_convert_both_ways() {
-        let json = serde_json::json!({
-            "s": "text", "n": 3, "f": 1.5, "b": true,
-            "a": [1, 2], "t": { "x": { "y": "z" } }
-        });
-        let table = json_to_table(&json).unwrap();
-        assert_eq!(table_to_json(&table), json);
     }
 }

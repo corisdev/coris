@@ -530,10 +530,14 @@ mod tests {
         let (proj, other) = (folder(dir.path(), "proj"), folder(dir.path(), "other"));
         write(
             &dir.path().join("user"),
-            "settings.toml",
-            "[lsp]\nenabled = false\n",
+            "settings.json",
+            r#"{ "lsp": { "enabled": false } }"#,
         );
-        write(&proj, ".coris/settings.toml", "[lsp]\nenabled = true\n");
+        write(
+            &proj,
+            ".coris/settings.json",
+            r#"{ "lsp": { "enabled": true } }"#,
+        );
         let mut workspace = Workspace::single(proj.clone());
         workspace.add_folder(other).unwrap();
         let boot = Boot::for_test(workspace, &dir.path().join("user"));
@@ -546,14 +550,22 @@ mod tests {
 
         // A syntax error keeps the last valid values and shows the banner.
         let coris_dir = std::fs::canonicalize(&proj).unwrap().join(".coris");
-        write(&proj, ".coris/settings.toml", "[lsp]\nenabled = = false\n");
+        write(
+            &proj,
+            ".coris/settings.json",
+            "{ \"lsp\": { \"enabled\": : false } }",
+        );
         let event = FsEvent::DirChanged(coris_dir.clone());
         crate::tests::deliver(cx, window, &shell, event);
         assert!(present(cx, window, "banner-settings"));
         assert_eq!(lsp(cx, "proj"), Some(true));
 
         // Fixing it applies the new value and removes the banner.
-        write(&proj, ".coris/settings.toml", "[lsp]\nenabled = false\n");
+        write(
+            &proj,
+            ".coris/settings.json",
+            r#"{ "lsp": { "enabled": false } }"#,
+        );
         let event = FsEvent::DirChanged(coris_dir);
         crate::tests::deliver(cx, window, &shell, event);
         assert!(!present(cx, window, "banner-settings"));
@@ -598,7 +610,11 @@ mod tests {
                 proj.join(".git/fsmonitor-hook").display()
             ));
             std::fs::write(config, text).unwrap();
-            write(proj, ".coris/settings.toml", "[lsp]\nenabled = true\n");
+            write(
+                proj,
+                ".coris/settings.json",
+                r#"{ "lsp": { "enabled": true } }"#,
+            );
             write(proj, "new.rs", "");
         });
         // The status was read: the untracked file has its letter.

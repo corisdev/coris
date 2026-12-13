@@ -149,6 +149,22 @@ pub const PANE_HEADER_HEIGHT: f32 = 30.;
 pub const DROP_ZONE_SHARE: f32 = 0.25;
 /// The opacity of the primary tint over a drop zone a session is dragged over.
 pub const DROP_ZONE_ALPHA: f32 = 0.15;
+/// Settings screen (`007`, `Settings.dc.html`): the navigation column.
+pub const SETTINGS_NAV_WIDTH: f32 = 180.;
+pub const SETTINGS_NAV_ROW_HEIGHT: f32 = 30.;
+pub const SETTINGS_NAV_PADDING_TOP: f32 = 10.;
+/// The content area's padding and the gap between its sections.
+pub const SETTINGS_CONTENT_PADDING_Y: f32 = 20.;
+pub const SETTINGS_CONTENT_PADDING_X: f32 = 28.;
+pub const SETTINGS_SECTION_GAP: f32 = 22.;
+pub const SETTINGS_HEADING_SIZE: f32 = 16.;
+/// The description line under a section heading.
+pub const SETTINGS_DESCRIPTION_LINE_HEIGHT: f32 = 20.;
+/// One row of the agents table and its fixed columns.
+pub const AGENT_ROW_HEIGHT: f32 = 44.;
+pub const AGENT_NAME_WIDTH: f32 = 100.;
+pub const AGENT_CLI_WIDTH: f32 = 60.;
+pub const AGENT_STATE_WIDTH: f32 = 70.;
 pub const TERMINAL_CURSOR_WIDTH: f32 = 8.;
 pub const TERMINAL_CURSOR_HEIGHT: f32 = 16.;
 /// The breadcrumb bar above the open file.

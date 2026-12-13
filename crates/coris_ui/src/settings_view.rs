@@ -1,0 +1,584 @@
+//! The Settings tab (`007-settings`): a navigation column and the page of the
+//! current section. Agents is built here; the other sections are pages of
+//! their own specs and read "Not available yet" until then (research R5).
+
+use std::path::Path;
+
+use coris_agent::{AgentEntry, redact};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Context, ElementId, FontWeight, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, actions, div,
+};
+
+use crate::theme::{self, color, size};
+use crate::widgets::{Fonts, chip};
+use crate::{CenterTab, Shell};
+
+actions!(settings, [OpenSettings]);
+
+/// ⌘ , on macOS, Ctrl , elsewhere (research R4).
+pub const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-,"
+} else {
+    "ctrl-,"
+};
+
+/// With no key context, so it works from the editor, the composer and the
+/// terminal alike.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(SETTINGS_KEY, OpenSettings, None)]);
+}
+
+/// The entries of the navigation, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    General,
+    #[default]
+    Agents,
+    Permissions,
+    Appearance,
+    Keymap,
+}
+
+impl SettingsSection {
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Agents,
+        Self::Permissions,
+        Self::Appearance,
+        Self::Keymap,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Agents => "Agents",
+            Self::Permissions => "Permissions",
+            Self::Appearance => "Appearance",
+            Self::Keymap => "Keymap",
+        }
+    }
+}
+
+impl Shell {
+    /// Opens the Settings tab, or brings it to the front.
+    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_tab = true;
+        self.select_center(CenterTab::Settings, cx);
+    }
+
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_tab = false;
+        if self.center == CenterTab::Settings {
+            self.center = match self.previous {
+                CenterTab::Settings => CenterTab::Chat,
+                other => self.live_tab(other, cx),
+            };
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn select_settings_section(
+        &mut self,
+        section: SettingsSection,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_section = section;
+        cx.notify();
+    }
+
+    /// The navigation and the current section's page.
+    pub(crate) fn settings_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.settings_section;
+        let page = match current {
+            SettingsSection::Agents => {
+                let entries = self.agents.read(cx).registry().entries().to_vec();
+                agents_section(&entries, cx).into_any_element()
+            }
+            other => placeholder(other).into_any_element(),
+        };
+        div()
+            .id("settings-view")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(nav(current, cx))
+            .child(
+                div()
+                    .id("settings-content")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .py(size(theme::SETTINGS_CONTENT_PADDING_Y))
+                    .px(size(theme::SETTINGS_CONTENT_PADDING_X))
+                    .flex()
+                    .flex_col()
+                    .gap(size(theme::SETTINGS_SECTION_GAP))
+                    .child(page)
+                    .test_support(),
+            )
+            .test_support()
+            .into_any_element()
+    }
+}
+
+/// `path` with the home directory written `~`, for the status bar.
+pub(crate) fn short_path(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home
+        .as_deref()
+        .and_then(|home| path.strip_prefix(home).ok())
+    {
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
+fn nav(current: SettingsSection, cx: &mut Context<Shell>) -> impl IntoElement {
+    div()
+        .id("settings-nav")
+        .w(size(theme::SETTINGS_NAV_WIDTH))
+        .flex_shrink_0()
+        .pt(size(theme::SETTINGS_NAV_PADDING_TOP))
+        .bg(color(theme::PANEL))
+        .border_r_1()
+        .border_color(color(theme::BORDER))
+        .children(SettingsSection::ALL.map(|section| {
+            let is_current = section == current;
+            let label = if is_current {
+                format!("{} (current)", section.label())
+            } else {
+                section.label().to_owned()
+            };
+            div()
+                .id(ElementId::Name(
+                    format!("settings-nav-{}", section.label().to_lowercase()).into(),
+                ))
+                .h(size(theme::SETTINGS_NAV_ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .pl(size(theme::SPACE_14))
+                .cursor_pointer()
+                .text_color(color(if is_current {
+                    theme::FOREGROUND_BRIGHT
+                } else {
+                    theme::MUTED
+                }))
+                .when(is_current, |row| row.bg(color(theme::SELECTED)))
+                .aria_label(label)
+                .child(section.label())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.select_settings_section(section, cx)
+                }))
+                .test_support()
+        }))
+        .test_support()
+}
+
+/// A section's heading and description line.
+fn section_head(title: &'static str, description: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .mb(size(theme::SPACE_6))
+                .text_size(size(theme::SETTINGS_HEADING_SIZE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(title),
+        )
+        .child(
+            div()
+                .line_height(size(theme::SETTINGS_DESCRIPTION_LINE_HEIGHT))
+                .text_color(color(theme::MUTED))
+                .child(description),
+        )
+}
+
+fn placeholder(section: SettingsSection) -> impl IntoElement {
+    div()
+        .id("settings-placeholder")
+        .child(section_head(section.label(), "Not available yet"))
+        .test_support()
+}
+
+fn agents_section(entries: &[AgentEntry], cx: &mut Context<Shell>) -> impl IntoElement {
+    let mono = Fonts::mono(cx);
+    div()
+        .id("settings-agents")
+        .flex()
+        .flex_col()
+        .child(section_head(
+            "Agents",
+            "The chat command starts the agent's ACP adapter. The CLI command runs it in a terminal.",
+        ))
+        .child(
+            div()
+                .mt(size(theme::SPACE_12))
+                .rounded(size(theme::RADIUS_CARD))
+                .border_1()
+                .border_color(color(theme::BORDER_STRONG))
+                .bg(color(theme::PANEL))
+                .overflow_hidden()
+                .children(entries.iter().map(|entry| agent_row(entry, mono.clone()))),
+        )
+        .child(
+            div()
+                .id("settings-add-agent")
+                .mt(size(theme::SPACE_10))
+                .h(size(theme::CONTROL_HEIGHT))
+                .px(size(theme::SPACE_12))
+                .flex()
+                .items_center()
+                .self_start()
+                .rounded(size(theme::RADIUS_BUTTON))
+                .border_1()
+                .border_color(color(theme::BORDER_STRONG))
+                .bg(color(theme::ELEVATED))
+                .text_size(size(theme::TEXT_SM))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .cursor_pointer()
+                .child("+ Add agent")
+                .test_support(),
+        )
+        .test_support()
+}
+
+/// The chat command as shown: the resolved adapter, else the configured
+/// one, with anything that looks like a secret replaced (FR-011).
+fn chat_command(entry: &AgentEntry) -> Option<String> {
+    let line = match (entry.acp(), &entry.definition.acp) {
+        (Some(resolved), _) => std::iter::once(short_path(&resolved.program))
+            .chain(resolved.args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" "),
+        (None, Some(command)) => std::iter::once(command.program.clone())
+            .chain(command.args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" "),
+        (None, None) => return None,
+    };
+    let secrets: Vec<String> = entry.definition.env.values().cloned().collect();
+    Some(redact(&line, &secrets))
+}
+
+fn agent_row(entry: &AgentEntry, mono: gpui_kit::SharedString) -> impl IntoElement {
+    let id = &entry.definition.id;
+    let chat = chat_command(entry).unwrap_or_else(|| "\u{2014}".into());
+    let cli = entry
+        .cli()
+        .and_then(Path::file_name)
+        .map_or_else(|| "\u{2014}".into(), |n| n.to_string_lossy().into_owned());
+    let found = entry.is_found();
+    div()
+        .id(ElementId::Name(format!("settings-agent-{id}").into()))
+        .h(size(theme::AGENT_ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_12))
+        .px(size(theme::SPACE_14))
+        .border_b_1()
+        .border_color(color(theme::BORDER))
+        .child(
+            div()
+                .w(size(theme::AGENT_NAME_WIDTH))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(entry.definition.name.clone()),
+        )
+        .child({
+            let full = chat.clone();
+            div()
+                .id(ElementId::Name(format!("settings-agent-{id}-chat").into()))
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_family(mono.clone())
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .aria_label(chat.clone())
+                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                .child(chat)
+                .test_support()
+        })
+        .child(
+            div()
+                .w(size(theme::AGENT_CLI_WIDTH))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_family(mono)
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(cli),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("settings-agent-{id}-state").into()))
+                .w(size(theme::AGENT_STATE_WIDTH))
+                .flex_shrink_0()
+                .text_color(color(if found { theme::SUCCESS } else { theme::MUTED }))
+                .aria_label(if found { "Found" } else { "Not found" })
+                .child(if found { "Found" } else { "Not found" })
+                .test_support(),
+        )
+        .child(
+            chip()
+                .id(ElementId::Name(format!("settings-agent-{id}-edit").into()))
+                .cursor_pointer()
+                .child("Edit")
+                .test_support(),
+        )
+        .test_support()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use coris_agent::testing::Script;
+    use coris_project::FsEvent;
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Pixels, TestAppContext, WindowHandle, px};
+
+    use super::*;
+    use crate::agent_sessions::Starter;
+    use crate::files::tests::{Opened, open_proj};
+    use crate::git_panel::tests::{click, label, present, with};
+
+    const AGENTS: &str = r#"{
+      // as a user writes it
+      "agents": {
+        "fake": { "name": "Fake", "acp": { "program": "/bin/sh" }, "cli": { "program": "/bin/sh" } },
+        "gone": { "name": "Gone", "acp": { "program": "/no/such/adapter", "args": ["--acp"] } },
+        "keyed": {
+          "name": "Keyed",
+          "acp": { "program": "/bin/sh", "args": ["--api-key", "sk-abcdefghijklmnop", "--token", "hunter22"] },
+          "env": { "TOKEN": "hunter22" },
+        },
+        "long": {
+          "name": "Long",
+          "acp": { "program": "/bin/sh", "args": ["--one-very-long-option-name", "--another-very-long-option-name", "--and-yet-another-very-long-option-name", "--still-more-options-that-do-not-fit"] },
+        },
+      },
+    }"#;
+
+    /// A folder with `user` as the user settings; the starter records
+    /// whether any agent process was asked for.
+    fn open(cx: &mut TestAppContext, user: &str) -> (Opened, Rc<Cell<bool>>) {
+        let user = user.to_owned();
+        let o = open_proj(cx, move |proj| {
+            let dir = proj.parent().unwrap().join("user");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), user).unwrap();
+        });
+        let started = Rc::new(Cell::new(false));
+        let flag = started.clone();
+        let agents = cx.update(|cx| o.shell.read(cx).agents.clone());
+        let user = cx.update(|cx| o.shell.read(cx).settings.agents());
+        cx.update(|cx| {
+            agents.update(cx, |a, _| {
+                a.set_user_agents(user);
+                a.starter = Starter::Fake(Rc::new(move |_| {
+                    flag.set(true);
+                    Script::new()
+                }));
+            })
+        });
+        (o, started)
+    }
+
+    fn bounds(
+        cx: &mut TestAppContext,
+        window: WindowHandle<Root>,
+        id: &str,
+    ) -> gpui_kit::Bounds<Pixels> {
+        let id = id.to_owned();
+        with(cx, window, |w, _| w.find(id).bounds())
+    }
+
+    fn center(cx: &mut TestAppContext, o: &Opened) -> CenterTab {
+        cx.update(|cx| o.shell.read(cx).center)
+    }
+
+    #[gpui_kit::test]
+    fn the_gear_opens_settings_and_hides_the_right_sidebar(cx: &mut TestAppContext) {
+        let (o, started) = open(cx, AGENTS);
+        assert!(present(cx, o.window, "right-sidebar"));
+        assert!(!present(cx, o.window, "center-tab-Settings"));
+        click(cx, o.window, "title-settings");
+        assert_eq!(center(cx, &o), CenterTab::Settings);
+        assert!(present(cx, o.window, "settings-view"));
+        assert!(present(cx, o.window, "center-tab-Settings"));
+        assert!(!present(cx, o.window, "right-sidebar"));
+        // SC-005: nothing was started to fill the page.
+        assert!(!started.get());
+
+        // Another tab brings the sidebar back; the Settings tab stays.
+        click(cx, o.window, "center-tab-Chat");
+        assert!(present(cx, o.window, "right-sidebar"));
+        assert!(present(cx, o.window, "center-tab-Settings"));
+        click(cx, o.window, "center-tab-Settings");
+        assert_eq!(center(cx, &o), CenterTab::Settings);
+
+        // Closing it returns to the tab shown before.
+        click(cx, o.window, "center-tab-Settings-close");
+        assert_eq!(center(cx, &o), CenterTab::Chat);
+        assert!(!present(cx, o.window, "center-tab-Settings"));
+        assert!(present(cx, o.window, "right-sidebar"));
+    }
+
+    #[gpui_kit::test]
+    fn the_key_opens_settings_from_the_editor(cx: &mut TestAppContext) {
+        let (o, _) = open(cx, AGENTS);
+        let file = o.proj().join("a.txt");
+        std::fs::write(&file, "text\n").unwrap();
+        let shell = o.shell.clone();
+        cx.update_window(o.window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_file(file, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(matches!(center(cx, &o), CenterTab::File(_)));
+        with(cx, o.window, |w, cx| w.press(SETTINGS_KEY, cx));
+        cx.run_until_parked();
+        assert_eq!(center(cx, &o), CenterTab::Settings);
+    }
+
+    #[gpui_kit::test]
+    fn the_navigation_marks_the_current_entry_and_opens_its_page(cx: &mut TestAppContext) {
+        let (o, _) = open(cx, AGENTS);
+        click(cx, o.window, "title-settings");
+        let nav = bounds(cx, o.window, "settings-nav");
+        assert_eq!(nav.size.width, px(theme::SETTINGS_NAV_WIDTH));
+        for section in SettingsSection::ALL {
+            let id = format!("settings-nav-{}", section.label().to_lowercase());
+            assert_eq!(
+                bounds(cx, o.window, &id).size.height,
+                px(theme::SETTINGS_NAV_ROW_HEIGHT)
+            );
+        }
+        // Agents is the page that opens first.
+        assert_eq!(
+            label(cx, o.window, "settings-nav-agents"),
+            "Agents (current)"
+        );
+        assert_eq!(label(cx, o.window, "settings-nav-general"), "General");
+        assert!(present(cx, o.window, "settings-agents"));
+
+        for id in [
+            "settings-nav-general",
+            "settings-nav-permissions",
+            "settings-nav-appearance",
+            "settings-nav-keymap",
+        ] {
+            click(cx, o.window, id);
+            assert!(label(cx, o.window, id).ends_with("(current)"));
+            assert!(present(cx, o.window, "settings-placeholder"));
+            assert!(!present(cx, o.window, "settings-agents"));
+        }
+        click(cx, o.window, "settings-nav-agents");
+        assert!(present(cx, o.window, "settings-agents"));
+        assert!(!present(cx, o.window, "settings-placeholder"));
+    }
+
+    #[gpui_kit::test]
+    fn the_status_bar_says_settings_and_where_a_change_was_saved(cx: &mut TestAppContext) {
+        let (o, _) = open(cx, AGENTS);
+        assert!(!present(cx, o.window, "status-settings"));
+        click(cx, o.window, "title-settings");
+        assert!(present(cx, o.window, "status-settings"));
+        assert!(!present(cx, o.window, "status-saved"));
+        assert!(!present(cx, o.window, "status-branch"));
+
+        let written = cx.update(|cx| {
+            o.shell.update(cx, |shell, cx| {
+                let path = shell
+                    .settings
+                    .write(
+                        coris_settings::Scope::User,
+                        "files.hide_ignored",
+                        false.into(),
+                    )
+                    .unwrap();
+                cx.notify();
+                path
+            })
+        });
+        let text = label(cx, o.window, "status-saved");
+        assert_eq!(text, format!("Saved to {}", short_path(&written)));
+        // The user's comment is still in the file.
+        let file = std::fs::read_to_string(&written).unwrap();
+        assert!(file.contains("// as a user writes it"));
+    }
+
+    #[gpui_kit::test]
+    fn the_agents_table_lists_the_registry(cx: &mut TestAppContext) {
+        let (o, started) = open(cx, AGENTS);
+        click(cx, o.window, "title-settings");
+        assert_eq!(label(cx, o.window, "settings-agent-fake-state"), "Found");
+        assert_eq!(label(cx, o.window, "settings-agent-fake-chat"), "/bin/sh");
+        assert_eq!(
+            label(cx, o.window, "settings-agent-gone-state"),
+            "Not found"
+        );
+        assert_eq!(
+            label(cx, o.window, "settings-agent-gone-chat"),
+            "/no/such/adapter --acp"
+        );
+        for id in ["fake", "gone", "keyed", "long"] {
+            let row = bounds(cx, o.window, &format!("settings-agent-{id}"));
+            assert_eq!(row.size.height, px(theme::AGENT_ROW_HEIGHT), "{id}");
+        }
+        // A long command is cut in its cell; the label holds all of it.
+        let long = label(cx, o.window, "settings-agent-long-chat");
+        assert!(long.ends_with("--still-more-options-that-do-not-fit"));
+        let cell = bounds(cx, o.window, "settings-agent-long-chat");
+        let row = bounds(cx, o.window, "settings-agent-long");
+        assert!(cell.right() < row.right());
+
+        // FR-011: no token reaches the screen.
+        let keyed = label(cx, o.window, "settings-agent-keyed-chat");
+        assert!(!keyed.contains("sk-abcdefghijklmnop"), "{keyed}");
+        assert!(!keyed.contains("hunter22"), "{keyed}");
+        assert!(keyed.contains("\u{2039}redacted\u{203a}"));
+
+        // Edit and + Add agent render and do nothing (FR-005).
+        click(cx, o.window, "settings-agent-fake-edit");
+        click(cx, o.window, "settings-add-agent");
+        assert_eq!(center(cx, &o), CenterTab::Settings);
+        assert!(present(cx, o.window, "settings-agents"));
+        assert!(!started.get());
+    }
+
+    #[gpui_kit::test]
+    fn the_table_follows_a_change_to_the_user_settings(cx: &mut TestAppContext) {
+        let (o, _) = open(cx, AGENTS);
+        click(cx, o.window, "title-settings");
+        assert!(present(cx, o.window, "settings-agent-gone"));
+        let file = cx.update(|cx| o.shell.read(cx).settings.watched_files()[0].clone());
+        std::fs::write(
+            &file,
+            r#"{ "agents": { "fake": { "name": "Fake", "acp": { "program": "/bin/sh" } } } }"#,
+        )
+        .unwrap();
+        let dir = file.parent().unwrap().to_path_buf();
+        crate::tests::deliver(cx, o.window, &o.shell, FsEvent::DirChanged(dir));
+        assert!(!present(cx, o.window, "settings-agent-gone"));
+        assert!(present(cx, o.window, "settings-agent-fake"));
+    }
+}

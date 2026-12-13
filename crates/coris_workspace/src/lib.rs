@@ -69,7 +69,7 @@ pub struct Workspace {
     pub file: Option<PathBuf>,
     pub projects: Vec<Project>,
     /// Workspace-level settings layer: the `settings` of the file.
-    pub settings: toml::Table,
+    pub settings: coris_settings::Table,
     /// Top-level keys of the file Coris does not know, kept on save.
     pub(crate) extra: serde_json::Map<String, serde_json::Value>,
     pub(crate) next_id: u32,

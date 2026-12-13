@@ -34,6 +34,7 @@ mod sample_repo;
 mod search;
 mod searching;
 mod sessions;
+mod settings_view;
 mod sidebar;
 mod split;
 mod startup;
@@ -95,6 +96,8 @@ pub enum CenterTab {
     Diff(DiffId),
     /// The Interactive Rebase screen (`025-interactive-rebase`).
     Rebase,
+    /// The Settings screen (`007-settings`).
+    Settings,
 }
 
 /// Tabs of the right sidebar.
@@ -122,6 +125,7 @@ pub fn run(path: Option<PathBuf>) {
             composer::init(cx);
             searching::init(cx);
             split::init(cx);
+            settings_view::init(cx);
             open_main_window(Boot::open(path), cx);
         });
 }
@@ -204,6 +208,9 @@ pub struct Shell {
     agent_usage: Option<String>,
     /// The split of the Chat tab, while open (`011`).
     split: Option<split::Split>,
+    /// Whether the Settings tab is open, and its current section (`007`).
+    settings_tab: bool,
+    settings_section: settings_view::SettingsSection,
     /// The debounced save of changed sessions.
     save_task: Option<gpui_kit::Task<()>>,
     git: Entity<GitPanel>,
@@ -316,6 +323,8 @@ impl Shell {
             history: None,
             agent_usage: None,
             split: None,
+            settings_tab: false,
+            settings_section: settings_view::SettingsSection::default(),
             save_task: None,
             git: cx.new(|cx| GitPanel::new(Vec::new(), window, cx)),
             files,
@@ -514,6 +523,10 @@ impl Render for Shell {
             .then(|| self.split_body(cx))
             .flatten();
         let split_sidebar = self.split.as_ref().map(|s| s.sidebar);
+        let in_settings = self.center == CenterTab::Settings;
+        let settings_body = in_settings.then(|| self.settings_body(cx));
+        let settings_status =
+            in_settings.then(|| self.settings.last_written().map(settings_view::short_path));
         let pane_branches = self.pane_branches(cx);
         div()
             .id("shell")
@@ -531,6 +544,9 @@ impl Render for Shell {
                 this.show_graph(window, cx)
             }))
             .on_action(cx.listener(|this, _: &split::SplitRight, _, cx| this.split_right(cx)))
+            .on_action(
+                cx.listener(|this, _: &settings_view::OpenSettings, _, cx| this.open_settings(cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &agent_sessions::KeepAgentHunk, _, cx| {
                     if !this.keep_agent_hunk(cx) {
@@ -594,13 +610,14 @@ impl Render for Shell {
                         self.rebase.is_some(),
                         rebase_body,
                         (split_body, split_sidebar),
+                        (self.settings_tab, settings_body),
                         &self.tab_scroll,
                         file.as_ref(),
                         &self.terminals,
                         &self.agents,
                         cx,
                     ))
-                    .when(split_sidebar != Some(false), |row| {
+                    .when(split_sidebar != Some(false) && !in_settings, |row| {
                         row.child(right_sidebar::render(
                             self.right,
                             &self.git,
@@ -615,6 +632,7 @@ impl Render for Shell {
                 graph_status,
                 rebase_status,
                 pane_branches,
+                settings_status,
                 &self.agents,
                 cx,
             ))
@@ -724,6 +742,7 @@ pub(crate) mod tests {
             composer::init(cx);
             searching::init(cx);
             split::init(cx);
+            settings_view::init(cx);
         });
     }
 

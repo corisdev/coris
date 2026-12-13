@@ -188,7 +188,7 @@ impl SessionView {
 
 pub struct AgentSessions {
     registry: Registry,
-    /// Invalid `[agents]` entries, for the settings banner (US6.5).
+    /// Invalid `agents` entries, for the settings banner (US6.5).
     pub registry_errors: Vec<String>,
     user_agents: BTreeMap<String, AgentSettings>,
     env: Vec<(OsString, OsString)>,
@@ -1112,7 +1112,7 @@ pub const UNTITLED: &str = "Untitled session";
 /// The title of a session started without a task.
 pub const NEW_SESSION: &str = "New session";
 
-/// A user `[agents.<id>]` entry as an agent definition.
+/// A user `agents.<id>` entry as an agent definition.
 fn user_definition(id: &str, agent: &AgentSettings) -> AgentDefinition {
     let command = |c: &coris_settings::CommandSettings| Command {
         program: c.program.clone(),
@@ -2139,22 +2139,27 @@ pub(crate) mod window_tests {
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present, with};
 
-    const FAKE: &str = "[agents.fake]\nname = \"Fake\"\nacp = { program = \"/bin/sh\" }\ncli = { program = \"/bin/sh\" }\n";
+    const FAKE: &str = r#""agents": { "fake": { "name": "Fake", "acp": { "program": "/bin/sh" }, "cli": { "program": "/bin/sh" } } }"#;
 
     /// A folder with the fake agent in the user settings, served by
-    /// `script` in process.
+    /// `script` in process. `settings` holds more members of the user
+    /// settings object, or is empty.
     pub(crate) fn open_with(
         cx: &mut TestAppContext,
         script: Script,
         settings: &str,
         setup: impl FnOnce(&Path),
     ) -> Opened {
-        let settings = format!("{FAKE}{settings}");
+        let settings = if settings.is_empty() {
+            format!("{{ {FAKE} }}")
+        } else {
+            format!("{{ {FAKE}, {settings} }}")
+        };
         let o = open_proj(cx, |proj| {
             setup(proj);
             let user = proj.parent().unwrap().join("user");
             std::fs::create_dir_all(&user).unwrap();
-            std::fs::write(user.join("settings.toml"), settings).unwrap();
+            std::fs::write(user.join("settings.json"), settings).unwrap();
         });
         let agents = cx.update(|cx| o.shell.read(cx).agents.clone());
         let user = cx.update(|cx| o.shell.read(cx).settings.agents());
@@ -3360,8 +3365,8 @@ pub(crate) mod window_tests {
         let trees = tempfile::tempdir().unwrap();
         let trees_path = std::fs::canonicalize(trees.path()).unwrap();
         let settings = format!(
-            "[sessions]\nworktree_location = \"{}\"\n",
-            trees_path.display()
+            r#""sessions": {{ "worktree_location": {} }}"#,
+            serde_json::Value::from(trees_path.display().to_string())
         );
         let one = trees_path.join("proj-agent-one").join("one.txt");
         let two = trees_path.join("proj-agent-two").join("two.txt");

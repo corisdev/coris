@@ -106,11 +106,20 @@ pub fn render(
                         }))
                         .test_support(),
                 )
-                .child(icon(
-                    gpui_kit::assets::IconName::Settings,
-                    theme::TITLE_BAR_ICON_SIZE,
-                    theme::MUTED,
-                )),
+                .child(
+                    div()
+                        .id("title-settings")
+                        .flex()
+                        .cursor_pointer()
+                        .aria_label("Settings")
+                        .child(icon(
+                            gpui_kit::assets::IconName::Settings,
+                            theme::TITLE_BAR_ICON_SIZE,
+                            theme::MUTED,
+                        ))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings(cx)))
+                        .test_support(),
+                ),
         )
 }
 
