@@ -23,7 +23,9 @@ use coris_settings::AgentSettings;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui_kit::component::input::TextareaState;
-use gpui_kit::{Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState, px};
+use gpui_kit::{
+    Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState, ScrollHandle, px,
+};
 
 /// What the window must do for the sessions: the agent's reads and writes go
 /// through the editor's buffers (R4).
@@ -93,11 +95,15 @@ pub struct SessionView {
     pub review_outcome: BTreeMap<u32, String>,
     /// The composer's row cap, from the chat's height (`COMPOSER_MAX_SHARE`).
     pub composer_rows: usize,
+    /// The highlighted row of the commands menu, and its scroll.
+    pub command_pick: usize,
+    pub command_scroll: ScrollHandle,
 }
 
 impl SessionView {
     fn new(info: SessionInfo, entries: Vec<Entry>, composer: Entity<TextareaState>) -> Self {
-        let list = ListState::new(entries.len(), ListAlignment::Top, px(400.));
+        // One row more than the entries: the status line under them.
+        let list = ListState::new(entries.len() + 1, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
         let turn = entries
             .iter()
@@ -123,6 +129,8 @@ impl SessionView {
             menu: None,
             review_outcome: BTreeMap::new(),
             composer_rows: crate::theme::COMPOSER_MIN_ROWS,
+            command_pick: 0,
+            command_scroll: ScrollHandle::new(),
         }
     }
 
@@ -161,7 +169,14 @@ impl SessionView {
         if after > before {
             self.list.splice(before..before, after - before);
         }
+        self.redraw_status();
         asked
+    }
+
+    /// Redraws the status line row, which follows the last entry.
+    pub fn redraw_status(&self) {
+        let at = self.conversation.entries().len();
+        self.list.splice(at..at + 1, 1);
     }
 
     /// The driver starts a new copy of the transcript (a new process or a
@@ -374,6 +389,7 @@ impl AgentSessions {
             config: Vec::new(),
             usage: Default::default(),
             closed: false,
+            commands: Vec::new(),
         };
         if start.run_mode == RunMode::Chat {
             self.ensure_process(&entry.definition.id, start.workdir.dir(), cx)?;
@@ -528,6 +544,7 @@ impl AgentSessions {
                 } else if !state.is_live_turn() {
                     session.running_since = None;
                 }
+                session.redraw_status();
                 let turn_ended = session.info.state.is_live_turn() && !state.is_live_turn();
                 if turn_ended || state.is_ended() {
                     self.dirty.insert(id.clone());
@@ -593,6 +610,14 @@ impl AgentSessions {
                 session.info.agent_session_id = Some(agent_id);
                 self.dirty.insert(id.clone());
             }
+            SessionEvent::Title(title) => {
+                session.info.title = title;
+                self.dirty.insert(id.clone());
+            }
+            SessionEvent::Commands(commands) => {
+                session.info.commands = commands;
+                self.dirty.insert(id.clone());
+            }
             SessionEvent::TurnStarted(turn) => {
                 // A new prompt: unreviewed changes of earlier turns are kept
                 // as they are (US3a.7).
@@ -609,6 +634,7 @@ impl AgentSessions {
                     None => SessionState::Done,
                 };
                 session.running_since = None;
+                session.redraw_status();
                 self.dirty.insert(id.clone());
             }
         }
@@ -623,6 +649,13 @@ impl AgentSessions {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.reconnect(id, false, cx)?;
+        let session = self.session_mut(id).expect("checked by reconnect");
+        // Until the agent titles it, a session without a task is named by
+        // its first message.
+        if [NEW_SESSION, UNTITLED].contains(&session.info.title.as_str()) {
+            session.info.title = title_of(&text);
+            self.dirty.insert(id.clone());
+        }
         let agent = self
             .session(id)
             .expect("checked by reconnect")
@@ -767,6 +800,7 @@ impl AgentSessions {
             config: Vec::new(),
             usage: Default::default(),
             closed: false,
+            commands: Vec::new(),
         };
         self.sessions
             .push(SessionView::new(info, Vec::new(), composer));
@@ -881,6 +915,7 @@ impl AgentSessions {
             session.info.state = SessionState::Done;
             session.info.connected = false;
             session.running_since = None;
+            session.redraw_status();
         }
         self.dirty.insert(id.clone());
         cx.notify();
@@ -1067,6 +1102,9 @@ impl AgentSessions {
 /// The title of a listed session the agent gave none.
 pub const UNTITLED: &str = "Untitled session";
 
+/// The title of a session started without a task.
+pub const NEW_SESSION: &str = "New session";
+
 /// A user `[agents.<id>]` entry as an agent definition.
 fn user_definition(id: &str, agent: &AgentSettings) -> AgentDefinition {
     let command = |c: &coris_settings::CommandSettings| Command {
@@ -1088,7 +1126,7 @@ fn user_definition(id: &str, agent: &AgentSettings) -> AgentDefinition {
 pub fn title_of(task: &str) -> String {
     let line = task.lines().map(str::trim).find(|l| !l.is_empty());
     match line {
-        None => "New session".into(),
+        None => NEW_SESSION.into(),
         Some(line) if line.chars().count() > 60 => {
             let cut: String = line.chars().take(59).collect();
             format!("{}\u{2026}", cut.trim_end())
@@ -1097,19 +1135,30 @@ pub fn title_of(task: &str) -> String {
     }
 }
 
-/// "4m", "1h 5m": how long a turn has run.
+/// "45s", "4m 5s", "1h 5m 3s": how long a turn has run.
 pub fn elapsed(since: Instant) -> String {
-    let secs = since.elapsed().as_secs();
+    duration_text(since.elapsed().as_secs())
+}
+
+fn duration_text(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
     match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m", secs / 60),
-        _ => format!("{}h {}m", secs / 3600, (secs % 3600) / 60),
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{m}m {s}s"),
+        _ => format!("{h}h {m}m {s}s"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elapsed_time_shows_the_seconds_after_minutes_and_hours() {
+        assert_eq!(duration_text(45), "45s");
+        assert_eq!(duration_text(65), "1m 5s");
+        assert_eq!(duration_text(3600 + 5 * 60 + 3), "1h 5m 3s");
+    }
 
     #[test]
     fn titles_come_from_the_first_line_of_the_task() {
@@ -1178,22 +1227,26 @@ impl crate::Shell {
             })
             .detach();
         }
-        // Under reduce motion no spinner redraws the window, so the status
-        // line's clock is redrawn once a second while a turn runs.
+        // The clocks of running turns (status line, sidebar) count every
+        // second. The sessions entity is notified, not only the window:
+        // the chat's rows are kept while nothing they read changes.
         let running = agents.downgrade();
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(tick) = running.update(cx, |agents, cx| {
-                    cx.reduce_motion()
-                        && agents
-                            .sessions
-                            .iter()
-                            .any(|s| s.info.state == SessionState::Running)
-                }) else {
-                    break;
-                };
-                if tick && this.update(cx, |_, cx| cx.notify()).is_err() {
+                let ticked = running.update(cx, |agents, cx| {
+                    let mut tick = false;
+                    for s in &agents.sessions {
+                        if s.running_since.is_some() {
+                            s.redraw_status();
+                            tick = true;
+                        }
+                    }
+                    if tick {
+                        cx.notify();
+                    }
+                });
+                if ticked.is_err() {
                     break;
                 }
             }
@@ -1278,10 +1331,12 @@ impl crate::Shell {
         cx.subscribe_in(
             &composer,
             window,
-            |this, composer, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event {
+            |this, composer, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => {
                     this.send_from(composer, window, cx);
                 }
+                InputEvent::Change => this.composer_changed(composer, cx),
+                _ => {}
             },
         )
         .detach();
@@ -2478,6 +2533,12 @@ mod window_tests {
         });
         assert_eq!(review, 1);
         assert!(present(cx, o.window, &format!("turn-summary-{summary}")));
+        // Under the turn, when it ended.
+        let end = index_of(cx, &o, &id, |e| matches!(e, Entry::TurnEnd { .. }));
+        assert_eq!(end, summary + 1);
+        let time = label(cx, o.window, &format!("turn-time-{end}"));
+        // Its label is the tooltip's: the date and the zone.
+        assert!(time.contains(", 20") && time.contains("UTC"), "{time:?}");
         click(cx, o.window, &format!("summary-review-{summary}"));
         assert!(present(
             cx,
@@ -2741,7 +2802,7 @@ mod window_tests {
             .on_prompt("ask", vec![Step::ask_command("t2", "ls"), Step::WaitCancel]);
         let o = open_with(cx, script, "", |_| {});
         // A running tool call: still the turn's verb, the group line names
-        // the command; then the stop hint ends the turn.
+        // the command, and the clock right after it; Stop ends the turn.
         let id = start(cx, &o, "run");
         wait_until(cx, "the verb", |cx| present(cx, o.window, "status-verb"));
         let verb = label(cx, o.window, "status-verb");
@@ -2749,14 +2810,16 @@ mod window_tests {
             verb.ends_with('\u{2026}') && !verb.contains("cargo"),
             "{verb}"
         );
-        click(cx, o.window, "status-stop");
+        assert!(label(cx, o.window, "status-elapsed").ends_with('s'));
+        assert!(!present(cx, o.window, "status-stop"));
+        click(cx, o.window, "composer-send");
         wait_idle(cx, &o, &id);
         assert!(!present(cx, o.window, "chat-status"));
         // Also under reduce motion.
         cx.update(|cx| cx.set_reduce_motion(true));
         send(cx, &o, &id, "think");
         wait_until(cx, "the verb", |cx| present(cx, o.window, "status-verb"));
-        click(cx, o.window, "status-stop");
+        click(cx, o.window, "composer-send");
         wait_idle(cx, &o, &id);
         // Hidden while the agent's text streams in and while a card waits.
         send(cx, &o, &id, "say");
@@ -2772,6 +2835,181 @@ mod window_tests {
             state(cx, &o, &id) == SessionState::NeedsApproval
         });
         assert!(!present(cx, o.window, "chat-status"));
+    }
+
+    #[gpui_kit::test]
+    fn the_status_line_sits_under_the_last_entry(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt(
+            "run",
+            vec![
+                Step::tool("t1", ToolKind::Run, "Run cargo test", ToolStatus::Running)
+                    .command("cargo test"),
+                Step::WaitCancel,
+            ],
+        );
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "run");
+        wait_until(cx, "the status line", |cx| {
+            present(cx, o.window, "chat-status")
+        });
+        let (status, composer) = with(cx, o.window, |w, _| {
+            (
+                w.find("chat-status".to_owned()).bounds(),
+                w.find("composer".to_owned()).bounds(),
+            )
+        });
+        // A short transcript leaves room: the line follows the text, not
+        // the composer.
+        assert!(
+            composer.top() - status.bottom() > gpui_kit::px(100.),
+            "{status:?} {composer:?}"
+        );
+        // The clock counts while the turn runs.
+        let before = label(cx, o.window, "status-elapsed");
+        std::thread::sleep(Duration::from_millis(1100));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let after = label(cx, o.window, "status-elapsed");
+        assert_ne!(before, after);
+        click(cx, o.window, "composer-send");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "chat-status"));
+    }
+
+    fn title(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> String {
+        let agents = agents(cx, o);
+        cx.update(|cx| agents.read(cx).session(id).unwrap().info.title.clone())
+    }
+
+    #[gpui_kit::test]
+    fn the_first_message_names_a_session_until_the_agent_titles_it(cx: &mut TestAppContext) {
+        let script = Script::new()
+            .on_prompt(
+                "Fix tax rounding\nin the invoice",
+                vec![Step::say("", &["ok"])],
+            )
+            .on_prompt("go on", vec![Step::Title("Tax rounding fix".into())])
+            .on_prompt("*", vec![Step::say("", &["ok"])]);
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        assert_eq!(title(cx, &o, &id), NEW_SESSION);
+        send(cx, &o, &id, "Fix tax rounding\nin the invoice");
+        wait_idle(cx, &o, &id);
+        assert_eq!(title(cx, &o, &id), "Fix tax rounding");
+        // The agent's title wins, and later messages keep it.
+        send(cx, &o, &id, "go on");
+        wait_until(cx, "the agent's title", |cx| {
+            title(cx, &o, &id) == "Tax rounding fix"
+        });
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "more");
+        wait_idle(cx, &o, &id);
+        assert_eq!(title(cx, &o, &id), "Tax rounding fix");
+    }
+
+    #[gpui_kit::test]
+    fn a_slash_lists_the_agents_commands_and_picks_one(cx: &mut TestAppContext) {
+        let script = Script::new()
+            .on_prompt(
+                "hi",
+                vec![Step::Commands(vec![
+                    ("review".into(), "Review the changes".into(), None),
+                    (
+                        "speckit-plan".into(),
+                        "Plan a feature".into(),
+                        Some("feature".into()),
+                    ),
+                    ("init".into(), "Write CLAUDE.md".into(), None),
+                ])],
+            )
+            .on_prompt("*", vec![Step::say("", &["ok"])]);
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        // No commands yet, no button.
+        assert!(!present(cx, o.window, "composer-commands"));
+        send(cx, &o, &id, "hi");
+        wait_idle(cx, &o, &id);
+        assert!(present(cx, o.window, "composer-commands"));
+        let agents = agents(cx, &o);
+        let composer = cx.update(|cx| agents.read(cx).session(&id).unwrap().composer.clone());
+        let text = |cx: &mut TestAppContext| cx.update(|cx| composer.read(cx).value().to_string());
+        let type_text = |cx: &mut TestAppContext, t: &str| {
+            let t = t.to_owned();
+            with(cx, o.window, |w, cx| w.input(&t, cx));
+            cx.run_until_parked();
+        };
+        let clear = |cx: &mut TestAppContext| {
+            let composer = composer.clone();
+            with(cx, o.window, move |w, cx| {
+                composer.update(cx, |c, cx| c.set_value("", w, cx))
+            });
+        };
+        let press = |cx: &mut TestAppContext, key: &str| {
+            let key = key.to_owned();
+            with(cx, o.window, |w, cx| w.press(&key, cx));
+            cx.run_until_parked();
+        };
+
+        // A slash opens the menu with every command; more text filters it
+        // and ⏎ puts the command in, without sending.
+        focus_composer(cx, &o, &id);
+        type_text(cx, "/");
+        assert!(present(cx, o.window, "commands-menu"));
+        assert!(present(cx, o.window, "command-2"));
+        type_text(cx, "pl");
+        assert!(present(cx, o.window, "command-0"));
+        assert!(!present(cx, o.window, "command-1"));
+        press(cx, "enter");
+        assert_eq!(text(cx), "/speckit-plan ");
+        assert!(!present(cx, o.window, "commands-menu"));
+        assert_eq!(state(cx, &o, &id), SessionState::Idle);
+        let sent = entries(cx, &o, &id)
+            .iter()
+            .filter(|e| matches!(e, Entry::User { .. }))
+            .count();
+        assert_eq!(sent, 1);
+
+        // The arrows move the highlight, wrapping; ⇥ picks too.
+        clear(cx);
+        type_text(cx, "/");
+        press(cx, "up");
+        press(cx, "tab");
+        assert_eq!(text(cx), "/init ");
+
+        // Esc closes the menu and keeps the text.
+        clear(cx);
+        type_text(cx, "/re");
+        press(cx, "escape");
+        assert!(!present(cx, o.window, "commands-menu"));
+        assert_eq!(text(cx), "/re");
+
+        // The button opens it over typed text; a click puts the command
+        // before that text.
+        clear(cx);
+        type_text(cx, "the tax code");
+        click(cx, o.window, "composer-commands");
+        assert!(present(cx, o.window, "commands-menu"));
+        click(cx, o.window, "command-0");
+        assert_eq!(text(cx), "/review the tax code");
+
+        // On an empty composer the button types the slash.
+        clear(cx);
+        click(cx, o.window, "composer-commands");
+        assert_eq!(text(cx), "/");
+        assert!(present(cx, o.window, "commands-menu"));
+
+        // ⏎ with nothing listed sends the text as typed.
+        type_text(cx, "zz");
+        assert!(present(cx, o.window, "commands-menu"));
+        press(cx, "enter");
+        wait_until(cx, "the message", |cx| {
+            entries(cx, &o, &id)
+                .iter()
+                .any(|e| matches!(e, Entry::User { text } if text == "/zz"))
+        });
+        assert_eq!(text(cx), "");
     }
 
     #[gpui_kit::test]

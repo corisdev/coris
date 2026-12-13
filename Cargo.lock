@@ -1428,6 +1428,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "image",
+ "jiff 1.1.1",
  "serde_json",
  "tempfile",
 ]

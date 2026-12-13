@@ -19,6 +19,7 @@ coris_terminal.workspace = true
 coris_workspace.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
+jiff.workspace = true
 image = { workspace = true, optional = true }
 serde_json.workspace = true
 

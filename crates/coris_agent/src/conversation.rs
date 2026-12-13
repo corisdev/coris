@@ -43,6 +43,11 @@ pub enum Entry {
     TurnSummary {
         turn: u32,
     },
+    /// The end of a turn, however it ended: the UI shows when.
+    TurnEnd {
+        /// Unix milliseconds.
+        at: u64,
+    },
 }
 
 impl Entry {
@@ -394,6 +399,8 @@ pub enum Update {
     TurnSummary {
         turn: u32,
     },
+    /// The turn ended; stamped with the time it is applied.
+    TurnEnd,
 }
 
 /// What [`Conversation::apply`] changed.
@@ -505,6 +512,7 @@ impl Conversation {
             }
             Update::Notice(notice) => self.push(Entry::Notice(notice)),
             Update::TurnSummary { turn } => self.push(Entry::TurnSummary { turn }),
+            Update::TurnEnd => self.push(Entry::TurnEnd { at: now }),
         }
     }
 
@@ -774,6 +782,21 @@ mod tests {
                 _ => "other".into(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_turn_end_is_stamped_with_the_time_it_is_applied() {
+        let mut c = Conversation::default();
+        assert_eq!(
+            c.apply_at(Update::TurnEnd, 1_700_000_000_000),
+            [Change::Appended(0)]
+        );
+        assert_eq!(
+            c.entries(),
+            [Entry::TurnEnd {
+                at: 1_700_000_000_000
+            }]
+        );
     }
 
     fn tool(id: &str) -> ToolCallFields {

@@ -2,10 +2,14 @@
 //! its bottom row (`027` contracts/ui.md, R15). ⏎ sends, ⇧⏎ adds a line;
 //! while a turn runs, Send is Stop. The model and mode buttons open their
 //! popups (`Main.dc.html` @ `c31c1b2`); ⇧⇥ switches to the next mode.
+//! A slash, or the Commands button, opens the agent's commands and skills.
 
-use coris_agent::{ConfigChoice, ConfigKind, ModeChoice, SessionId, SessionInfo, SessionState};
+use coris_agent::{
+    ConfigChoice, ConfigKind, ModeChoice, SessionId, SessionInfo, SessionState, SlashCommand,
+    insert_command, matching_commands,
+};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{Position, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -26,17 +30,39 @@ pub fn disabled_reason(state: &SessionState) -> Option<&'static str> {
     }
 }
 
-gpui_kit::actions!(composer, [NextMode]);
+gpui_kit::actions!(
+    composer,
+    [
+        NextMode,
+        CommandUp,
+        CommandDown,
+        PickCommand,
+        CompleteCommand,
+        CloseCommands
+    ]
+);
 
 /// Shift Tab in the composer switches modes. Bound in the composer's own
 /// context, after the input's bindings, so it wins over the input's
-/// outdent there and nowhere else.
+/// outdent there and nowhere else. While the commands menu is open, the
+/// arrows move in it, ⏎ and ⇥ pick, Esc closes it.
 pub fn init(cx: &mut gpui_kit::App) {
-    cx.bind_keys([gpui_kit::KeyBinding::new(
-        "shift-tab",
-        NextMode,
-        Some("Composer > Input"),
-    )]);
+    use gpui_kit::KeyBinding;
+    const MENU: Option<&str> = Some("Commands > Input");
+    cx.bind_keys([
+        KeyBinding::new("shift-tab", NextMode, Some("Composer > Input")),
+        KeyBinding::new("up", CommandUp, MENU),
+        KeyBinding::new("down", CommandDown, MENU),
+        KeyBinding::new("enter", PickCommand, MENU),
+        KeyBinding::new("tab", CompleteCommand, MENU),
+        KeyBinding::new("escape", CloseCommands, MENU),
+    ]);
+}
+
+/// The commands the menu lists: those the slash being typed matches, else
+/// all of them.
+pub(crate) fn listed_commands<'a>(info: &'a SessionInfo, text: &str) -> Vec<&'a SlashCommand> {
+    matching_commands(&info.commands, text).unwrap_or_else(|| info.commands.iter().collect())
 }
 
 /// Which composer popup is open; one at a time (`Main.dc.html` @ `c31c1b2`).
@@ -47,15 +73,20 @@ pub enum ComposerMenu {
     /// The session usage popover of the chat header (`4ec2942`), which
     /// shares the one-popup rule.
     Usage,
+    /// The agent's commands and skills, opened by a slash or the Commands
+    /// button.
+    Commands,
 }
 
 pub fn render(
     info: &SessionInfo,
     input: &Entity<TextareaState>,
     menu: Option<ComposerMenu>,
+    (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let id = info.id.clone();
+    let commands_open = menu == Some(ComposerMenu::Commands);
     let live = info.state.is_live_turn();
     let reason = disabled_reason(&info.state);
     let hint = match &info.state {
@@ -166,6 +197,38 @@ pub fn render(
                 ))
             })
     });
+    let commands_control = (!info.commands.is_empty()).then(|| {
+        let toggle = id.clone();
+        div()
+            .id("composer-commands")
+            .size(size(theme::CONTROL_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(size(theme::RADIUS_BUTTON))
+            .cursor_pointer()
+            .aria_label("Commands")
+            .when(commands_open, |c| c.bg(color(theme::ELEVATED)))
+            .hover(|c| c.bg(color(theme::ELEVATED)))
+            .child(icon(IconName::SquareSlash, theme::ICON_SIZE, theme::MUTED))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.toggle_commands(&toggle, window, cx)
+            }))
+            .test_support()
+    });
+    // The commands menu opens above the whole field, so the text being
+    // typed stays in view while it filters.
+    let commands_popup = commands_open.then(|| {
+        let text = input.read(cx).value();
+        deferred(
+            popup("commands-menu", theme::COMMANDS_MENU_WIDTH)
+                .left_0()
+                .bottom_full()
+                .mb(size(theme::COMPOSER_MENU_GAP))
+                .child(commands_menu(info, &text, pick, scroll, cx))
+                .test_support(),
+        )
+    });
     div()
         .id("composer")
         .w_full()
@@ -175,15 +238,21 @@ pub fn render(
         .pb(size(theme::SPACE_18))
         .child(
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .border_1()
                 .border_color(color(theme::BORDER_STRONG))
                 .rounded(size(theme::RADIUS_COMPOSER))
                 .bg(color(theme::SUNKEN))
+                .children(commands_popup)
                 .child(
                     div()
-                        .key_context("Composer")
+                        .key_context(if commands_open {
+                            "Composer Commands"
+                        } else {
+                            "Composer"
+                        })
                         .pt(size(theme::SPACE_10))
                         .pb(size(theme::SPACE_4))
                         .px(size(theme::SPACE_14))
@@ -204,6 +273,7 @@ pub fn render(
                         .pb(size(theme::SPACE_8))
                         .text_size(size(theme::TEXT_BASE))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .children(commands_control)
                         .child(
                             control()
                                 .id("composer-agent")
@@ -473,6 +543,86 @@ fn mode_menu(info: &SessionInfo, cx: &mut Context<Shell>) -> gpui_kit::Div {
     body.child(menu_footer("This session only".into()))
 }
 
+/// The agent's commands and skills that match the slash being typed; the
+/// highlighted row is what ⏎ picks.
+fn commands_menu(
+    info: &SessionInfo,
+    text: &str,
+    pick: usize,
+    scroll: &gpui_kit::ScrollHandle,
+    cx: &mut Context<Shell>,
+) -> gpui_kit::Div {
+    let listed = listed_commands(info, text);
+    let mut rows = div()
+        .id("commands-list")
+        .max_h(size(theme::COMMANDS_MENU_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .flex()
+        .flex_col();
+    if listed.is_empty() {
+        rows = rows.child(
+            div()
+                .px(size(theme::SPACE_12))
+                .py(size(theme::SPACE_6))
+                .text_color(color(theme::MUTED))
+                .child("No command matches"),
+        );
+    }
+    for (i, command) in listed.iter().enumerate() {
+        let sid = info.id.clone();
+        rows = rows.child(
+            div()
+                .id(ElementId::Name(format!("command-{i}").into()))
+                .flex()
+                .flex_col()
+                .px(size(theme::SPACE_12))
+                .py(size(theme::SPACE_6))
+                .cursor_pointer()
+                .when(i == pick, |r| r.bg(color(theme::SELECTED)))
+                .hover(|r| r.bg(color(theme::BORDER_STRONG)))
+                .child(
+                    div()
+                        .flex()
+                        .gap(size(theme::SPACE_8))
+                        .child(
+                            div()
+                                .text_color(color(theme::FOREGROUND_BRIGHT))
+                                .child(format!("/{}", command.name)),
+                        )
+                        .children(
+                            command
+                                .hint
+                                .clone()
+                                .map(|hint| div().text_color(color(theme::SUBTLE)).child(hint)),
+                        ),
+                )
+                .when(!command.description.is_empty(), |r| {
+                    r.child(
+                        div()
+                            .truncate()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child(command.description.clone()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.pick_command(&sid, Some(i), window, cx);
+                }))
+                .test_support(),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .child(menu_heading("COMMANDS"))
+        .child(rows)
+        .child(menu_footer(format!(
+            "Commands and skills from {}. This session only.",
+            info.agent_name
+        )))
+}
+
 pub(crate) fn keycap(text: &'static str) -> gpui_kit::Div {
     div()
         .h(size(theme::KEYCAP_HEIGHT))
@@ -571,6 +721,119 @@ impl Shell {
             }
             open
         })
+    }
+
+    /// The composer's text changed: a slash being typed opens the commands
+    /// menu at its first row, other text closes it.
+    pub(crate) fn composer_changed(
+        &mut self,
+        composer: &Entity<TextareaState>,
+        cx: &mut Context<Self>,
+    ) {
+        let text = composer.read(cx).value();
+        self.agents.update(cx, |a, cx| {
+            let Some(id) = a
+                .sessions()
+                .iter()
+                .find(|s| s.composer == *composer)
+                .map(|s| s.info.id.clone())
+            else {
+                return;
+            };
+            let Some(s) = a.session_mut(&id) else { return };
+            let typing =
+                !s.info.commands.is_empty() && matching_commands(&s.info.commands, &text).is_some();
+            if typing {
+                s.menu = Some(ComposerMenu::Commands);
+                s.command_pick = 0;
+                s.command_scroll.scroll_to_item(0);
+                cx.notify();
+            } else if s.menu == Some(ComposerMenu::Commands) {
+                s.menu = None;
+                cx.notify();
+            }
+        });
+    }
+
+    /// The Commands button: closes an open menu; else opens it, typing the
+    /// slash into an empty composer.
+    fn toggle_commands(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(composer) = self.agents.read(cx).session(id).map(|s| s.composer.clone()) else {
+            return;
+        };
+        let open = self.agents.update(cx, |a, cx| {
+            let s = a.session_mut(id)?;
+            let open = s.menu != Some(ComposerMenu::Commands);
+            s.menu = open.then_some(ComposerMenu::Commands);
+            s.command_pick = 0;
+            cx.notify();
+            Some(open)
+        });
+        composer.update(cx, |c, cx| {
+            if open == Some(true) && c.value().is_empty() {
+                c.set_value("/", window, cx);
+                c.set_cursor_position(Position::new(0, 1), window, cx);
+            }
+            c.focus(window, cx);
+        });
+    }
+
+    /// Moves the commands menu's highlight by `delta`, wrapping.
+    pub(crate) fn move_command_pick(
+        &mut self,
+        id: &SessionId,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.update(cx, |a, cx| {
+            let Some(s) = a.session_mut(id) else { return };
+            let text = s.composer.read(cx).value();
+            let count = listed_commands(&s.info, &text).len();
+            if count == 0 {
+                return;
+            }
+            s.command_pick = (s.command_pick as isize + delta).rem_euclid(count as isize) as usize;
+            s.command_scroll.scroll_to_item(s.command_pick);
+            cx.notify();
+        });
+    }
+
+    /// Puts the listed command at `ix` (the highlighted one when `None`)
+    /// into the composer, after a slash being typed is removed, and closes
+    /// the menu; false when no command is listed there.
+    pub(crate) fn pick_command(
+        &mut self,
+        id: &SessionId,
+        ix: Option<usize>,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let picked = self.agents.update(cx, |a, cx| {
+            let s = a.session_mut(id)?;
+            s.menu = None;
+            cx.notify();
+            let text = s.composer.read(cx).value();
+            let name = listed_commands(&s.info, &text)
+                .get(ix.unwrap_or(s.command_pick))?
+                .name
+                .clone();
+            Some((s.composer.clone(), insert_command(&text, &name), name))
+        });
+        let Some((composer, value, name)) = picked else {
+            return false;
+        };
+        // The caret goes after "/name ", where the command's text starts.
+        let caret = name.encode_utf16().count() as u32 + 2;
+        composer.update(cx, |c, cx| {
+            c.set_value(value, window, cx);
+            c.set_cursor_position(Position::new(0, caret), window, cx);
+        });
+        true
     }
 
     /// A value of one of the agent's options; a model closes the menu, an

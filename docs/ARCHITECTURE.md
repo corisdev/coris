@@ -56,6 +56,7 @@ added by the milestone that first uses it.
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
 | Agents | `agent-client-protocol` 5.9 with `unstable_end_turn_token_usage` (the session's tokens in each prompt response, for the usage popover) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
+| Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in
 `rust-toolchain.toml`.

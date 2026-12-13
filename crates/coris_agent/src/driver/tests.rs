@@ -174,10 +174,12 @@ fn a_prompt_streams_text_thought_and_plan_in_order_then_idles() {
             Entry::Agent { .. } => "agent",
             Entry::Thought { .. } => "thought",
             Entry::Plan { .. } => "plan",
+            Entry::TurnEnd { .. } => "end",
             _ => "other",
         })
         .collect();
-    assert_eq!(kinds, ["user", "agent", "thought", "plan", "agent"]);
+    // The turn ends with when it ended.
+    assert_eq!(kinds, ["user", "agent", "thought", "plan", "agent", "end"]);
     assert_eq!(h.agent_text(&id), ["Hello", "Bye"]);
     // A second prompt works.
     h.turn(&id, "again");
@@ -582,8 +584,8 @@ fn writes_land_and_are_reported_and_outside_writes_are_refused() {
     assert!(h.seen.iter().any(|e| matches!(e,
         AgentEvent::Session { event: SessionEvent::FileChanged { before: None, after: Some(a), source: ChangeSource::FsWrite, turn: 1, .. }, .. } if a == "hello\n")));
     assert!(matches!(
-        h.entries(&id).last(),
-        Some(Entry::TurnSummary { turn: 1 })
+        h.entries(&id).as_slice(),
+        [.., Entry::TurnSummary { turn: 1 }, Entry::TurnEnd { .. }]
     ));
 }
 
@@ -630,7 +632,10 @@ fn stop_ends_the_turn_and_the_abort_error_counts_as_stopped() {
         h.until("text", |e| matches!(e, AgentEvent::Session { event: SessionEvent::Conversation(c), .. } if c.iter().any(|(_, e)| matches!(e, Entry::Agent { .. }))));
         h.process.cancel(&id);
         h.until_state(&id, SessionState::Idle);
-        assert_eq!(h.entries(&id).last(), Some(&Entry::Notice(Notice::Stopped)));
+        assert!(matches!(
+            h.entries(&id).as_slice(),
+            [.., Entry::Notice(Notice::Stopped), Entry::TurnEnd { .. }]
+        ));
     }
 }
 
@@ -645,7 +650,10 @@ fn a_turn_the_agent_does_not_stop_ends_locally() {
     h.until_state(&id, SessionState::Running);
     h.process.cancel(&id);
     h.until_state(&id, SessionState::Idle);
-    assert_eq!(h.entries(&id).last(), Some(&Entry::Notice(Notice::Stopped)));
+    assert!(matches!(
+        h.entries(&id).as_slice(),
+        [.., Entry::Notice(Notice::Stopped), Entry::TurnEnd { .. }]
+    ));
 }
 
 fn resume(script: Script) -> (Harness, SessionId) {
@@ -893,6 +901,64 @@ fn usage_comes_from_usage_updates_and_the_prompt_response() {
                 tokens: Some((184_000, 12_000)),
                 cost: None,
                 spent: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_agent_titles_the_session_and_lists_its_commands() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "go",
+        vec![
+            Step::Title("  ".into()),
+            Step::Title(" Fix tax rounding ".into()),
+            Step::Commands(vec![
+                ("/review".into(), "Review the changes".into(), None),
+                (
+                    "speckit-plan".into(),
+                    "Plan a feature".into(),
+                    Some("feature".into()),
+                ),
+            ]),
+        ],
+    );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    let titles: Vec<&str> = h
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                event: SessionEvent::Title(t),
+                ..
+            } => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["Fix tax rounding"]);
+    let commands = h.seen.iter().find_map(|e| match e {
+        AgentEvent::Session {
+            event: SessionEvent::Commands(c),
+            ..
+        } => Some(c.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        commands.unwrap(),
+        [
+            SlashCommand {
+                name: "review".into(),
+                description: "Review the changes".into(),
+                hint: None,
+            },
+            SlashCommand {
+                name: "speckit-plan".into(),
+                description: "Plan a feature".into(),
+                hint: Some("feature".into()),
             },
         ]
     );

@@ -91,6 +91,11 @@ mod tests {
                 spent: Some((84, "USD".into())),
             },
             closed: true,
+            commands: vec![crate::SlashCommand {
+                name: "review".into(),
+                description: "Review the changes".into(),
+                hint: None,
+            }],
         }
     }
 

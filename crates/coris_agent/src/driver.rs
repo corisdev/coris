@@ -27,7 +27,7 @@ use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
 use crate::review::ChangeSource;
 use crate::{
     AgentDefinition, ConfigChoice, ListedSession, QuotaPool, RequestId, SessionId, SessionModes,
-    SessionState, SessionUsage, sleep,
+    SessionState, SessionUsage, SlashCommand, sleep,
 };
 
 /// What happens to the agent's process.
@@ -86,6 +86,10 @@ pub enum SessionEvent {
     Usage(SessionUsage),
     /// A turn started: the previous turn's unreviewed hunks count as kept.
     TurnStarted(u32),
+    /// The title the agent gave the session.
+    Title(String),
+    /// The commands the agent offers in the session, all of them.
+    Commands(Vec<SlashCommand>),
     Ended {
         reason: Option<String>,
     },
@@ -1216,6 +1220,7 @@ impl Driver {
         if changed {
             self.apply(id, Update::TurnSummary { turn });
         }
+        self.apply(id, Update::TurnEnd);
         self.set_state(id, SessionState::Idle);
     }
 
@@ -1547,6 +1552,12 @@ impl Driver {
             .sessions
             .get(id)
             .map_or((false, false), |s| (s.replaying, s.show_replay));
+        // A title or the commands count even while history replays unseen.
+        let update = match update {
+            AgentUpdate::Title(title) => return self.emit(id, SessionEvent::Title(title)),
+            AgentUpdate::Commands(c) => return self.emit(id, SessionEvent::Commands(c)),
+            update => update,
+        };
         if replaying && !shown {
             return;
         }
@@ -1594,6 +1605,7 @@ impl Driver {
                 };
                 self.emit(id, SessionEvent::Usage(usage));
             }
+            AgentUpdate::Title(_) | AgentUpdate::Commands(_) => {}
         }
     }
 

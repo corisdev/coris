@@ -57,7 +57,7 @@ Where the screens above do not decide, the chat follows the interaction patterns
 - The plan is a checklist that ticks off in place.
 - Permission requests appear inline at the bottom of the transcript, with the choices as buttons and as number keys (1, 2, 3), Escape to deny.
 - Streaming text grows smoothly with a caret at its end; the view follows the bottom until the user scrolls up.
-- While a turn runs, one status line closes the transcript (`ab12363`): a spinner and what the agent does, then the elapsed time and "Esc to interrupt".
+- While a turn runs, one status line closes the transcript (`ab12363`): a spinner, what the agent does and the elapsed time.
 - The composer is one rounded field with its controls inside it; Escape stops a turn.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -85,6 +85,8 @@ A developer opens New session, picks Claude Code and a folder, types a task and 
 11. **Given** the adapter cannot start or exits during start (command missing, adapter crash, agent not logged in), **When** this happens, **Then** the dialog's choice is not lost: the session shows "Failed" with the reason in the chat and the last lines the adapter wrote to its error output, and offers "Retry" and "Open in terminal".
 12. **Given** an adapter that is still starting after 20 seconds (for example while `npx` downloads it), **When** the time passes, **Then** the chat shows "Still starting…" with Cancel; Coris does not give up on its own.
 13. **Given** a second session with the same agent, **When** it starts, **Then** it uses the agent's running process and is ready without a new process start.
+14. **Given** a session, **When** it starts, **Then** its sidebar row and chat header show its title: the first line of the task, or "New session" without one; a session still titled "New session" (or "Untitled session") takes the first line of its first message; once the agent gives the session a title (`session_info_update`), that title replaces Coris's and is saved (FR-023).
+15. **Given** the agent offers commands for the session (`available_commands_update`, which carries its slash commands and the skills of the folder it works in), **When** the user types "/" at the start of an empty composer or presses the Commands button, **Then** a menu above the composer lists them, "/<name>" with the agent's input hint and description, filtered as the user types the name (names that start with the text first); ↑ ↓ move the highlight, ⏎ or ⇥ or a click puts "/<name> " in the composer without sending it, Esc closes the menu; ⏎ with nothing listed sends the text as typed. The Commands button shows only once the agent offered commands (FR-024).
 
 ---
 
@@ -104,7 +106,7 @@ The developer sees each tool call the agent makes, what it touched and how it en
 4. **Given** a tool call with output or a diff, **When** the user clicks its row, **Then** the output (code font) or the diff (added lines in `success`, removed in `danger`) opens under the row, cut after 200 lines with "… <n> more lines".
 5. **Given** several consecutive tool calls, **When** they render, **Then** they share one summary line, collapsed by default; text from the agent between them starts a new group, drawn as plain text with a grey dot. Thoughts and the plan (a card of checkboxes) sit on the timeline without a dot; a decided permission request stays on it as its outcome line, a pending one is the card under it.
 6. **Given** the files the session changed, **When** the turn ends, **Then** a summary under the last card reads "<n> files changed +<added> −<removed>" with "Show changes", which opens the Changes tab on the session's folder or worktree. Once User Story 3a is built, the summary offers Review, Keep all and Reject all in place of Show changes.
-7. **Given** a running turn, **When** neither the agent's text is streaming in nor a permission card waits, **Then** a status line closes the transcript (`Main.dc.html` @ `ab12363`): on the left a spinner and one verb per turn in the manner of Claude Code's spinner ("Percolating…", "Pondering…"), kept while tool calls run, since their group line already says what runs; on the right the elapsed time and "Esc to interrupt", which also stops the turn on click. Under the system's reduce motion setting the spinner stands still. It is gone once the turn ends.
+7. **Given** a running turn, **When** neither the agent's text is streaming in nor a permission card waits, **Then** a status line closes the transcript (`Main.dc.html` @ `ab12363`): on the left a spinner and one verb per turn in the manner of Claude Code's spinner ("Percolating…", "Pondering…"), kept while tool calls run, since their group line already says what runs; right after the verb the elapsed time, counting every second ("45s", "4m 5s", "1h 5m 3s"). Esc in the composer and Stop still stop the turn; the line itself has no stop hint. The line sits right under the last entry and scrolls with the transcript, not pinned above the composer. Under the system's reduce motion setting the spinner stands still. It is gone once the turn ends.
 
 ---
 
@@ -298,12 +300,14 @@ The developer reopens an older session from a history list, including one the ag
 
 - **FR-020**: The history MUST list Coris's saved sessions without contacting an agent, and MAY add sessions an agent lists with `session/list` only from a process that is already running; opening the history MUST NOT start an adapter (constitution III).
 - **FR-021**: Usage MUST be shown as the agent reports it (`usage_update` for the context window and cost, the prompt response's usage for tokens) and MUST NOT be estimated by Coris; what is not reported is not shown.
+- **FR-023**: A session's title MUST be the agent's title when it gives one, else the first line of the task or of the first message, else "New session"; Coris MUST NOT prompt the agent for a title (FR-018).
+- **FR-024**: The composer's commands MUST be the ones the agent offered for the session, shown as the agent describes them; Coris MUST NOT read the folder's skill files itself, and picking a command only edits the composer.
 - **FR-022**: Plan limits MUST come only from the agent over ACP's `quota` capability (`quota/status` and `quota/status_update`), shown as the agent reports them; Coris MUST NOT read an agent's account or credentials to get them, and MUST NOT start an agent to refresh them.
 
 ### Key Entities
 
 - **Agent**: id, name, ACP command, CLI command, environment, installed state (`docs/ARCHITECTURE.md`, Agents).
-- **Session**: id, agent, folder, working directory (folder or worktree with branch and base), run mode (chat, terminal), title (the first line of the task, or "New session"), state, created time, files changed.
+- **Session**: id, agent, folder, working directory (folder or worktree with branch and base), run mode (chat, terminal), title (the agent's title, else the first line of the task or of the first message, else "New session"), the commands the agent offers, state, created time, files changed.
 - **Conversation entry**: one of user message, agent message, thought, plan, tool call, permission request, notice (stopped, failed, login needed), in arrival order.
 - **Tool call**: id, kind, title, target paths or command, state (pending, running, completed, failed, cancelled), output, diffs.
 - **Permission request**: the tool call it is about, the options the agent offered, state (pending, decided with the chosen option, cancelled).
@@ -312,7 +316,7 @@ The developer reopens an older session from a history list, including one the ag
 
 ## Out of scope
 
-- Mentioning files with `@` and attaching files or images in the composer; slash commands; dictation.
+- Mentioning files with `@` and attaching files or images in the composer; dictation.
 - Applying the rules of Settings › Permissions to requests, and adding rules from "Always allow" (FR-011; `015-settings-permissions` Part B).
 - Notifications when Coris is in the background (`014-settings-general`); the in-app dialog of User Story 3, scenario 6 is in scope.
 - Removing a worktree automatically after its branch is merged ("Remove worktree after merge", `014-settings-general`).
@@ -349,7 +353,9 @@ The developer reopens an older session from a history list, including one the ag
 | Agent usage (`ec65498`) | Limits shown at any time | Only after the agent ran in this Coris session; the last snapshot stays until Coris quits | Quota comes over ACP from a running agent, which Coris does not start on its own |
 | Shots (T076) | — | `shot` gained `chat`, `chat=review` and `new-session`, served by `coris-fake-agent`; compared with `Main.dc.html` and `NewSession.dc.html` | The choice hints, the close button, "1 agent running" and "1 line" were fixed after the comparison |
 | Checks | T075 walkthrough | Walked through by the user with Claude Code; Codex side by side and the SC-003–006 / SC-010 measurements not recorded | Codex is not installed on the reference machine. §1 gates and the fake-agent paths of §2–§4 are covered by the window and process tests |
-| Composer "+" menu (`c31c1b2`) | "+" opens Attach file, Mention file, Browse the web | No "+" or Commands button | Attaching and mentioning files are out of scope for this milestone (Out of scope); a later spec |
+| Composer "+" menu (`c31c1b2`) | "+" opens Attach file, Mention file, Browse the web | No "+"; the Commands button opens the agent's commands (US1.15) | Attaching and mentioning files are out of scope for this milestone (Out of scope); a later spec |
+| Commands menu | No screen (only the Commands button in `c31c1b2`) | A popup like the mode menu, 440 wide, above the whole composer so the text stays in view: "COMMANDS", rows "/<name>" with the hint and the description, scrolling past 340, footer "Commands and skills from <agent>. This session only." | Built from the composer popups' parts until the design draws it |
+| Status line (`ab12363`) | Pinned above the composer; elapsed time on the right with "Esc to interrupt" | Right under the last entry, scrolling with the transcript; the elapsed time with its seconds right after the verb; no stop hint | Asked by the user: the line belongs to the text it reports on, and Stop and Esc already stop the turn |
 | Model menu (`c31c1b2`) | Effort slider and an Ultracode switch | Effort only when the agent offers a thought-level option; no Ultracode | Coris shows only what the agent offers over ACP (Out of scope: model settings beyond that) |
 | Timeline (`33b7fe5`) | A run's result on the group line ("3 passed", "exit 101") | The line count, or "failed" | ACP reports no exit code or test summary; Coris does not parse output |
 | Timeline (`33b7fe5`) | Plan item in progress drawn like a pending one | Its checkbox has an `agent`-colored border | Shows which item the agent is on |

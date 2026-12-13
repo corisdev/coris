@@ -30,6 +30,8 @@ gpui-kit = { version = "0.13", features = ["tree-sitter", "tree-sitter-rust", "t
 agent-client-protocol = { version = "5.9", features = ["unstable_end_turn_token_usage", "unstable_quota"] }
 futures = "0.3"
 ignore = "0.4"
+# Local time and time zone of the system, for when a chat turn ended.
+jiff = "1.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 notify = "9"
 nix = { version = "0.28", default-features = false, features = ["user", "signal"] }
