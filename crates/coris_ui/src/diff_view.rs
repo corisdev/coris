@@ -862,8 +862,11 @@ fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoEleme
         )
 }
 
+/// A line of the list, as wide as the view: Split's two halves share it
+/// equally and tints reach the edge.
 fn row_base(mono: &SharedString) -> Div {
     div()
+        .w_full()
         .h(size(theme::LINE_HEIGHT_CODE))
         .flex_shrink_0()
         .flex()
@@ -953,8 +956,16 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
         } => {
             let lines = &c.data.diffs[file].hunks[hunk].lines;
             row_base(&c.mono)
-                .child(half(c, file, left.map(|i| &lines[i]), true))
-                .child(half(c, file, right.map(|i| &lines[i]), false))
+                .child(
+                    half(c, file, left.map(|i| &lines[i]), true)
+                        .id(element_id(format!("split-old-{at}")))
+                        .test_support(),
+                )
+                .child(
+                    half(c, file, right.map(|i| &lines[i]), false)
+                        .id(element_id(format!("split-new-{at}")))
+                        .test_support(),
+                )
                 .into_any_element()
         }
     }
@@ -1098,26 +1109,33 @@ fn hunk_header(
             .pr(size(theme::SPACE_6))
             .child(text)
             .child(actions),
+        // The padding sits inside each half, so the halves stay equal and
+        // the divider lines up with the lines' own.
         DiffMode::Split => row
             .child(
                 div()
+                    .id(element_id(format!("hunk-old-{suffix}")))
                     .flex_1()
                     .min_w_0()
-                    .pl(size(theme::DIFF_HUNK_INSET))
-                    .child(text),
+                    .child(div().pl(size(theme::DIFF_HUNK_INSET)).flex().child(text))
+                    .test_support(),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .pr(size(theme::SPACE_6))
                     .border_l_1()
                     .border_color(color(theme::BORDER))
-                    .child(actions),
+                    .child(
+                        div()
+                            .h_full()
+                            .pr(size(theme::SPACE_6))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .child(actions),
+                    ),
             ),
     }
     .test_support()
@@ -1409,6 +1427,26 @@ mod tests {
             gpui_kit::px(theme::SPLIT_HEADER_HEIGHT)
         );
         assert!(present(cx, o.window, "hunk-1"));
+        // Every line spans the view; its halves are equal, under the headers.
+        let bounds = |cx: &mut TestAppContext, id: String| {
+            with(cx, o.window, move |w, _| w.find(id).bounds())
+        };
+        let view = bounds(cx, "diff-view".into());
+        assert_eq!(bounds(cx, "hunk-0".into()).size.width, view.size.width);
+        let rows = tab_data(cx, &o, 0).rows(DiffMode::Split).len();
+        let at = (0..rows)
+            .find(|at| present(cx, o.window, &format!("split-old-{at}")))
+            .expect("a split line");
+        let (old, new) = (
+            bounds(cx, format!("split-old-{at}")),
+            bounds(cx, format!("split-new-{at}")),
+        );
+        // Equal but for the 1 px divider on the new side.
+        assert!((old.size.width - new.size.width).abs() <= gpui_kit::px(1.));
+        assert_eq!(old.size.width + new.size.width, view.size.width);
+        assert_eq!(new.origin.x, bounds(cx, "diff-split-new".into()).origin.x);
+        // The hunk line's halves split at the same place.
+        assert_eq!(bounds(cx, "hunk-old-0".into()).size.width, old.size.width);
 
         click(cx, o.window, "right-tab-Changes");
         click(cx, o.window, "file-proj-changes-new.txt");

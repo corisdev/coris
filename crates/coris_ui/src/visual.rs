@@ -278,6 +278,34 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .expect("the window is open");
         wait(&mut cx);
     }
+    // `changes=split` (or `changes=unified`) opens the first repository's
+    // Changes as one diff, in that mode.
+    if view == "changes" && matches!(query, "split" | "unified") {
+        let mode = if query == "split" {
+            crate::diff_view::DiffMode::Split
+        } else {
+            crate::diff_view::DiffMode::Unified
+        };
+        cx.update_window(window.into(), |_, _, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.diffs.update(cx, |d, cx| d.set_mode(mode, cx));
+                shell.open_diff(
+                    git_panel::OpenDiff {
+                        repo: 0,
+                        path: None,
+                        side: coris_git::DiffSide::Unstaged,
+                    },
+                    cx,
+                );
+            })
+        })
+        .expect("the window is open");
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+    }
     if view == "terminal" {
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| shell.show_terminal(window, cx))
@@ -357,6 +385,21 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             "more" => Some(crate::composer::ComposerMenu::Session),
             _ => None,
         };
+        // `chat=quote` puts two quotes above the draft.
+        if query == "quote" {
+            cx.update(|cx| {
+                agents.update(cx, |a, _| {
+                    if let Some(s) = a.session_mut(&id) {
+                        for text in [
+                            "402 when the payment provider declines",
+                            "and 404 for an unknown order",
+                        ] {
+                            s.quotes.push(coris_agent::Quote { text: text.into() });
+                        }
+                    }
+                })
+            });
+        }
         // `chat=queue` queues two messages and fills the context to 90%.
         if query == "queue" {
             cx.update(|cx| {
