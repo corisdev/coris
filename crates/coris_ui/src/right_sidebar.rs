@@ -19,6 +19,7 @@ use crate::{RightTab, Shell};
 
 pub fn render(
     tab: RightTab,
+    width: f32,
     git: &Entity<GitPanel>,
     files: &Entity<FilesPanel>,
     search: &Entity<SearchPanel>,
@@ -32,7 +33,7 @@ pub fn render(
     };
     div()
         .id("right-sidebar")
-        .w(size(theme::RIGHT_SIDEBAR_WIDTH))
+        .w(size(width))
         .flex_shrink_0()
         .flex()
         .flex_col()
