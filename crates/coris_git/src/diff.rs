@@ -374,6 +374,40 @@ pub fn hunk_patch(diff: &FileDiff, hunk: usize) -> String {
     let Some(h) = diff.hunks.get(hunk) else {
         return String::new();
     };
+    let mut out = file_header(diff);
+    push_hunk(&mut out, diff, h);
+    out
+}
+
+/// The files' diffs as one unified patch, each file's header once, cut at
+/// about `limit` bytes with a line that says so.
+pub fn patch_text(diffs: &[FileDiff], limit: usize) -> String {
+    let mut out = String::new();
+    for diff in diffs {
+        out.push_str(&file_header(diff));
+        if diff.binary {
+            out.push_str("Binary file\n");
+        }
+        for h in &diff.hunks {
+            push_hunk(&mut out, diff, h);
+        }
+        if out.len() > limit {
+            let mut cut = limit;
+            while !out.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            out.truncate(cut);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("[diff cut here]\n");
+            break;
+        }
+    }
+    out
+}
+
+fn file_header(diff: &FileDiff) -> String {
     let old = diff.old_path.clone().unwrap_or_else(|| diff.path.clone());
     let show = |p: &PathBuf| p.display().to_string();
     let mut out = format!("diff --git a/{} b/{}\n", show(&old), show(&diff.path));
@@ -392,6 +426,10 @@ pub fn hunk_patch(diff: &FileDiff, hunk: usize) -> String {
     } else {
         out.push_str(&format!("+++ b/{}\n", show(&diff.path)));
     }
+    out
+}
+
+fn push_hunk(out: &mut String, diff: &FileDiff, h: &Hunk) {
     out.push_str(&h.header);
     out.push('\n');
     for line in &h.lines {
@@ -409,7 +447,6 @@ pub fn hunk_patch(diff: &FileDiff, hunk: usize) -> String {
             out.push_str("\\ No newline at end of file\n");
         }
     }
-    out
 }
 
 /// Whether the line ended in `\r\n` in its file (the text drops the `\r`).
@@ -426,9 +463,40 @@ fn has_cr(diff: &FileDiff, line: &DiffLine) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{diff_texts, line_ranges};
+    use super::{diff_texts, line_ranges, patch_text};
     use crate::{ChangeKind, DiffSide, LineKind};
     use std::path::Path;
+
+    #[test]
+    fn patch_text_names_each_file_once() {
+        let a = diff_texts(
+            Path::new("a.txt"),
+            Some("1\n2\n3\n4\n5\n6\n7\n8\n9\n"),
+            Some("x\n2\n3\n4\n5\n6\n7\n8\ny\n"),
+        );
+        let b = diff_texts(Path::new("b.txt"), None, Some("new\n"));
+        let text = patch_text(&[a, b], 10_000);
+        assert_eq!(text.matches("diff --git a/a.txt b/a.txt").count(), 1);
+        assert_eq!(
+            text.matches("@@").count(),
+            6,
+            "two hunks in a.txt, one in b.txt"
+        );
+        assert!(text.contains("-1\n+x\n"));
+        assert!(text.contains("--- /dev/null\n+++ b/b.txt\n"));
+        assert!(!text.contains("[diff cut here]"));
+    }
+
+    #[test]
+    fn patch_text_is_cut_at_the_limit() {
+        let big = "é line\n".repeat(1000);
+        let a = diff_texts(Path::new("a.txt"), None, Some(&big));
+        let b = diff_texts(Path::new("b.txt"), None, Some("new\n"));
+        let text = patch_text(&[a, b], 101);
+        assert!(text.ends_with("\n[diff cut here]\n"));
+        assert!(text.len() <= 101 + "\n[diff cut here]\n".len());
+        assert!(!text.contains("b.txt"));
+    }
 
     #[test]
     fn diff_texts_of_a_created_file() {

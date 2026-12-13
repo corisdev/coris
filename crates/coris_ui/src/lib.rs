@@ -239,6 +239,9 @@ pub struct Shell {
     palette_recent: Vec<coris_workspace::palette::ItemKey>,
     /// The palette's SYMBOLS; filled by language servers from `019-lsp`.
     palette_symbols: Vec<palette::PaletteSymbol>,
+    /// A commit message asked of a session: its id, the repository root and
+    /// where the session's entries stood when the prompt went (`004` FR-014).
+    asked_message: Option<(coris_agent::SessionId, PathBuf, usize)>,
 }
 
 impl Shell {
@@ -359,6 +362,7 @@ impl Shell {
             file_index: Vec::new(),
             palette_recent: Vec::new(),
             palette_symbols: Vec::new(),
+            asked_message: None,
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, _| {
             // Saved in the user's data, never in the folder (FR-019).
@@ -404,6 +408,14 @@ impl Shell {
         cx.subscribe(
             &shell.git,
             |this, _, event: &git_panel::BranchOpFinished, cx| this.branch_op_finished(event, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &shell.git,
+            window,
+            |this, _, event: &git_panel::AskForMessage, window, cx| {
+                this.ask_for_message(event, window, cx)
+            },
         )
         .detach();
         shell.focus.focus(window, cx);

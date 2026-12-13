@@ -158,8 +158,6 @@ pub struct GitPanel {
     pub view: ChangeView,
     /// The row that shows Open file (and Discard, in Changes).
     pub selected: Option<(RepoId, PathBuf, Group)>,
-    /// Branches an agent created: drawn with the agent dot.
-    pub agent_branches: HashSet<(RepoId, String)>,
     /// The Changes section is open.
     pub changes_open: bool,
     /// Closed group headers (empty path) and tree directories, per
@@ -195,6 +193,17 @@ pub struct OpenStashPrompt {
     pub scope: StashScope,
 }
 
+/// "Ask the agent to write the message" was pressed: the shell sends
+/// `patch`, the staged changes, to the selected session of `folder`, then
+/// calls [`GitPanel::fill_message`] with the answer (`004` FR-014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskForMessage {
+    pub root: PathBuf,
+    pub folder: PathBuf,
+    pub name: String,
+    pub patch: String,
+}
+
 /// The graph button of a repository header was pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenGraph(pub RepoId);
@@ -216,6 +225,10 @@ impl EventEmitter<OpenGraph> for GitPanel {}
 impl EventEmitter<OpenStashPrompt> for GitPanel {}
 impl EventEmitter<BranchOpFinished> for GitPanel {}
 impl EventEmitter<RebaseFinished> for GitPanel {}
+impl EventEmitter<AskForMessage> for GitPanel {}
+
+/// About 4,000 tokens of staged diff go to the agent; the rest is cut.
+const MESSAGE_DIFF_LIMIT: usize = 16_000;
 
 /// What a hunk action does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,7 +511,6 @@ impl GitPanel {
             repos,
             view: ChangeView::default(),
             selected: None,
-            agent_branches: HashSet::new(),
             changes_open: true,
             collapsed: HashSet::new(),
             generation: 0,
@@ -526,11 +538,6 @@ impl GitPanel {
             })
             .collect();
         let mut panel = Self::new(sources, window, cx);
-        for (id, repo) in sample::REPOS.iter().enumerate() {
-            for branch in repo.branches.iter().filter(|b| b.agent) {
-                panel.agent_branches.insert((id, branch.name.to_owned()));
-            }
-        }
         let (repo, path) = sample::SELECTED_CHANGE;
         if let Some(id) = sample::REPOS.iter().position(|r| r.name == repo) {
             let change = sample::REPOS[id].changes.iter().find(|c| c.path == path);
@@ -590,7 +597,6 @@ impl GitPanel {
             .collect();
         self.generation += 1;
         self.selected = None;
-        self.agent_branches.clear();
         for ix in 0..self.repos.len() {
             self.run(ix, Op::Status, window, cx);
         }
@@ -625,6 +631,66 @@ impl GitPanel {
 
     /// Runs `op` for block `ix` in the background, unless a call is already
     /// running for it. A write in a folder that is not trusted asks first.
+    /// Reads the staged diffs of block `ix` off the main thread, then asks
+    /// the shell to have an agent write the message.
+    fn ask_for_message(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.repos.get(ix) else {
+            return;
+        };
+        let Some(status) = &block.status else {
+            return;
+        };
+        let staged: Vec<PathBuf> = status
+            .changes
+            .iter()
+            .filter(|c| c.staged)
+            .map(|c| c.path.clone())
+            .collect();
+        let repo = block.repo.clone();
+        let (root, folder, name) = (block.root.clone(), block.folder.clone(), block.name.clone());
+        let task = cx.background_executor().spawn(async move {
+            let diffs: Vec<_> = staged
+                .iter()
+                .filter_map(|path| repo.diff(path, DiffSide::Staged).ok())
+                .collect();
+            coris_git::patch_text(&diffs, MESSAGE_DIFF_LIMIT)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let patch = task.await;
+            this.update(cx, |_, cx| {
+                cx.emit(AskForMessage {
+                    root,
+                    folder,
+                    name,
+                    patch,
+                })
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Puts the agent's `message` in the commit field of the repository at
+    /// `root`, for the user to edit before committing.
+    pub fn fill_message(
+        &mut self,
+        root: &Path,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self
+            .repos
+            .iter()
+            .find(|b| b.root == root)
+            .and_then(|b| b.draft.clone())
+        else {
+            return;
+        };
+        let message = message.to_owned();
+        draft.update(cx, |draft, cx| draft.set_value(message, window, cx));
+    }
+
     fn run(&mut self, ix: usize, op: Op, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.repos.get_mut(ix) else {
             return;
@@ -1524,15 +1590,21 @@ impl GitPanel {
                 ),
             );
         }
+        let staged = status.changes.iter().any(|c| c.staged);
+        let ask = icon_button(
+            id(format!("commit-ai-{name}")),
+            "Ask the agent to write the message",
+            small_icon(Codicon::Sparkle, theme::AGENT),
+        );
+        let ask = if staged {
+            ask.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.ask_for_message(ix, window, cx)
+            }))
+        } else {
+            ask.opacity(theme::DISABLED_OPACITY).cursor_default()
+        };
         let field = field
-            .child(
-                icon_button(
-                    id(format!("commit-ai-{name}")),
-                    "Ask the agent to write the message",
-                    small_icon(Codicon::Sparkle, theme::AGENT),
-                )
-                .test_support(),
-            )
+            .child(ask.test_support().a11y_disabled(!staged))
             .test_support();
         let button = div()
             .h(size(theme::FIELD_HEIGHT))
