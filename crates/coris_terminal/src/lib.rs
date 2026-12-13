@@ -401,6 +401,36 @@ impl Terminal {
         }
     }
 
+    /// The last `n` non-trailing-blank lines, history and screen together,
+    /// whatever the view is scrolled to. Trailing blanks on each line and
+    /// blank lines at the end are dropped.
+    pub fn last_lines(&self, n: usize) -> Vec<String> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let mut lines: Vec<String> = Vec::new();
+        let mut line = grid.bottommost_line();
+        while lines.len() < n + 64 && line >= grid.topmost_line() {
+            let mut text = String::new();
+            for col in 0..grid.columns() {
+                let cell = &grid[line][Column(col)];
+                if !cell
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+                {
+                    text.push(cell.c);
+                }
+            }
+            lines.push(text.trim_end().to_string());
+            line -= 1;
+        }
+        while lines.first().is_some_and(String::is_empty) {
+            lines.remove(0);
+        }
+        lines.truncate(n);
+        lines.reverse();
+        lines
+    }
+
     // Selection
 
     pub fn select_start(&self, at: Point, kind: SelectKind) {
