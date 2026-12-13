@@ -126,6 +126,9 @@ section. The Technical Context had no unknowns left after the decisions below.
   keeps session records (M6, FR-015) real repositories pass an empty set. "Ask the agent to write
   the message" renders and does nothing until M6 (FR-014).
 - **Rationale**: FR-015 forbids guessing from names; the only honest source does not exist yet.
+- **Update (2026-12-13, T053)**: FR-015 and the set were removed; the dot left with the
+  Repositories section in `024`. The button asks the selected session of the folder in a visible
+  chat turn with the staged diff and fills the field from its answer (FR-014).
 
 ## R8. Design details checked against the markup
 

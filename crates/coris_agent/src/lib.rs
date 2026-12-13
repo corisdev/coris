@@ -452,6 +452,37 @@ pub fn insert_command(text: &str, name: &str) -> String {
     }
 }
 
+/// The chat turn that asks a session's agent for a commit message: the
+/// staged changes as `patch` (`004` FR-014).
+pub fn commit_message_prompt(patch: &str) -> String {
+    format!(
+        "Write a commit message for these staged changes. \
+         Reply with only the message, no commentary.\n\n```diff\n{patch}```"
+    )
+}
+
+/// The message in the agent's answer to [`commit_message_prompt`], given the
+/// entries since the prompt: `None` while the turn runs, then the last reply
+/// without a code fence around it (empty when the agent wrote nothing).
+pub fn commit_message_reply(entries: &[Entry]) -> Option<String> {
+    let end = entries
+        .iter()
+        .position(|e| matches!(e, Entry::TurnEnd { .. }))?;
+    let reply = entries[..end]
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Entry::Agent { text, .. } => Some(text.trim()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let unfenced = reply
+        .strip_prefix("```")
+        .and_then(|r| r.strip_suffix("```"))
+        .map(|r| r.split_once('\n').map_or("", |(_, body)| body));
+    Some(unfenced.unwrap_or(reply).trim().to_owned())
+}
+
 /// What the agent last reported a session uses (FR-021); each part stays
 /// `None` until the agent reports it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,6 +594,41 @@ pub(crate) fn sleep(duration: Duration) -> futures::channel::oneshot::Receiver<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_commit_message_prompt_carries_the_patch() {
+        let prompt = commit_message_prompt("diff --git a/x b/x\n");
+        assert!(prompt.contains("commit message"));
+        assert!(prompt.ends_with("```diff\ndiff --git a/x b/x\n```"));
+    }
+
+    #[test]
+    fn the_commit_message_is_the_last_reply_of_the_turn() {
+        let agent = |text: &str| Entry::Agent {
+            text: text.into(),
+            message_id: None,
+        };
+        let user = Entry::User { text: "ask".into() };
+        assert_eq!(commit_message_reply(&[user.clone(), agent("fix: a")]), None);
+        let done = [
+            user.clone(),
+            agent("Let me look."),
+            agent("  fix: handle empty input\n\nBody.\n"),
+            Entry::TurnEnd { at: 1 },
+            agent("later"),
+        ];
+        assert_eq!(
+            commit_message_reply(&done).as_deref(),
+            Some("fix: handle empty input\n\nBody.")
+        );
+        let fenced = [agent("```text\nfeat: notes\n```"), Entry::TurnEnd { at: 1 }];
+        assert_eq!(
+            commit_message_reply(&fenced).as_deref(),
+            Some("feat: notes")
+        );
+        let silent = [user, Entry::TurnEnd { at: 1 }];
+        assert_eq!(commit_message_reply(&silent).as_deref(), Some(""));
+    }
 
     #[test]
     fn builtin_agents_have_unique_ids_and_both_launch_modes() {

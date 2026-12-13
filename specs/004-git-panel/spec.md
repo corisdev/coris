@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented (T053 waits on a decision: the agent dot left with the Repositories section in `024`, and the message button needs a design for asking the agent; the visual walk is still to do, T057)
+**Status**: Implemented (the visual walk is still to do, T057)
 
 **Input**: The Changes tab of the right sidebar: one collapsible block per repository (commit message, Commit button, Merge Changes / Staged Changes / Changes groups, list or tree view, stage and unstage per file), and below it a panel with Branches / Remotes / Stashes / Tags tabs and a Refresh button, each listing by folder. Depends on `003-main-shell`.
 
@@ -107,7 +107,7 @@ The developer types a message and commits what is staged in one repository.
 3. **Given** a repository with conflicts, **When** the Commit button renders, **Then** it reads "Resolve conflicts first" and does not commit.
 4. **Given** a message and staged files, **When** the user presses Commit, the Commit (✓) action of the repository header, or Ctrl+Enter in the field, **Then** the staged files are committed on the current branch, the field is cleared, and the staged group empties.
 5. **Given** nothing staged, **When** the user presses Commit or Ctrl+Enter, **Then** nothing happens: the button is disabled.
-6. **Given** the agent-colored button at the end of the message field (label "Ask the agent to write the message"), **When** it renders, **Then** it uses the `agent` color. Its effect is part of Part B.
+6. **Given** the agent-colored button at the end of the message field (label "Ask the agent to write the message"), **When** it renders, **Then** it uses the `agent` color. Its effect is part of Part B (FR-014).
 7. **Given** staged files and an empty message (or only spaces), **When** the user presses Commit or Ctrl+Enter, **Then** nothing is committed and the message field gets focus.
 
 ---
@@ -129,7 +129,7 @@ The developer views changes as a flat list or grouped by directory, and looks up
 5. **Given** a ref tab, **When** the user selects it, **Then** the icon turns `foreground-bright` with a 2 px `primary` underline, and the list shows that kind of ref grouped by repository, each repository row with its item count.
 6. **Given** a repository row in the ref list, **When** the user clicks it, **Then** its items collapse or expand.
 7. **Given** a repository with no refs of the active kind, **When** it is expanded, **Then** it shows "No branches", "No remotes", "No stashes" or "No tags" in `subtle`.
-8. **Given** a branch item, **When** it renders, **Then** the current branch has a `success` check mark, `foreground-bright` text and the `selected` background; branches created by an agent have an `agent` dot; each item shows its detail (upstream, ahead count, age) in `muted`.
+8. **Given** a branch item, **When** it renders, **Then** the current branch has a `success` check mark, `foreground-bright` text and the `selected` background; each item shows its detail (upstream, ahead count, age) in `muted`.
 
 ---
 
@@ -190,8 +190,8 @@ The developer works in a real workspace and the panel reflects the repositories 
 - **FR-011**: Branches, remotes, stashes and tags MUST be read from each repository, and again on Refresh.
 - **FR-012**: Git failures MUST be shown to the user and MUST NOT lose the commit message or the staging state.
 - **FR-013**: Pull and push MUST use the user's own git credential helper and SSH agent; Coris stores no credentials (constitution IV).
-- **FR-014**: "Ask the agent to write the message" MUST fill the field with a message proposed by the session's agent for the staged changes, which the user can edit before committing.
-- **FR-015**: Which branches were created by an agent MUST be known from Coris's own session records, not guessed from the branch name.
+- **FR-014**: "Ask the agent to write the message" MUST fill the field with a message proposed by the session's agent for the staged changes, which the user can edit before committing. The session is the selected one, and only when it works in that repository's folder; otherwise a notice asks the user to select one and nothing is sent. The request is an ordinary chat turn the user sees, carrying the staged diff cut at about 16,000 bytes. The button is disabled while nothing is staged.
+- **FR-015**: Removed (2026-12-13). The agent dot on branches lived in the Repositories section, which `024-graph-stashes-tags` removed from the panel.
 - **FR-017**: Sync MUST pull and then push the current branch, and MUST NOT push when the pull fails or leaves conflicts. The pull MUST rebase when the user's git configuration sets `branch.<name>.rebase` or `pull.rebase` to rebase, and merge otherwise. Sync MUST be disabled, with a tooltip giving the reason, when HEAD is detached or the current branch has no upstream.
 - **FR-019**: In a folder that is not trusted, the first Stage, Unstage, Stage all, Discard, Commit or Sync MUST open the warning dialog before git runs; only "Trust and continue" lets it run, and it MUST save the folder as trusted in the user's data, never in a file inside the folder (constitution III).
 
@@ -226,6 +226,7 @@ Filled in during implementation from the code and the window tests; the visual w
 | Discard dialog | "Discard changes in 3 files?" | one file at a time ("Discard changes in 1 file?") | Discard is per row (FR-016) |
 | Trust dialog (FR-019) | the warning level shows a "Trust this folder" check box and a neutral confirm | no check box: "Trust and continue" always trusts the folder; Cancel is the default | the clarification of 2026-12-12 asks once per folder, so the choice is the button itself |
 | Refresh on disk changes (FR-010) | — | the status is read again when a watched directory of the repository changes (the folder's root, its expanded directories, `.git`) and when the window comes to the front; a change in a directory that is not expanded in Files shows on the next focus or Refresh | the watcher is non-recursive (`coris_project::Watcher`, research of `001-app-shell`) |
+| Branch agent dot | `agent` dot on branches an agent created | none | FR-015 was removed with the Repositories section (`024`) |
 | Repositories shown | — | one block per repository among the workspace's folders; two folders in one repository give one block, named after the first | FR-001; a folder that is not a repository has no block |
 
 ## Success Criteria *(mandatory)*

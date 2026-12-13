@@ -30,8 +30,8 @@ Delivery is in three steps, because two inputs of Part B belong to other milesto
    discard, commit, refs and sync, tested against temporary repositories.
 3. **Part B, wiring** (after `001-app-shell` delivers the workspace and the file watcher, M1):
    blocks come from the workspace's folders, refresh follows the watcher (FR-010). FR-014,
-   "Ask the agent to write the message", waits for `coris_agent` (M6) and FR-015 (agent branches)
-   for its session records; until then real repositories show no agent dots. Real repositories
+   "Ask the agent to write the message", waited for `coris_agent` (M6) and was built in T053;
+   FR-015 (agent branches) was removed with the Repositories section. Real repositories
    are wired only once the trust check of FR-019 exists (trusted folders of
    `015-settings-permissions`), so no write runs repository code without it.
 

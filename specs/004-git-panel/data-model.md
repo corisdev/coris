@@ -99,7 +99,6 @@ trimmed, so a hook's message is kept), `GitMissing` (no `git` executable on `PAT
 | `ref_kind` | `RefKind` | default `Branch` |
 | `ref_expanded` | `HashSet<RepoId>` | default all |
 | `selected` | `Option<(RepoId, PathBuf, Group)>` | the row with Open file and Discard |
-| `agent_branches` | `HashSet<(RepoId, String)>` | R7 |
 
 ### RepoBlock
 

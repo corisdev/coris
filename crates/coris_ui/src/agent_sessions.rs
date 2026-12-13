@@ -22,7 +22,9 @@ use coris_agent::{
 use coris_settings::AgentSettings;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::{
     Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState, ScrollHandle, px,
 };
@@ -1203,6 +1205,59 @@ const IDLE_CHECK: Duration = Duration::from_secs(60);
 const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 impl crate::Shell {
+    /// Sends the staged changes of a repository to the selected session,
+    /// when it works in that repository's folder, asking for a commit
+    /// message; the turn shows in the chat like any other (`004` FR-014).
+    pub(crate) fn ask_for_message(
+        &mut self,
+        ask: &crate::git_panel::AskForMessage,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self
+            .agents
+            .read(cx)
+            .selected()
+            .filter(|s| s.info.folder == ask.folder)
+            .map(|s| (s.info.id.clone(), s.conversation.entries().len()));
+        let Some((id, from)) = session else {
+            let text = format!("Select a session in {} to write the message", ask.name);
+            window.push_notification(Notification::warning(text), cx);
+            return;
+        };
+        let prompt = coris_agent::commit_message_prompt(&ask.patch);
+        let sent = self
+            .agents
+            .update(cx, |agents, cx| agents.send(&id, prompt, cx));
+        match sent {
+            Ok(()) => self.asked_message = Some((id, ask.root.clone(), from)),
+            Err(error) => window.push_notification(Notification::warning(error), cx),
+        }
+    }
+
+    /// Fills the commit field once the asked session's turn has ended.
+    fn take_asked_message(&mut self, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
+        let Some((id, root, from)) = &self.asked_message else {
+            return;
+        };
+        let reply = match self.agents.read(cx).session(id) {
+            Some(session) => {
+                let entries = session.conversation.entries();
+                match coris_agent::commit_message_reply(entries.get(*from..).unwrap_or_default()) {
+                    Some(reply) => reply,
+                    None => return,
+                }
+            }
+            None => String::new(),
+        };
+        let root = root.clone();
+        self.asked_message = None;
+        if !reply.is_empty() {
+            self.git
+                .update(cx, |git, cx| git.fill_message(&root, &reply, window, cx));
+        }
+    }
+
     /// The sessions entity, the editor bridge, the restore and the timers.
     pub(crate) fn init_agents(
         agents: &Entity<AgentSessions>,
@@ -1215,6 +1270,10 @@ impl crate::Shell {
             this.schedule_save(cx);
             this.save_split_on_focus_change(cx);
             cx.notify();
+        })
+        .detach();
+        cx.observe_in(agents, window, |this, _, window, cx| {
+            this.take_asked_message(window, cx)
         })
         .detach();
         #[cfg(not(test))]
@@ -1381,10 +1440,7 @@ impl crate::Shell {
             .update(cx, |agents, cx| agents.send(&id, text, cx));
         match result {
             Ok(()) => composer.update(cx, |c, cx| c.set_value("", window, cx)),
-            Err(message) => window.push_notification(
-                gpui_kit::component::notification::Notification::warning(message),
-                cx,
-            ),
+            Err(message) => window.push_notification(Notification::warning(message), cx),
         }
     }
 
@@ -1559,10 +1615,7 @@ impl crate::Shell {
             MenuAction::Reconnect => {
                 let result = self.agents.update(cx, |a, cx| a.reconnect(id, true, cx));
                 if let Err(message) = result {
-                    window.push_notification(
-                        gpui_kit::component::notification::Notification::warning(message),
-                        cx,
-                    );
+                    window.push_notification(Notification::warning(message), cx);
                 }
             }
             MenuAction::RemoveWorktree => self.confirm_remove_worktree(id, window, cx),
@@ -1656,9 +1709,7 @@ impl crate::Shell {
             if let Err(error) = task.await {
                 cx.update(|window, cx| {
                     window.push_notification(
-                        gpui_kit::component::notification::Notification::warning(format!(
-                            "Could not remove the worktree: {error}"
-                        )),
+                        Notification::warning(format!("Could not remove the worktree: {error}")),
                         cx,
                     )
                 })
@@ -1863,7 +1914,7 @@ impl crate::Shell {
         };
         let Some(program) = entry.cli().map(Path::to_path_buf) else {
             window.push_notification(
-                gpui_kit::component::notification::Notification::warning(format!(
+                Notification::warning(format!(
                     "{} has no command-line program",
                     entry.definition.name
                 )),
@@ -3358,6 +3409,59 @@ pub(crate) mod window_tests {
                 "first",
             ],
         );
+    }
+
+    fn commit_draft(cx: &mut TestAppContext, o: &Opened) -> String {
+        cx.update(|cx| {
+            let git = o.shell.read(cx).git.read(cx);
+            git.repos[0]
+                .draft
+                .as_ref()
+                .map(|d| d.read(cx).value().to_string())
+                .unwrap_or_default()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_session_writes_the_commit_message(cx: &mut TestAppContext) {
+        let script =
+            Script::new().on_prompt("*", vec![Step::say("m", &["```\nfeat: add notes\n```"])]);
+        let o = open_with(cx, script, "", |proj| {
+            repo(proj);
+            write(proj, "notes.txt", "remember the milk\n");
+            git(proj, &["add", "notes.txt"]);
+        });
+        click(cx, o.window, "right-tab-Changes");
+        wait_until(cx, "the commit field", |cx| {
+            present(cx, o.window, "commit-ai-proj")
+        });
+
+        // No session yet: nothing is asked.
+        click(cx, o.window, "commit-ai-proj");
+        assert_eq!(commit_draft(cx, &o), "");
+        assert!(cx.update(|cx| o.shell.read(cx).asked_message.is_none()));
+
+        let id = start(cx, &o, "hi");
+        wait_idle(cx, &o, &id);
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "commit-ai-proj");
+        wait_until(cx, "the message", |cx| {
+            commit_draft(cx, &o) == "feat: add notes"
+        });
+
+        // The ask is a visible turn carrying the staged diff.
+        let asked = entries(cx, &o, &id)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::User { text } => Some(text),
+                _ => None,
+            })
+            .next_back()
+            .expect("the prompt");
+        assert!(asked.contains("commit message"));
+        assert!(asked.contains("+++ b/notes.txt\n"));
+        assert!(asked.contains("+remember the milk\n"));
+        assert!(cx.update(|cx| o.shell.read(cx).asked_message.is_none()));
     }
 
     #[gpui_kit::test]

@@ -37,7 +37,7 @@ folders share a name, the second and later get `-2`, `-3`, … in workspace fold
 | `↗` "Resolve <file>" | `resolve-<name>-<path>` | emits `OpenMerge { repo, path }`; handled by `005-git-graph`, no effect before it |
 | Open file | `open-<name>-<path>` | no effect until the editor (M2) |
 | Discard changes | `discard-<name>-<path>` | destructive dialog (`Dialogs.dc.html`), then `discard` |
-| Ask the agent to write the message | `commit-ai-<name>` | no effect until M6 (FR-014) |
+| Ask the agent to write the message | `commit-ai-<name>` | asks the selected session of the folder; disabled while nothing is staged (FR-014) |
 | Commit / Ctrl+Enter in field | `commit-<name>` | `commit` with the field's text when `CommitAction::Commit` |
 
 Clicking a file row selects it (`SELECTED` background, shows Open file; rows in Changes also show Discard, rows in Staged Changes and Merge Changes do not).
@@ -54,7 +54,7 @@ Clicking a file row selects it (`SELECTED` background, shows Open file; rows in 
 | Renamed file | `SUCCESS` (not in the design; recorded as a deviation) |
 | Commit field | `SUNKEN` fill, `BORDER_STRONG` outline |
 | Commit button | `PRIMARY` fill, `PANEL` text and divider |
-| Agent message button, agent branch dot | `AGENT` |
+| Agent message button | `AGENT` |
 | Count badge | `BORDER_STRONG` fill, `FOREGROUND_BRIGHT` text |
 | Active ref tab | `FOREGROUND_BRIGHT` icon, `PRIMARY` underline; inactive `MUTED` |
 | Current branch | `SUCCESS` check, `FOREGROUND_BRIGHT` name, `SELECTED` row |

@@ -37,8 +37,6 @@ pub struct SampleChange {
 pub struct SampleRef {
     pub name: &'static str,
     pub current: bool,
-    /// Created by an agent: drawn with the agent dot.
-    pub agent: bool,
     pub upstream: Option<&'static str>,
     pub ahead: usize,
     pub merged: bool,
@@ -60,7 +58,6 @@ const fn r(name: &'static str) -> SampleRef {
     SampleRef {
         name,
         current: false,
-        agent: false,
         upstream: None,
         ahead: 0,
         merged: false,
@@ -93,7 +90,6 @@ pub const REPOS: &[SampleRepo] = &[
         branches: &[
             SampleRef {
                 current: true,
-                agent: true,
                 upstream: Some("origin/agent/refund"),
                 ahead: 1,
                 age: Some(2 * MINUTE),
@@ -105,7 +101,6 @@ pub const REPOS: &[SampleRepo] = &[
                 ..r("main")
             },
             SampleRef {
-                agent: true,
                 merged: true,
                 age: Some(2 * DAY),
                 ..r("agent/axum-upgrade")
@@ -144,7 +139,6 @@ pub const REPOS: &[SampleRepo] = &[
         branches: &[
             SampleRef {
                 current: true,
-                agent: true,
                 age: Some(12 * MINUTE),
                 ..r("agent/cart-test")
             },

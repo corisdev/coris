@@ -24,7 +24,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use branch::{is_valid_branch_name, is_valid_tag_name};
-pub use diff::{diff_texts, hunk_patch};
+pub use diff::{diff_texts, hunk_patch, patch_text};
 pub use graph::GraphWalker;
 pub use lanes::{LaneRow, LaneState, STASH_COLOR};
 pub use rebase::{
