@@ -2039,6 +2039,15 @@ impl crate::Shell {
         // "/clear" alone is Coris's own command; with other text it is sent
         // as typed (FR-015).
         if text == "/clear" && quotes.is_empty() && attachments.is_empty() {
+            // Not clearable (a turn is running, still starting): keep the
+            // text and say why instead of dropping it.
+            if !self.agents.read(cx).can_clear(&id) {
+                window.push_notification(
+                    Notification::warning("Clear is unavailable while the agent is working."),
+                    cx,
+                );
+                return;
+            }
             composer.update(cx, |c, cx| c.set_value("", window, cx));
             self.confirm_clear(&id, window, cx);
             return;
@@ -5077,6 +5086,36 @@ pub(crate) mod window_tests {
     }
 
     #[gpui_kit::test]
+    fn right_clicking_a_selection_in_a_reply_offers_quote(cx: &mut TestAppContext) {
+        use gpui_kit::MouseButton;
+        use gpui_kit::test::ClickOptions;
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        let reply = index_of(cx, &o, &id, |e| matches!(e, Entry::Agent { .. }));
+        let entry = format!("entry-{reply}");
+        let on_text = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(8.));
+        // A double click selects the word; a right click on it opens the menu.
+        for options in [
+            ClickOptions::new().with_offset(on_text).with_count(2),
+            ClickOptions::new()
+                .with_offset(on_text)
+                .with_button(MouseButton::Right),
+        ] {
+            let entry = entry.clone();
+            with(cx, o.window, |w, cx| {
+                w.click_with_options(entry, options, cx)
+            });
+            cx.run_until_parked();
+        }
+        assert!(present(cx, o.window, "selection-quote"));
+        click(cx, o.window, "selection-quote");
+        assert!(present(cx, o.window, "draft-quote-0"));
+    }
+
+    #[gpui_kit::test]
     fn a_selection_in_a_message_offers_copy_only(cx: &mut TestAppContext) {
         let o = open_with(cx, slow(), "", |_| {});
         let id = start(cx, &o, "");
@@ -5187,6 +5226,40 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "attachment-0"));
         let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
         assert!(present(cx, o.window, &format!("sent-attachment-{user}-0")));
+    }
+
+    #[gpui_kit::test]
+    fn a_file_copied_in_the_finder_pastes_as_an_attachment(cx: &mut TestAppContext) {
+        use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths};
+        let o = open_with(cx, slow(), "", |dir| {
+            std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        // The Finder puts the path and the file's name on the clipboard.
+        let file = o.dir.path().join("proj").join("notes.txt");
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem {
+                entries: vec![
+                    ClipboardEntry::ExternalPaths(ExternalPaths(vec![file].into())),
+                    ClipboardEntry::String(ClipboardString::new("notes.txt".into())),
+                ],
+            })
+        });
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.press("cmd-v", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "attachment-0"));
+        let agents_entity = agents(cx, &o);
+        let composer = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .composer
+                .clone()
+        });
+        assert_eq!(composer_text(cx, &composer), "");
     }
 
     #[gpui_kit::test]
@@ -5415,6 +5488,25 @@ pub(crate) mod window_tests {
         open_session_menu(cx, &o);
         click(cx, o.window, "session-menu-clear");
         assert!(!present(cx, o.window, "dialog"));
+        // Typed while the turn runs: the text stays, nothing is cleared.
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.input("/clear", cx));
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "dialog"));
+        let agents_entity = agents(cx, &o);
+        let composer = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .composer
+                .clone()
+        });
+        assert_eq!(composer_text(cx, &composer), "/clear");
+        with(cx, o.window, |w, cx| {
+            composer.update(cx, |c, cx| c.set_value("", w, cx))
+        });
         let agents = agents(cx, &o);
         cx.update(|cx| agents.update(cx, |a, _| a.cancel(&id)));
         wait_idle(cx, &o, &id);
