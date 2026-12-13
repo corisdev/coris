@@ -130,6 +130,15 @@ impl Workspace {
             .map_or_else(|| "Untitled".into(), |p| p.name.clone())
     }
 
+    /// `path` relative to the innermost workspace folder holding it ("Copy
+    /// Relative Path"); `None` outside every folder.
+    pub fn relative_path<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        self.projects
+            .iter()
+            .filter_map(|p| path.strip_prefix(&p.root).ok())
+            .min_by_key(|rel| rel.components().count())
+    }
+
     /// Adds `folder` at the end. A folder inside another workspace folder is
     /// allowed; the same folder twice is not.
     pub fn add_folder(&mut self, folder: PathBuf) -> Result<ProjectId, WorkspaceError> {
@@ -241,6 +250,25 @@ mod tests {
                 p
             })
             .collect()
+    }
+
+    #[test]
+    fn a_relative_path_is_taken_from_the_innermost_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = folders(dir.path(), &["app", "app/web"]);
+        let mut ws = Workspace::single(roots[0].clone());
+        ws.add_folder(roots[1].clone()).unwrap();
+        let roots: Vec<PathBuf> = ws.projects.iter().map(|p| p.root.clone()).collect();
+        let file = roots[1].join("src").join("main.rs");
+        assert_eq!(
+            ws.relative_path(&file),
+            Some(Path::new("src").join("main.rs").as_path())
+        );
+        assert_eq!(
+            ws.relative_path(&roots[0].join("a.rs")),
+            Some(Path::new("a.rs"))
+        );
+        assert_eq!(ws.relative_path(&roots[0].with_file_name("x.rs")), None);
     }
 
     #[test]

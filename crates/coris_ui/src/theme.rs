@@ -470,6 +470,8 @@ pub const RADIUS_POPOVER: f32 = 10.;
 
 /// Dropdown menu (`Menus.dc.html`): 240 wide, 5 above and below the items.
 pub const MENU_WIDTH: f32 = 240.;
+/// The tab context menu (`EditorDetails.dc.html` card 1).
+pub const TAB_MENU_WIDTH: f32 = 280.;
 pub const MENU_PADDING: f32 = 5.;
 /// Not in the design: the height of a menu row.
 pub const MENU_ITEM_HEIGHT: f32 = 28.;

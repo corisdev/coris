@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented; `EditorDetails.dc.html` cards 1 and 4 (design `e26a2e6`) specified, not built: User Stories 7 and 8, FR-018 to FR-022
+**Status**: Implemented; `EditorDetails.dc.html` cards 1 and 4 (design `e26a2e6`) specified; User Story 7 built in part (file tabs, FR-018), Pin (FR-019) and User Story 8 not built
 
 **Input**: Milestone M2 of `docs/ARCHITECTURE.md`, part 1 of 3: the File tab of the center column becomes a real editor. Search (`010-search`, Part B) and language servers (a later spec) are the other two parts of M2.
 
@@ -157,7 +157,7 @@ The developer closes Coris and reopens the same workspace.
 
 ### User Story 7 - Tab context menu (Priority: P2)
 
-*`EditorDetails.dc.html` card 1. Not built yet.*
+*`EditorDetails.dc.html` card 1. Built for file tabs: the close items, the path items and Reveal in Explorer (scenarios 3 and 5). Pin, the split items, the menu on Chat, Terminal and Git Graph tabs (scenario 2) and the Ctrl K U / Ctrl K W / Ctrl K Shift Enter bindings wait for editor groups; until then only Close shows its shortcut.*
 
 **Why this priority**: Closing many tabs one by one is slow; the menu is where users look for it.
 

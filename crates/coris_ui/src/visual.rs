@@ -279,7 +279,23 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         wait(&mut cx);
     }
     // `open=<path>` opens a file of the folder as the Explorer does (a
-    // Markdown file rendered).
+    // Markdown file rendered); `tabmenu=<path>` also opens its tab's menu.
+    if view == "tabmenu" {
+        let path = folder.join(query);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_file(path, window, cx);
+                let id = shell.active_doc().expect("the file opened");
+                shell.open_tab_menu(
+                    id,
+                    gpui_kit::point(gpui_kit::px(420.), gpui_kit::px(80.)),
+                    cx,
+                );
+            })
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
     if view == "open" {
         let path = folder.join(query);
         cx.update_window(window.into(), |_, window, cx| {

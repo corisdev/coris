@@ -259,6 +259,12 @@ fn file_tab(tab: &TabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl I
     let is_active = active == CenterTab::File(id);
     div()
         .relative()
+        .on_mouse_down(
+            gpui_kit::MouseButton::Right,
+            cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                this.open_tab_menu(id, event.position, cx)
+            }),
+        )
         .flex()
         .flex_shrink_0()
         .items_center()
