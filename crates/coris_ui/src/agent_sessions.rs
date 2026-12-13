@@ -134,6 +134,9 @@ pub struct SessionView {
     /// Mention tokens whose target was gone at Send: drawn in red.
     pub gone: BTreeSet<String>,
     pub next_token: u32,
+    /// How far back Up has recalled a sent message into the composer
+    /// (0 is the latest), while the composer still holds it.
+    pub recalled: Option<usize>,
 }
 
 /// The menu a right-click on a selection opens (US3).
@@ -188,6 +191,7 @@ impl SessionView {
             gone: BTreeSet::new(),
             next_token: 0,
             command_scroll: ScrollHandle::new(),
+            recalled: None,
         }
     }
 
@@ -5701,6 +5705,51 @@ pub(crate) mod window_tests {
         let ix = index_of(cx, &o, &id, |e| matches!(e, Entry::Compaction { .. }));
         assert!(present(cx, o.window, &format!("compaction-{ix}")));
         assert_eq!(log.calls().len(), calls, "no agent was contacted");
+    }
+
+    #[gpui_kit::test]
+    fn up_recalls_sent_messages_into_an_empty_composer(cx: &mut TestAppContext) {
+        let o = open_with(cx, streaming(), "", |_| {});
+        let id = start(cx, &o, "hello");
+        wait_idle(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "second");
+        press_key(cx, &o, "enter");
+        wait_idle(cx, &o, &id);
+        let composer = composer_of(cx, &o, &id);
+        let text = |cx: &mut TestAppContext| composer_text(cx, &composer);
+        press_key(cx, &o, "up");
+        assert_eq!(text(cx), "second");
+        press_key(cx, &o, "up");
+        assert_eq!(text(cx), "hello");
+        press_key(cx, &o, "up");
+        assert_eq!(text(cx), "hello", "the oldest stays");
+        press_key(cx, &o, "down");
+        assert_eq!(text(cx), "second");
+        press_key(cx, &o, "down");
+        assert_eq!(text(cx), "", "past the latest the composer is empty again");
+        // Edited text is the user's: the arrows leave it alone.
+        press_key(cx, &o, "up");
+        type_in(cx, &o, "!");
+        press_key(cx, &o, "up");
+        assert_eq!(text(cx), "second!");
+        // A message of several lines: Up walks its lines before going back.
+        let caret =
+            |cx: &mut TestAppContext| cx.update(|cx| composer.read(cx).cursor_position().line);
+        with(cx, o.window, |w, cx| w.press("cmd-a", cx));
+        press_key(cx, &o, "backspace");
+        type_in(cx, &o, "a");
+        press_key(cx, &o, "shift-enter");
+        type_in(cx, &o, "b");
+        press_key(cx, &o, "enter");
+        wait_idle(cx, &o, &id);
+        press_key(cx, &o, "up");
+        assert_eq!(text(cx), "a\nb");
+        assert_eq!(caret(cx), 1, "the caret ends the text");
+        press_key(cx, &o, "up");
+        assert_eq!((text(cx).as_str(), caret(cx)), ("a\nb", 0));
+        press_key(cx, &o, "up");
+        assert_eq!(text(cx), "second", "from the first line Up goes back");
     }
 
     fn composer_of(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> Entity<TextareaState> {
