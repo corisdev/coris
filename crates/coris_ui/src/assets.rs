@@ -29,7 +29,8 @@ gpui_kit::assets::icon_assets!(
         CloudDownload,
         Scissors,
         Pencil,
-        Trash
+        Trash,
+        X
     ]
 );
 
@@ -55,5 +56,19 @@ impl AssetSource for Assets {
         paths.extend(ExtraIcons.list(path)?);
         paths.extend(gpui_kit::assets::Assets.list(path)?);
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AssetSource as _;
+    use gpui_kit::assets::IconName;
+
+    use super::Assets;
+
+    #[test]
+    fn the_remove_cross_of_quotes_attachments_and_the_queue_loads() {
+        let loaded = Assets.load(&IconName::X.path()).expect("loads");
+        assert!(loaded.is_some_and(|svg| !svg.is_empty()));
     }
 }
