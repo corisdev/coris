@@ -190,6 +190,11 @@ impl Editors {
             .collect()
     }
 
+    #[cfg(test)]
+    pub fn auto_save(&self) -> AutoSave {
+        self.auto_save
+    }
+
     pub fn set_auto_save(&mut self, mode: AutoSave) {
         self.auto_save = mode;
     }

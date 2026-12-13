@@ -24,7 +24,8 @@ gpui_kit::assets::icon_assets!(
         Dot,
         RotateCcwClock,
         Gauge,
-        GitBranch
+        GitBranch,
+        Lock
     ]
 );
 

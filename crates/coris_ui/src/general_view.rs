@@ -1,0 +1,2085 @@
+//! Settings › General (`014-settings-general`): startup, files,
+//! notifications, new-session defaults and updates, shown and written at the
+//! scope the chips select. The rules (values at a scope, where a value comes
+//! from, Reset) live in `coris_settings`; this module draws them, runs
+//! "Check now", sends system notifications and sweeps merged worktrees.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use coris_agent::{NoticeKind, SessionId, SessionState};
+use coris_settings::{
+    AutoSave, RunIn, Scope, Settings, SettingsScope, StartupOpen, USER_ONLY, UpdateChannel,
+};
+use coris_workspace::Workspace;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, deferred, div,
+};
+use serde_json::{Value, json};
+
+use crate::Shell;
+use crate::settings_view::short_path;
+use crate::theme::{self, color, size};
+use crate::widgets::{Fonts, chip, icon};
+
+/// The release list "Check now" reads (`014` R8).
+const RELEASES_URL: &str = "https://api.github.com/repos/corisdev/coris/releases?per_page=30";
+
+/// Which layer the page shows and writes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum GeneralScope {
+    #[default]
+    User,
+    Workspace,
+    Folder(PathBuf),
+}
+
+impl GeneralScope {
+    fn scope(&self) -> Scope<'_> {
+        match self {
+            Self::User => Scope::User,
+            Self::Workspace => Scope::Workspace,
+            Self::Folder(root) => Scope::Project(root),
+        }
+    }
+
+    fn layer(&self) -> SettingsScope {
+        match self {
+            Self::User => SettingsScope::User,
+            Self::Workspace => SettingsScope::Workspace,
+            Self::Folder(_) => SettingsScope::Project,
+        }
+    }
+}
+
+/// The state of "Check now" for this run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateCheck {
+    #[default]
+    NotChecked,
+    Checking,
+    Available {
+        version: String,
+        url: String,
+    },
+    UpToDate,
+    Failed(String),
+}
+
+/// Asks for the release list; replaced in tests.
+pub type ReleaseSource = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+
+/// A system notification, before it is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub sound: bool,
+}
+
+/// Shows a [`Notice`]; replaced in tests.
+pub type Notifier = Rc<dyn Fn(Notice)>;
+
+/// The page's state, kept by the shell.
+pub struct GeneralPage {
+    pub scope: GeneralScope,
+    location: Option<Entity<InputState>>,
+    prefix: Option<Entity<InputState>>,
+    agent_menu: bool,
+    pub update: UpdateCheck,
+    pub release_source: ReleaseSource,
+    pub notifier: Notifier,
+    /// A merged-worktree sweep is running.
+    pub sweeping: bool,
+    subscriptions: Vec<Subscription>,
+}
+
+impl Default for GeneralPage {
+    fn default() -> Self {
+        Self {
+            scope: GeneralScope::User,
+            location: None,
+            prefix: None,
+            agent_menu: false,
+            update: UpdateCheck::NotChecked,
+            release_source: Arc::new(fetch_releases),
+            notifier: Rc::new(send_system_notification),
+            sweeping: false,
+            subscriptions: Vec::new(),
+        }
+    }
+}
+
+impl GeneralPage {
+    pub(crate) fn scope_for_settings(&self) -> Scope<'_> {
+        self.scope.scope()
+    }
+
+    /// Back to User when the selected folder is no longer in `workspace`.
+    pub(crate) fn forget_missing(&mut self, workspace: &Workspace) {
+        let gone = match &self.scope {
+            GeneralScope::Folder(root) => !workspace.projects.iter().any(|p| &p.root == root),
+            GeneralScope::Workspace => workspace.file.is_none(),
+            GeneralScope::User => false,
+        };
+        if gone {
+            self.scope = GeneralScope::User;
+        }
+    }
+}
+
+/// `curl` for the release list (R8): nothing but the request is sent.
+fn fetch_releases() -> Result<String, String> {
+    let output = std::process::Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "10",
+            "-H",
+            "Accept: application/vnd.github+json",
+            RELEASES_URL,
+        ])
+        .output()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "curl was not found".to_owned(),
+            _ => e.to_string(),
+        })?;
+    if output.status.success() {
+        return String::from_utf8(output.stdout).map_err(|e| e.to_string());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = stderr.lines().next().unwrap_or("no reply").trim();
+    Err(line.strip_prefix("curl: ").unwrap_or(line).to_owned())
+}
+
+/// Sends through `notify-rust` in the background; an error is dropped (FR-011).
+fn send_system_notification(notice: Notice) {
+    std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        {
+            static APP: std::sync::Once = std::sync::Once::new();
+            APP.call_once(|| {
+                let _ = notify_rust::set_application("dev.coris.Coris");
+            });
+        }
+        let mut notification = notify_rust::Notification::new();
+        notification.summary(&notice.title).body(&notice.body);
+        if notice.sound {
+            #[cfg(target_os = "macos")]
+            notification.sound_name("default");
+            #[cfg(all(unix, not(target_os = "macos")))]
+            notification.sound_name("message-new-instant");
+        }
+        let _ = notification.show();
+    });
+}
+
+fn is_user_only(key: &str) -> bool {
+    USER_ONLY
+        .iter()
+        .any(|k| key == *k || key.strip_prefix(k).is_some_and(|r| r.starts_with('.')))
+}
+
+/// "Ctrl S" on Linux, "⌘ S" on macOS.
+fn save_keys() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘ S"
+    } else {
+        "Ctrl S"
+    }
+}
+
+/// One row of a section.
+struct RowSpec {
+    id: &'static str,
+    name: &'static str,
+    hint: String,
+    /// The key the row writes; `None` for the notification rows.
+    key: Option<&'static str>,
+    control: AnyElement,
+    /// Drawn instead of the plain hint (the update result with its link).
+    hint_element: Option<AnyElement>,
+}
+
+impl RowSpec {
+    fn new(
+        id: &'static str,
+        name: &'static str,
+        hint: impl Into<String>,
+        key: Option<&'static str>,
+        control: AnyElement,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            hint: hint.into(),
+            key,
+            control,
+            hint_element: None,
+        }
+    }
+}
+
+impl Shell {
+    /// The two text fields, read from the selected scope.
+    pub(crate) fn init_general(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let location = cx.new(|cx| InputState::new(window, cx));
+        let prefix = cx.new(|cx| InputState::new(window, cx));
+        let mut subscriptions = Vec::new();
+        for (field, key) in [
+            (&location, "sessions.worktree_location"),
+            (&prefix, "sessions.branch_prefix"),
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                field,
+                window,
+                move |this, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let text = state.read(cx).value().to_string();
+                        this.commit_general_field(key, text, window, cx);
+                    }
+                },
+            ));
+        }
+        self.general.location = Some(location);
+        self.general.prefix = Some(prefix);
+        self.general.subscriptions = subscriptions;
+        self.load_general_fields(window, cx);
+    }
+
+    /// Puts the selected scope's values in the text fields.
+    fn load_general_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sessions = self
+            .settings
+            .resolve_at(self.general.scope.scope())
+            .sessions;
+        for (field, text) in [
+            (&self.general.location, sessions.worktree_location),
+            (&self.general.prefix, sessions.branch_prefix),
+        ] {
+            if let Some(field) = field {
+                field.update(cx, |f, cx| f.set_value(text, window, cx));
+            }
+        }
+    }
+
+    fn commit_general_field(
+        &mut self,
+        key: &'static str,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sessions = self
+            .settings
+            .resolve_at(self.general.scope.scope())
+            .sessions;
+        let current = match key {
+            "sessions.worktree_location" => sessions.worktree_location,
+            _ => sessions.branch_prefix,
+        };
+        if text != current {
+            self.write_general(key, Value::String(text), window, cx);
+        }
+    }
+
+    pub(crate) fn select_general_scope(
+        &mut self,
+        scope: GeneralScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.general.scope = scope;
+        self.general.agent_menu = false;
+        self.load_general_fields(window, cx);
+        cx.notify();
+    }
+
+    /// Writes `key` at the selected scope and applies it; a failure is shown
+    /// and the control keeps the value read back.
+    pub(crate) fn write_general(
+        &mut self,
+        key: &str,
+        value: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.settings.write(self.general.scope.scope(), key, value);
+        self.after_general_write(result, window, cx);
+    }
+
+    pub(crate) fn reset_general(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.settings.remove(self.general.scope.scope(), key);
+        self.after_general_write(result, window, cx);
+        if key.starts_with("sessions.") {
+            self.load_general_fields(window, cx);
+        }
+    }
+
+    fn after_general_write(
+        &mut self,
+        result: Result<PathBuf, coris_settings::SettingsError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = result {
+            window.push_notification(
+                Notification::warning(format!("Could not save the setting: {error}")),
+                cx,
+            );
+        }
+        self.apply_settings_change(cx);
+    }
+
+    /// Sends a system notification when a session's state change deserves
+    /// one (R9). The text names the agent and the folder, never the
+    /// session's title, which can be the first prompt (US4.9).
+    pub(crate) fn notify_state_change(
+        &mut self,
+        id: &SessionId,
+        prev: &SessionState,
+        next: &SessionState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = window.is_window_active();
+        let agents = self.agents.read(cx);
+        let on_screen = active
+            && self.center == crate::CenterTab::Chat
+            && agents.selected().is_some_and(|s| &s.info.id == id);
+        let Some(kind) = coris_agent::notice_for(prev, next, on_screen, active) else {
+            return;
+        };
+        let Some(info) = agents.session(id).map(|s| &s.info) else {
+            return;
+        };
+        let what = match kind {
+            NoticeKind::Approval => "needs approval",
+            NoticeKind::Finished => "finished",
+            NoticeKind::Failed => "failed",
+        };
+        let folder = info.folder.file_name().map_or_else(
+            || info.folder.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let notice = Notice {
+            title: "Coris".into(),
+            body: format!("{} in {folder} {what}", info.agent_name),
+            sound: self.settings.resolve_at(Scope::User).notifications.sound,
+        };
+        (self.general.notifier)(notice);
+    }
+
+    /// Removes the worktrees of sessions whose branch was merged into their
+    /// base, when they are clean and not running and their folder has
+    /// Remove worktree after merge on; the branch is kept (R10).
+    pub(crate) fn sweep_merged_worktrees(&mut self, cx: &mut Context<Self>) {
+        use coris_git::Repository as _;
+        if self.general.sweeping {
+            return;
+        }
+        let infos: Vec<_> = self
+            .agents
+            .read(cx)
+            .sessions()
+            .iter()
+            .map(|view| view.info.clone())
+            .collect();
+        let candidates: Vec<_> = coris_agent::worktrees_to_check(&infos)
+            .into_iter()
+            .filter(|c| {
+                self.settings
+                    .resolve(Some(&c.folder))
+                    .sessions
+                    .remove_after_merge
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        self.general.sweeping = true;
+        let task = cx.background_executor().spawn(async move {
+            candidates
+                .into_iter()
+                .filter(|c| {
+                    coris_git::GitRepository::open(&c.project).is_ok_and(|repo| {
+                        repo.is_merged(&c.branch, &c.base).unwrap_or(false)
+                            && repo.remove_worktree(&c.worktree).is_ok()
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let removed = task.await;
+            this.update(cx, |this, cx| {
+                this.general.sweeping = false;
+                for c in removed {
+                    let folder = c
+                        .folder
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    this.notices.push(format!(
+                        "Removed the worktree of {} in {folder}: {} was merged into {}",
+                        c.agent_name, c.branch, c.base
+                    ));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks for the release list in the background and shows the result.
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.general.update == UpdateCheck::Checking {
+            return;
+        }
+        self.general.update = UpdateCheck::Checking;
+        let channel = self.settings.resolve_at(Scope::User).updates.channel;
+        let source = self.general.release_source.clone();
+        let task = cx.background_executor().spawn(async move { source() });
+        cx.spawn(async move |this, cx| {
+            let reply = task.await;
+            this.update(cx, |this, cx| {
+                this.general.update = match reply {
+                    Err(reason) => UpdateCheck::Failed(reason),
+                    Ok(json) => match coris_workspace::updates::newest(
+                        &json,
+                        env!("CARGO_PKG_VERSION"),
+                        channel,
+                    ) {
+                        Ok(Some(release)) => UpdateCheck::Available {
+                            version: release.version,
+                            url: release.url,
+                        },
+                        Ok(None) => UpdateCheck::UpToDate,
+                        Err(e) => UpdateCheck::Failed(e.to_string()),
+                    },
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The page.
+    pub(crate) fn general_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scope = self.general.scope.clone();
+        let s = self.settings.resolve_at(scope.scope());
+
+        let startup = self.general_section(
+            "startup",
+            "STARTUP · USER ONLY",
+            vec![
+                RowSpec::new(
+                    "start",
+                    "When Coris starts",
+                    match s.startup.open {
+                        StartupOpen::Last => "Opens your last workspace",
+                        StartupOpen::Welcome => "Shows recent workspaces",
+                    },
+                    Some("startup.open"),
+                    self.segmented(
+                        "start",
+                        "startup.open",
+                        &[
+                            ("Reopen last workspace", json!("last")),
+                            ("Welcome", json!("welcome")),
+                        ],
+                        usize::from(s.startup.open == StartupOpen::Welcome),
+                        cx,
+                    ),
+                ),
+                self.switch_row(
+                    "restore",
+                    "Restore sessions",
+                    "Reopened sessions are paused until you resume them",
+                    "startup.restore_sessions",
+                    s.startup.restore_sessions,
+                    cx,
+                ),
+            ],
+            cx,
+        );
+        let files = self.general_section(
+            "files",
+            "FILES",
+            vec![
+                RowSpec::new(
+                    "save",
+                    "Auto save",
+                    match s.editor.auto_save {
+                        AutoSave::Off => format!("Saved when you press {}", save_keys()),
+                        AutoSave::AfterDelay => "Saved 1 s after you stop typing".into(),
+                        AutoSave::OnFocusChange => "Saved when the tab loses focus".into(),
+                    },
+                    Some("editor.auto_save"),
+                    self.segmented(
+                        "save",
+                        "editor.auto_save",
+                        &[
+                            ("Off", json!("off")),
+                            ("After delay", json!("after_delay")),
+                            ("On focus change", json!("on_focus_change")),
+                        ],
+                        match s.editor.auto_save {
+                            AutoSave::Off => 0,
+                            AutoSave::AfterDelay => 1,
+                            AutoSave::OnFocusChange => 2,
+                        },
+                        cx,
+                    ),
+                ),
+                self.switch_row(
+                    "ignore",
+                    "Hide ignored files",
+                    "Entries matched by .gitignore are left out of Files and Search",
+                    "files.hide_ignored",
+                    s.files.hide_ignored,
+                    cx,
+                ),
+                self.switch_row(
+                    "confirm",
+                    "Confirm before closing unsaved tabs",
+                    "Shows the Save changes dialog",
+                    "editor.confirm_close_unsaved",
+                    s.editor.confirm_close_unsaved,
+                    cx,
+                ),
+            ],
+            cx,
+        );
+        let notifications = self.general_section(
+            "notifications",
+            "NOTIFICATIONS · USER ONLY",
+            vec![
+                RowSpec::new(
+                    "approval",
+                    "An agent needs approval",
+                    "When the session is not on screen",
+                    None,
+                    dropdown_chip("general-approval-chip", "System notification".into())
+                        .test_support()
+                        .into_any_element(),
+                ),
+                RowSpec::new(
+                    "finished",
+                    "An agent finishes or fails",
+                    "When Coris is in the background",
+                    None,
+                    dropdown_chip("general-finished-chip", "System notification".into())
+                        .test_support()
+                        .into_any_element(),
+                ),
+                self.switch_row(
+                    "sound",
+                    "Play a sound",
+                    "With either notification",
+                    "notifications.sound",
+                    s.notifications.sound,
+                    cx,
+                ),
+            ],
+            cx,
+        );
+        let sessions = self.general_section(
+            "sessions",
+            "NEW SESSIONS",
+            vec![
+                RowSpec::new(
+                    "agent",
+                    "Default agent",
+                    "Preselected in New session and in the composer",
+                    Some("sessions.default_agent"),
+                    self.agent_control(&s, cx),
+                ),
+                RowSpec::new(
+                    "run",
+                    "Run in",
+                    match s.sessions.run_in {
+                        RunIn::Worktree => "On its own branch and directory",
+                        RunIn::Folder => "Directly in your working tree",
+                    },
+                    Some("sessions.run_in"),
+                    self.segmented(
+                        "run",
+                        "sessions.run_in",
+                        &[
+                            ("New worktree", json!("worktree")),
+                            ("The folder itself", json!("folder")),
+                        ],
+                        usize::from(s.sessions.run_in == RunIn::Folder),
+                        cx,
+                    ),
+                ),
+                RowSpec::new(
+                    "location",
+                    "Worktree location",
+                    "One directory per session",
+                    Some("sessions.worktree_location"),
+                    field("general-field-location", self.general.location.as_ref(), cx),
+                ),
+                RowSpec::new(
+                    "prefix",
+                    "Branch prefix",
+                    "Prefix for branches an agent creates",
+                    Some("sessions.branch_prefix"),
+                    field("general-field-prefix", self.general.prefix.as_ref(), cx),
+                ),
+                self.switch_row(
+                    "clean",
+                    "Remove worktree after merge",
+                    "The branch is kept until you delete it",
+                    "sessions.remove_after_merge",
+                    s.sessions.remove_after_merge,
+                    cx,
+                ),
+            ],
+            cx,
+        );
+        let updates = self.general_section(
+            "updates",
+            "UPDATES AND PRIVACY · USER ONLY",
+            vec![self.channel_row(&s, cx)],
+            cx,
+        );
+
+        let note = match &scope {
+            GeneralScope::User => "Your defaults. A workspace or folder can override the settings \
+                                   that are not marked “user only”."
+                .to_owned(),
+            GeneralScope::Workspace => {
+                "Showing what applies to this workspace. A dot marks a setting changed here."
+                    .to_owned()
+            }
+            GeneralScope::Folder(root) => format!(
+                "Showing what applies to {}. A dot marks a setting changed here.",
+                self.folder_name(root)
+            ),
+        };
+        let error = self.settings.file(scope.scope()).and_then(|file| {
+            self.settings
+                .errors()
+                .into_iter()
+                .find(|e| e.path == file)
+                .map(|e| format!("{}:{}: {}", short_path(&e.path), e.line, e.message))
+        });
+
+        div()
+            .id("general-page")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(size(theme::GENERAL_GAP))
+            .child(self.scope_row(cx))
+            .child(
+                div()
+                    .id("general-scope-note")
+                    .mt(size(-theme::GENERAL_GAP + theme::SPACE_8))
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .aria_label(note.clone())
+                    .child(note)
+                    .test_support(),
+            )
+            .child(crate::settings_view::section_head(
+                "General",
+                "How Coris starts, saves files, runs new sessions and tells you when an agent needs you.",
+            ))
+            .children(error.map(|text| {
+                div()
+                    .id("general-error")
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::DANGER))
+                    .aria_label(text.clone())
+                    .child(text)
+                    .test_support()
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(size(theme::GENERAL_COLUMN_GAP))
+                    .child(column([startup, files, notifications]))
+                    .child(column([sessions, updates])),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
+    fn folder_name(&self, root: &Path) -> String {
+        self.workspace
+            .projects
+            .iter()
+            .find(|p| p.root == root)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| root.display().to_string())
+    }
+
+    fn scope_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_file = self.settings.file(Scope::Workspace).is_some();
+        let mut chips: Vec<(String, String, GeneralScope, bool)> = vec![
+            (
+                "general-scope-user".into(),
+                "User".into(),
+                GeneralScope::User,
+                true,
+            ),
+            (
+                "general-scope-workspace".into(),
+                "Workspace".into(),
+                GeneralScope::Workspace,
+                has_file,
+            ),
+        ];
+        for (i, project) in self.workspace.projects.iter().enumerate() {
+            chips.push((
+                format!("general-scope-folder-{i}"),
+                project.name.clone(),
+                GeneralScope::Folder(project.root.clone()),
+                project.available,
+            ));
+        }
+        let current = self.general.scope.clone();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .child(
+                div()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child("Editing"),
+            )
+            .children(chips.into_iter().map(|(id, text, scope, enabled)| {
+                let selected = scope == current;
+                let workspace_chip = scope == GeneralScope::Workspace;
+                chip()
+                    .id(SharedString::from(id))
+                    .h(size(theme::FIELD_HEIGHT))
+                    .px(size(theme::SPACE_10))
+                    .rounded(size(theme::RADIUS_BUTTON))
+                    .text_size(size(theme::TEXT_SM))
+                    .when(selected, |c| {
+                        c.border_color(color(theme::PRIMARY))
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                    })
+                    .when(!enabled, |c| c.text_color(color(theme::SUBTLE)))
+                    .when(enabled && !selected, |c| c.cursor_pointer())
+                    .aria_label(text.clone())
+                    .aria_selected(selected)
+                    .when(!enabled, |c| c.aria_description("disabled"))
+                    .child(text)
+                    .when(enabled, |c| {
+                        c.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.select_general_scope(scope.clone(), window, cx)
+                        }))
+                    })
+                    .when(!enabled && workspace_chip, |c| {
+                        c.tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "Save the workspace to keep workspace settings",
+                            )
+                            .build(window, cx)
+                        })
+                    })
+                    .test_support()
+            }))
+    }
+
+    /// A caption and a card; a user-only section is locked at a wider scope.
+    fn general_section(
+        &self,
+        id: &'static str,
+        caption: &'static str,
+        rows: Vec<RowSpec>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let user_only = caption.ends_with("USER ONLY");
+        let locked = user_only && self.general.scope != GeneralScope::User;
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_CARD))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::PANEL))
+            .overflow_hidden()
+            .when(locked, |c| {
+                c.opacity(theme::GENERAL_LOCKED_OPACITY).occlude()
+            });
+        for (i, spec) in rows.into_iter().enumerate() {
+            card = card.child(self.general_row(spec, i == 0, locked, cx));
+        }
+        div()
+            .id(SharedString::from(format!("general-section-{id}")))
+            .flex()
+            .flex_col()
+            .gap(size(theme::GENERAL_CAPTION_GAP))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_6))
+                    .text_size(size(theme::TEXT_XS))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(theme::MUTED))
+                    .child(caption)
+                    .when(locked, |c| {
+                        c.child(
+                            div()
+                                .id(SharedString::from(format!("general-lock-{id}")))
+                                .flex()
+                                .child(icon(IconName::Lock, theme::GENERAL_LOCK, theme::SUBTLE))
+                                .test_support(),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("general-change-in-user-{id}")))
+                                .text_size(size(theme::TEXT_SM))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(color(theme::PRIMARY))
+                                .cursor_pointer()
+                                .child("Change in User settings")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.select_general_scope(GeneralScope::User, window, cx)
+                                }))
+                                .test_support(),
+                        )
+                    }),
+            )
+            .child(card)
+            .test_support()
+            .into_any_element()
+    }
+
+    fn general_row(
+        &self,
+        spec: RowSpec,
+        first: bool,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope = &self.general.scope;
+        // Where the value comes from, for a layered key at a wider scope.
+        let origin = spec
+            .key
+            .filter(|key| *scope != GeneralScope::User && !is_user_only(key))
+            .map(|key| (key, self.settings.origin(scope.scope(), key)));
+        let here = origin.is_some_and(|(_, o)| o == Some(scope.layer()));
+        let from = origin.filter(|_| !here).map(|(_, o)| match o {
+            Some(SettingsScope::Workspace) => "From Workspace",
+            _ => "From User",
+        });
+        let reset_key = origin.filter(|_| here).map(|(key, _)| key);
+        let id = spec.id;
+        let hint_label = spec.hint.clone();
+        div()
+            .id(SharedString::from(format!("general-row-{id}")))
+            .relative()
+            .h(size(theme::GENERAL_ROW_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(size(theme::GENERAL_ROW_GAP))
+            .pl(size(theme::GENERAL_ROW_PADDING_LEFT))
+            .pr(size(theme::GENERAL_ROW_PADDING_RIGHT))
+            .when(!first, |r| {
+                r.border_t_1().border_color(color(theme::BORDER))
+            })
+            .when(here, |r| {
+                r.child(
+                    div()
+                        .id(SharedString::from(format!("general-dot-{id}")))
+                        .absolute()
+                        .left(size(theme::GENERAL_DOT_LEFT))
+                        .top(size((theme::GENERAL_ROW_HEIGHT - theme::GENERAL_DOT) / 2.))
+                        .size(size(theme::GENERAL_DOT))
+                        .rounded_full()
+                        .bg(color(theme::PRIMARY))
+                        .test_support(),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(size(theme::SPACE_6))
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                            .child(spec.name)
+                            .children(from.map(|text| {
+                                div()
+                                    .id(SharedString::from(format!("general-from-{id}")))
+                                    .text_size(size(theme::GENERAL_FROM_SIZE))
+                                    .text_color(color(theme::SUBTLE))
+                                    .aria_label(text)
+                                    .child(text)
+                                    .test_support()
+                            })),
+                    )
+                    .child(match spec.hint_element {
+                        Some(element) => element,
+                        None => div()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(spec.hint)
+                            .into_any_element(),
+                    }),
+            )
+            .children(reset_key.filter(|_| !locked).map(|key| {
+                chip()
+                    .id(SharedString::from(format!("general-reset-{id}")))
+                    .cursor_pointer()
+                    .child("Reset")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.reset_general(key, window, cx)
+                    }))
+                    .test_support()
+            }))
+            .child(spec.control)
+            .aria_label(hint_label)
+            .test_support()
+            .into_any_element()
+    }
+
+    fn segmented(
+        &self,
+        id: &'static str,
+        key: &'static str,
+        options: &[(&'static str, Value)],
+        chosen: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let enabled = !is_user_only(key) || self.general.scope == GeneralScope::User;
+        div()
+            .flex()
+            .flex_shrink_0()
+            .rounded(size(theme::RADIUS_BUTTON))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .overflow_hidden()
+            .children(options.iter().enumerate().map(|(i, (text, value))| {
+                let active = i == chosen;
+                let value = value.clone();
+                div()
+                    .id(SharedString::from(format!("general-{id}-{i}")))
+                    .h(size(theme::GENERAL_SEGMENT_HEIGHT))
+                    .px(size(theme::SPACE_10))
+                    .flex()
+                    .items_center()
+                    .text_size(size(theme::TEXT_SM))
+                    .whitespace_nowrap()
+                    .when(i > 0, |s| {
+                        s.border_l_1().border_color(color(theme::BORDER_STRONG))
+                    })
+                    .when(active, |s| {
+                        s.bg(color(theme::SELECTED))
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                    })
+                    .when(!active, |s| s.text_color(color(theme::MUTED)))
+                    .aria_label(*text)
+                    .aria_selected(active)
+                    .child(*text)
+                    .when(enabled && !active, |s| {
+                        s.cursor_pointer().on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.write_general(key, value.clone(), window, cx)
+                            },
+                        ))
+                    })
+                    .test_support()
+            }))
+            .into_any_element()
+    }
+
+    fn switch_row(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        hint: &'static str,
+        key: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> RowSpec {
+        let enabled = !is_user_only(key) || self.general.scope == GeneralScope::User;
+        let label = if on { "On" } else { "Off" };
+        let control = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .child(
+                div()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("general-switch-{id}")))
+                    .w(size(theme::GENERAL_SWITCH_WIDTH))
+                    .h(size(theme::GENERAL_SWITCH_HEIGHT))
+                    .flex_shrink_0()
+                    .rounded(size(theme::GENERAL_SWITCH_HEIGHT / 2.))
+                    .px(size(theme::SPACE_2))
+                    .flex()
+                    .items_center()
+                    .bg(color(if on {
+                        theme::SUCCESS
+                    } else {
+                        theme::BORDER_STRONG
+                    }))
+                    .when(on, |s| s.justify_end())
+                    .child(
+                        div()
+                            .size(size(theme::GENERAL_SWITCH_KNOB))
+                            .rounded_full()
+                            .bg(color(theme::FOREGROUND_BRIGHT)),
+                    )
+                    .aria_label(label)
+                    .when(enabled, |s| {
+                        s.cursor_pointer().on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.write_general(key, Value::Bool(!on), window, cx)
+                            },
+                        ))
+                    })
+                    .test_support(),
+            )
+            .into_any_element();
+        RowSpec::new(id, name, hint, Some(key), control)
+    }
+
+    /// The Default agent chip and its menu of the registry's agents.
+    fn agent_control(&self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
+        let entries = self.agents.read(cx).registry().entries().to_vec();
+        let current = s.sessions.default_agent.clone();
+        let name = entries
+            .iter()
+            .find(|e| e.definition.id == current)
+            .map_or_else(|| current.clone(), |e| e.definition.name.clone());
+        let open = self.general.agent_menu;
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                dropdown_chip("general-agent", name)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.general.agent_menu = !this.general.agent_menu;
+                        cx.notify();
+                    }))
+                    .test_support(),
+            )
+            .when(open, |this| {
+                this.child(deferred(
+                    div()
+                        .id("general-agent-menu")
+                        .absolute()
+                        .top(size(theme::FIELD_HEIGHT + theme::SPACE_4))
+                        .right_0()
+                        .w(size(theme::GENERAL_AGENT_MENU_WIDTH))
+                        .py(size(theme::MENU_PADDING))
+                        .flex()
+                        .flex_col()
+                        .rounded(size(theme::RADIUS_CARD))
+                        .border_1()
+                        .border_color(color(theme::BORDER_STRONG))
+                        .bg(color(theme::ELEVATED))
+                        .shadow_lg()
+                        .occlude()
+                        .text_size(size(theme::TEXT_BASE))
+                        .children(entries.into_iter().map(|entry| {
+                            let id = entry.definition.id.clone();
+                            let missing =
+                                matches!(entry.installed, coris_agent::Installed::Missing { .. });
+                            let checked = id == current;
+                            div()
+                                .id(SharedString::from(format!("general-agent-{id}")))
+                                .h(size(theme::MENU_ITEM_HEIGHT))
+                                .px(size(theme::SPACE_12))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|r| r.bg(color(theme::SELECTED)))
+                                .text_color(color(if missing {
+                                    theme::SUBTLE
+                                } else {
+                                    theme::FOREGROUND_BRIGHT
+                                }))
+                                .aria_label(entry.definition.name.clone())
+                                .aria_selected(checked)
+                                .when(missing, |r| r.aria_description("not installed"))
+                                .child(div().flex_1().child(entry.definition.name.clone()))
+                                .child(div().text_color(color(theme::SUCCESS)).child(if checked {
+                                    "\u{2713}"
+                                } else {
+                                    ""
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.general.agent_menu = false;
+                                    this.write_general(
+                                        "sessions.default_agent",
+                                        Value::String(id.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                }))
+                                .test_support()
+                        }))
+                        .test_support(),
+                ))
+            })
+            .into_any_element()
+    }
+
+    /// Update channel: the running version or the check's result, Stable /
+    /// Preview, and "Check now".
+    fn channel_row(&self, s: &Settings, cx: &mut Context<Self>) -> RowSpec {
+        let (text, link) = match &self.general.update {
+            UpdateCheck::NotChecked => (format!("Coris {}", env!("CARGO_PKG_VERSION")), None),
+            UpdateCheck::Checking => ("Checking…".to_owned(), None),
+            UpdateCheck::Available { version, url } => (
+                format!("Coris {version} is available"),
+                Some((version.clone(), url.clone())),
+            ),
+            UpdateCheck::UpToDate => ("Up to date".to_owned(), None),
+            UpdateCheck::Failed(reason) => (format!("Could not check: {reason}"), None),
+        };
+        let hint = div()
+            .flex()
+            .gap(size(theme::SPACE_4))
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::MUTED))
+            .whitespace_nowrap()
+            .overflow_hidden();
+        let hint = match link {
+            Some((version, url)) => hint
+                .child("Coris")
+                .child(
+                    div()
+                        .id("general-release-link")
+                        .text_color(color(theme::PRIMARY))
+                        .cursor_pointer()
+                        .aria_label(url.clone())
+                        .child(version)
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)))
+                        .test_support(),
+                )
+                .child("is available"),
+            None => hint.child(text.clone()),
+        };
+        let enabled = self.general.scope == GeneralScope::User;
+        let control = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .child(self.segmented(
+                "channel",
+                "updates.channel",
+                &[("Stable", json!("stable")), ("Preview", json!("preview"))],
+                usize::from(s.updates.channel == UpdateChannel::Preview),
+                cx,
+            ))
+            .child(
+                chip()
+                    .id("general-check-now")
+                    .h(size(theme::FIELD_HEIGHT))
+                    .px(size(theme::SPACE_10))
+                    .rounded(size(theme::RADIUS_BUTTON))
+                    .text_size(size(theme::TEXT_SM))
+                    .child("Check now")
+                    .when(enabled, |c| {
+                        c.cursor_pointer().on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.check_for_updates(cx)),
+                        )
+                    })
+                    .test_support(),
+            )
+            .into_any_element();
+        let mut spec = RowSpec::new(
+            "channel",
+            "Update channel",
+            text,
+            Some("updates.channel"),
+            control,
+        );
+        spec.hint_element = Some(hint.into_any_element());
+        spec
+    }
+}
+
+fn column<const N: usize>(sections: [AnyElement; N]) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(size(theme::GENERAL_SECTION_GAP))
+        .children(sections)
+}
+
+/// A chip with "▾", 26 high.
+fn dropdown_chip(id: &'static str, text: String) -> gpui_kit::Stateful<gpui_kit::Div> {
+    chip()
+        .id(id)
+        .h(size(theme::FIELD_HEIGHT))
+        .px(size(theme::SPACE_10))
+        .rounded(size(theme::RADIUS_BUTTON))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .aria_label(text.clone())
+        .child(text)
+        .child(div().text_color(color(theme::MUTED)).child("▾"))
+}
+
+/// A 190×26 text field in the code font.
+fn field(id: &'static str, state: Option<&Entity<InputState>>, cx: &Context<Shell>) -> AnyElement {
+    let mono = cx.global::<Fonts>().mono.clone();
+    div()
+        .id(id)
+        .w(size(theme::GENERAL_FIELD_WIDTH))
+        .h(size(theme::FIELD_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .px(size(theme::SPACE_8))
+        .rounded(size(theme::RADIUS_BUTTON))
+        .bg(color(theme::SUNKEN))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .font_family(mono)
+        .text_size(size(theme::TEXT_SM))
+        .children(state.map(|state| Input::new(state).appearance(false).px_0()))
+        .test_support()
+        .into_any_element()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::path::{Path, PathBuf};
+
+    use coris_workspace::Workspace;
+    use gpui_kit::Focusable as _;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+
+    use super::*;
+    use crate::files::tests::{Opened, open_proj, write};
+    use crate::git_panel::tests::{click, label, present, with};
+    use crate::startup::Boot;
+
+    /// A saved workspace with the folders `proj` and `other`: `user` is the
+    /// user's `settings.json`, `workspace` the file's `settings`, and `proj`
+    /// the first folder's own settings (empty: none).
+    pub(crate) fn open_two(
+        cx: &mut TestAppContext,
+        user: &str,
+        workspace: serde_json::Value,
+        proj: &str,
+    ) -> Opened {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["proj", "other"] {
+            let root = dir.path().join(name);
+            write(&root, ".gitignore", "target/\n");
+            write(&root, "target/app", "");
+            write(&root, "src/main.rs", "");
+        }
+        if !proj.is_empty() {
+            write(&dir.path().join("proj"), ".coris/settings.json", proj);
+        }
+        if !user.is_empty() {
+            write(&dir.path().join("user"), "settings.json", user);
+        }
+        let file = dir.path().join("w.coris-workspace");
+        let text = json!({
+            "folders": [{ "path": "proj" }, { "path": "other" }],
+            "settings": workspace,
+        });
+        std::fs::write(&file, text.to_string()).unwrap();
+        let workspace = Workspace::open_file(&file).unwrap();
+        let boot = Boot::for_test(workspace, &dir.path().join("user"));
+        let (window, shell) =
+            crate::tests::open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
+        Opened { window, shell, dir }
+    }
+
+    pub(crate) fn open_page(cx: &mut TestAppContext, o: &Opened) {
+        click(cx, o.window, "title-settings");
+        click(cx, o.window, "settings-nav-general");
+        assert!(present(cx, o.window, "general-page"));
+    }
+
+    fn user_file(o: &Opened) -> PathBuf {
+        o.dir.path().join("user").join("settings.json")
+    }
+
+    fn proj_file(o: &Opened) -> PathBuf {
+        canonical(o, "proj").join(".coris/settings.json")
+    }
+
+    fn canonical(o: &Opened, name: &str) -> PathBuf {
+        std::fs::canonicalize(o.dir.path().join(name)).unwrap()
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    /// Whether Files lists `target` in `proj` and in `other`; Settings
+    /// hides the sidebar, so it is closed and opened again around the look.
+    pub(crate) fn files_show_target(cx: &mut TestAppContext, o: &Opened) -> (bool, bool) {
+        cx.update(|cx| o.shell.update(cx, |s, cx| s.close_settings(cx)));
+        assert!(
+            present(cx, o.window, "files-row-proj-src"),
+            "Files is shown"
+        );
+        let shown = (
+            present(cx, o.window, "files-row-proj-target"),
+            present(cx, o.window, "files-row-other-target"),
+        );
+        click(cx, o.window, "title-settings");
+        shown
+    }
+
+    fn scope(cx: &mut TestAppContext, o: &Opened) -> GeneralScope {
+        cx.update(|cx| o.shell.read(cx).general.scope.clone())
+    }
+
+    #[gpui_kit::test]
+    fn the_page_has_its_sections_and_each_control_writes_its_key(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        open_page(cx, &o);
+        for id in ["startup", "files", "notifications", "sessions", "updates"] {
+            assert!(
+                present(cx, o.window, &format!("general-section-{id}")),
+                "{id}"
+            );
+        }
+        let x = |cx: &mut TestAppContext, id: &str| {
+            let id = id.to_owned();
+            with(cx, o.window, move |w, _| w.find(id).bounds().origin.x)
+        };
+        assert!(x(cx, "general-section-startup") < x(cx, "general-section-sessions"));
+        let height = with(cx, o.window, |w, _| {
+            w.find("general-row-start").bounds().size.height
+        });
+        assert_eq!(height, px(theme::GENERAL_ROW_HEIGHT));
+        let switch = with(cx, o.window, |w, _| {
+            w.find("general-switch-restore").bounds().size
+        });
+        assert_eq!(
+            (switch.width, switch.height),
+            (
+                px(theme::GENERAL_SWITCH_WIDTH),
+                px(theme::GENERAL_SWITCH_HEIGHT)
+            )
+        );
+
+        assert_eq!(
+            label(cx, o.window, "general-row-start"),
+            "Opens your last workspace"
+        );
+        click(cx, o.window, "general-start-1");
+        assert_eq!(
+            label(cx, o.window, "general-row-start"),
+            "Shows recent workspaces"
+        );
+        assert!(read(&user_file(&o)).contains("\"welcome\""));
+
+        assert_eq!(
+            label(cx, o.window, "general-row-save"),
+            format!("Saved when you press {}", save_keys())
+        );
+        click(cx, o.window, "general-save-1");
+        assert_eq!(
+            label(cx, o.window, "general-row-save"),
+            "Saved 1 s after you stop typing"
+        );
+        click(cx, o.window, "general-save-2");
+        assert_eq!(
+            label(cx, o.window, "general-row-save"),
+            "Saved when the tab loses focus"
+        );
+        assert!(read(&user_file(&o)).contains("\"on_focus_change\""));
+
+        for (id, key) in [
+            ("restore", "restore_sessions"),
+            ("ignore", "hide_ignored"),
+            ("confirm", "confirm_close_unsaved"),
+        ] {
+            let switch = format!("general-switch-{id}");
+            assert_eq!(label(cx, o.window, &switch), "On", "{id}");
+            click(cx, o.window, &switch);
+            assert_eq!(label(cx, o.window, &switch), "Off", "{id}");
+            assert!(
+                read(&user_file(&o)).contains(&format!("\"{key}\": false")),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            label(cx, o.window, "status-saved"),
+            format!("Saved to {}", short_path(&user_file(&o)))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_override_shows_a_dot_and_reset_removes_it(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        click(cx, o.window, "general-scope-folder-0");
+        assert_eq!(scope(cx, &o), GeneralScope::Folder(canonical(&o, "proj")));
+        assert_eq!(
+            label(cx, o.window, "general-scope-note"),
+            "Showing what applies to proj. A dot marks a setting changed here."
+        );
+        assert_eq!(label(cx, o.window, "general-from-ignore"), "From User");
+        assert!(!present(cx, o.window, "general-dot-ignore"));
+        assert!(!present(cx, o.window, "files-row-proj-target"));
+
+        click(cx, o.window, "general-switch-ignore");
+        assert!(read(&proj_file(&o)).contains("\"hide_ignored\": false"));
+        assert!(present(cx, o.window, "general-dot-ignore"));
+        assert!(present(cx, o.window, "general-reset-ignore"));
+        assert!(!present(cx, o.window, "general-from-ignore"));
+        assert_eq!(
+            label(cx, o.window, "status-saved"),
+            format!("Saved to {}", short_path(&proj_file(&o)))
+        );
+        // Files follows at once, for that folder only.
+        assert_eq!(files_show_target(cx, &o), (true, false));
+
+        click(cx, o.window, "general-reset-ignore");
+        assert!(!read(&proj_file(&o)).contains("hide_ignored"));
+        assert_eq!(label(cx, o.window, "general-from-ignore"), "From User");
+        assert!(!present(cx, o.window, "general-dot-ignore"));
+        assert_eq!(files_show_target(cx, &o), (false, false));
+    }
+
+    #[gpui_kit::test]
+    fn a_workspace_value_reads_from_workspace_in_a_folder(cx: &mut TestAppContext) {
+        let o = open_two(
+            cx,
+            "",
+            json!({ "editor": { "auto_save": "after_delay" } }),
+            "",
+        );
+        open_page(cx, &o);
+        click(cx, o.window, "general-scope-folder-1");
+        assert_eq!(label(cx, o.window, "general-from-save"), "From Workspace");
+        assert_eq!(
+            label(cx, o.window, "general-row-save"),
+            "Saved 1 s after you stop typing"
+        );
+        click(cx, o.window, "general-scope-workspace");
+        assert_eq!(
+            label(cx, o.window, "general-scope-note"),
+            "Showing what applies to this workspace. A dot marks a setting changed here."
+        );
+        assert!(present(cx, o.window, "general-dot-save"));
+        click(cx, o.window, "general-scope-user");
+        assert!(!present(cx, o.window, "general-dot-save"));
+        assert!(!present(cx, o.window, "general-from-save"));
+        assert_eq!(
+            label(cx, o.window, "general-row-save"),
+            format!("Saved when you press {}", save_keys())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn user_only_sections_lock_at_a_wider_scope(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        assert!(!present(cx, o.window, "general-lock-startup"));
+        click(cx, o.window, "general-scope-workspace");
+        for id in ["startup", "notifications", "updates"] {
+            assert!(present(cx, o.window, &format!("general-lock-{id}")), "{id}");
+        }
+        assert!(!present(cx, o.window, "general-lock-files"));
+        assert!(!present(cx, o.window, "general-lock-sessions"));
+        // A locked switch does nothing.
+        click(cx, o.window, "general-switch-restore");
+        assert_eq!(label(cx, o.window, "general-switch-restore"), "On");
+        assert!(!read(&user_file(&o)).contains("restore_sessions"));
+        click(cx, o.window, "general-change-in-user-startup");
+        assert_eq!(scope(cx, &o), GeneralScope::User);
+        assert!(!present(cx, o.window, "general-lock-startup"));
+        assert_eq!(
+            label(cx, o.window, "general-scope-note"),
+            "Your defaults. A workspace or folder can override the settings that are not \
+             marked “user only”."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_workspace_chip_is_disabled_without_a_workspace_file(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        open_page(cx, &o);
+        click(cx, o.window, "general-scope-workspace");
+        assert_eq!(scope(cx, &o), GeneralScope::User);
+        click(cx, o.window, "general-scope-folder-0");
+        assert_eq!(scope(cx, &o), GeneralScope::Folder(o.proj()));
+    }
+
+    #[gpui_kit::test]
+    fn a_file_that_does_not_parse_is_shown_and_not_overwritten(cx: &mut TestAppContext) {
+        let o = open_two(cx, "{ \"files\": ", json!({}), "");
+        open_page(cx, &o);
+        let error = label(cx, o.window, "general-error");
+        assert!(error.contains("settings.json:"), "{error}");
+        click(cx, o.window, "general-switch-ignore");
+        assert_eq!(read(&user_file(&o)), "{ \"files\": ");
+        // A folder's own file has no error.
+        click(cx, o.window, "general-scope-folder-0");
+        assert!(!present(cx, o.window, "general-error"));
+    }
+
+    #[gpui_kit::test]
+    fn removing_the_selected_folder_returns_to_user(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        click(cx, o.window, "general-scope-folder-1");
+        let id = cx.update(|cx| o.shell.read(cx).workspace.projects[1].id);
+        with(cx, o.window, |w, cx| {
+            o.shell.update(cx, |s, cx| s.remove_folder(id, w, cx))
+        });
+        assert_eq!(scope(cx, &o), GeneralScope::User);
+    }
+
+    fn field_state(cx: &mut TestAppContext, o: &Opened, prefix: bool) -> Entity<InputState> {
+        cx.update(|cx| {
+            let general = &o.shell.read(cx).general;
+            if prefix {
+                general.prefix.clone()
+            } else {
+                general.location.clone()
+            }
+            .unwrap()
+        })
+    }
+
+    /// Focuses a field, replaces its text and presses `key` ("enter"), or
+    /// blurs it when `key` is empty.
+    fn type_field(cx: &mut TestAppContext, o: &Opened, prefix: bool, text: &str, key: &str) {
+        let state = field_state(cx, o, prefix);
+        let (text, key) = (text.to_owned(), key.to_owned());
+        let field = state.clone();
+        with(cx, o.window, move |w, cx| {
+            let handle = field.read(cx).focus_handle(cx);
+            w.focus(&handle, cx);
+            field.update(cx, |s, cx| s.set_value(text, w, cx));
+        });
+        cx.run_until_parked();
+        if key.is_empty() {
+            // The headless window does not move focus by itself; the widget
+            // reports a focus that moved away as `Blur` (as in `editor`).
+            cx.update(|cx| state.update(cx, |_, cx| cx.emit(InputEvent::Blur)));
+        } else {
+            with(cx, o.window, move |w, cx| w.press(&key, cx));
+        }
+        cx.run_until_parked();
+    }
+
+    fn sessions(cx: &mut TestAppContext, o: &Opened) -> coris_settings::SessionSettings {
+        cx.update(|cx| o.shell.read(cx).settings.resolve_at(Scope::User).sessions)
+    }
+
+    #[gpui_kit::test]
+    fn run_in_and_remove_after_merge_write_their_keys(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        assert_eq!(
+            label(cx, o.window, "general-row-run"),
+            "On its own branch and directory"
+        );
+        click(cx, o.window, "general-run-1");
+        assert_eq!(
+            label(cx, o.window, "general-row-run"),
+            "Directly in your working tree"
+        );
+        assert!(read(&user_file(&o)).contains("\"run_in\": \"folder\""));
+        assert_eq!(label(cx, o.window, "general-switch-clean"), "On");
+        click(cx, o.window, "general-switch-clean");
+        assert!(!sessions(cx, &o).remove_after_merge);
+        // A folder value is marked and resets.
+        click(cx, o.window, "general-scope-folder-0");
+        click(cx, o.window, "general-run-0");
+        assert!(read(&proj_file(&o)).contains("\"run_in\": \"worktree\""));
+        assert!(present(cx, o.window, "general-dot-run"));
+        click(cx, o.window, "general-reset-run");
+        assert!(!present(cx, o.window, "general-dot-run"));
+        assert_eq!(
+            label(cx, o.window, "general-row-run"),
+            "Directly in your working tree"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_fields_write_on_enter_and_on_blur(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        let field = with(cx, o.window, |w, _| {
+            w.find("general-field-prefix").bounds().size
+        });
+        assert_eq!(
+            (field.width, field.height),
+            (px(theme::GENERAL_FIELD_WIDTH), px(theme::FIELD_HEIGHT))
+        );
+        cx.update(|cx| {
+            let prefix = field_state_value(&o, cx, true);
+            assert_eq!(prefix, "agent/");
+        });
+        type_field(cx, &o, true, "shop/", "enter");
+        assert_eq!(sessions(cx, &o).branch_prefix, "shop/");
+        type_field(cx, &o, false, "~/trees", "");
+        assert_eq!(sessions(cx, &o).worktree_location, "~/trees");
+        type_field(cx, &o, true, "", "enter");
+        assert_eq!(sessions(cx, &o).branch_prefix, "");
+        assert!(read(&user_file(&o)).contains("\"branch_prefix\": \"\""));
+        // Another scope shows its own value.
+        click(cx, o.window, "general-scope-folder-0");
+        type_field(cx, &o, true, "proj/", "enter");
+        assert!(read(&proj_file(&o)).contains("\"branch_prefix\": \"proj/\""));
+        click(cx, o.window, "general-scope-user");
+        cx.update(|cx| assert_eq!(field_state_value(&o, cx, true), ""));
+    }
+
+    fn field_state_value(o: &Opened, cx: &gpui_kit::App, prefix: bool) -> String {
+        let general = &o.shell.read(cx).general;
+        let state = if prefix {
+            &general.prefix
+        } else {
+            &general.location
+        };
+        state.as_ref().unwrap().read(cx).value().to_string()
+    }
+
+    #[gpui_kit::test]
+    fn the_default_agent_menu_lists_the_registry_and_writes_the_choice(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        assert_eq!(label(cx, o.window, "general-agent"), "Claude Code");
+        assert!(!present(cx, o.window, "general-agent-menu"));
+        click(cx, o.window, "general-agent");
+        assert!(present(cx, o.window, "general-agent-menu"));
+        assert!(present(cx, o.window, "general-agent-claude-code"));
+        assert!(present(cx, o.window, "general-agent-codex"));
+        click(cx, o.window, "general-agent-codex");
+        assert!(!present(cx, o.window, "general-agent-menu"));
+        assert_eq!(sessions(cx, &o).default_agent, "codex");
+        assert_eq!(label(cx, o.window, "general-agent"), "Codex");
+        // New session takes it as its default.
+        let agent = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            shell
+                .settings
+                .resolve(Some(&shell.workspace.projects[0].root))
+                .sessions
+                .default_agent
+        });
+        assert_eq!(agent, "codex");
+        // An id the registry does not know is shown as written.
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                s.settings
+                    .write(Scope::User, "sessions.default_agent", json!("my-agent"))
+                    .unwrap();
+                cx.notify();
+            })
+        });
+        assert_eq!(label(cx, o.window, "general-agent"), "my-agent");
+    }
+
+    /// Replaces the release source with `reply`, counting the calls.
+    fn stub_releases(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        reply: Result<String, String>,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        cx.update(|cx| {
+            o.shell.update(cx, |s, _| {
+                s.general.release_source = Arc::new(move || {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    reply.clone()
+                });
+            })
+        });
+        calls
+    }
+
+    fn release(tag: &str, pre: bool) -> serde_json::Value {
+        json!({
+            "tag_name": tag,
+            "draft": false,
+            "prerelease": pre,
+            "html_url": format!("https://example.test/{tag}"),
+        })
+    }
+
+    fn calls(counter: &std::sync::atomic::AtomicUsize) -> usize {
+        counter.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn update_hint(cx: &mut TestAppContext, o: &Opened) -> String {
+        label(cx, o.window, "general-row-channel")
+    }
+
+    #[gpui_kit::test]
+    fn check_now_shows_a_newer_release_with_its_link(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        let reply = json!([release("v99.0.0", false), release("v0.0.1", false)]).to_string();
+        let counter = stub_releases(cx, &o, Ok(reply));
+        open_page(cx, &o);
+        assert_eq!(
+            update_hint(cx, &o),
+            format!("Coris {}", env!("CARGO_PKG_VERSION"))
+        );
+        // Nothing asks by itself: not opening, not a scope, not a write.
+        click(cx, o.window, "general-scope-folder-0");
+        click(cx, o.window, "general-switch-ignore");
+        click(cx, o.window, "general-scope-user");
+        assert_eq!(calls(&counter), 0);
+
+        click(cx, o.window, "general-check-now");
+        assert_eq!(calls(&counter), 1);
+        assert_eq!(update_hint(cx, &o), "Coris 99.0.0 is available");
+        assert_eq!(
+            label(cx, o.window, "general-release-link"),
+            "https://example.test/v99.0.0"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn check_now_says_up_to_date_or_why_it_could_not_check(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        stub_releases(cx, &o, Ok(json!([release("v0.0.1", false)]).to_string()));
+        open_page(cx, &o);
+        click(cx, o.window, "general-check-now");
+        assert_eq!(update_hint(cx, &o), "Up to date");
+        assert!(!present(cx, o.window, "general-release-link"));
+        stub_releases(cx, &o, Err("no network".into()));
+        click(cx, o.window, "general-check-now");
+        assert_eq!(update_hint(cx, &o), "Could not check: no network");
+        stub_releases(cx, &o, Ok("<html>".into()));
+        click(cx, o.window, "general-check-now");
+        assert!(update_hint(cx, &o).starts_with("Could not check: the reply could not be read"));
+    }
+
+    #[gpui_kit::test]
+    fn preview_counts_a_pre_release_that_stable_ignores(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        stub_releases(
+            cx,
+            &o,
+            Ok(json!([release("v99.0.0-beta.1", true)]).to_string()),
+        );
+        open_page(cx, &o);
+        click(cx, o.window, "general-check-now");
+        assert_eq!(update_hint(cx, &o), "Up to date");
+        click(cx, o.window, "general-channel-1");
+        assert!(read(&user_file(&o)).contains("\"channel\": \"preview\""));
+        click(cx, o.window, "general-check-now");
+        assert_eq!(update_hint(cx, &o), "Coris 99.0.0-beta.1 is available");
+    }
+
+    #[gpui_kit::test]
+    fn notifications_and_updates_write_and_lock(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        assert_eq!(
+            label(cx, o.window, "general-approval-chip"),
+            "System notification"
+        );
+        assert_eq!(
+            label(cx, o.window, "general-finished-chip"),
+            "System notification"
+        );
+        assert_eq!(label(cx, o.window, "general-switch-sound"), "Off");
+        click(cx, o.window, "general-switch-sound");
+        assert!(read(&user_file(&o)).contains("\"sound\": true"));
+        for gone in ["usage", "crash", "auto"] {
+            assert!(
+                !present(cx, o.window, &format!("general-row-{gone}")),
+                "{gone}"
+            );
+        }
+        click(cx, o.window, "general-scope-folder-0");
+        assert!(present(cx, o.window, "general-lock-notifications"));
+        assert!(present(cx, o.window, "general-lock-updates"));
+    }
+
+    mod effects {
+        use std::cell::RefCell;
+
+        use coris_agent::testing::{Script, Step};
+
+        use super::*;
+        use crate::agent_sessions::window_tests::{
+            agents, forget_sessions, git, open_with, repo, start, state, type_task, wait_idle,
+            wait_until,
+        };
+
+        fn record(cx: &mut TestAppContext, o: &Opened) -> Rc<RefCell<Vec<Notice>>> {
+            let sent = Rc::new(RefCell::new(Vec::new()));
+            let log = sent.clone();
+            cx.update(|cx| {
+                o.shell.update(cx, |s, _| {
+                    s.general.notifier = Rc::new(move |n| log.borrow_mut().push(n));
+                })
+            });
+            sent
+        }
+
+        fn bodies(sent: &RefCell<Vec<Notice>>) -> Vec<String> {
+            sent.borrow().iter().map(|n| n.body.clone()).collect()
+        }
+
+        fn prompt(cx: &mut TestAppContext, o: &Opened, id: &SessionId, text: &str) {
+            let agents = agents(cx, o);
+            let (id, text) = (id.clone(), text.to_owned());
+            cx.update(|cx| agents.update(cx, |a, cx| a.send(&id, text, cx)).unwrap());
+        }
+
+        fn set_active(cx: &mut TestAppContext, o: &Opened, active: bool) {
+            if active {
+                with(cx, o.window, |w, _| w.activate_window());
+                cx.run_until_parked();
+            } else {
+                gpui_kit::VisualTestContext::from_window(o.window.into(), cx).deactivate_window();
+            }
+        }
+
+        #[gpui_kit::test]
+        fn approval_off_screen_notifies_with_the_agent_and_folder_only(cx: &mut TestAppContext) {
+            let script = Script::new()
+                .on_prompt("secret task", vec![Step::say("m1", &["Done."])])
+                .on_prompt("ask", vec![Step::ask_command("t1", "ls"), Step::WaitCancel]);
+            let o = open_with(cx, script, "", |_| {});
+            let sent = record(cx, &o);
+            set_active(cx, &o, true);
+            let id = start(cx, &o, "secret task");
+            wait_idle(cx, &o, &id);
+            assert_eq!(bodies(&sent), Vec::<String>::new(), "on screen, active");
+            // Settings in front: the session is not on screen.
+            click(cx, o.window, "title-settings");
+            prompt(cx, &o, &id, "ask");
+            wait_until(cx, "the question", |cx| {
+                state(cx, &o, &id) == SessionState::NeedsApproval
+            });
+            assert_eq!(bodies(&sent), ["Fake in proj needs approval"]);
+            let notice = sent.borrow()[0].clone();
+            assert_eq!(notice.title, "Coris");
+            assert!(!notice.body.contains("secret"));
+            assert!(!notice.sound);
+        }
+
+        #[gpui_kit::test]
+        fn a_turn_that_ends_in_the_background_notifies_with_the_sound_setting(
+            cx: &mut TestAppContext,
+        ) {
+            let script = Script::new().on_prompt("*", vec![Step::say("m1", &["Done."])]);
+            let o = open_with(cx, script, r#""notifications": { "sound": true }"#, |_| {});
+            let sent = record(cx, &o);
+            set_active(cx, &o, true);
+            let id = start(cx, &o, "work");
+            wait_idle(cx, &o, &id);
+            assert!(sent.borrow().is_empty());
+            set_active(cx, &o, false);
+            prompt(cx, &o, &id, "again");
+            wait_until(cx, "the turn to end", |cx| {
+                state(cx, &o, &id) == SessionState::Idle && !sent.borrow().is_empty()
+            });
+            assert_eq!(bodies(&sent), ["Fake in proj finished"]);
+            assert!(sent.borrow()[0].sound);
+        }
+
+        #[gpui_kit::test]
+        fn restore_sessions_off_keeps_them_saved_but_unlisted(cx: &mut TestAppContext) {
+            let script = Script::new().on_prompt("*", vec![Step::say("m1", &["Done."])]);
+            let o = open_with(cx, script, "", |_| {});
+            let id = start(cx, &o, "work");
+            wait_idle(cx, &o, &id);
+            forget_sessions(cx, &o);
+            let restore = |cx: &mut TestAppContext| {
+                let shell = o.shell.clone();
+                with(cx, o.window, move |w, cx| {
+                    shell.update(cx, |s, cx| s.restore_sessions(w, cx))
+                });
+                cx.run_until_parked();
+            };
+            cx.update(|cx| {
+                o.shell.update(cx, |s, _| {
+                    s.settings
+                        .write(Scope::User, "startup.restore_sessions", json!(false))
+                        .unwrap();
+                })
+            });
+            restore(cx);
+            let count = |cx: &mut TestAppContext| {
+                let agents = agents(cx, &o);
+                cx.update(|cx| agents.read(cx).sessions().len())
+            };
+            assert_eq!(count(cx), 0);
+            cx.update(|cx| {
+                o.shell.update(cx, |s, _| {
+                    s.settings
+                        .write(Scope::User, "startup.restore_sessions", json!(true))
+                        .unwrap();
+                })
+            });
+            restore(cx);
+            assert_eq!(count(cx), 1);
+            assert_eq!(state(cx, &o, &id), SessionState::Done);
+        }
+
+        /// A repository folder with the fake agent; sessions get worktrees
+        /// under a temporary folder.
+        fn open_repo(cx: &mut TestAppContext, more: &str) -> (Opened, tempfile::TempDir) {
+            let trees = tempfile::tempdir().unwrap();
+            let trees_path = std::fs::canonicalize(trees.path()).unwrap();
+            let settings = format!(
+                r#""sessions": {{ "worktree_location": {}{more} }}"#,
+                serde_json::Value::from(trees_path.display().to_string())
+            );
+            let script = Script::new().on_prompt("*", vec![Step::say("m1", &["Done."])]);
+            let o = open_with(cx, script, &settings, repo);
+            let proj = o.proj();
+            cx.update(|cx| o.shell.read(cx).state.set_trusted(&proj, true).unwrap());
+            (o, trees)
+        }
+
+        /// Starts a worktree session on `task`, commits a file on its branch
+        /// and merges that branch into `main`, which moves past it.
+        fn merged_session(cx: &mut TestAppContext, o: &Opened, task: &str) -> (SessionId, PathBuf) {
+            click(cx, o.window, "new-session");
+            click(cx, o.window, "agent-card-fake");
+            type_task(cx, o.window, task);
+            click(cx, o.window, "start-session");
+            wait_until(cx, "the dialog to close", |cx| {
+                !present(cx, o.window, "new-session-dialog")
+            });
+            let id = crate::agent_sessions::window_tests::selected(cx, o);
+            wait_idle(cx, o, &id);
+            let agents = agents(cx, o);
+            let (worktree, branch) =
+                cx.update(
+                    |cx| match &agents.read(cx).session(&id).unwrap().info.workdir {
+                        coris_agent::SessionWorkdir::Worktree {
+                            worktree, branch, ..
+                        } => (worktree.clone(), branch.clone()),
+                        other => panic!("not a worktree: {other:?}"),
+                    },
+                );
+            let who = ["-c", "user.name=T", "-c", "user.email=t@e"];
+            write(&worktree, &format!("{task}.txt"), "x\n");
+            git(&worktree, &["add", "-A"]);
+            git(
+                &worktree,
+                &[who[0], who[1], who[2], who[3], "commit", "-q", "-m", task],
+            );
+            let proj = o.proj();
+            write(&proj, &format!("main-{task}.txt"), "m\n");
+            git(&proj, &["add", "-A"]);
+            git(
+                &proj,
+                &[who[0], who[1], who[2], who[3], "commit", "-q", "-m", "main"],
+            );
+            git(
+                &proj,
+                &[
+                    who[0], who[1], who[2], who[3], "merge", "-q", "--no-ff", "-m", "merge",
+                    &branch,
+                ],
+            );
+            (id, worktree)
+        }
+
+        fn sweep(cx: &mut TestAppContext, o: &Opened) {
+            cx.update(|cx| o.shell.update(cx, |s, cx| s.sweep_merged_worktrees(cx)));
+            wait_until(cx, "the sweep", |cx| {
+                !cx.update(|cx| o.shell.read(cx).general.sweeping)
+            });
+        }
+
+        fn notices(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+            cx.update(|cx| o.shell.read(cx).notices.clone())
+        }
+
+        #[gpui_kit::test]
+        fn a_merged_clean_idle_worktree_is_removed_and_its_branch_kept(cx: &mut TestAppContext) {
+            let (o, _trees) = open_repo(cx, "");
+            let (_, worktree) = merged_session(cx, &o, "one");
+            let (_, dirty) = merged_session(cx, &o, "two");
+            write(&dirty, "scratch.txt", "not committed\n");
+            sweep(cx, &o);
+            assert!(!worktree.exists(), "the merged worktree is removed");
+            assert!(dirty.exists(), "a worktree with changes is kept");
+            let branches = std::process::Command::new("git")
+                .args(["branch", "--format=%(refname:short)"])
+                .current_dir(o.proj())
+                .output()
+                .unwrap();
+            let branches = String::from_utf8_lossy(&branches.stdout).into_owned();
+            assert!(branches.lines().any(|b| b == "agent/one"), "{branches}");
+            let notices = notices(cx, &o);
+            assert!(
+                notices.iter().any(|n| n.starts_with(
+                    "Removed the worktree of Fake in proj: agent/one was merged into"
+                )),
+                "{notices:?}"
+            );
+            assert!(!notices.iter().any(|n| n.contains("agent/two")));
+        }
+
+        #[gpui_kit::test]
+        fn nothing_is_removed_when_the_folder_turns_it_off(cx: &mut TestAppContext) {
+            let (o, _trees) = open_repo(cx, r#", "remove_after_merge": false"#);
+            let (_, worktree) = merged_session(cx, &o, "one");
+            sweep(cx, &o);
+            assert!(worktree.exists());
+        }
+
+        #[gpui_kit::test]
+        fn settings_changed_on_the_page_apply_without_a_restart(cx: &mut TestAppContext) {
+            let o = open_two(cx, "", json!({}), "");
+            open_page(cx, &o);
+            click(cx, o.window, "general-save-2");
+            assert_eq!(
+                cx.update(|cx| o.shell.read(cx).editors.read(cx).auto_save()),
+                AutoSave::OnFocusChange
+            );
+            click(cx, o.window, "general-switch-confirm");
+            assert!(!cx.update(|cx| o.shell.read(cx).editor_settings().confirm_close_unsaved));
+            click(cx, o.window, "general-switch-ignore");
+            assert_eq!(files_show_target(cx, &o), (true, true));
+        }
+    }
+}

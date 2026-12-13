@@ -25,7 +25,7 @@ pub use write::{Scope, SettingsError};
 
 /// Dotted keys (and whole sections) that only the user layer may set. A
 /// workspace or project layer that sets one is ignored.
-pub const USER_ONLY: &[&str] = &["startup", "terminal", "agents"];
+pub const USER_ONLY: &[&str] = &["startup", "terminal", "agents", "notifications", "updates"];
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,34 @@ pub struct Settings {
     pub startup: StartupSettings,
     pub terminal: TerminalSettings,
     pub sessions: SessionSettings,
+    pub notifications: NotificationSettings,
+    pub updates: UpdateSettings,
+}
+
+/// System notifications (`014`). User only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    /// Play the system's default sound with a notification.
+    pub sound: bool,
+}
+
+/// Which releases "Check now" counts (`014`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    /// Releases only.
+    #[default]
+    Stable,
+    /// Pre-releases too.
+    Preview,
+}
+
+/// The update check (`014`). User only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    pub channel: UpdateChannel,
 }
 
 /// Where a new session works by default.
@@ -69,6 +97,8 @@ pub struct SessionSettings {
     /// `~` is the home directory.
     pub worktree_location: String,
     pub branch_prefix: String,
+    /// Remove a session's worktree once its branch is merged (`014` US4.8).
+    pub remove_after_merge: bool,
 }
 
 impl Default for SessionSettings {
@@ -78,6 +108,7 @@ impl Default for SessionSettings {
             run_in: RunIn::Worktree,
             worktree_location: "~/.coris/worktrees".into(),
             branch_prefix: "agent/".into(),
+            remove_after_merge: true,
         }
     }
 }
@@ -154,10 +185,21 @@ pub enum StartupOpen {
     Welcome,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StartupSettings {
     pub open: StartupOpen,
+    /// List the saved sessions when a workspace opens (`014`).
+    pub restore_sessions: bool,
+}
+
+impl Default for StartupSettings {
+    fn default() -> Self {
+        Self {
+            open: StartupOpen::Last,
+            restore_sessions: true,
+        }
+    }
 }
 
 /// Which program a new terminal runs. User only: a repository must not choose
@@ -233,6 +275,25 @@ mod tests {
         let folder: Settings =
             serde_json::from_str(r#"{"sessions": {"run_in": "folder"}}"#).unwrap();
         assert_eq!(folder.sessions.run_in, RunIn::Folder);
+    }
+
+    #[test]
+    fn the_014_keys_have_defaults() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.startup.restore_sessions);
+        assert!(settings.sessions.remove_after_merge);
+        assert!(!settings.notifications.sound);
+        assert_eq!(settings.updates.channel, UpdateChannel::Stable);
+    }
+
+    #[test]
+    fn update_channel_parses_and_rejects_unknown_values() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"updates": {"channel": "preview"}}"#).unwrap();
+        assert_eq!(settings.updates.channel, UpdateChannel::Preview);
+        assert!(
+            serde_json::from_str::<Settings>(r#"{"updates": {"channel": "nightly"}}"#).is_err()
+        );
     }
 
     #[test]

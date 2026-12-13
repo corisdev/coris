@@ -537,3 +537,29 @@ pub const KEYMAP_LAST_WIDTH: f32 = 52.;
 pub const KEYMAP_KEY_SIZE: f32 = 20.;
 pub const KEYMAP_RECORDING_HEIGHT: f32 = 24.;
 pub const KEYMAP_DOT: f32 = 7.;
+
+// General page (`SettingsGeneral.dc.html`, `014-settings-general`).
+
+pub const GENERAL_COLUMN_GAP: f32 = 24.;
+pub const GENERAL_SECTION_GAP: f32 = 16.;
+/// Between the scope row, the heading and the columns.
+pub const GENERAL_GAP: f32 = 18.;
+pub const GENERAL_ROW_HEIGHT: f32 = 44.;
+pub const GENERAL_ROW_PADDING_LEFT: f32 = 14.;
+pub const GENERAL_ROW_PADDING_RIGHT: f32 = 12.;
+pub const GENERAL_ROW_GAP: f32 = 10.;
+/// Below a section caption.
+pub const GENERAL_CAPTION_GAP: f32 = 8.;
+pub const GENERAL_LOCK: f32 = 12.;
+pub const GENERAL_DOT: f32 = 6.;
+/// From the row's left edge to the dot.
+pub const GENERAL_DOT_LEFT: f32 = 5.;
+pub const GENERAL_FROM_SIZE: f32 = 11.5;
+pub const GENERAL_SEGMENT_HEIGHT: f32 = 24.;
+pub const GENERAL_SWITCH_WIDTH: f32 = 34.;
+pub const GENERAL_SWITCH_HEIGHT: f32 = 20.;
+pub const GENERAL_SWITCH_KNOB: f32 = 16.;
+pub const GENERAL_FIELD_WIDTH: f32 = 190.;
+pub const GENERAL_AGENT_MENU_WIDTH: f32 = 220.;
+/// A section a wider scope may not change.
+pub const GENERAL_LOCKED_OPACITY: f32 = 0.45;

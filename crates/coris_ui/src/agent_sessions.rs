@@ -48,6 +48,13 @@ pub enum AgentSessionsEvent {
     FileChanged(PathBuf),
     /// A permission request arrived for a session no pane shows (US3.6).
     PermissionElsewhere(SessionId),
+    /// A session's state changed, each change on its own, for the system
+    /// notifications (`014` R9).
+    StateChanged {
+        id: SessionId,
+        prev: SessionState,
+        next: SessionState,
+    },
 }
 
 /// How processes start: the real adapter, or the scripted fake in tests.
@@ -558,7 +565,12 @@ impl AgentSessions {
                 if turn_ended || state.is_ended() {
                     self.dirty.insert(id.clone());
                 }
-                session.info.state = state;
+                let prev = std::mem::replace(&mut session.info.state, state.clone());
+                cx.emit(AgentSessionsEvent::StateChanged {
+                    id: id.clone(),
+                    prev,
+                    next: state,
+                });
             }
             SessionEvent::Connected(connected) => session.info.connected = connected,
             SessionEvent::Conversation(changes) => {
@@ -638,10 +650,16 @@ impl AgentSessions {
                 session.turn = turn;
             }
             SessionEvent::Ended { reason } => {
-                session.info.state = match reason {
+                let next = match reason {
                     Some(reason) => SessionState::Failed { reason },
                     None => SessionState::Done,
                 };
+                let prev = std::mem::replace(&mut session.info.state, next.clone());
+                cx.emit(AgentSessionsEvent::StateChanged {
+                    id: id.clone(),
+                    prev,
+                    next,
+                });
                 session.running_since = None;
                 session.redraw_status();
                 self.dirty.insert(id.clone());
@@ -1344,12 +1362,16 @@ impl crate::Shell {
         }
     }
 
-    /// Lists the saved sessions of the open workspace, shown as Done.
+    /// Lists the saved sessions of the open workspace, shown as Done; not
+    /// when Restore sessions is off, which keeps them saved (`014` R11).
     pub(crate) fn restore_sessions(
         &mut self,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.settings.resolve(None).startup.restore_sessions {
+            return;
+        }
         let Some(key) = self.workspace.key() else {
             return;
         };
@@ -1452,6 +1474,9 @@ impl crate::Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
+            AgentSessionsEvent::StateChanged { id, prev, next } => {
+                self.notify_state_change(id, prev, next, window, cx)
+            }
             AgentSessionsEvent::Read {
                 agent,
                 request,
@@ -2278,13 +2303,27 @@ pub(crate) mod window_tests {
         entries(cx, o, id).iter().position(pred).expect("the entry")
     }
 
+    /// Saves the sessions and empties the list, as after a restart.
+    pub(crate) fn forget_sessions(cx: &mut TestAppContext, o: &Opened) {
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.flush_sessions(cx)));
+        let agents = agents(cx, o);
+        cx.update(|cx| {
+            agents.update(cx, |a, _| {
+                a.shutdown_all();
+                a.sessions.clear();
+                a.selected = None;
+            })
+        });
+    }
+
     pub(crate) fn wait_idle(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
         wait_until(cx, "the turn to end", |cx| {
             state(cx, o, id) == SessionState::Idle
         });
     }
 
-    fn type_task(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str) {
+    pub(crate) fn type_task(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str) {
         let text = text.to_owned();
         with(cx, window, |w, cx| w.input(&text, cx));
         cx.run_until_parked();
@@ -3374,7 +3413,7 @@ pub(crate) mod window_tests {
         assert_eq!(cx.update(|cx| o.shell.read(cx).terminals.tabs.len()), 1);
     }
 
-    fn git(dir: &Path, args: &[&str]) {
+    pub(crate) fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .args(args)
             .current_dir(dir)

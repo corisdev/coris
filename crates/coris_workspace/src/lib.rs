@@ -13,6 +13,7 @@ mod file;
 pub mod palette;
 mod paths;
 mod state;
+pub mod updates;
 
 use std::path::{Path, PathBuf};
 

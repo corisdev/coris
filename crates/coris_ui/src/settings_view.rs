@@ -1,6 +1,7 @@
 //! The Settings tab (`007-settings`): a navigation column and the page of the
-//! current section. Agents is built here; the other sections are pages of
-//! their own specs and read "Not available yet" until then (research R5).
+//! current section. Agents is built here; General (`general_view`) and
+//! Keymap (`keymap_view`) are pages of their own specs; the others read "Not
+//! available yet" until theirs are built (research R5).
 
 use std::path::Path;
 
@@ -99,6 +100,7 @@ impl Shell {
                 agents_section(&entries, cx).into_any_element()
             }
             SettingsSection::Keymap => self.keymap_page(cx),
+            SettingsSection::General => self.general_page(cx),
             other => placeholder(other).into_any_element(),
         };
         div()
@@ -481,11 +483,12 @@ mod tests {
         assert_eq!(label(cx, o.window, "settings-nav-general"), "General");
         assert!(present(cx, o.window, "settings-agents"));
 
-        for id in [
-            "settings-nav-general",
-            "settings-nav-permissions",
-            "settings-nav-appearance",
-        ] {
+        // General has its page (`014`).
+        click(cx, o.window, "settings-nav-general");
+        assert!(label(cx, o.window, "settings-nav-general").ends_with("(current)"));
+        assert!(present(cx, o.window, "general-page"));
+        assert!(!present(cx, o.window, "settings-agents"));
+        for id in ["settings-nav-permissions", "settings-nav-appearance"] {
             click(cx, o.window, id);
             assert!(label(cx, o.window, id).ends_with("(current)"));
             assert!(present(cx, o.window, "settings-placeholder"));

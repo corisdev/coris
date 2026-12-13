@@ -555,6 +555,11 @@ pub trait Repository: Send + Sync {
     /// `git worktree remove`, refused while the worktree has changes. The
     /// branch is kept (FR-014).
     fn remove_worktree(&self, path: &Path) -> Result<(), GitError>;
+    /// Whether `branch` is merged into `into` (a branch or a remote-tracking
+    /// name such as `origin/main`): the tips differ and `into`'s tip descends
+    /// from `branch`'s. A fresh branch still at `into`'s tip is not merged;
+    /// a name that does not resolve gives `false` (`014` R10).
+    fn is_merged(&self, branch: &str, into: &str) -> Result<bool, GitError>;
 }
 
 /// One working tree of a repository.

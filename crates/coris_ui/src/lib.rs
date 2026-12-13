@@ -21,6 +21,7 @@ mod diff_view;
 mod editing;
 mod editor;
 mod files;
+mod general_view;
 mod git_panel;
 mod graph_view;
 mod history;
@@ -274,6 +275,7 @@ pub struct Shell {
     right_hidden: bool,
     /// The Keymap page and `keymap.json` (`017`).
     keymap: keymap_view::KeymapPage,
+    general: general_view::GeneralPage,
 }
 
 impl Shell {
@@ -398,6 +400,7 @@ impl Shell {
             sessions_hidden: false,
             right_hidden: false,
             keymap: keymap_view::KeymapPage::default(),
+            general: general_view::GeneralPage::default(),
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, _| {
             // Saved in the user's data, never in the folder (FR-019).
@@ -417,6 +420,8 @@ impl Shell {
                 this.diffs_status_changed(event.0, cx);
                 this.graph_status_changed(event.0, cx);
                 this.rebase_status_changed(event.0, cx);
+                // A refresh or a fetch may have merged a session's branch.
+                this.sweep_merged_worktrees(cx);
             },
         )
         .detach();
@@ -455,12 +460,14 @@ impl Shell {
         .detach();
         shell.focus.focus(window, cx);
         shell.init_keymap(window, cx);
+        shell.init_general(window, cx);
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
         shell.sync_git(window, cx);
         // Sessions first: the saved split names them.
         shell.restore_sessions(window, cx);
+        shell.sweep_merged_worktrees(cx);
         shell.apply_saved_layout(window, cx);
         shell
     }
@@ -599,6 +606,12 @@ impl Render for Shell {
             .as_deref()
             .filter(|_| self.settings_section == settings_view::SettingsSection::Keymap);
         let settings_status = in_settings.then(|| {
+            if self.settings_section == settings_view::SettingsSection::General {
+                return self
+                    .settings
+                    .file(self.general.scope_for_settings())
+                    .map(settings_view::short_path);
+            }
             keymap_written
                 .or(self.settings.last_written())
                 .map(settings_view::short_path)
