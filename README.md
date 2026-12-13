@@ -10,9 +10,25 @@ Built on [GPUI](https://github.com/zed-industries/gpui) through
 **Status:** early alpha. The app opens the main window shell with placeholder
 data; features arrive by milestone, see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Builds for macOS and Linux are on
-the [Releases](https://github.com/corisdev/coris/releases) page; they are not
-signed yet, so on macOS run `xattr -dr com.apple.quarantine Coris.app` after
-unzipping. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+the [Releases](https://github.com/corisdev/coris/releases) page (see
+[Install](#install)). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Install
+
+**macOS.** Download `coris-<version>-macos-<arch>.zip` (`aarch64` for Apple
+silicon, `x86_64` for Intel), unzip it and move `Coris.app` to `/Applications`.
+The app is signed ad hoc but not notarized, so macOS blocks the first launch.
+Either:
+
+- open it once, then choose **System Settings → Privacy & Security → Open
+  Anyway** and confirm; or
+- remove the quarantine flag: `xattr -dr com.apple.quarantine /Applications/Coris.app`.
+
+**Linux.** Download `coris-<version>-linux-x86_64.tar.gz`, unpack it and run
+`./coris`.
+
+**From source.** A build on your own machine is not quarantined; see
+[Build](#build).
 
 ## Build
 
