@@ -130,6 +130,12 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("git_panel::Commit", "Commit staged changes", Git),
         entry("editor::Save", "Save", Editor),
         entry("editor::CloseTab", "Close tab", Editor),
+        entry("editor::ToggleWordWrap", "Toggle word wrap", Editor),
+        entry(
+            "editor::ToggleMarkdownPreview",
+            "Toggle Markdown preview",
+            Editor,
+        ),
         entry("terminals::ShowTerminal", "Show terminal", Terminal),
         entry("terminals::NewTerminal", "New terminal", Terminal),
         entry("terminal::Copy", "Copy", Terminal),

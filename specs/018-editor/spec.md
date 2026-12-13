@@ -43,7 +43,7 @@ Not part of this feature:
 ### Session 2026-12-13 (design `e26a2e6`: `EditorDetails.dc.html`)
 
 - Q: Who owns the tab context menu? → A: This spec (User Story 7); its split items act through `011-split-view` User Story 4.
-- Q: Where does blame come from? → A: From the repository through `coris_git` reads (`git2`), never by running `git blame`; agent commits are told apart by the agent trailers or author Coris writes for agent sessions, else shown as ordinary authors. [NEEDS CLARIFICATION: how a commit is recognised as an agent's when the agent itself committed, e.g. by the `Co-Authored-By` trailer or by the session's worktree branch.]
+- Q: Where does blame come from? → A: From the repository through `coris_git` reads (`git2`), never by running `git blame`; every commit shows its author; Coris does not recognise agent commits (user, 2026-12-13: no trailer or branch heuristics, here or elsewhere).
 - Q: Does "Pin" make a preview tab permanent? → A: No preview tabs exist here (Clarifications above); Pin keeps a tab leftmost, shrunk to its icon, and not closed by Close Others, Close to the Right or Close All.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -183,9 +183,9 @@ The developer closes Coris and reopens the same workspace.
 
 **Acceptance Scenarios**:
 
-1. **Given** "Toggle File Blame" (editor toolbar, palette "File: Toggle File Blame", View › File Blame), **When** on, **Then** a gutter left of the line numbers shows author, relative age and short hash on the first line of each run from one commit, and a 3 px bar whose strength is the age (newest strongest); agent commits use the `agent` color.
+1. **Given** "Toggle File Blame" (editor toolbar, palette "File: Toggle File Blame", View › File Blame), **When** on, **Then** a gutter left of the line numbers shows author, relative age and short hash on the first line of each run from one commit, and a 3 px bar whose strength is the age (newest strongest). Agent commits are not told apart (the design's `agent` color is not used).
 2. **Given** the caret on a line, **When** blame is known, **Then** the line shows "<author>, <age> ago · <summary>" after the code in subtle text, whether or not the gutter is on.
-3. **Given** hover on a gutter entry or the inline text, **When** it rests, **Then** a commit card shows author, hash, summary, age, the session for agent commits, and Open in Git Graph, Show changes, Copy hash.
+3. **Given** hover on a gutter entry or the inline text, **When** it rests, **Then** a commit card shows author, hash, summary, age, and Open in Git Graph, Show changes, Copy hash.
 4. **Given** lines not committed yet, **When** blamed, **Then** they read "Not committed yet".
 5. **Given** a file outside any repository, an untracked file or a file over the editor's size limit, **When** the command runs, **Then** it is disabled with the reason.
 
@@ -227,6 +227,8 @@ The developer closes Coris and reopens the same workspace.
 - **FR-020**: (card 4) Blame MUST be read through `coris_git` with `git2`, off the UI thread, and recomputed after a save or a change of HEAD; `git2` types MUST NOT leave `coris_git`.
 - **FR-021**: (card 4) Blame of unsaved buffer lines MUST read "Not committed yet" and MUST NOT shift the blame of other lines.
 - **FR-022**: (card 4) Blame MUST be off by default and remembered per workspace.
+- **FR-023**: Long lines MUST wrap at the editor's edge when the setting `editor.word_wrap` (bool, default false, layered like `editor.auto_save`) is on. View › Word Wrap (`035-menu-bar`), Alt Z and the palette's "View: Toggle Word Wrap" MUST flip it in the user's settings and rewrap every open buffer (decided by the user, 2026-12-13).
+- **FR-024**: While the setting `editor.markdown_preview` (bool, default true, layered like `editor.word_wrap`) is on, a Markdown file (`.md`, `.markdown`) opened from the Explorer, by Open file in Changes, by a link in a preview, or restored with the workspace MUST show rendered (Markdown Preview); opened any other way (search, Go to file, restore) it shows as text, and a search match always shows the text. Cmd Shift V on macOS, Ctrl Shift V elsewhere, the path bar's "Show Source" / "Open Preview" and the palette's "Markdown: Toggle Preview" MUST switch the active Markdown file between the two. The preview renders the buffer, so unsaved edits show. Images MUST load only from local files, relative to the file; remote images (`https://`, `data:` …) MUST NOT be fetched, since the repository is untrusted. A relative link (`docs/ARCHITECTURE.md`, `../a.md#part`) MUST open that file in Coris, a missing one saying so; `http`, `https` and `mailto` links open in the system; anchors and other schemes do nothing. Ctrl Shift V changes the active tab only, not the setting. Not in the design (decided by the user, 2026-12-13).
 
 ### Key Entities
 

@@ -67,6 +67,10 @@ pub struct OpenDoc {
     disk: DiskVersion,
     saved: SavedMark,
     modified: bool,
+    /// Whether the buffer wraps, as last applied.
+    wrap: bool,
+    /// A Markdown file shown rendered instead of as text (Ctrl Shift V).
+    pub preview: bool,
     pub notice: Option<Notice>,
     /// Applied the first time the tab is shown.
     pending_line: Option<u32>,
@@ -153,6 +157,8 @@ pub struct Editors {
     docs: Vec<OpenDoc>,
     next: u64,
     auto_save: AutoSave,
+    /// `editor.word_wrap`; buffers take it when shown or toggled.
+    word_wrap: bool,
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
@@ -163,6 +169,7 @@ impl Editors {
             docs: Vec::new(),
             next: 1,
             auto_save: AutoSave::Off,
+            word_wrap: false,
         }
     }
 
@@ -197,6 +204,37 @@ impl Editors {
 
     pub fn set_auto_save(&mut self, mode: AutoSave) {
         self.auto_save = mode;
+    }
+
+    /// The wrap new and shown buffers take; see [`Self::apply_word_wrap`].
+    pub fn set_word_wrap(&mut self, wrap: bool) {
+        self.word_wrap = wrap;
+    }
+
+    /// Brings every open buffer to the current wrap.
+    pub fn apply_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wrap = self.word_wrap;
+        for doc in self.docs.iter_mut().filter(|d| d.wrap != wrap) {
+            doc.wrap = wrap;
+            doc.state
+                .update(cx, |s, cx| s.set_soft_wrap(wrap, window, cx));
+        }
+    }
+
+    /// Shows a Markdown file rendered or as text; other files stay text.
+    /// Returns whether it is rendered now.
+    pub fn set_preview(&mut self, id: DocId, preview: bool, cx: &mut Context<Self>) -> bool {
+        let Some(doc) = self.doc_mut(id) else {
+            return false;
+        };
+        doc.preview = preview && is_markdown(&doc.path);
+        cx.notify();
+        doc.preview
+    }
+
+    #[cfg(test)]
+    pub fn wraps(&self, id: DocId) -> Option<bool> {
+        self.doc(id).map(|d| d.wrap)
     }
 
     /// The text of a buffer.
@@ -234,7 +272,7 @@ impl Editors {
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
-                .soft_wrap(false)
+                .soft_wrap(self.word_wrap)
                 .default_value(text)
         });
         let subscription = cx.subscribe_in(
@@ -264,6 +302,8 @@ impl Editors {
             disk: loaded.disk,
             saved: SavedMark::new(&loaded.text),
             modified: false,
+            wrap: self.word_wrap,
+            preview: false,
             notice: None,
             pending_line: None,
             save_failed: false,
@@ -296,6 +336,7 @@ impl Editors {
 
     /// The tab is about to be shown: apply what waited for a window.
     pub fn show(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_word_wrap(window, cx);
         let Some(doc) = self.doc_mut(id) else { return };
         let line = doc.pending_line.take();
         let state = doc.state.clone();
@@ -316,7 +357,9 @@ impl Editors {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.doc(id) else { return };
+        // A match is shown in the text, not the rendered Markdown.
+        let Some(doc) = self.doc_mut(id) else { return };
+        doc.preview = false;
         let state = doc.state.clone();
         let text = state.read(cx).value().to_string();
         let ranges = matcher.ranges(&text);
@@ -701,6 +744,11 @@ pub struct TabInfo {
     pub modified: bool,
 }
 
+/// Whether `path` is a Markdown file, which can be shown rendered.
+pub fn is_markdown(path: &Path) -> bool {
+    language_for(path) == "markdown"
+}
+
 /// What the center column shows for the active file.
 pub struct FileView {
     pub id: DocId,
@@ -711,6 +759,10 @@ pub struct FileView {
     pub counter: Option<(usize, usize)>,
     /// "Agent change K of N", while agents have pending hunks in the file.
     pub agent: Option<(usize, usize)>,
+    /// For a Markdown file: whether it is shown rendered.
+    pub markdown: Option<bool>,
+    /// The file's folder, which relative image paths start from.
+    pub dir: PathBuf,
 }
 
 /// The id of a center tab's element.
@@ -754,12 +806,31 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         });
     }
     let crumbs = crumbs
+        .child(div().flex_1())
         .when_some(view.counter, |this, (current, total)| {
-            this.child(div().flex_1()).child(
+            this.child(
                 div()
                     .id("match-counter")
                     .aria_label(format!("Match {current} of {total}"))
                     .child(format!("Match {current} of {total}"))
+                    .test_support(),
+            )
+        })
+        .when_some(view.markdown, |this, preview| {
+            let label = if preview {
+                "Show Source"
+            } else {
+                "Open Preview"
+            };
+            this.child(
+                chip()
+                    .id("markdown-toggle")
+                    .aria_label(label)
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_markdown_preview(window, cx)
+                    }))
                     .test_support(),
             )
         })
@@ -871,7 +942,111 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 // place for Go Back (`008`, R17).
                 .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 .on_key_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
-                .child(Editor::new(&view.state).h(relative(1.))),
+                .map(|this| match view.markdown {
+                    Some(true) => this.child(markdown_preview(view, cx)),
+                    _ => this.child(Editor::new(&view.state).h(relative(1.))),
+                }),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// The local file a preview image reads, relative to the Markdown file's
+/// folder; none for a remote one (`https://`, `data:` …), which is not
+/// fetched.
+fn preview_image(dir: &Path, url: &str) -> Option<PathBuf> {
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    (!path.contains(':')).then(|| dir.join(path))
+}
+
+/// Where a link in a preview goes.
+#[derive(Debug, PartialEq, Eq)]
+enum PreviewLink {
+    /// A file of the project, relative to the Markdown file: opens in Coris.
+    File(PathBuf),
+    /// A web page or mail address: the system opens it.
+    External(String),
+    /// An anchor in the page or a scheme Coris does not follow.
+    Ignore,
+}
+
+fn preview_link(dir: &Path, url: &str) -> PreviewLink {
+    if let Some((scheme, _)) = url.split_once(':')
+        && !scheme.contains('/')
+        && scheme.len() > 1
+    {
+        return match scheme.to_ascii_lowercase().as_str() {
+            "http" | "https" | "mailto" => PreviewLink::External(url.to_owned()),
+            "file" => preview_link(dir, url.trim_start_matches("file://")),
+            _ => PreviewLink::Ignore,
+        };
+    }
+    let path = url.split(['#', '?']).next().unwrap_or_default();
+    if path.is_empty() {
+        return PreviewLink::Ignore;
+    }
+    PreviewLink::File(dir.join(path.replace("%20", " ")))
+}
+
+/// A Markdown file rendered, from the buffer so unsaved edits show. Images
+/// load only from local files, relative to the file; a remote image is not
+/// fetched, since the repository is untrusted.
+fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
+    use gpui_kit::{ImageSource, Resource};
+    let text = view.state.read(cx).value().to_string();
+    let dir = view.dir.clone();
+    let (link_dir, shell) = (view.dir.clone(), cx.entity().downgrade());
+    // The buffer's focus moves here, so the shell's keys (Ctrl Shift V,
+    // Save) still reach it while the text is hidden.
+    let focus = view.state.read(cx).focus_handle(cx);
+    div()
+        .id("markdown-preview")
+        .track_focus(&focus)
+        .size_full()
+        .overflow_y_scroll()
+        .font_family(cx.global::<Fonts>().ui.clone())
+        .text_size(size(theme::TEXT_MESSAGE))
+        .line_height(size(theme::LINE_HEIGHT_MESSAGE))
+        .child(
+            div()
+                .w_full()
+                .max_w(size(theme::CHAT_MAX_WIDTH))
+                .mx_auto()
+                .px(size(theme::SPACE_24))
+                .py(size(theme::SPACE_16))
+                .child(
+                    gpui_kit::component::text::TextView::markdown(
+                        SharedString::from(format!("markdown-{}", view.id.0)),
+                        text,
+                    )
+                    .selectable(true)
+                    .on_link_click(
+                        move |url, _, window, cx| match preview_link(&link_dir, url) {
+                            PreviewLink::File(path) if path.is_file() => {
+                                shell
+                                    .update(cx, |s, cx| s.open_file_preview(path, window, cx))
+                                    .ok();
+                            }
+                            PreviewLink::File(path) => {
+                                use gpui_kit::component::WindowExt as _;
+                                window.push_notification(
+                                    gpui_kit::component::notification::Notification::warning(
+                                        format!("{} does not exist", path.display()),
+                                    ),
+                                    cx,
+                                );
+                            }
+                            PreviewLink::External(url) => cx.open_url(&url),
+                            PreviewLink::Ignore => {}
+                        },
+                    )
+                    .image_source(move |uri| {
+                        match preview_image(&dir, uri.as_ref()) {
+                            Some(path) => ImageSource::Resource(Resource::Path(path.into())),
+                            None => ImageSource::from(|_: &mut Window, _: &mut App| None),
+                        }
+                    }),
+                ),
         )
         .test_support()
         .into_any_element()
@@ -919,7 +1094,7 @@ mod tests {
 
     use super::*;
     use crate::files::tests::{Opened, open_proj, write};
-    use crate::git_panel::tests::{click, present, with};
+    use crate::git_panel::tests::{click, label, present, with};
 
     fn sample(proj: &Path) {
         write(proj, "main.rs", "fn main() {}\n");
@@ -1108,6 +1283,74 @@ mod tests {
             tabs.into_iter().map(|t| t.label).collect::<Vec<_>>()
         });
         assert_eq!(labels, vec!["src/mod.rs", "web/mod.rs", "main.rs"]);
+    }
+
+    #[test]
+    fn preview_images_are_local_files_only() {
+        let dir = Path::new("/w/docs");
+        assert_eq!(preview_image(dir, "img/a.png"), Some(dir.join("img/a.png")));
+        assert_eq!(
+            preview_image(dir, "file:///w/a.png"),
+            Some(PathBuf::from("/w/a.png"))
+        );
+        assert_eq!(preview_image(dir, "https://example.com/a.png"), None);
+        assert_eq!(preview_image(dir, "data:image/png;base64,AAAA"), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_markdown_file_from_the_explorer_opens_rendered_and_toggles(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| {
+            write(p, "README.md", "# Title\n\nSome *text*.\n");
+            write(p, "main.rs", "fn main() {}\n");
+        });
+        click(cx, o.window, "files-row-proj-README.md");
+        assert!(present(cx, o.window, "markdown-preview"));
+        assert_eq!(label(cx, o.window, "markdown-toggle"), "Show Source");
+        with(cx, o.window, |w, cx| w.press(PREVIEW_TEST_KEY, cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "markdown-preview"));
+        assert_eq!(label(cx, o.window, "markdown-toggle"), "Open Preview");
+        click(cx, o.window, "markdown-toggle");
+        assert!(present(cx, o.window, "markdown-preview"));
+        // Other files open as text, with no toggle.
+        click(cx, o.window, "files-row-proj-main.rs");
+        assert!(!present(cx, o.window, "markdown-preview"));
+        assert!(!present(cx, o.window, "markdown-toggle"));
+        // Opened another way (search, Go to file), Markdown is text too.
+        click(cx, o.window, "close-tab-1");
+        open(cx, &o, "README.md");
+        assert!(!present(cx, o.window, "markdown-preview"));
+    }
+
+    #[cfg(target_os = "macos")]
+    const PREVIEW_TEST_KEY: &str = "cmd-shift-v";
+    #[cfg(not(target_os = "macos"))]
+    const PREVIEW_TEST_KEY: &str = "ctrl-shift-v";
+
+    #[gpui_kit::test]
+    fn alt_z_toggles_word_wrap_in_the_user_settings_and_every_buffer(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        let wraps = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let shell = o.shell.read(cx);
+                (
+                    shell.editors.read(cx).wraps(DocId(1)),
+                    shell.editor_settings().word_wrap,
+                )
+            })
+        };
+        assert_eq!(wraps(cx), (Some(false), false));
+        with(cx, o.window, |w, cx| w.press("alt-z", cx));
+        cx.run_until_parked();
+        assert_eq!(wraps(cx), (Some(true), true));
+        // A file opened now wraps too.
+        open(cx, &o, "other.rs");
+        let second = cx.update(|cx| o.shell.read(cx).editors.read(cx).wraps(DocId(2)));
+        assert_eq!(second, Some(true));
+        with(cx, o.window, |w, cx| w.press("alt-z", cx));
+        cx.run_until_parked();
+        assert_eq!(wraps(cx), (Some(false), false));
     }
 
     #[gpui_kit::test]
@@ -1415,6 +1658,58 @@ mod tests {
             cx.update(|cx| editors(&o, cx).read(cx).text(tabs[0].id, cx).unwrap()),
             "// other\n"
         );
+    }
+
+    #[test]
+    fn preview_links_open_files_and_hand_web_links_to_the_system() {
+        let dir = Path::new("/w/docs");
+        assert_eq!(
+            preview_link(dir, "../CONTRIBUTING.md"),
+            PreviewLink::File(dir.join("../CONTRIBUTING.md"))
+        );
+        assert_eq!(
+            preview_link(dir, "guide%20one.md#install"),
+            PreviewLink::File(dir.join("guide one.md"))
+        );
+        assert_eq!(
+            preview_link(dir, "file:///w/a.md"),
+            PreviewLink::File(PathBuf::from("/w/a.md"))
+        );
+        assert_eq!(
+            preview_link(dir, "https://example.com"),
+            PreviewLink::External("https://example.com".into())
+        );
+        assert_eq!(
+            preview_link(dir, "mailto:a@b.c"),
+            PreviewLink::External("mailto:a@b.c".into())
+        );
+        assert_eq!(preview_link(dir, "#install"), PreviewLink::Ignore);
+        assert_eq!(
+            preview_link(dir, "javascript:alert(1)"),
+            PreviewLink::Ignore
+        );
+    }
+
+    #[gpui_kit::test]
+    fn markdown_is_restored_rendered_and_the_setting_turns_it_off(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "README.md", "# Title\n"));
+        click(cx, o.window, "files-row-proj-README.md");
+        act(cx, &o, |s, _, cx| s.save_layout(cx));
+        let proj = o.proj();
+        let reopen = |cx: &mut TestAppContext| {
+            let proj = proj.clone();
+            act(cx, &o, move |s, w, cx| {
+                s.open_workspace(Workspace::single(proj), w, cx)
+            });
+        };
+        reopen(cx);
+        assert!(present(cx, o.window, "markdown-preview"));
+        // Off: the Explorer and a restored workspace show the text.
+        settings(&proj, r#""markdown_preview": false"#);
+        reopen(cx);
+        assert!(!present(cx, o.window, "markdown-preview"));
+        click(cx, o.window, "files-row-proj-README.md");
+        assert!(!present(cx, o.window, "markdown-preview"));
     }
 
     #[gpui_kit::test]

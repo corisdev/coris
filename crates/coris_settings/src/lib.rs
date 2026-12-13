@@ -208,6 +208,11 @@ pub struct EditorSettings {
     pub auto_save: AutoSave,
     /// Ask before closing a tab with unsaved changes.
     pub confirm_close_unsaved: bool,
+    /// Wrap long lines at the edge of the editor (View › Word Wrap, Alt Z).
+    pub word_wrap: bool,
+    /// Markdown files opened from the Explorer or Changes, and restored
+    /// with the workspace, show rendered.
+    pub markdown_preview: bool,
 }
 
 impl Default for EditorSettings {
@@ -215,6 +220,8 @@ impl Default for EditorSettings {
         Self {
             auto_save: AutoSave::Off,
             confirm_close_unsaved: true,
+            word_wrap: false,
+            markdown_preview: true,
         }
     }
 }

@@ -14,7 +14,10 @@ use crate::dialog::{self, SaveChanges};
 use crate::editor::{DocId, Editors};
 use crate::{CenterTab, Shell};
 
-actions!(editor, [Save, CloseTab]);
+actions!(
+    editor,
+    [Save, CloseTab, ToggleWordWrap, ToggleMarkdownPreview]
+);
 
 pub const CONTEXT: &str = "Shell";
 
@@ -27,11 +30,17 @@ const CLOSE_KEY: &str = "cmd-w";
 const SAVE_KEY: &str = "ctrl-s";
 #[cfg(not(target_os = "macos"))]
 const CLOSE_KEY: &str = "ctrl-w";
+#[cfg(target_os = "macos")]
+const PREVIEW_KEY: &str = "cmd-shift-v";
+#[cfg(not(target_os = "macos"))]
+const PREVIEW_KEY: &str = "ctrl-shift-v";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SAVE_KEY, Save, Some(CONTEXT)),
         KeyBinding::new(CLOSE_KEY, CloseTab, Some(CONTEXT)),
+        KeyBinding::new("alt-z", ToggleWordWrap, Some(CONTEXT)),
+        KeyBinding::new(PREVIEW_KEY, ToggleMarkdownPreview, Some(CONTEXT)),
     ]);
 }
 
@@ -47,8 +56,32 @@ impl Shell {
     }
 
     pub(crate) fn sync_editor_settings(&mut self, cx: &mut Context<Self>) {
-        let mode = self.editor_settings().auto_save;
-        self.editors.update(cx, |e, _| e.set_auto_save(mode));
+        let settings = self.editor_settings();
+        self.editors.update(cx, |e, _| {
+            e.set_auto_save(settings.auto_save);
+            e.set_word_wrap(settings.word_wrap);
+        });
+    }
+
+    /// View › Word Wrap (Alt Z): flips `editor.word_wrap` in the user's
+    /// settings, like VS Code, and rewraps every open buffer.
+    pub(crate) fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wrap = !self.editor_settings().word_wrap;
+        let written = self.settings.write(
+            coris_settings::Scope::User,
+            "editor.word_wrap",
+            serde_json::Value::Bool(wrap),
+        );
+        if let Err(error) = written {
+            window.push_notification(
+                Notification::warning(format!("Could not save Word Wrap: {error}")),
+                cx,
+            );
+            return;
+        }
+        self.apply_settings_change(cx);
+        self.editors
+            .update(cx, |e, cx| e.apply_word_wrap(window, cx));
     }
 
     pub(crate) fn active_doc(&self) -> Option<DocId> {
@@ -66,6 +99,36 @@ impl Shell {
             Ok(id) => self.select_doc(id, window, cx),
             Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
         }
+    }
+
+    /// Opens `path`; a Markdown file shows rendered when
+    /// `editor.markdown_preview` is on (from the Explorer, Open file in
+    /// Changes and links in a preview).
+    pub(crate) fn open_file_preview(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file(path, window, cx);
+        let preview = self.editor_settings().markdown_preview;
+        if let Some(id) = self.active_doc().filter(|_| preview) {
+            self.editors.update(cx, |e, cx| e.set_preview(id, true, cx));
+        }
+    }
+
+    /// Ctrl Shift V: the active Markdown file between rendered and text.
+    pub(crate) fn toggle_markdown_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.active_doc() else { return };
+        let preview = self.editors.update(cx, |e, cx| {
+            let on = e.doc(id).is_some_and(|d| d.preview);
+            e.set_preview(id, !on, cx)
+        });
+        // Back to the text: the caret is where typing goes.
+        if !preview {
+            self.editors.update(cx, |e, cx| e.show(id, window, cx));
+        }
+        cx.notify();
     }
 
     pub(crate) fn select_doc(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
@@ -287,11 +350,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let mut ids = Vec::new();
+        let preview = self.editor_settings().markdown_preview;
         for tab in &layout.open_tabs {
             let path = Path::new(&tab.root).join(&tab.path);
             let id = self.editors.update(cx, |editors, cx| {
                 let id = editors.open(&path, window, cx).ok()?;
                 editors.set_pending_line(id, tab.line);
+                editors.set_preview(id, preview, cx);
                 Some(id)
             });
             ids.push(id);

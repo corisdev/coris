@@ -278,6 +278,20 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .expect("the window is open");
         wait(&mut cx);
     }
+    // `open=<path>` opens a file of the folder as the Explorer does (a
+    // Markdown file rendered).
+    if view == "open" {
+        let path = folder.join(query);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_file_preview(path, window, cx))
+        })
+        .expect("the window is open");
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+    }
     // `changes=split` (or `changes=unified`) opens the first repository's
     // Changes as one diff, in that mode.
     if view == "changes" && matches!(query, "split" | "unified") {

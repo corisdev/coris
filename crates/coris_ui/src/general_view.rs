@@ -343,6 +343,9 @@ impl Shell {
             );
         }
         self.apply_settings_change(cx);
+        // Word wrap applies to the open files at once.
+        self.editors
+            .update(cx, |e, cx| e.apply_word_wrap(window, cx));
     }
 
     /// Sends a system notification when a session's state change deserves
@@ -561,6 +564,22 @@ impl Shell {
                     "Shows the Save changes dialog",
                     "editor.confirm_close_unsaved",
                     s.editor.confirm_close_unsaved,
+                    cx,
+                ),
+                self.switch_row(
+                    "wrap",
+                    "Word wrap",
+                    "Long lines wrap at the edge of the editor (Alt Z)",
+                    "editor.word_wrap",
+                    s.editor.word_wrap,
+                    cx,
+                ),
+                self.switch_row(
+                    "preview",
+                    "Markdown preview",
+                    "Markdown files opened from Files or Changes show rendered",
+                    "editor.markdown_preview",
+                    s.editor.markdown_preview,
                     cx,
                 ),
             ],
@@ -1444,6 +1463,7 @@ pub(crate) mod tests {
             ("restore", "restore_sessions"),
             ("ignore", "hide_ignored"),
             ("confirm", "confirm_close_unsaved"),
+            ("preview", "markdown_preview"),
         ] {
             let switch = format!("general-switch-{id}");
             assert_eq!(label(cx, o.window, &switch), "On", "{id}");
@@ -1454,6 +1474,11 @@ pub(crate) mod tests {
                 "{id}"
             );
         }
+        // Word wrap starts off.
+        assert_eq!(label(cx, o.window, "general-switch-wrap"), "Off");
+        click(cx, o.window, "general-switch-wrap");
+        assert_eq!(label(cx, o.window, "general-switch-wrap"), "On");
+        assert!(read(&user_file(&o)).contains("\"word_wrap\": true"));
         assert_eq!(
             label(cx, o.window, "status-saved"),
             format!("Saved to {}", short_path(&user_file(&o)))
