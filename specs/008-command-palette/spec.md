@@ -4,13 +4,11 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented (symbols wait for `019-lsp`); design `de6c5d2` and `b0b3d17` specified, not built: User Stories 4 to 6, FR-010 to FR-015
+**Status**: Implemented (symbols wait for `019-lsp`; FR-012, menu items as commands, waits for `035-menu-bar`)
 
 **Input**: One field to jump to a session, file or symbol, or run a command. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`
-
-**Design sync pending**: `b0b3d17` (command center and quick pick `de6c5d2`; menu items as commands `b0b3d17`); the Design reference moves there once User Stories 4 to 6 are built
+**Design reference**: `corisdev/coris-design` @ `b0b3d17`
 
 **Screens**: `screens/CommandPalette.dc.html`; `screens/SettingsKeymap.dc.html` (bindings); from `de6c5d2` also `screens/Main.dc.html` (the command center in the title bar); `screens/MenuBar.dc.html` (rules: every menu item is a command)
 
@@ -35,7 +33,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - Q: What replaces the palette of User Story 1? → A: A quick pick after VS Code, opened from the command center in the title bar, with three modes: Files (Ctrl P), Commands (`>` or Ctrl Shift P) and Recent (Ctrl R). User Stories 4 to 6 replace User Story 1, scenarios 1, 2 and 7, User Story 2, scenarios 2 and 3, and FR-001.
 - Q: Does Ctrl K still open the palette? → A: No. Ctrl K is left free as the first step of chords (Ctrl K Ctrl W, Ctrl K U); `017-settings-keymap` drops it from the defaults.
 - Q: Which prefixes exist now? → A: `>` commands, `%` search for text (hands the query to `010-search`), `#` go to session, `@` go to symbol in the active editor, `?` lists the modes. The old `@` for symbols of the whole workspace becomes "Go to Symbol in Workspace…" (Ctrl T) of the Go menu, still served by `019-lsp`.
-- Q: Where do Go Back and Go Forward take the user? → A: [NEEDS CLARIFICATION: recommended: through a per-window history of places, where a place is an editor tab with its caret line or a session's Chat tab; a jump of more than 10 lines in one file counts as a new place, as in VS Code.]
+- Q: Where do Go Back and Go Forward take the user? → A: Through a per-window history of places, where a place is an editor tab with its caret line or a session's Chat tab. A jump of more than 10 lines in one file counts as a new place, as in VS Code. Only the app's own jumps are recorded (opening or switching to a file, a search match, a symbol, a session); a click or key inside a file is not.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -106,7 +104,7 @@ The centre of the title bar is a box with the workspace name; clicking it or pre
 
 **Acceptance Scenarios**:
 
-1. **Given** the title bar, **When** it renders, **Then** the command center is Go Back and Go Forward (26 × 26, Alt ← and Alt →; Forward dimmed when there is nothing ahead) and a 420 × 26 box, radius 6, `sunken` with a `border` outline, a search icon and the name of the open folder or workspace centred ("shop-platform (Workspace)"), in `muted` at 12.
+1. **Given** the title bar, **When** it renders, **Then** the command center is Go Back and Go Forward (26 × 26, Alt ← and Alt →; Forward dimmed when there is nothing ahead) and a 420 × 26 box, radius 6, `sunken` with a `border-strong` outline, a search icon and the name of the open folder or workspace centred ("shop-platform (Workspace)"), in `foreground` at 12.
 2. **Given** a click on the box or Ctrl P, **When** the quick pick opens, **Then** it is 600 wide, anchored at the top over the command center, with no dimmed backdrop; the input has focus.
 3. **Given** an empty input in Files mode, **When** it renders, **Then** it lists the mode rows (Go to File · Ctrl P, Show and Run Commands `>` · Ctrl Shift P, Search for Text `%`, Go to Session `#`, Go to Symbol in Editor `@` · Ctrl Shift O, Open Recent · Ctrl R, More `?`), each 24 high at 13 with key chips on the right, then the recently opened sessions and files, the first marked "recently opened"; a session row reads "session · <folder> · <agent>", a file row "<folder> · <path>".
 4. **Given** typed text, **When** it does not start with a prefix, **Then** the mode rows are hidden and sessions and files are filtered by name; "No matching results" when none match.
@@ -153,7 +151,7 @@ The centre of the title bar is a box with the workspace name; clicking it or pre
 - No results: the palette shows a single line saying nothing matches.
 - More results than fit: the list scrolls and the highlighted row stays in view.
 - The same file name in two folders: both rows appear, told apart by the folder column.
-- A command that cannot run now (for example language servers for a folder that has none): it is not listed.
+- A command that cannot run now (for example Split Right while already split): it is listed; choosing it shows why and runs nothing (User Story 5, scenario 2).
 
 ## Requirements *(mandatory)*
 
@@ -204,13 +202,16 @@ Editing key bindings, recently used ordering beyond the empty-query list (Clarif
 | COMMANDS | "Language servers: turn off for api" | Not listed | Language servers come with `019-lsp`. |
 | COMMANDS | "New session · Ctrl N" | "New session" with no key | `cmd-n` is "Reject hunk" in the shell (`027`); settling the key belongs to `017-settings-keymap`. |
 | Group headings | Letter spacing 0.06em | No letter spacing | GPUI has no letter-spacing style. |
+| Go Back / Go Forward keys (macOS) | Alt ← / Alt → | ⌃- / ⌃⇧- (Linux keeps Alt ← / Alt →) | ⌥← and ⌥→ move by word in every text field on macOS. |
+| Files placeholder | "Search files by name (append : to go to line or @ to go to symbol)" | "Search files and sessions by name" | Going to a line and file-then-symbol queries are not in this spec. |
+| Title bar workspace chip | Removed | Kept until `035-menu-bar` gives its items a home | `001` Clarifications 2026-12-13. |
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- **SC-002**: At 1440×900 the palette is 640 wide, 96 from the top, with a 48-high input and 34-high rows, matching `CommandPalette.dc.html` within 1 px.
+- **SC-002**: At 1440×900 the quick pick is 600 wide, 4 from the top, with a 28-high input and 24-high rows (Part A: 640 wide, 96 from the top, 48-high input, 34-high rows), matching `CommandPalette.dc.html` within 1 px.
 - **SC-003**: Window tests show opening, filtering, prefixes, keyboard movement, Enter and Escape, with a temporary folder, the fake agent and sample symbols.
 - **SC-004** (Part B): In a workspace of 100,000 files whose file list is already known (from an earlier open, or once the walk has finished), the results for a keystroke appear within 200 ms. While the first walk is running, typing never waits and files appear as they are found.
 

@@ -63,3 +63,73 @@ open --type--> open(ranking…) --results--> open(results, highlight kept by key
 open --Esc / backdrop / Ctrl K--> closed (focus restored)
 open --Enter / click row--> closed (focus to the shell) → record recent → act on item
 ```
+
+---
+
+# Part C: quick pick and command center (design `de6c5d2`, `b0b3d17`)
+
+Changes to the types above, and the new ones. See research R12 to R19. The spec's **Recent entry** is the existing `RecentWorkspace`. Its **Place** is `nav::Place`.
+
+## `coris_workspace::palette` (changed)
+
+| Type | Change |
+|---|---|
+| `Mode` (new) | `Files`, `Commands`, `Recent`. The mode the quick pick was opened in. Typing `>` in Files mode moves to `Commands`; an empty input in Commands mode moves back to `Files` (R13). |
+| `Scope` | Now `Files` (sessions and files), `Commands`, `Sessions`, `Symbols` (the active editor's), `Text`, `Help` and `Recent`. `All` is removed. |
+| `Query` | `Query::parse(mode, input)`. In `Mode::Files` a leading `>`, `%`, `#`, `@` or `?` gives `Commands`, `Text`, `Sessions`, `Symbols` or `Help`, and anything else gives `Files`. `Mode::Commands` always gives `Commands`, with the `>` stripped if present. `Mode::Recent` gives `Recent` with the whole input as text. `text` is the rest, trimmed. |
+| `Group` | Unchanged: `Sessions`, `Files`, `Symbols` and `Commands`. Recent workspaces are not `ItemKey`s; their rows are built in `coris_ui` (below). |
+| `rank` | For `Scope::Files`, each group keeps its best `GROUP_LIMIT` and the two are merged by score. Ties go to sessions, then to the R3 ties. Other scopes are unchanged. |
+| `recent_order` | Returns recents in stored order (newest first) across groups, not grouped. For `Scope::Commands`, `command_order(recents, all_ids)` returns the recent command ids first, then the remaining ids in table order (R14). |
+
+## `coris_workspace::nav` (new)
+
+| Type | Fields | Notes |
+|---|---|---|
+| `Place` | `File { path: PathBuf, line: u32 }` or `Session(String)` | `path` is absolute; `line` starts at 0, the editor's caret line. |
+| `History` | `places: Vec<Place>`, `at: usize` | Places behind `at` are Back, places after it are Forward. |
+
+Functions on `History`:
+
+- `visit(place)`. When the current place is a `File` with the same path and the lines are at most `NAV_JUMP_LINES` (10) apart, it sets the line. Otherwise it drops `places[at+1..]`, pushes, trims the front to `NAV_LIMIT` (50) and moves `at` to the end.
+- `set_line(line)` sets the current `File` place's line; it does nothing for a session.
+- `back(is_live: impl Fn(&Place) -> bool) -> Option<Place>` and `forward(…)` step over places that are no longer live and return the first live one, moving `at` to it. If there is none, they return `None` and leave `at` unchanged.
+- `can_back()` and `can_forward()` say whether a place exists in that direction, live or not, so the buttons stay cheap.
+- `clear()` is called when the workspace changes.
+
+## `coris_workspace::state` (changed)
+
+- `RecentWorkspace::is_workspace_file(&self) -> bool` is true for a `file:` key. No schema change: the version stays 3 and the `recent` table is reused (FR-013).
+
+## `coris_ui::palette` (changed)
+
+| Type | Change |
+|---|---|
+| `Palette` | Gains `mode: Mode`, `modes_shown: bool` (Files scope, empty text), and `recent_workspaces: Vec<RecentRow>`. It also gains `active_file: Option<PathBuf>` for `@` (R13) and `pointed: Option<usize>` for ×. `only_files` is removed: Files mode is the default now. |
+| `PaletteEvent` | Gains `Remove(WorkspaceKey)`, `OpenRecent { path: PathBuf, new_window: bool }`, `SearchText(String)` and `SetMode(Mode)`. `Choose(ItemKey)` stays. |
+| `Highlight` (new, replaces `Option<ItemKey>`) | `Mode(char)` (a mode row, keyed by its prefix; Go to File and Open Recent use `'f'` and `'r'`), `Item(ItemKey)`, `Recent(WorkspaceKey)`, or `Text`. It is kept by identity across results (FR-006). |
+| `ModeRow` (const table) | `name`, `prefix: Option<char>`, `action: Option<fn() -> Box<dyn Action>>` (for key caps), `target: Mode or prefix`. These are the seven rows of US4.3, in design order. |
+| `RecentRow` | `key: WorkspaceKey`, `path: PathBuf`, `name: SharedString` (with " (Workspace)"), `parent: SharedString` (`short_path`), `workspace: bool`. |
+| `PaletteCommand` | `area` becomes `category`. `available` returns `Result<(), &'static str>`, where the error is the reason shown (R15). |
+| `Row` | `kind` is removed and replaced by `icon` (session dot, file) and `tag: SharedString` ("recently opened", "recently used", "folders & workspaces"). `detail` holds the "session · folder · agent" or "folder · path" text. |
+| `Shell.nav` (new) | `nav::History`, per window (R17). |
+
+## State transitions
+
+```text
+closed --Ctrl P / click box--> open(Files, "")       : mode rows + recent sessions and files
+closed --Ctrl Shift P--------> open(Commands, ">")   : recent commands first, then all
+closed --Ctrl Shift O--------> open(Files, "@")      : active editor's symbols
+closed --Ctrl R--------------> open(Recent, "")      : recent folders and workspaces
+closed --Ctrl K--------------> closed                (FR-010)
+open(Files, "")  --type ">"-------------> open(Commands, ">")
+open(Commands, ">") --Backspace----------> open(Files, "")
+open(any) --footer button / opening key--> open(that mode, its prefix)
+open(Files, "") --choose mode row--------> open(Files or Recent, its prefix)
+open(Commands) --choose unavailable------> open(Commands) + warning (R15)
+open(Recent) --×-------------------------> open(Recent) minus that row (forget_recent)
+open --Esc / click outside----------------> closed, focus restored
+open --Enter / click-----------------------> closed, then: open item / run command / search text /
+                                             open recent here (after unsaved check) or in a new window
+
+history: visit → at = end | back → at moves to the previous live place | forward → the next live place
+```

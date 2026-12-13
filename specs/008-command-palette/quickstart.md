@@ -31,3 +31,48 @@ Open the palette (Ctrl K) before taking the shot, or add a `palette=<query>` mod
 9. On Linux, focus a terminal running `bash`, type text, and press Ctrl K. Bash kills the line and the palette does not open; Ctrl Shift P does not open it either.
 10. In a large folder (for example a checkout of the Linux kernel), type quickly. Typing never stalls, and results update as the walk proceeds (SC-004).
 11. Quit and reopen the workspace. With an empty query, the palette still lists the recent items.
+
+---
+
+# Part C: quick pick and command center
+
+## Automated
+
+```sh
+cargo test -p coris_workspace palette
+cargo test -p coris_workspace nav
+cargo test -p coris_workspace state
+cargo test -p coris_ui palette
+cargo test -p coris_ui terminals
+```
+
+Then run the full gates. Expected: every test passes, and `keymap_view` tests that pressed `TOGGLE_KEY` now use `FILES_KEY` (research R18).
+
+## Visual
+
+Take the main window shot and a shot with the quick pick open in each mode (add a `quick-pick=<files|commands|recent>` mode to the `shot` example). Compare them at 1440×900 with `Main.dc.html` (the command center) and `CommandPalette.dc.html` at `de6c5d2`, within 1 px. The sizes are in [contracts/ui.md](contracts/ui.md), Part C.
+
+## By hand (`cargo run -p coris -- <workspace file with two git folders>`)
+
+1. **The title bar.** It shows Back and Forward (both dimmed) and a 420 box reading "<name> (Workspace)". With no folder open (`009-welcome`), the box reads "No workspace open".
+2. **Ctrl K** (⌘K) does nothing. **Ctrl P** (⌘P) opens the quick pick under the title bar, with no dimming. It shows seven mode rows with key caps, then the recent sessions and files, the first tagged "recently opened".
+3. **Filtering.** Type part of a file name. The mode rows go away and the best match is first, shown as "<folder> · <path>". Enter opens it.
+4. **Back and Forward.** Open a second file the same way, and then a session.
+   - Alt ← (⌃- on macOS) goes back to the second file, then to the first. Forward is no longer dimmed.
+   - Alt → (⌃⇧- on macOS) goes forward again.
+5. **Commands.** Press **Ctrl Shift P**: the input holds `>`, and the command you ran last is first, tagged "recently used". Type "split" and run "View: Split Right".
+   - Open Commands again and choose "View: Split Right" a second time. A warning says it is not available, and the quick pick stays open.
+   - Press Backspace on `>`: Files mode, with the mode rows back.
+6. **The other prefixes.**
+   - `#` lists sessions only.
+   - `%refund` then Enter opens the Search view with "refund" searched.
+   - `?` lists the modes.
+   - `@` with a file open shows "No matching results" until `019-lsp`.
+7. **Recent mode.** Press **Ctrl R** (⌃R on macOS). The recent folders and workspaces are listed with their paths, the open one left out, the first tagged "folders & workspaces".
+   - Point at a row and press ×: it leaves the list, and the folder is still on disk.
+   - Ctrl+Enter (⌘↩) on another row opens it in a new window.
+   - Enter on a third row, with an unsaved editor tab open, first asks about the unsaved tab, then replaces the workspace in this window.
+8. **The terminal.**
+   - On Linux, in a focused terminal running `bash`, Ctrl R starts bash's reverse search and Alt ← reaches the shell; neither moves the window.
+   - On macOS, ⌃R reaches the shell.
+9. **Closing.** A click anywhere outside the quick pick closes it, and focus returns where it was.
