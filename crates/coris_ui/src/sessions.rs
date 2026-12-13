@@ -174,7 +174,8 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
 
     div()
         .id("sessions")
-        .w(size(theme::LEFT_SIDEBAR_WIDTH))
+        .relative()
+        .w(size(shell.sessions_width))
         .flex_shrink_0()
         .flex()
         .flex_col()
@@ -214,6 +215,12 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         )
         .child(list)
         .child(crate::agent_usage::section(shell, cx))
+        .child(crate::panels::handle(crate::panels::Side::Sessions, cx))
+        .children(crate::panels::width_label(
+            shell,
+            crate::panels::Side::Sessions,
+            cx,
+        ))
         .test_support()
 }
 

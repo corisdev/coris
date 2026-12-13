@@ -222,8 +222,48 @@ pub struct Layout {
     pub split: Option<SplitLayout>,
     /// Session groups folded in the sidebar, by folder root; "" is "Other".
     pub collapsed_sessions: Vec<String>,
+    /// Dragged widths of the sessions and right sidebars (`003` US6).
+    pub sessions_width: Option<f32>,
+    pub right_width: Option<f32>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The widths a side panel can be dragged to (`003` FR-010), in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelRange {
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+/// The sessions sidebar.
+pub const SESSIONS_PANEL: PanelRange = PanelRange {
+    min: 200.,
+    default: 264.,
+    max: 420.,
+};
+/// The right sidebar.
+pub const RIGHT_PANEL: PanelRange = PanelRange {
+    min: 240.,
+    default: 320.,
+    max: 560.,
+};
+/// The narrowest the center column gets from a drag.
+pub const CENTER_MIN_WIDTH: f32 = 480.;
+
+impl PanelRange {
+    /// The width a drag to `wanted` gives, when `room` is what the center
+    /// column can give up; `None` when `wanted` is below the minimum, which
+    /// snaps the panel closed.
+    pub fn drag(&self, wanted: f32, room: f32) -> Option<f32> {
+        (wanted >= self.min).then(|| wanted.min(self.max).min(room).max(self.min))
+    }
+
+    /// A saved width, kept inside the range; the default when none is saved.
+    pub fn restore(&self, saved: Option<f32>) -> f32 {
+        saved.map_or(self.default, |w| w.clamp(self.min, self.max))
+    }
 }
 
 /// The two panes of a split center column: the session each shows, by id.
@@ -250,6 +290,23 @@ mod tests {
                 p
             })
             .collect()
+    }
+
+    #[test]
+    fn a_panel_drag_stays_in_range_and_snaps_closed_below_it() {
+        let r = SESSIONS_PANEL;
+        assert_eq!(r.drag(300., 1000.), Some(300.));
+        assert_eq!(r.drag(900., 1000.), Some(420.), "the maximum");
+        assert_eq!(
+            r.drag(400., 350.),
+            Some(350.),
+            "the center keeps its minimum"
+        );
+        assert_eq!(r.drag(250., 100.), Some(200.), "never below the minimum");
+        assert_eq!(r.drag(199., 1000.), None, "snaps closed");
+        assert_eq!(r.restore(None), 264.);
+        assert_eq!(r.restore(Some(9999.)), 420.);
+        assert_eq!(RIGHT_PANEL.restore(Some(10.)), 240.);
     }
 
     #[test]

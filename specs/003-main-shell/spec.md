@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented (the visual check against the design and the quickstart walk are still to do, T028 and T029); design `b0b3d17` specified, not built: User Stories 5 and 6, FR-009 to FR-011
+**Status**: Implemented (the visual check against the design and the quickstart walk are still to do, T028 and T029); design `b0b3d17` specified; User Story 6 built (FR-010, FR-011), User Story 5 and FR-009 not built
 
 **Input**: Build the main window to the layout of the design's `Main` screen, with placeholder data. Depends on `002-rebrand-coris`.
 
@@ -104,7 +104,7 @@ The title bar drops the workspace chip and the "Jump to…" field: from left to 
 
 ### User Story 6 - Resize the three panels (Priority: P2)
 
-*`EditorDetails.dc.html` card 3. Not built yet.*
+*`EditorDetails.dc.html` card 3. Built for the two sidebars (scenarios 1–4). The handle is the design system's (`gpui-component` `resize_handle`): a 5 px band hugging the border, whose 3 px indicator shows on hover without the 150 ms delay. Scenario 5 waits for the terminal split and `032-merge-editor`.*
 
 The developer drags the border between the sessions sidebar and the center, or between the center and the right sidebar, to make room.
 

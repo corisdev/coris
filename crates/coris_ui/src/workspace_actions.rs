@@ -184,12 +184,16 @@ impl Shell {
         self.save_open_tabs(&mut layout, cx);
         self.save_split(&mut layout, cx);
         layout.collapsed_sessions = self.collapsed_sessions.iter().cloned().collect();
+        layout.sessions_width = Some(self.sessions_width);
+        layout.right_width = Some(self.right_width);
         let _ = self.state.save_layout(&key, &layout);
     }
 
     /// Applies the layout saved for the open workspace, if there is one.
     pub(crate) fn apply_saved_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.split = None;
+        self.sessions_width = coris_workspace::SESSIONS_PANEL.default;
+        self.right_width = coris_workspace::RIGHT_PANEL.default;
         let Some(key) = self.workspace.key() else {
             return;
         };
@@ -202,6 +206,8 @@ impl Shell {
         self.restore_open_tabs(&layout, window, cx);
         self.restore_split(&layout, cx);
         self.collapsed_sessions = layout.collapsed_sessions.iter().cloned().collect();
+        self.sessions_width = coris_workspace::SESSIONS_PANEL.restore(layout.sessions_width);
+        self.right_width = coris_workspace::RIGHT_PANEL.restore(layout.right_width);
         cx.notify();
     }
 

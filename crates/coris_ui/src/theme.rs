@@ -80,8 +80,9 @@ pub const ROW_HEIGHT: f32 = 26.;
 pub const ROW_HEIGHT_COMPACT: f32 = 22.;
 /// Rows of a tool-call card.
 pub const CARD_ROW_HEIGHT: f32 = 32.;
-pub const LEFT_SIDEBAR_WIDTH: f32 = 264.;
-pub const RIGHT_SIDEBAR_WIDTH: f32 = 320.;
+/// The default widths; a drag changes them (`coris_workspace::PanelRange`).
+pub const LEFT_SIDEBAR_WIDTH: f32 = coris_workspace::SESSIONS_PANEL.default;
+pub const RIGHT_SIDEBAR_WIDTH: f32 = coris_workspace::RIGHT_PANEL.default;
 pub const CHAT_MAX_WIDTH: f32 = 760.;
 /// The user's message bubble.
 pub const MESSAGE_MAX_WIDTH: f32 = 520.;

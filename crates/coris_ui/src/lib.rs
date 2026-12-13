@@ -31,6 +31,7 @@ mod keymap_view;
 mod mention_menu;
 mod new_session;
 mod palette;
+mod panels;
 mod permissions_view;
 mod rebase_view;
 mod right_sidebar;
@@ -285,6 +286,11 @@ pub struct Shell {
     /// Hidden by Toggle sessions sidebar, and by Toggle right sidebar
     /// outside a split, for the window's life (`017` research R9).
     sessions_hidden: bool,
+    /// The widths of the sessions and right sidebars (`003` US6).
+    sessions_width: f32,
+    right_width: f32,
+    /// The sidebar whose border is being dragged, and its width before.
+    panel_drag: Option<(panels::Side, f32)>,
     right_hidden: bool,
     /// The Keymap page and `keymap.json` (`017`).
     keymap: keymap_view::KeymapPage,
@@ -418,6 +424,9 @@ impl Shell {
             nav_replaying: false,
             asked_message: None,
             sessions_hidden: false,
+            sessions_width: coris_workspace::SESSIONS_PANEL.default,
+            right_width: coris_workspace::RIGHT_PANEL.default,
+            panel_drag: None,
             right_hidden: false,
             keymap: keymap_view::KeymapPage::default(),
             general: general_view::GeneralPage::default(),
@@ -786,6 +795,13 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .on_drag_move(cx.listener(|this, event, _, cx| this.drag_panel(event, cx)))
+                    // Wherever the button is let go, even over a handle.
+                    .when(self.panel_drag.is_some(), |row| {
+                        row.capture_any_mouse_up(
+                            cx.listener(|this, _, _, cx| this.end_panel_drag(cx)),
+                        )
+                    })
                     .when(!self.sessions_hidden, |row| {
                         row.child(sessions::render(self, cx))
                     })
@@ -805,18 +821,24 @@ impl Render for Shell {
                         &self.agents,
                         cx,
                     ))
-                    .when(
-                        split_sidebar.unwrap_or(!self.right_hidden) && !in_settings,
-                        |row| {
-                            row.child(right_sidebar::render(
-                                self.right,
-                                &self.git,
-                                &self.files,
-                                &self.search,
-                                cx,
-                            ))
-                        },
-                    ),
+                    .when(self.right_shown(cx), |row| {
+                        row.child(
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_shrink_0()
+                                .child(right_sidebar::render(
+                                    self.right,
+                                    self.right_width,
+                                    &self.git,
+                                    &self.files,
+                                    &self.search,
+                                    cx,
+                                ))
+                                .child(panels::handle(panels::Side::Right, cx))
+                                .children(panels::width_label(self, panels::Side::Right, cx)),
+                        )
+                    }),
             )
             .child(status_bar::render(
                 self.cursor_position(cx),
@@ -882,6 +904,31 @@ impl Shell {
             })
         });
         (tabs, file)
+    }
+
+    /// Whether the right sidebar is drawn: in a split the split decides
+    /// (`011`); never on the Settings tab.
+    fn right_shown(&self, _: &App) -> bool {
+        self.split
+            .as_ref()
+            .map_or(!self.right_hidden, |s| s.sidebar)
+            && self.center != CenterTab::Settings
+    }
+
+    /// The width the right sidebar takes, 0 when it is hidden.
+    pub(crate) fn right_shown_width(&self, cx: &App) -> f32 {
+        if self.right_shown(cx) {
+            self.right_width
+        } else {
+            0.
+        }
+    }
+
+    /// Hides the right sidebar, as its toggle does.
+    pub(crate) fn hide_right_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.right_shown(cx) {
+            self.toggle_right_sidebar(cx);
+        }
     }
 
     /// Hides or shows the right sidebar; in a split, the split's own
