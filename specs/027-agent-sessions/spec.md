@@ -207,6 +207,7 @@ The developer starts Claude Code on one task and Codex on another in the same re
 6. **Given** two chat sessions, **When** the user opens Split right (`011-split-view`), **Then** each pane shows one session with its own composer and permission cards.
 7. **Given** a session in a folder that is not a git repository, **When** the dialog renders, **Then** "New git worktree" is unavailable and "In the folder itself" is selected, as `006-new-session` says.
 8. **Given** a worktree session that has ended, **When** the user chooses "Remove worktree" from the session's menu, **Then** Coris asks for confirmation, refuses when the worktree has uncommitted changes (saying so), and otherwise removes the worktree and keeps the branch.
+9. **Given** a folder group in the sidebar, **When** the user clicks its header, **Then** it folds to "▸ <folder> <count>" (count in regular weight, as the Done group) and shows only its selected session and those waiting for an approval; a second click opens it again. Folded groups are saved with the workspace layout.
 
 ---
 
@@ -367,6 +368,7 @@ The developer marks a finished session as done; it leaves its folder group and w
 - **FR-026**: The draft's pickers MUST offer the same choices, defaults and checks as the dialog they replace (agents found without running them, worktree or folder itself, base branch, Chat or Terminal); the line under the composer MUST describe the current choice.
 - **FR-027**: The Done flag MUST be kept by Coris with the saved session and MUST NOT depend on the agent; marking a session done MUST end it with its agent as "End session" does.
 - **FR-028**: The sessions sidebar MUST list Done sessions only in the Done group, collapsed by default, after every folder group.
+- **FR-028a**: A folded folder group MUST still show its selected session and every session waiting for an approval (User Story 4, scenario 9).
 
 ### Key Entities
 

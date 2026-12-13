@@ -183,6 +183,7 @@ impl Shell {
         self.files.read(cx).save_into(&mut layout);
         self.save_open_tabs(&mut layout, cx);
         self.save_split(&mut layout, cx);
+        layout.collapsed_sessions = self.collapsed_sessions.iter().cloned().collect();
         let _ = self.state.save_layout(&key, &layout);
     }
 
@@ -200,6 +201,7 @@ impl Shell {
             .update(cx, |files, cx| files.restore(&layout, cx));
         self.restore_open_tabs(&layout, window, cx);
         self.restore_split(&layout, cx);
+        self.collapsed_sessions = layout.collapsed_sessions.iter().cloned().collect();
         cx.notify();
     }
 

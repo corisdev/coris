@@ -57,6 +57,14 @@ pub(crate) fn groups<'a, T>(
     groups
 }
 
+/// The key a group is folded under: its folder root, "" for "Other".
+pub(crate) fn group_key(roots: &[(String, PathBuf)], index: usize) -> String {
+    roots
+        .get(index)
+        .map(|(_, root)| root.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// What a row shows, read before the listeners borrow the context.
 struct Row {
     info: SessionInfo,
@@ -90,25 +98,54 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .flex_col()
         .gap(size(theme::SPACE_2))
         .px(size(theme::SPACE_6));
-    let groups = groups(&roots(shell), all.iter(), |row| &row.info);
+    let roots = roots(shell);
+    let groups = groups(&roots, all.iter(), |row| &row.info);
     let mono = Fonts::mono(cx);
     let mut rows: Vec<AnyElement> = Vec::new();
     for (index, (name, sessions)) in groups.iter().enumerate() {
+        let key = group_key(&roots, index);
+        let folded = shell.collapsed_sessions.contains(&key);
         rows.push(
             div()
+                .when_first(index == 0)
+                .id(ElementId::Name(format!("session-group-{index}").into()))
                 .h(size(theme::ROW_HEIGHT))
                 .pl(size(theme::SPACE_6))
-                .when_first(index == 0)
+                .pr(size(theme::SPACE_8))
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_6))
+                .rounded(size(theme::RADIUS_ICON_BUTTON))
+                .cursor_pointer()
+                .hover(|b| b.bg(color(theme::ELEVATED)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                .child(div().text_color(color(theme::MUTED)).child("\u{25be}"))
-                .child(name.clone())
+                .child(div().text_color(color(theme::MUTED)).child(if folded {
+                    "\u{25b8}"
+                } else {
+                    "\u{25be}"
+                }))
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .when(folded && !sessions.is_empty(), |b| {
+                    b.child(
+                        div()
+                            .text_size(size(theme::TEXT_SM))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(color(theme::MUTED))
+                            .child(sessions.len().to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if !this.collapsed_sessions.remove(&key) {
+                        this.collapsed_sessions.insert(key.clone());
+                    }
+                    this.save_layout(cx);
+                    cx.notify();
+                }))
+                .test_support()
                 .into_any_element(),
         );
-        if sessions.is_empty() {
+        if sessions.is_empty() && !folded {
             rows.push(
                 div()
                     .px(size(theme::SPACE_12))
@@ -121,6 +158,11 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         }
         for session in sessions {
             let selected = selected_id.as_ref() == Some(&session.info.id);
+            // A folded group still shows the selected session and those
+            // waiting for an answer.
+            if folded && !selected && session.pending == 0 {
+                continue;
+            }
             let menu = shell.session_menu.as_ref() == Some(&session.info.id);
             rows.push(session_row(session, selected, &mono, cx));
             if menu {
