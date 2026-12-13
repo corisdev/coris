@@ -177,3 +177,237 @@ T006 (coris_ui/theme.rs)                 T007 (coris_ui/sample.rs)
 2. Add US2: commands, the `>`/`@` prefixes and Ctrl Shift P.
 3. Add US3: the multi-folder and late-result tests, and the performance measurement.
 4. Polish: architecture document, deviations, visual check, gates.
+
+---
+
+# Part C: quick pick and command center (User Stories 4 to 6, design `de6c5d2` and `b0b3d17`)
+
+**Input**: plan.md § Part C, research.md R12–R20, data-model.md § Part C, contracts/ui.md § Part C, quickstart.md § Part C.
+
+**Tests**: Requested, as for Parts A and B (constitution II, SC-003). Core rules get unit tests in `coris_workspace`; the quick pick, the command center and the keys get window tests in `crates/coris_ui/src/palette.rs`. Tests that pressed Ctrl K or checked the old overlay (headings, kind column, backdrop) are rewritten in the story that replaces the behavior.
+
+**Taken as decided** when `/speckit-tasks` ran after the plan: the Back/Forward answer of R17 and the macOS keys ⌃- / ⌃⇧- of R18. T022 writes both into the spec.
+
+---
+
+## Phase 6: Setup (spec in step with the plan)
+
+- [X] T022 Update `specs/008-command-palette/spec.md`:
+  - Fill the open Clarifications answer for Go Back / Go Forward with R17's rule: a per-window history of places, an editor tab with its caret line or a session's Chat tab; a jump of more than 10 lines in one file is a new place; only the app's own jumps are recorded.
+  - Change the Edge Case "A command that cannot run now … is not listed" to "is listed; choosing it says why and runs nothing" (US5.2, R15).
+  - In US4.1, the box outline becomes `border-strong` and the name `foreground` (R19).
+  - Add SC-002 sizes for the quick pick: 600 wide, 4 from the top, a 28-high input and 24-high rows.
+  - Add Deviations rows:
+    - Back and Forward on macOS are ⌃- / ⌃⇧- (R18).
+    - The Files placeholder drops ": to go to line" (R13).
+    - The workspace chip stays until `035` (R12).
+- [X] T023 [P] In `specs/017-settings-keymap/spec.md` FR-008a, write that Back and Forward are Alt ← / Alt → on Linux and ⌃- / ⌃⇧- on macOS (research R18 of `008`).
+
+---
+
+## Phase 7: Foundational (core rules, theme, widgets)
+
+**Purpose**: plain logic and building blocks that US4 to US6 all use. No UI behavior changes yet, except where noted.
+
+- [X] T024 In `crates/coris_workspace/src/palette.rs`:
+  - add `Mode`, and change `Scope` and `Query::parse(mode, input)` as described in data-model.md `Mode`, `Scope` and `Query`;
+  - remove `Scope::All`, and update the existing parse tests to the new signature.
+
+  New tests:
+  - In Files mode, `%x`, `#x`, `@x`, `?` and `>x` give `Text`, `Sessions`, `Symbols`, `Help` and `Commands`, with the rest trimmed.
+  - In Files mode, plain text gives `Files`.
+  - In Commands mode, input with and without a leading `>` gives `Commands`.
+  - In Recent mode, `>x` gives `Recent` with text `>x`.
+- [X] T025 In `crates/coris_workspace/src/palette.rs`, make `rank` merge sessions and files for `Scope::Files` (data-model.md `rank`), and change `recent_order` to return recents across groups in stored order. Add `command_order` (data-model.md `recent_order`). Tests:
+  - a file that scores higher than a session is listed above it;
+  - on equal scores the session comes first;
+  - each kind is still capped at `GROUP_LIMIT`;
+  - empty-input recents of a session and two files keep the stored order;
+  - `command_order` puts recent ids first, newest first, then the rest in table order, with no duplicates and unknown recent ids dropped.
+- [X] T026 [P] New module `crates/coris_workspace/src/nav.rs`, exported from `lib.rs`, with `Place`, `History`, `NAV_LIMIT` (50) and `NAV_JUMP_LINES` (10). The functions are those of data-model.md `History` (`History.places`, `History.at`, `Place.line` from 0). Tests:
+  - visit, back and forward;
+  - a visit after going back drops the places ahead;
+  - same file 10 lines apart updates the line, 11 lines apart pushes;
+  - a session visit always pushes;
+  - the oldest place is trimmed past 50;
+  - `set_line` changes the current file place and ignores a session;
+  - `back` and `forward` skip places the predicate rejects, and return `None` without moving at either end or when every place is rejected;
+  - `can_back` and `can_forward`;
+  - `clear`.
+- [X] T027 [P] In `crates/coris_workspace/src/state.rs`, add `RecentWorkspace::is_workspace_file` (data-model.md `coris_workspace::state`). Test: true for an entry touched with `WorkspaceKey::file`, false for `WorkspaceKey::folder`.
+- [X] T028 [P] In `crates/coris_ui/src/theme.rs`, add the R19 tokens:
+  - `QUICK_PICK_WIDTH` 600, `QUICK_PICK_TOP` 4, `QUICK_PICK_INPUT_HEIGHT` 28, `QUICK_PICK_ROW_HEIGHT` 24;
+  - `QUICK_PICK_LIST_MAX_HEIGHT` 640, `QUICK_PICK_SHADOW_ALPHA` 0.45;
+  - `KEY_CAP_HEIGHT` 18, `TEXT_KEY_CAP` 10.5, `NAV_BUTTON_SIZE` 26, `NAV_ICON_SIZE` 16.
+
+  Reuse existing tokens wherever the value already exists (`RADIUS_CARD`, `RADIUS_ICON_BUTTON`, `RADIUS_CHIP`, `TEXT_BRANCH`). The old `PALETTE_*` and `BACKDROP*` tokens are removed in T047.
+- [X] T029 [P] In `crates/coris_ui/src/widgets.rs`, add `key_cap(text)` (research R19: 18 high, min 14 wide, padding 0 4, radius 4, `elevated` with a `border-strong` outline, mono at `TEXT_KEY_CAP`, `foreground`). Also add `key_caps(label)`, which splits a `binding_label` string on spaces into caps.
+- [X] T030 [P] In `crates/coris_ui/src/search.rs`, drop `#[cfg(feature = "visual-test")]` from `Search::set_query` (research R13), so the `%` prefix can use it.
+
+**Checkpoint**: `cargo test -p coris_workspace` passes. `coris_ui` still builds with the old overlay: adapt its call sites to `Query::parse(Mode::Files, …)` and treat the old `Scope::All` paths as `Files`.
+
+---
+
+## Phase 8: User Story 4 — The command center opens a quick pick (P1) 🎯 MVP
+
+**Goal**: The title bar's command center (Back, Forward, the name box) opens a 600-wide quick pick in Files mode. It has mode rows, recents, one ranked list, the `%`, `#`, `@` and `?` prefixes, and working Back and Forward.
+
+**Independent Test**: Click the box: the quick pick opens under it with the seven mode rows and the recent items. Type "ord": the mode rows go away and `orders.rs` is first. Enter opens it. Open a second file and press Alt ← (⌃- on macOS): the first file is back.
+
+- [X] T031 [US4] In `crates/coris_ui/src/title_bar.rs`, replace the "Jump to…" field with the command center (contracts/ui.md Part C, research R19):
+  - `nav-back` and `nav-forward` icon buttons, dimmed when `Shell.nav` cannot move;
+  - the `command-center` box, whose click runs `TogglePalette`;
+  - the name: "<name> (Workspace)" when `workspace.file` is set, the folder name otherwise, and "No workspace open" with no folder (FR-015);
+  - Back and Forward tooltips naming their current bindings.
+
+  The workspace chip stays (R12).
+- [X] T032 [US4] In `crates/coris_ui/src/palette.rs`, update the actions and keys (contracts/ui.md Part C, R18):
+  - add the actions `GoToSymbolInEditor`, `GoBack` and `GoForward`, with their per-platform key constants;
+  - leave `TogglePalette` unbound, removing `TOGGLE_KEY`;
+  - wire the handlers in `crates/coris_ui/src/lib.rs` next to the existing palette actions;
+  - replace `toggle_palette`, `open_palette_commands` and `open_palette_files` with `open_quick_pick(mode, input, …)`, keeping thin callers;
+  - remove `Palette.only_files`.
+- [X] T033 [US4] In `crates/coris_ui/src/palette.rs`, rewrite the overlay render as the quick pick (contracts/ui.md Part C, Visual contract and Element ids):
+  - a transparent `quick-pick-dismiss` layer;
+  - a 600 panel at top 4 with a shadow;
+  - the input box with the per-mode placeholder;
+  - one list with no headings, using row icons, details and tags (data-model.md `Row.tag`, `Row.detail`);
+  - "No matching results";
+  - the footer buttons, which switch mode.
+
+  Remove the backdrop, the headings, the kind column and the Part A footer.
+- [X] T034 [US4] In `crates/coris_ui/src/palette.rs`, show the mode rows (data-model.md `ModeRow`, and `Palette.modes_shown`) when the Files scope has empty text. Add a separator after them, and give each row key caps from its action's binding. Then:
+  - Replace `highlighted: Option<ItemKey>` with data-model.md `Highlight`, kept by identity across results (FR-006).
+  - Up and Down cross from the mode rows into the items.
+  - Choosing a mode row sets its prefix, or switches to Recent mode for Open Recent (US4.5).
+- [X] T035 [US4] In `crates/coris_ui/src/palette.rs`, build the Files-scope rows from the merged `rank` and `recent_order` (T025): "session · <folder> · <agent>" for sessions and "<folder> · <parent>" for files (research R14). Tag the first recent row "recently opened". Then add the scopes:
+  - **`#`** lists the open sessions.
+  - **`@`** keeps the `palette_symbols` whose path is the active editor tab's file (data-model.md `Palette.active_file`).
+  - **`?`** lists the mode rows.
+  - **`%`** shows one "Search for '<text>' in files" row. Enter emits `SearchText`, and `Shell::search_text` shows the Search view and calls `Search::set_query`.
+- [X] T036 [US4] In `crates/coris_ui/src/palette.rs`, add Back and Forward (research R17):
+  - Add the `Shell.nav` field (data-model.md `Shell.nav`) in `crates/coris_ui/src/lib.rs`.
+  - `record_place` visits the place the center shows. It is called from `select_center` (`crates/coris_ui/src/lib.rs`), which every tab and session switch goes through, so `editing.rs` and `agent_sessions.rs` need no change; `nav_sync` stores the caret line of a file being left, and a jump inside one file (`open_match` in `crates/coris_ui/src/searching.rs`, a symbol in `choose_palette_item`) calls `nav_sync` before moving the caret and `record_place` after.
+  - `go_back` and `go_forward` show the returned place without recording it. They reopen the file at its line, or select the session and its Chat tab. A file that no longer exists, or a closed session, is not live.
+  - Call `nav.clear()` in `open_workspace` (`crates/coris_ui/src/workspace_actions.rs`).
+- [X] T037 [US4] In `crates/coris_ui/src/terminals.rs` (Linux `KEYS_FOR_PROGRAMS`), add `ctrl-shift-o`, `alt-left` and `alt-right`, and remove `ctrl-k` (R18).
+- [X] T038 [US4] Window tests in `crates/coris_ui/src/palette.rs`. Rewrite or remove the Part A tests that used Ctrl K, headings, kind columns or the backdrop; keep the ranking, late-batch and recents tests on the new ids.
+  - **Command center.** The box reads the workspace name, and "No workspace open" with no folder. `nav-back` and `nav-forward` are dimmed at start.
+  - **Opening.** A click on the box and `FILES_KEY` open Files mode with `quick-pick-input` focused, the seven mode rows, and the recents with the first tagged. Ctrl K (`cmd-k` / `ctrl-k`) opens nothing.
+  - **Filtering.** Typing hides the mode rows and lists a file and a session in score order. Enter opens the file. Down from the last mode row reaches the first item.
+  - **Mode rows and prefixes.**
+    - Choosing "Go to Session" sets `#`, which lists sessions only.
+    - `@` with a sample-symbol file active lists only that file's symbols.
+    - `%refund` plus Enter shows the Search view with "refund" in its query.
+    - `?` lists the modes.
+  - **Back and Forward.**
+    - Open file A, then file B: Back shows A, then Forward shows B, and the buttons' disabled states follow.
+    - Moving more than 10 lines in A through a symbol jump makes a new place.
+    - A session visit followed by Back returns to the file.
+    - Back skips a deleted file.
+  - **Closing.** Escape and a click on `quick-pick-dismiss` close, and focus returns.
+  - **Terminal (Linux).** `alt-left` and `ctrl-shift-o` do nothing in a focused terminal.
+
+**Checkpoint**: US4's independent test passes; the app has a working command center and Files mode.
+
+---
+
+## Phase 9: User Story 5 — Commands mode (P1)
+
+**Goal**: `>` or Ctrl Shift P lists "Category: Name" commands with key caps, with the recently used first and tagged. An unavailable command says why; Backspace on `>` returns to Files mode.
+
+**Independent Test**: Press Ctrl Shift P. The input holds `>` and the first row is tagged "recently used". Type "split": "View: Split Right" appears and runs on Enter. Choosing it again warns that it is not available, and the quick pick stays open.
+
+- [X] T039 [US5] In `crates/coris_ui/src/palette.rs`, change `PaletteCommand` to `category` and to `available -> Result<(), &'static str>` (data-model.md `PaletteCommand`). Rewrite `COMMANDS` as the table of research R15, keeping the existing ids. The new entries call existing `Shell` methods (`open_workspace_dialog`, `pick_folder_to_add`) and the new ones (`open_quick_pick`, `go_back`, `go_forward`).
+  - Rows show "Category: Name", which is the matched text, and key caps from the binding (T029).
+  - Every command is listed.
+- [X] T040 [US5] In `crates/coris_ui/src/palette.rs`:
+  - Commands scope with empty text orders rows by `command_order` (T025) over the stored recents, and tags the first "recently used" when it is a recent.
+  - Typing `>` in Files mode switches to Commands mode, and Backspace on a lone `>` returns to Files mode (data-model.md state transitions).
+  - In `choose_palette_item`, a command whose `available` fails pushes the warning "<Category: Name> is not available: <reason>", keeps the quick pick open, and records no recent (contracts/ui.md, Shell methods).
+- [X] T041 [US5] Window tests in `crates/coris_ui/src/palette.rs`:
+  - `COMMANDS_KEY` opens on `>`, and every command row reads "Category: Name".
+  - After running "Preferences: Open Settings", it is first and tagged "recently used".
+  - "Open Settings" shows the key caps of its binding.
+  - Choosing "View: Split Right" while split warns, keeps the quick pick open, and does not split again.
+  - Backspace on `>` returns to Files mode with the mode rows.
+  - `COMMANDS_KEY` while Files mode is open switches to `>`.
+
+**Checkpoint**: US4 and US5 work.
+
+---
+
+## Phase 10: User Story 6 — Recent folders and workspaces (P2)
+
+**Goal**: Ctrl R (⌃R on macOS) lists recent folders and workspaces with their paths. × forgets one; Enter opens one here after the unsaved check, and Ctrl+Enter opens it in a new window.
+
+**Independent Test**: Press Ctrl R; the folders and workspaces opened before are listed with their paths, without the open one. Point at one and press ×: it leaves the list. Enter on another replaces the workspace in this window.
+
+- [X] T042 [US6] In `crates/coris_ui/src/palette.rs`:
+  - Add `OpenRecent`, `ctrl-r` on both platforms (R18), and handle it in `crates/coris_ui/src/lib.rs`.
+  - Recent mode builds data-model.md `RecentRow`s from `state.recent(RECENT_LIMIT)`, leaving out the open workspace's key. `RecentRow.name` gets " (Workspace)" when `is_workspace_file`, and `RecentRow.parent` comes from `settings_view::short_path`.
+  - Each row has the workspace or folder icon, and the first is tagged "folders & workspaces".
+  - Filter with the scorer over "name parent".
+  - Use the Recent placeholder, with "Ctrl" read as ⌘ on macOS.
+- [X] T043 [US6] In `crates/coris_ui/src/palette.rs`:
+  - × (`quick-pick-remove-{n}`) shows on the pointed and the highlighted row, and emits `Remove(key)`. `forget_recent_workspace` calls `state.forget_recent`, rebuilds the list and moves the highlight to the next row (FR-013).
+  - Enter or a click emits `OpenRecent { new_window: false }`. `secondary-enter` or a secondary click emits it with `new_window: true`.
+  - `Shell::open_recent` follows contracts/ui.md: `resolve_unsaved` over every dirty doc, then `startup::open_path`, `open_workspace`, `startup::touch_recent` and `nav.clear()`. If the path does not open, it shows a warning and keeps the entry. With `new_window` it calls `open_main_window(Boot::open(Some(path)))`, made `pub(crate)` in `crates/coris_ui/src/lib.rs`.
+  - Opening executes nothing (FR-014).
+- [X] T044 [US6] In `crates/coris_ui/src/terminals.rs`, add `ctrl-r` to the Linux `KEYS_FOR_PROGRAMS`, and bind `ctrl-r` to `NoAction` in the `Terminal` context on macOS (R18).
+- [X] T045 [US6] Window tests in `crates/coris_ui/src/palette.rs`, with folders touched into the in-memory store:
+  - `OpenRecent`'s key opens Recent mode listing them newest first, without the open workspace. A `.coris-workspace` entry reads "<name> (Workspace)", and the first row is tagged.
+  - Typing filters by name and path.
+  - × removes the row from the list and from `state.recent`, and the folder still exists.
+  - Enter on a folder replaces the workspace (the explorer shows its root) and `nav-back` is dimmed.
+  - With an unsaved tab and `confirm_close_unsaved` on, the unsaved dialog shows first.
+  - A path deleted after touching shows a warning and stays listed.
+  - The terminal test: `ctrl-r` does nothing in a focused terminal, on both platforms.
+
+**Checkpoint**: all Part C stories work.
+
+---
+
+## Phase 11: Polish
+
+- [X] T046 [P] In `crates/coris_ui/src/keymap_view.rs`, add the entries Open recent, Go to symbol in editor, Go back and Go forward, and show "Open command palette" (`TogglePalette`) as Not set. Update the keymap tests that pressed `TOGGLE_KEY` to use `FILES_KEY`, and tick FR-008a's palette parts in `specs/017-settings-keymap/tasks.md` if it tracks them.
+- [X] T047 Remove the tokens only the old overlay used from `crates/coris_ui/src/theme.rs` (`PALETTE_*`, `BACKDROP`, `BACKDROP_ALPHA`), checking with `grep` that nothing else uses them. Also remove imports and helpers the rewrite left unused in `crates/coris_ui/src/palette.rs`.
+- [X] T048 [P] Add a `quick-pick=<files|commands|recent>` mode to `crates/coris_ui/examples/shot.rs`. Compare the main window and the three modes with `Main.dc.html` and `CommandPalette.dc.html` at `de6c5d2`, at 1440×900, within 1 px (SC-002). Record any further deviation in the spec.
+- [X] T049 [P] Update `docs/ARCHITECTURE.md` § Command palette:
+  - the quick pick's modes and prefixes;
+  - `coris_workspace::nav` and the per-window history;
+  - Recent mode reusing the `recent` table;
+  - Ctrl K being free.
+
+  Update the `coris_workspace` row of the crate table to name `nav`.
+- [X] T050 In `specs/008-command-palette/spec.md`, set **Status** to Implemented for User Stories 4 to 6 (FR-012 waits for `035-menu-bar`). Move the **Design reference** to `b0b3d17` and drop the **Design sync pending** line. Update `003-main-shell`'s status where it names the command center (US5.4).
+- [X] T051 Run the quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`) and walk through quickstart.md § Part C.
+
+---
+
+## Part C dependencies & execution order
+
+- **Setup (Phase 6)**: T022 and T023 come before anything else; they touch only specs and can run together.
+- **Foundational (Phase 7)**: T024 → T025 (same file). T026, T027, T028, T029 and T030 are independent of each other and of T024.
+- **US4 (Phase 8)** needs all of Phase 7. Order: T031 and T032, then T033 → T034 → T035 → T036 (all in `palette.rs`), then T037, then T038.
+- **US5 (Phase 9)** needs T033–T034 and T025. Order: T039 → T040 → T041.
+- **US6 (Phase 10)** needs T033–T034 and T027. Order: T042 → T043 → T044 → T045. It is independent of US5, but both edit `palette.rs`, so run them one after the other.
+- **Polish (Phase 11)** comes after the stories. T046, T048 and T049 can run in parallel; T047 waits for T033; T050 and T051 come last.
+
+## Part C parallel example
+
+```text
+# Phase 7, at once:
+T024→T025 (coris_workspace/palette.rs)   T026 (coris_workspace/nav.rs)
+T027 (coris_workspace/state.rs)          T028 (coris_ui/theme.rs)
+T029 (coris_ui/widgets.rs)               T030 (coris_ui/search.rs)
+# Phase 11, at once:
+T046 (keymap_view.rs)   T048 (examples/shot.rs)   T049 (docs/ARCHITECTURE.md)
+```
+
+## Part C implementation strategy
+
+1. **MVP**: Phases 6 and 7 plus US4. This gives the command center, Files mode with the mode rows and prefixes, and Back and Forward. It replaces Ctrl K with Ctrl P. Stop and check with US4's independent test.
+2. **Add US5**: "Category: Name" commands, recently used first, and the unavailable warning.
+3. **Add US6**: the Recent mode with ×, Enter and Ctrl+Enter.
+4. **Polish**: keymap page, old tokens, visual check, architecture document, statuses, gates.
