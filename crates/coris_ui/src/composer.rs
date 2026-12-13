@@ -5,9 +5,11 @@
 //! A slash, or the Commands button, opens the agent's commands and skills.
 
 use coris_agent::{
-    ConfigChoice, ConfigKind, ModeChoice, SessionId, SessionInfo, SessionState, SlashCommand,
-    insert_command, matching_commands,
+    ConfigChoice, ConfigKind, ModeChoice, QueueKind, SessionId, SessionInfo, SessionState,
+    SlashCommand, matching_commands,
 };
+use std::collections::BTreeSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Position, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,6 +36,7 @@ gpui_kit::actions!(
     composer,
     [
         NextMode,
+        SteerSend,
         CommandUp,
         CommandDown,
         PickCommand,
@@ -51,6 +54,7 @@ pub fn init(cx: &mut gpui_kit::App) {
     const MENU: Option<&str> = Some("Commands > Input");
     cx.bind_keys([
         KeyBinding::new("shift-tab", NextMode, Some("Composer > Input")),
+        KeyBinding::new("alt-enter", SteerSend, Some("Composer > Input")),
         KeyBinding::new("up", CommandUp, MENU),
         KeyBinding::new("down", CommandDown, MENU),
         KeyBinding::new("enter", PickCommand, MENU),
@@ -65,6 +69,16 @@ pub(crate) fn listed_commands<'a>(info: &'a SessionInfo, text: &str) -> Vec<&'a 
     matching_commands(&info.commands, text).unwrap_or_else(|| info.commands.iter().collect())
 }
 
+/// What the commands menu filters by: the slash word at the caret, else
+/// nothing (every command is listed).
+pub(crate) fn skill_text(composer: &Entity<TextareaState>, cx: &gpui_kit::App) -> String {
+    let c = composer.read(cx);
+    match coris_agent::trigger_at(&c.value(), c.cursor()) {
+        Some(t) if t.kind == coris_agent::TriggerKind::Skill => format!("/{}", t.query),
+        _ => String::new(),
+    }
+}
+
 /// Which composer popup is open; one at a time (`Main.dc.html` @ `c31c1b2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerMenu {
@@ -73,9 +87,386 @@ pub enum ComposerMenu {
     /// The session usage popover of the chat header (`4ec2942`), which
     /// shares the one-popup rule.
     Usage,
+    /// The "⋯" menu of the chat header.
+    Session,
     /// The agent's commands and skills, opened by a slash or the Commands
     /// button.
     Commands,
+    /// The "@" menu: files, sessions, changes, terminals, a URL.
+    Mention,
+}
+
+/// A size for a chip: "480 B", "12.3 KB", "1.5 MB".
+fn size_text(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.),
+    }
+}
+
+/// The files and images attached to the draft, above it: a chip each with a
+/// way to remove it, in the warning colour when the agent does not take it
+/// and in `danger` when it cannot be read; the first problem's reason under
+/// them (US4).
+/// "Context 91% full · Compact now": shown from 85% (FR-017); Compact now
+/// only when the agent has a `compact` command.
+pub fn context_notice(
+    info: &SessionInfo,
+    cx: &mut Context<Shell>,
+) -> Option<impl IntoElement + use<>> {
+    let fill = coris_agent::context_fill(&info.usage)?;
+    let can_compact = info.commands.iter().any(|c| c.name == "compact")
+        && !info.state.is_live_turn()
+        && !info.read_only;
+    let id = info.id.clone();
+    Some(
+        div()
+            .id("context-notice")
+            .aria_label(format!("Context {fill}% full"))
+            .mx(size(theme::SPACE_12))
+            .mb(size(theme::SPACE_6))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(if fill >= 95 {
+                theme::DANGER
+            } else {
+                theme::WARNING
+            }))
+            .child(format!("Context {fill}% full"))
+            .when(can_compact, |d| {
+                d.child(
+                    div()
+                        .id("context-compact-now")
+                        .aria_label("Compact now")
+                        .cursor_pointer()
+                        .text_color(color(theme::PRIMARY))
+                        .child("Compact now")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.run_session_item(
+                                &id,
+                                crate::session_menu::Item::Compact,
+                                window,
+                                cx,
+                            )
+                        }))
+                        .test_support(),
+                )
+            })
+            .test_support(),
+    )
+}
+
+pub fn attachments(
+    info: &SessionInfo,
+    attached: &[coris_agent::Attachment],
+    cx: &mut Context<Shell>,
+) -> Option<impl IntoElement + use<>> {
+    use coris_agent::AttachmentState;
+    if attached.is_empty() {
+        return None;
+    }
+    let mut reason: Option<String> = None;
+    let chips: Vec<_> = attached
+        .iter()
+        .enumerate()
+        .map(|(ix, a)| {
+            let state = coris_agent::attachment_state(a, info.caps.prompt, &info.agent_name);
+            let (tone, why) = match &state {
+                AttachmentState::Ok => (theme::BORDER_STRONG, None),
+                AttachmentState::Unsupported { agent } => (
+                    theme::WARNING,
+                    Some(format!("{} is not supported by {agent}", a.name)),
+                ),
+                AttachmentState::Unreadable { reason } => (theme::DANGER, Some(reason.clone())),
+                AttachmentState::Missing => (theme::DANGER, Some(format!("{} is missing", a.name))),
+            };
+            if reason.is_none() {
+                reason = why;
+            }
+            let (id, att) = (info.id.clone(), a.id);
+            crate::widgets::chip()
+                .id(eid("attachment", ix))
+                .aria_label(format!("{} {}", a.name, size_text(a.size)))
+                .border_color(color(tone))
+                .child(a.name.clone())
+                .child(
+                    div()
+                        .text_color(color(theme::SUBTLE))
+                        .child(size_text(a.size)),
+                )
+                .child(
+                    div()
+                        .id(eid("attachment-remove", ix))
+                        .aria_label("Remove attachment")
+                        .cursor_pointer()
+                        .child(icon(IconName::X, theme::ICON_SIZE_SMALL, theme::MUTED))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.agents
+                                .update(cx, |a, cx| a.remove_attachment(&id, att, cx));
+                        }))
+                        .test_support(),
+                )
+                .test_support()
+        })
+        .collect();
+    Some(
+        div()
+            .id("attachments")
+            .w_full()
+            .max_w(size(theme::CHAT_MAX_WIDTH))
+            .px(size(theme::SPACE_24))
+            .pb(size(theme::SPACE_8))
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_4))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(size(theme::SPACE_6))
+                    .children(chips),
+            )
+            .children(reason.map(|reason| {
+                div()
+                    .id("attachment-reason")
+                    .aria_label(reason.clone())
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::WARNING))
+                    .child(reason)
+                    .test_support()
+            }))
+            .test_support(),
+    )
+}
+
+/// The passages quoted into the draft, above it, each with a blue bar and a
+/// way to remove it (US3).
+pub fn quotes(
+    id: &SessionId,
+    quotes: &[coris_agent::Quote],
+    cx: &mut Context<Shell>,
+) -> Option<impl IntoElement + use<>> {
+    if quotes.is_empty() {
+        return None;
+    }
+    let rows: Vec<_> = quotes
+        .iter()
+        .enumerate()
+        .map(|(ix, quote)| {
+            let id = id.clone();
+            div()
+                .id(eid("draft-quote", ix))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .pl(size(theme::SPACE_8))
+                .border_l(size(theme::QUOTE_BAR_WIDTH))
+                .border_color(color(theme::PRIMARY))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(quote.text.clone()),
+                )
+                .child(
+                    div()
+                        .id(eid("draft-quote-remove", ix))
+                        .aria_label("Remove quote")
+                        .cursor_pointer()
+                        .child(icon(IconName::X, theme::ICON_SIZE_SMALL, theme::MUTED))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.agents.update(cx, |a, cx| a.remove_quote(&id, ix, cx));
+                        }))
+                        .test_support(),
+                )
+                .test_support()
+        })
+        .collect();
+    Some(
+        div()
+            .id("draft-quotes")
+            .w_full()
+            .max_w(size(theme::CHAT_MAX_WIDTH))
+            .px(size(theme::SPACE_24))
+            .pb(size(theme::SPACE_8))
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_4))
+            .children(rows)
+            .test_support(),
+    )
+}
+
+/// The messages waiting for a turn to end: "QUEUED · n", a row each with its
+/// chip and a way out, "Resume queue" when paused, and the keys' hint
+/// (contracts/ui.md, Queue). Nothing while the queue is empty.
+pub fn queue(
+    info: &SessionInfo,
+    input: &Entity<TextareaState>,
+    cx: &mut Context<Shell>,
+) -> Option<impl IntoElement + use<>> {
+    let queue = &info.queue;
+    if queue.is_empty() {
+        return None;
+    }
+    let id = info.id.clone();
+    let steering = info.caps.steering;
+    let rows: Vec<_> = queue
+        .rows()
+        .iter()
+        .enumerate()
+        .map(|(ix, row)| {
+            let (row_id, kind, sending) = (row.id, row.kind, row.sending);
+            let label = match kind {
+                QueueKind::AfterTurn => "After this turn",
+                QueueKind::Steer => "Steer: next step",
+            };
+            let (edit, up, remove, flip) = (id.clone(), id.clone(), id.clone(), id.clone());
+            let (text, composer) = (row.message.text.clone(), input.clone());
+            div()
+                .id(eid("queue-row", ix))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .h(size(theme::QUEUE_ROW_HEIGHT))
+                .when(sending, |b| b.opacity(theme::OPACITY_SENDING))
+                .test_support()
+                .child(
+                    div()
+                        .id(eid("queue-text", ix))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(size(theme::TEXT_SM))
+                        .when(!sending, |b| {
+                            // Editing takes the row back into the composer.
+                            b.cursor_pointer().on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    let text = text.clone();
+                                    this.agents
+                                        .update(cx, |a, cx| a.queue_remove(&edit, row_id, cx));
+                                    composer.update(cx, |c, cx| c.set_value(text, window, cx));
+                                },
+                            ))
+                        })
+                        .child(row.message.text.clone())
+                        .test_support(),
+                )
+                .child(
+                    crate::widgets::chip()
+                        .id(eid("queue-kind", ix))
+                        .when(steering && !sending, |b| {
+                            b.cursor_pointer().on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    let to = match kind {
+                                        QueueKind::AfterTurn => QueueKind::Steer,
+                                        QueueKind::Steer => QueueKind::AfterTurn,
+                                    };
+                                    this.agents.update(cx, |a, cx| {
+                                        a.queue_set_kind(&flip, row_id, to, cx)
+                                    });
+                                },
+                            ))
+                        })
+                        .aria_label(label)
+                        .child(label)
+                        .test_support(),
+                )
+                .when(ix > 0 && !sending, |b| {
+                    b.child(
+                        div()
+                            .id(eid("queue-up", ix))
+                            .aria_label("Move up")
+                            .cursor_pointer()
+                            .child(icon(
+                                IconName::ArrowUp,
+                                theme::ICON_SIZE_SMALL,
+                                theme::MUTED,
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.agents
+                                    .update(cx, |a, cx| a.queue_move(&up, row_id, ix - 1, cx));
+                            }))
+                            .test_support(),
+                    )
+                })
+                .when(!sending, |b| {
+                    b.child(
+                        div()
+                            .id(eid("queue-remove", ix))
+                            .aria_label("Remove")
+                            .cursor_pointer()
+                            .child(icon(IconName::X, theme::ICON_SIZE_SMALL, theme::MUTED))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.agents
+                                    .update(cx, |a, cx| a.queue_remove(&remove, row_id, cx));
+                            }))
+                            .test_support(),
+                    )
+                })
+        })
+        .collect();
+    let resume = id.clone();
+    Some(
+        div()
+            .id("queue")
+            .w_full()
+            .max_w(size(theme::CHAT_MAX_WIDTH))
+            .px(size(theme::SPACE_24))
+            .pb(size(theme::SPACE_8))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_8))
+                    .text_size(size(theme::TEXT_XS))
+                    .text_color(color(theme::SUBTLE))
+                    .child(
+                        div()
+                            .id("queue-title")
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .aria_label(format!("QUEUED \u{b7} {}", queue.rows().len()))
+                            .child(format!("QUEUED \u{b7} {}", queue.rows().len()))
+                            .test_support(),
+                    )
+                    .when(queue.paused(), |b| {
+                        b.child(
+                            div()
+                                .id("queue-resume")
+                                .cursor_pointer()
+                                .text_color(color(theme::AGENT))
+                                .child("Resume queue")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.agents.update(cx, |a, cx| a.resume_queue(&resume, cx));
+                                }))
+                                .test_support(),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .when(steering, |b| {
+                        b.child(
+                            div()
+                                .id("queue-hint")
+                                .child("Enter queue \u{b7} Alt Enter steer")
+                                .test_support(),
+                        )
+                    }),
+            )
+            .children(rows)
+            .test_support(),
+    )
+}
+
+fn eid(prefix: &str, ix: usize) -> ElementId {
+    ElementId::Name(format!("{prefix}-{ix}").into())
 }
 
 pub fn render(
@@ -83,10 +474,12 @@ pub fn render(
     input: &Entity<TextareaState>,
     menu: Option<ComposerMenu>,
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
+    (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let id = info.id.clone();
     let commands_open = menu == Some(ComposerMenu::Commands);
+    let mention_open = menu == Some(ComposerMenu::Mention) && mention.is_some();
     let live = info.state.is_live_turn();
     let reason = disabled_reason(&info.state);
     let hint = match &info.state {
@@ -197,6 +590,24 @@ pub fn render(
                 ))
             })
     });
+    let attach_control = {
+        let session = id.clone();
+        div()
+            .id("composer-attach")
+            .size(size(theme::CONTROL_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(size(theme::RADIUS_BUTTON))
+            .cursor_pointer()
+            .aria_label("Attach file")
+            .hover(|c| c.bg(color(theme::ELEVATED)))
+            .child(icon(IconName::Plus, theme::ICON_SIZE, theme::MUTED))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.pick_attachments(&session, window, cx)
+            }))
+            .test_support()
+    };
     let commands_control = (!info.commands.is_empty()).then(|| {
         let toggle = id.clone();
         div()
@@ -219,7 +630,7 @@ pub fn render(
     // The commands menu opens above the whole field, so the text being
     // typed stays in view while it filters.
     let commands_popup = commands_open.then(|| {
-        let text = input.read(cx).value();
+        let text = skill_text(input, cx);
         deferred(
             popup("commands-menu", theme::COMMANDS_MENU_WIDTH)
                 .left_0()
@@ -229,6 +640,17 @@ pub fn render(
                 .test_support(),
         )
     });
+    let mention_popup = mention.filter(|_| mention_open).map(|m| {
+        deferred(
+            popup("mention-menu", theme::COMMANDS_MENU_WIDTH)
+                .left_0()
+                .bottom_full()
+                .mb(size(theme::COMPOSER_MENU_GAP))
+                .child(crate::mention_menu::menu(m, &id, cx))
+                .test_support(),
+        )
+    });
+    let gone = gone.clone();
     div()
         .id("composer")
         .w_full()
@@ -246,9 +668,10 @@ pub fn render(
                 .rounded(size(theme::RADIUS_COMPOSER))
                 .bg(color(theme::SUNKEN))
                 .children(commands_popup)
+                .children(mention_popup)
                 .child(
                     div()
-                        .key_context(if commands_open {
+                        .key_context(if commands_open || mention_open {
                             "Composer Commands"
                         } else {
                             "Composer"
@@ -258,6 +681,14 @@ pub fn render(
                         .px(size(theme::SPACE_14))
                         .child(
                             Textarea::new(input)
+                                .token(move |ctx, _, _| {
+                                    crate::mention_menu::token_element(
+                                        ctx.token(),
+                                        ctx.is_selected(),
+                                        &gone,
+                                    )
+                                })
+                                .on_paste(paste_handler(&id, cx))
                                 .appearance(false)
                                 .disabled(reason.is_some())
                                 .text_size(size(theme::TEXT_INPUT)),
@@ -273,6 +704,7 @@ pub fn render(
                         .pb(size(theme::SPACE_8))
                         .text_size(size(theme::TEXT_BASE))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(attach_control)
                         .children(commands_control)
                         .child(
                             control()
@@ -296,6 +728,53 @@ pub fn render(
                 ),
         )
         .test_support()
+}
+
+/// Paste: images and copied files attach; anything with text stays text.
+fn paste_handler(
+    id: &SessionId,
+    cx: &mut Context<Shell>,
+) -> impl Fn(&gpui_kit::ClipboardItem, &mut gpui_kit::Window, &mut gpui_kit::App) -> bool + 'static
+{
+    use gpui_kit::ClipboardEntry;
+    let (id, shell) = (id.clone(), cx.entity().downgrade());
+    move |item, window, cx| {
+        if let Some(text) = item.text() {
+            // Text copied from an open editor's selection becomes a range chip.
+            let id = id.clone();
+            return shell
+                .update(cx, |this, cx| this.paste_as_range(&id, &text, window, cx))
+                .unwrap_or(false);
+        }
+        let mut handled = false;
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    let (mime, bytes) = (image.format.mime_type().to_owned(), image.bytes.clone());
+                    let id = id.clone();
+                    shell
+                        .update(cx, |this, cx| {
+                            this.agents
+                                .update(cx, |a, cx| a.attach_image(&id, &mime, bytes, cx))
+                        })
+                        .ok();
+                    handled = true;
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    let (paths, id) = (paths.paths().to_vec(), id.clone());
+                    shell
+                        .update(cx, |this, cx| {
+                            this.agents
+                                .update(cx, |a, cx| a.attach_paths(&id, &paths, cx))
+                        })
+                        .ok();
+                    handled = true;
+                }
+                _ => {}
+            }
+        }
+        handled
+    }
 }
 
 /// The frame of a composer popup, opening upward from its button.
@@ -715,7 +1194,13 @@ impl Shell {
     /// Closes the session's popup; false when none was open.
     pub(crate) fn close_composer_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) -> bool {
         self.agents.update(cx, |a, cx| {
-            let open = a.session_mut(id).and_then(|s| s.menu.take()).is_some();
+            let open = a
+                .session_mut(id)
+                .and_then(|s| {
+                    s.mention = None;
+                    s.menu.take()
+                })
+                .is_some();
             if open {
                 cx.notify();
             }
@@ -723,33 +1208,49 @@ impl Shell {
         })
     }
 
-    /// The composer's text changed: a slash being typed opens the commands
-    /// menu at its first row, other text closes it.
+    /// The composer's text changed: an "@" being typed opens the mention
+    /// menu, a slash the commands menu, each at its first row; other text
+    /// closes them.
     pub(crate) fn composer_changed(
         &mut self,
         composer: &Entity<TextareaState>,
         cx: &mut Context<Self>,
     ) {
-        let text = composer.read(cx).value();
+        use coris_agent::TriggerKind;
+        let Some(id) = self
+            .agents
+            .read(cx)
+            .sessions()
+            .iter()
+            .find(|s| s.composer == *composer)
+            .map(|s| s.info.id.clone())
+        else {
+            return;
+        };
+        let (text, caret) = {
+            let c = composer.read(cx);
+            (c.value().to_string(), c.cursor())
+        };
+        let kind = coris_agent::trigger_at(&text, caret).map(|t| t.kind);
+        if kind == Some(TriggerKind::Mention) {
+            self.update_mention(&id, cx);
+            return;
+        }
         self.agents.update(cx, |a, cx| {
-            let Some(id) = a
-                .sessions()
-                .iter()
-                .find(|s| s.composer == *composer)
-                .map(|s| s.info.id.clone())
-            else {
-                return;
-            };
             let Some(s) = a.session_mut(&id) else { return };
-            let typing =
-                !s.info.commands.is_empty() && matching_commands(&s.info.commands, &text).is_some();
+            let typing = !s.info.commands.is_empty() && kind == Some(TriggerKind::Skill);
             if typing {
                 s.menu = Some(ComposerMenu::Commands);
+                s.mention = None;
                 s.command_pick = 0;
                 s.command_scroll.scroll_to_item(0);
                 cx.notify();
-            } else if s.menu == Some(ComposerMenu::Commands) {
+            } else if matches!(
+                s.menu,
+                Some(ComposerMenu::Commands) | Some(ComposerMenu::Mention)
+            ) {
                 s.menu = None;
+                s.mention = None;
                 cx.notify();
             }
         });
@@ -790,9 +1291,13 @@ impl Shell {
         delta: isize,
         cx: &mut Context<Self>,
     ) {
+        if self.agents.read(cx).session(id).and_then(|s| s.menu) == Some(ComposerMenu::Mention) {
+            self.move_mention_pick(id, delta, cx);
+            return;
+        }
         self.agents.update(cx, |a, cx| {
             let Some(s) = a.session_mut(id) else { return };
-            let text = s.composer.read(cx).value();
+            let text = skill_text(&s.composer, cx);
             let count = listed_commands(&s.info, &text).len();
             if count == 0 {
                 return;
@@ -813,25 +1318,40 @@ impl Shell {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.agents.read(cx).session(id).and_then(|s| s.menu) == Some(ComposerMenu::Mention) {
+            return self.pick_mention(id, ix, window, cx);
+        }
         let picked = self.agents.update(cx, |a, cx| {
             let s = a.session_mut(id)?;
             s.menu = None;
             cx.notify();
-            let text = s.composer.read(cx).value();
+            let text = skill_text(&s.composer, cx);
             let name = listed_commands(&s.info, &text)
                 .get(ix.unwrap_or(s.command_pick))?
                 .name
                 .clone();
-            Some((s.composer.clone(), insert_command(&text, &name), name))
+            let (value, caret) = {
+                let c = s.composer.read(cx);
+                (c.value().to_string(), c.cursor())
+            };
+            // The slash word being typed is replaced; from the button, the
+            // token goes before the text.
+            let range = coris_agent::trigger_at(&value, caret)
+                .filter(|t| t.kind == coris_agent::TriggerKind::Skill)
+                .map_or(0..0, |t| t.start..caret);
+            Some((s.composer.clone(), range, name))
         });
-        let Some((composer, value, name)) = picked else {
+        let Some((composer, range, name)) = picked else {
             return false;
         };
-        // The caret goes after "/name ", where the command's text starts.
-        let caret = name.encode_utf16().count() as u32 + 2;
+        let token = gpui_kit::component::input::InlineToken::new(
+            format!("skill:{name}"),
+            format!("/{name}"),
+        );
         composer.update(cx, |c, cx| {
-            c.set_value(value, window, cx);
-            c.set_cursor_position(Position::new(0, caret), window, cx);
+            if c.replace_range_with_token(range, token, window, cx).is_ok() {
+                c.insert(" ", window, cx);
+            }
         });
         true
     }

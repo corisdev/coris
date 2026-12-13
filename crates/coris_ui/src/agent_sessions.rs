@@ -16,15 +16,16 @@ use std::time::{Duration, Instant};
 use coris_agent::permissions::Policy;
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Change, Command, CommandLookup, Conversation, Entry,
-    ListedSession, PermissionKind, PermissionOptionKind, PermissionState, ProcessEvent, QuotaPool,
-    Registry, RequestId, ReviewStore, RunMode, SavedSession, SessionEvent, SessionId, SessionInfo,
-    SessionState, SessionWorkdir, Spawn, builtin_agents, now_millis,
+    ListedSession, OutgoingMessage, PermissionKind, PermissionOptionKind, PermissionState,
+    ProcessEvent, QueueKind, QuotaPool, Registry, RequestId, ReviewStore, RunMode, SavedSession,
+    SendState, SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir, Spawn,
+    builtin_agents, now_millis,
 };
 use coris_settings::AgentSettings;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{
     Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState, ScrollHandle, px,
@@ -110,6 +111,36 @@ pub struct SessionView {
     /// The highlighted row of the commands menu, and its scroll.
     pub command_pick: usize,
     pub command_scroll: ScrollHandle,
+    /// The entry whose Copy button shows its check, for a moment.
+    pub copied: Option<usize>,
+    /// Finished turns whose steps are folded, by their first tool call.
+    pub folded: BTreeSet<usize>,
+    /// Passages quoted into the next message, in the order they were added.
+    pub quotes: Vec<coris_agent::Quote>,
+    /// The Quote and Copy menu over a selection, when open.
+    pub selection_menu: Option<SelectionMenu>,
+    /// Files and images attached to the draft.
+    pub attachments: Vec<coris_agent::Attachment>,
+    next_attachment: u32,
+    /// The title being edited from the "⋯" menu.
+    pub renaming: Option<(Entity<InputState>, gpui_kit::Subscription)>,
+    /// The "@" menu while it is open.
+    pub mention: Option<crate::mention_menu::MentionMenu>,
+    /// What each inline token of the composer stands for, by token id.
+    pub token_kinds: HashMap<String, coris_agent::TokenKind>,
+    /// Mention tokens whose target was gone at Send: drawn in red.
+    pub gone: BTreeSet<String>,
+    pub next_token: u32,
+}
+
+/// The menu a right-click on a selection opens (US3).
+#[derive(Clone)]
+pub struct SelectionMenu {
+    pub text: String,
+    /// Where the click was.
+    pub at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// A selection in an agent reply can be quoted; one in a message cannot.
+    pub quotable: bool,
 }
 
 impl SessionView {
@@ -142,8 +173,35 @@ impl SessionView {
             review_outcome: BTreeMap::new(),
             composer_rows: crate::theme::COMPOSER_MIN_ROWS,
             command_pick: 0,
+            copied: None,
+            folded: BTreeSet::new(),
+            quotes: Vec::new(),
+            selection_menu: None,
+            attachments: Vec::new(),
+            next_attachment: 0,
+            renaming: None,
+            mention: None,
+            token_kinds: HashMap::new(),
+            gone: BTreeSet::new(),
+            next_token: 0,
             command_scroll: ScrollHandle::new(),
         }
+    }
+
+    /// An empty transcript again, as after Clear.
+    fn reset_transcript(&mut self) {
+        self.conversation = Conversation::default();
+        self.base = 0;
+        self.list.reset(1);
+        self.expanded.clear();
+        self.groups.clear();
+        self.folded.clear();
+        self.copied = None;
+        self.quotes.clear();
+        self.attachments.clear();
+        self.selection_menu = None;
+        self.review_outcome.clear();
+        self.running_since = None;
     }
 
     /// The first pending permission request, oldest first.
@@ -213,6 +271,38 @@ impl SessionView {
         asked
     }
 
+    /// Adds an entry the driver has not told about yet. The driver's own
+    /// entry for it arrives at this slot and replaces it.
+    fn push_local(&mut self, entry: Entry) {
+        let at = self.conversation.entries().len();
+        self.mirror(vec![(
+            Change::Appended(at.saturating_sub(self.base)),
+            entry,
+        )]);
+    }
+
+    /// Sets the send state of the user entry at `ix`.
+    fn set_user_state(&mut self, ix: usize, to: SendState) {
+        let Some(mut entry) = self.conversation.entries().get(ix).cloned() else {
+            return;
+        };
+        if let Entry::User { state, .. } = &mut entry {
+            *state = to;
+            self.conversation.mirror(Change::Changed(ix), entry);
+            self.list.splice(ix..ix + 1, 1);
+        }
+    }
+
+    /// The queue row being sent, if any.
+    fn sending_row(&self) -> Option<u32> {
+        self.info
+            .queue
+            .rows()
+            .iter()
+            .find(|r| r.sending)
+            .map(|r| r.id)
+    }
+
     /// Redraws the status line row, which follows the last entry.
     pub fn redraw_status(&self) {
         let at = self.conversation.entries().len();
@@ -227,6 +317,9 @@ impl SessionView {
 }
 
 pub struct AgentSessions {
+    /// Folder-relative files per folder, listed for the "@" menu.
+    pub mention_files: HashMap<PathBuf, Vec<String>>,
+    pub mention_walking: BTreeSet<PathBuf>,
     registry: Registry,
     /// Invalid `agents` entries, for the settings banner (US6.5).
     pub registry_errors: Vec<String>,
@@ -271,6 +364,8 @@ impl AgentSessions {
             env,
             agents_dir,
             processes: HashMap::new(),
+            mention_files: HashMap::new(),
+            mention_walking: BTreeSet::new(),
             generation: 0,
             still_starting: BTreeSet::new(),
             starter: Starter::Real,
@@ -458,6 +553,10 @@ impl AgentSessions {
             connected: start.run_mode == RunMode::Chat,
             agent_session_id: None,
             changes: Default::default(),
+            title_set_by_user: false,
+            read_only: false,
+            queue: Default::default(),
+            caps: Default::default(),
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -478,12 +577,59 @@ impl AgentSessions {
             }
             let task = start.task.trim();
             if !task.is_empty() {
-                process.prompt(&id, task.to_owned());
+                process.prompt(&id, task.into());
             }
         }
         self.dirty.insert(id.clone());
         cx.notify();
         Ok(id)
+    }
+
+    /// Edit: a new session that is a fork of `source` before the message at
+    /// `ix`, with the same agent, folder and workdir. It holds the entries
+    /// before the message; the original stays as it was. Returns the new id
+    /// and the message to put in its draft.
+    pub fn fork_at(
+        &mut self,
+        source: &SessionId,
+        ix: usize,
+        composer: Entity<TextareaState>,
+        cx: &mut Context<Self>,
+    ) -> Result<(SessionId, OutgoingMessage), String> {
+        let session = self.session(source).ok_or("no such session")?;
+        let Some(Entry::User {
+            message,
+            fork_cursor: Some(cursor),
+            ..
+        }) = session.conversation.entries().get(ix).cloned()
+        else {
+            return Err("this message cannot be edited".into());
+        };
+        let before = session.conversation.entries()[..ix].to_vec();
+        let mut info = session.info.clone();
+        let (agent, workdir) = (info.agent_id.clone(), info.workdir.dir().to_path_buf());
+        self.ensure_process(&agent, &workdir, cx)?;
+        let id = SessionId::new();
+        info.id = id.clone();
+        info.created_at = now_millis();
+        info.state = SessionState::Starting;
+        info.connected = true;
+        info.agent_session_id = None;
+        info.closed = false;
+        info.queue = Default::default();
+        info.caps = Default::default();
+        info.changes = Default::default();
+        self.sessions.push(SessionView::new(info, before, composer));
+        self.selected = Some(id.clone());
+        self.processes[&agent]
+            .0
+            .fork(source, id.clone(), cursor, workdir);
+        if let Some(view) = self.session(&id) {
+            self.send_policy(&view.info);
+        }
+        self.dirty.insert(id.clone());
+        cx.notify();
+        Ok((id, message))
     }
 
     /// Starts the agent's process unless it runs.
@@ -645,6 +791,27 @@ impl AgentSessions {
                     });
                 }
             }
+            SessionEvent::Caps(caps) => session.info.caps = caps,
+            SessionEvent::Accepted => {
+                if let Some(row) = session.sending_row() {
+                    session.info.queue.sent(row);
+                    self.dirty.insert(id.clone());
+                }
+            }
+            SessionEvent::SendFailed { .. } => {
+                if let Some(row) = session.sending_row() {
+                    session.info.queue.send_failed(row);
+                    self.dirty.insert(id.clone());
+                }
+            }
+            SessionEvent::SteerFellBack | SessionEvent::Forked { .. } | SessionEvent::Cleared => {}
+            SessionEvent::TurnEnded(outcome) => {
+                let next = session.info.queue.after_turn(outcome);
+                self.dirty.insert(id.clone());
+                if let Some(row) = next {
+                    self.send_queued(id, row.message, cx);
+                }
+            }
             SessionEvent::Modes(modes) => session.info.modes = modes,
             SessionEvent::Config(config) => session.info.config = config,
             SessionEvent::FileReadRequested { request, path } => {
@@ -699,8 +866,11 @@ impl AgentSessions {
                 self.dirty.insert(id.clone());
             }
             SessionEvent::Title(title) => {
-                session.info.title = title;
-                self.dirty.insert(id.clone());
+                // A name the user chose is kept (FR-013).
+                if !session.info.title_set_by_user {
+                    session.info.title = title;
+                    self.dirty.insert(id.clone());
+                }
             }
             SessionEvent::Commands(commands) => {
                 session.info.commands = commands;
@@ -734,31 +904,280 @@ impl AgentSessions {
         }
     }
 
-    /// Sends the user's message: on a disconnected or restored session it
-    /// first reopens the agent's session (R7), then prompts.
+    /// Sends the user's text; see [`AgentSessions::send_message`].
     pub fn send(
         &mut self,
         id: &SessionId,
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.send_message(id, text.into(), false, cx)
+    }
+
+    /// Sends the user's message. During a turn it steers into the turn when
+    /// asked and the agent steers, and waits in the queue otherwise. On an
+    /// idle session it shows at once, `Sending`, then goes out: a
+    /// disconnected or restored session first reopens the agent's session
+    /// (R7).
+    pub fn send_message(
+        &mut self,
+        id: &SessionId,
+        message: OutgoingMessage,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(session) = self.session_mut(id) else {
+            return Err("no such session".into());
+        };
+        if session.info.state.is_live_turn() {
+            if steer && session.info.caps.steering && session.info.connected {
+                let agent = session.info.agent_id.clone();
+                self.processes[&agent].0.steer(id, message);
+            } else {
+                session.info.queue.push(message, QueueKind::AfterTurn);
+                self.dirty.insert(id.clone());
+            }
+            cx.notify();
+            return Ok(());
+        }
         self.reconnect(id, false, cx)?;
         let session = self.session_mut(id).expect("checked by reconnect");
         // Until the agent titles it, a session without a task is named by
         // its first message.
-        if [NEW_SESSION, UNTITLED].contains(&session.info.title.as_str()) {
-            session.info.title = title_of(&text);
+        let retitled = [NEW_SESSION, UNTITLED].contains(&session.info.title.as_str());
+        if retitled {
+            session.info.title = title_of(&message.text);
+        }
+        // Drawn before anything else happens (SC-002); the driver's own
+        // entry for the message takes this slot.
+        session.push_local(Entry::User {
+            message: message.clone(),
+            state: SendState::Sending,
+            at: now_millis(),
+            message_id: None,
+            fork_cursor: None,
+            steered: false,
+        });
+        let agent = session.info.agent_id.clone();
+        if retitled {
             self.dirty.insert(id.clone());
         }
-        let agent = self
-            .session(id)
-            .expect("checked by reconnect")
-            .info
-            .agent_id
-            .clone();
-        self.processes[&agent].0.prompt(id, text);
+        self.processes[&agent].0.prompt(id, message);
         cx.notify();
         Ok(())
+    }
+
+    /// Copy on a message or reply: its Markdown goes to the clipboard and
+    /// the button shows a check for a moment.
+    pub fn copy_entry(&mut self, id: &SessionId, ix: usize, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let Some(text) = session
+            .conversation
+            .entries()
+            .get(ix)
+            .and_then(coris_agent::entry_markdown)
+        else {
+            return;
+        };
+        session.copied = Some(ix);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        let id = id.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(crate::theme::COPY_CHECK_MS))
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(session) = this.session_mut(&id)
+                    && session.copied == Some(ix)
+                {
+                    session.copied = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Attaches files: sized and sniffed now, read at Send.
+    pub fn attach_paths(&mut self, id: &SessionId, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id) {
+            for path in paths.iter().filter(|p| p.is_file()) {
+                session.next_attachment += 1;
+                let attachment = coris_agent::check_file(session.next_attachment, path);
+                session.attachments.push(attachment);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Attaches an image from the clipboard; its bytes stay in memory.
+    pub fn attach_image(
+        &mut self,
+        id: &SessionId,
+        mime: &str,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session_mut(id) {
+            session.next_attachment += 1;
+            let ext = mime.rsplit('/').next().unwrap_or("png");
+            let name = format!("image-{}.{ext}", session.next_attachment);
+            let attachment =
+                coris_agent::check_image(session.next_attachment, &name, mime, bytes.into());
+            session.attachments.push(attachment);
+            cx.notify();
+        }
+    }
+
+    pub fn remove_attachment(&mut self, id: &SessionId, attachment: u32, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id) {
+            session.attachments.retain(|a| a.id != attachment);
+            cx.notify();
+        }
+    }
+
+    pub fn open_selection_menu(
+        &mut self,
+        id: &SessionId,
+        menu: SelectionMenu,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session_mut(id) {
+            session.selection_menu = Some(menu);
+            cx.notify();
+        }
+    }
+
+    pub fn close_selection_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id)
+            && session.selection_menu.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    /// Quote: the selection joins the draft's quotes.
+    pub fn quote_selection(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id)
+            && let Some(menu) = session.selection_menu.take()
+            && menu.quotable
+        {
+            session.quotes.push(coris_agent::Quote { text: menu.text });
+            cx.notify();
+        }
+    }
+
+    pub fn remove_quote(&mut self, id: &SessionId, ix: usize, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id)
+            && ix < session.quotes.len()
+        {
+            session.quotes.remove(ix);
+            cx.notify();
+        }
+    }
+
+    /// Sends a failed message again (Retry).
+    pub fn retry(&mut self, id: &SessionId, entry: usize, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let Some(Entry::User {
+            message,
+            state: SendState::Failed { .. },
+            ..
+        }) = session.conversation.entries().get(entry).cloned()
+        else {
+            return;
+        };
+        if session.info.state.is_live_turn() || self.reconnect(id, false, cx).is_err() {
+            return;
+        }
+        let session = self.session_mut(id).expect("checked by reconnect");
+        session.set_user_state(entry, SendState::Sending);
+        let agent = session.info.agent_id.clone();
+        self.processes[&agent].0.prompt(id, message);
+        cx.notify();
+    }
+
+    /// Takes a queue row out; the row goes out as a steer when asked and the
+    /// turn runs.
+    pub fn queue_remove(&mut self, id: &SessionId, row: u32, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id) {
+            session.info.queue.remove(row);
+            self.dirty.insert(id.clone());
+            cx.notify();
+        }
+    }
+
+    pub fn queue_move(&mut self, id: &SessionId, row: u32, to: usize, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id) {
+            session.info.queue.move_to(row, to);
+            self.dirty.insert(id.clone());
+            cx.notify();
+        }
+    }
+
+    /// Switches a row between "After this turn" and "Steer: next step". A
+    /// row switched to steer during a turn goes into the turn at once.
+    pub fn queue_set_kind(
+        &mut self,
+        id: &SessionId,
+        row: u32,
+        kind: QueueKind,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if kind == QueueKind::Steer && !session.info.caps.steering {
+            return;
+        }
+        session.info.queue.set_kind(row, kind);
+        let steer_now =
+            kind == QueueKind::Steer && session.info.state.is_live_turn() && session.info.connected;
+        let message = session
+            .info
+            .queue
+            .rows()
+            .iter()
+            .find(|r| r.id == row)
+            .map(|r| r.message.clone());
+        if let (true, Some(message)) = (steer_now, message) {
+            session.info.queue.remove(row);
+            let agent = session.info.agent_id.clone();
+            self.processes[&agent].0.steer(id, message);
+        }
+        self.dirty.insert(id.clone());
+        cx.notify();
+    }
+
+    /// "Resume queue": on an idle session the first row goes out now.
+    pub fn resume_queue(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if session.info.state.is_live_turn() {
+            session.info.queue.unpause();
+        } else if let Some(row) = session.info.queue.resume() {
+            self.send_queued(id, row.message, cx);
+        }
+        self.dirty.insert(id.clone());
+        cx.notify();
+    }
+
+    /// A queue row goes out as a prompt: the driver's own entry is its
+    /// first sign in the chat.
+    fn send_queued(&mut self, id: &SessionId, message: OutgoingMessage, cx: &mut Context<Self>) {
+        if self.reconnect(id, false, cx).is_ok() {
+            let agent = self.session(id).map(|s| s.info.agent_id.clone());
+            if let Some(agent) = agent {
+                self.processes[&agent].0.prompt(id, message);
+            }
+        }
     }
 
     /// Reopens the agent's session when it is not open: after a restore, a
@@ -893,6 +1312,10 @@ impl AgentSessions {
             connected: false,
             agent_session_id: Some(listed.agent_session_id),
             changes: Default::default(),
+            title_set_by_user: false,
+            read_only: false,
+            queue: Default::default(),
+            caps: Default::default(),
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -1025,6 +1448,77 @@ impl AgentSessions {
             self.dirty.insert(id.clone());
             cx.notify();
         }
+    }
+
+    /// Rename: the user's title; later titles from the agent are ignored
+    /// (FR-013). A blank name changes nothing.
+    pub fn rename(&mut self, id: &SessionId, title: &str, cx: &mut Context<Self>) {
+        let title = title.trim();
+        if title.is_empty() {
+            return;
+        }
+        if let Some(session) = self.session_mut(id) {
+            session.info.title = title.to_owned();
+            session.info.title_set_by_user = true;
+            self.dirty.insert(id.clone());
+            cx.notify();
+        }
+    }
+
+    /// The transcript as Markdown, from Coris's own copy (FR-014).
+    pub fn transcript(&self, id: &SessionId) -> Option<String> {
+        let s = self.session(id)?;
+        Some(coris_agent::to_markdown(&s.info, s.conversation.entries()))
+    }
+
+    /// Whether Clear is offered: a chat session of its own, between turns.
+    pub fn can_clear(&self, id: &SessionId) -> bool {
+        self.session(id).is_some_and(|s| {
+            s.info.run_mode == RunMode::Chat
+                && !s.info.read_only
+                && !s.info.state.is_live_turn()
+                && s.info.state != SessionState::Starting
+        })
+    }
+
+    /// Clear: keeps the conversation so far as an archived "(before clear)"
+    /// copy, ends its review, empties the queue and the transcript, and has
+    /// the agent start again with an empty context (FR-015). Returns the
+    /// copy's id.
+    pub fn clear(
+        &mut self,
+        id: &SessionId,
+        copy_composer: Entity<TextareaState>,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
+        if !self.can_clear(id) {
+            return None;
+        }
+        let session = self.session(id)?;
+        let saved = SavedSession::from_live(&session.info, &session.conversation, &session.review);
+        let copy_id = SessionId::new();
+        let copy = coris_agent::before_clear_copy(&saved, copy_id.clone());
+        let mut view = SessionView::new(copy.info, copy.entries, copy_composer);
+        view.review = copy.review;
+        self.dirty.insert(copy_id.clone());
+        self.sessions.push(view);
+        let connected = self.session(id).is_some_and(|s| s.info.connected);
+        if connected && let Some(process) = self.process_of(id) {
+            process.clear(id);
+        }
+        let session = self.session_mut(id)?;
+        for turn in session.review.turns() {
+            session.review.close_turn(turn);
+        }
+        session.info.queue.clear();
+        session.info.agent_session_id = None;
+        session.reset_transcript();
+        if connected {
+            session.info.state = SessionState::Starting;
+        }
+        self.dirty.insert(id.clone());
+        cx.notify();
+        Some(copy_id)
     }
 
     /// Close session: leaves the sidebar, stays saved and in the history.
@@ -1237,7 +1731,7 @@ pub fn elapsed(since: Instant) -> String {
     duration_text(since.elapsed().as_secs())
 }
 
-fn duration_text(secs: u64) -> String {
+pub(crate) fn duration_text(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
     match secs {
         0..60 => format!("{s}s"),
@@ -1502,36 +1996,128 @@ impl crate::Shell {
         composer
     }
 
-    /// Sends the composer's text to its session.
+    /// Sends the composer's text to its session; during a turn it waits in
+    /// the queue.
     pub(crate) fn send_from(
         &mut self,
         composer: &Entity<TextareaState>,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
+        self.send_composer(composer, false, window, cx);
+    }
+
+    /// Alt Enter: during a turn the message goes into it (FR-003).
+    pub(crate) fn steer_from(
+        &mut self,
+        composer: &Entity<TextareaState>,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_composer(composer, true, window, cx);
+    }
+
+    fn send_composer(
+        &mut self,
+        composer: &Entity<TextareaState>,
+        steer: bool,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
         use gpui_kit::component::WindowExt as _;
         let text = composer.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
         let found = self
             .agents
             .read(cx)
             .sessions()
             .iter()
             .find(|s| s.composer == *composer)
-            .map(|s| (s.info.id.clone(), s.info.state.clone()));
-        let Some((id, state)) = found else { return };
-        // While a turn runs, Send is Stop. A prompt sent while the session
-        // opens is queued by the driver.
-        if state.is_live_turn() {
+            .map(|s| (s.info.id.clone(), s.quotes.clone(), s.attachments.clone()));
+        let Some((id, quotes, mut attachments)) = found else {
+            return;
+        };
+        // "/clear" alone is Coris's own command; with other text it is sent
+        // as typed (FR-015).
+        if text == "/clear" && quotes.is_empty() && attachments.is_empty() {
+            composer.update(cx, |c, cx| c.set_value("", window, cx));
+            self.confirm_clear(&id, window, cx);
             return;
         }
-        let result = self
+        // Quotes and attachments alone are a message too (US3.5).
+        if text.is_empty() && quotes.is_empty() && attachments.is_empty() {
+            return;
+        }
+        // Files are read now, not when attached (spec Edge Cases); any item
+        // that is not fine blocks Send, with its reason shown.
+        let (caps, agent) = self
             .agents
-            .update(cx, |agents, cx| agents.send(&id, text, cx));
+            .read(cx)
+            .session(&id)
+            .map(|s| (s.info.caps.prompt, s.info.agent_name.clone()))
+            .unwrap_or_default();
+        for attachment in &mut attachments {
+            coris_agent::read_attachment(attachment);
+            attachment.state = coris_agent::attachment_state(attachment, caps, &agent);
+        }
+        if attachments
+            .iter()
+            .any(|a| a.state != coris_agent::AttachmentState::Ok)
+        {
+            self.agents.update(cx, |agents, cx| {
+                if let Some(s) = agents.session_mut(&id) {
+                    s.attachments = attachments;
+                }
+                cx.notify();
+            });
+            return;
+        }
+        // Mentions are read now, not when typed (FR-012); one whose target
+        // is gone stops the send and turns its chip red.
+        let mentions: Vec<(String, coris_agent::Mention)> = {
+            let content = composer.read(cx).content();
+            let agents = self.agents.read(cx);
+            let kinds = agents.session(&id).map(|s| &s.token_kinds);
+            content
+                .tokens()
+                .iter()
+                .filter_map(|span| {
+                    let token = span.token().id().to_string();
+                    match kinds?.get(&token) {
+                        Some(coris_agent::TokenKind::Mention(m)) => Some((token, m.clone())),
+                        _ => None,
+                    }
+                })
+                .collect()
+        };
+        let resolved = match self.resolve_mentions(&id, &mentions, cx) {
+            Ok(resolved) => resolved,
+            Err(reason) => {
+                window.push_notification(Notification::warning(reason), cx);
+                return;
+            }
+        };
+        let message = OutgoingMessage {
+            text,
+            quotes,
+            attachments,
+            mentions: mentions.into_iter().map(|(_, m)| m).collect(),
+            resolved,
+        };
+        let result = self.agents.update(cx, |agents, cx| {
+            agents.send_message(&id, message, steer, cx)
+        });
         match result {
-            Ok(()) => composer.update(cx, |c, cx| c.set_value("", window, cx)),
+            Ok(()) => {
+                self.agents.update(cx, |agents, _| {
+                    if let Some(s) = agents.session_mut(&id) {
+                        s.quotes.clear();
+                        s.attachments.clear();
+                        s.token_kinds.clear();
+                        s.gone.clear();
+                    }
+                });
+                composer.update(cx, |c, cx| c.set_value("", window, cx));
+            }
             Err(message) => window.push_notification(Notification::warning(message), cx),
         }
     }
@@ -1991,6 +2577,63 @@ impl crate::Shell {
                 }
                 dialog.update(cx, |d, cx| d.failed(message, cx)).ok();
             }
+        }
+    }
+
+    /// The "+" button: pick files to attach (US4).
+    pub(crate) fn pick_attachments(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                this.update(cx, |this, cx| {
+                    this.agents
+                        .update(cx, |a, cx| a.attach_paths(&id, &paths, cx))
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Edit on a message: a forked session before it, the message in its
+    /// draft, nothing sent (US2).
+    pub(crate) fn edit_message(
+        &mut self,
+        id: &SessionId,
+        ix: usize,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+        let Some(name) = self
+            .agents
+            .read(cx)
+            .session(id)
+            .map(|s| s.info.agent_name.clone())
+        else {
+            return;
+        };
+        let composer = self.new_composer(&name, window, cx);
+        let result = self.agents.update(cx, |agents, cx| {
+            agents.fork_at(id, ix, composer.clone(), cx)
+        });
+        match result {
+            Ok((_, message)) => {
+                composer.update(cx, |c, cx| c.set_value(message.text, window, cx));
+                self.select_center(crate::CenterTab::Chat, cx);
+            }
+            Err(error) => window.push_notification(Notification::warning(error), cx),
         }
     }
 
@@ -2477,7 +3120,7 @@ pub(crate) mod window_tests {
         assert!(present(cx, o.window, &format!("session-{}", id.0)));
         wait_idle(cx, &o, &id);
         let all = entries(cx, &o, &id);
-        assert!(matches!(&all[0], Entry::User { text } if text == "hello"));
+        assert!(matches!(&all[0], Entry::User { message, .. } if message.text == "hello"));
         assert!(all.iter().any(|e| matches!(e, Entry::Thought { .. })));
         assert!(all.iter().any(|e| matches!(e, Entry::Plan { .. })));
         assert!(
@@ -2647,8 +3290,10 @@ pub(crate) mod window_tests {
         let ask = index_of(cx, &o, &id, |e| matches!(e, Entry::Permission(_)));
         // The second option is "Always allow cargo test".
         click(cx, o.window, &format!("permission-{ask}-1"));
-        cx.run_until_parked();
         let user = o.dir.path().join("user").join("settings.json");
+        wait_until(cx, "the rule on disk", |_| {
+            std::fs::read_to_string(&user).is_ok_and(|t| t.contains("\"folder\""))
+        });
         let text = std::fs::read_to_string(user).unwrap();
         assert!(text.contains("\"pattern\": \"cargo test *\""), "{text}");
         assert!(text.contains("\"folder\""), "{text}");
@@ -3279,7 +3924,7 @@ pub(crate) mod window_tests {
         wait_until(cx, "the message", |cx| {
             entries(cx, &o, &id)
                 .iter()
-                .any(|e| matches!(e, Entry::User { text } if text == "/zz"))
+                .any(|e| matches!(e, Entry::User { message, .. } if message.text == "/zz"))
         });
         assert_eq!(text(cx), "");
     }
@@ -3649,7 +4294,7 @@ pub(crate) mod window_tests {
         let asked = entries(cx, &o, &id)
             .into_iter()
             .filter_map(|e| match e {
-                Entry::User { text } => Some(text),
+                Entry::User { message, .. } => Some(message.text),
                 _ => None,
             })
             .next_back()
@@ -3936,5 +4581,1186 @@ pub(crate) mod window_tests {
                 .to_string()
         });
         assert_eq!(draft, "draft one");
+    }
+
+    fn queue_of(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> (Vec<String>, bool) {
+        let agents = agents(cx, o);
+        cx.update(|cx| {
+            let q = &agents.read(cx).session(id).unwrap().info.queue;
+            (
+                q.rows().iter().map(|r| r.message.text.clone()).collect(),
+                q.paused(),
+            )
+        })
+    }
+
+    fn user_texts(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> Vec<String> {
+        entries(cx, o, id)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::User { message, .. } => Some(message.text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn send_message(cx: &mut TestAppContext, o: &Opened, id: &SessionId, text: &str, steer: bool) {
+        let agents = agents(cx, o);
+        let (id, text) = (id.clone(), text.to_owned());
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.send_message(&id, text.into(), steer, cx).unwrap()
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    /// The newest message is sent and the turn is over.
+    fn turn_done(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
+        wait_until(cx, "the message to be sent", |cx| {
+            matches!(
+                entries(cx, o, id)
+                    .iter()
+                    .rev()
+                    .find(|e| matches!(e, Entry::User { .. })),
+                Some(Entry::User {
+                    state: SendState::Sent,
+                    ..
+                })
+            )
+        });
+        wait_idle(cx, o, id);
+    }
+
+    fn slow() -> Script {
+        Script::new()
+            .on_prompt("first", vec![Step::say("a1", &["one"]), Step::Sleep(400)])
+            .on_prompt("hold", vec![Step::say("a1", &["one"]), Step::WaitCancel])
+            .on_prompt("*", vec![Step::say("", &["ok"])])
+    }
+
+    #[gpui_kit::test]
+    fn a_message_shows_at_once_sending_then_sent(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.input("first", cx));
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        // Before the executor runs anything: the entry is already there.
+        assert!(matches!(
+            entries(cx, &o, &id).last(),
+            Some(Entry::User {
+                state: SendState::Sending,
+                ..
+            })
+        ));
+        cx.run_until_parked();
+        turn_done(cx, &o, &id);
+        assert!(matches!(
+            entries(cx, &o, &id)
+                .iter()
+                .find(|e| matches!(e, Entry::User { .. })),
+            Some(Entry::User {
+                state: SendState::Sent,
+                ..
+            })
+        ));
+        assert_eq!(user_texts(cx, &o, &id), ["first"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_message_is_not_sent_and_retry_sends_it_again(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt("bad", vec![Step::RefusePrompt("no".into())]);
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "bad");
+        wait_until(cx, "not sent", |cx| {
+            matches!(
+                entries(cx, &o, &id)
+                    .iter()
+                    .find(|e| matches!(e, Entry::User { .. })),
+                Some(Entry::User {
+                    state: SendState::Failed { .. },
+                    ..
+                })
+            )
+        });
+        wait_idle(cx, &o, &id);
+        with(cx, o.window, |w, _| {
+            assert!(w.try_find("not-sent-0".to_owned()).is_some());
+        });
+        click(cx, o.window, "retry-send-0");
+        wait_until(cx, "the second line", |_| {
+            log.calls()
+                .iter()
+                .filter(|c| *c == "session/prompt:bad")
+                .count()
+                == 2
+        });
+        wait_idle(cx, &o, &id);
+        assert_eq!(user_texts(cx, &o, &id), ["bad"]);
+    }
+
+    #[gpui_kit::test]
+    fn two_queued_messages_go_out_one_per_finished_turn(cx: &mut TestAppContext) {
+        let script = slow();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "first", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        send_message(cx, &o, &id, "second", false);
+        send_message(cx, &o, &id, "third", false);
+        assert_eq!(queue_of(cx, &o, &id).0, ["second", "third"]);
+        assert!(present(cx, o.window, "queue-title"));
+        assert_eq!(label_text(cx, &o, "queue-title"), "QUEUED \u{b7} 2");
+        wait_until(cx, "all three sent", |cx| {
+            queue_of(cx, &o, &id).0.is_empty() && user_texts(cx, &o, &id).len() == 3
+        });
+        wait_idle(cx, &o, &id);
+        assert_eq!(user_texts(cx, &o, &id), ["first", "second", "third"]);
+        let prompts: Vec<String> = log
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("session/prompt:"))
+            .collect();
+        assert_eq!(
+            prompts,
+            [
+                "session/prompt:first",
+                "session/prompt:second",
+                "session/prompt:third"
+            ]
+        );
+    }
+
+    fn label_text(cx: &mut TestAppContext, o: &Opened, id: &str) -> String {
+        label(cx, o.window, id)
+    }
+
+    #[gpui_kit::test]
+    fn stop_pauses_the_queue_and_resume_queue_sends_it(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "hold", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        send_message(cx, &o, &id, "second", false);
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| agents_entity.read(cx).cancel(&id));
+        wait_idle(cx, &o, &id);
+        assert_eq!(queue_of(cx, &o, &id), (vec!["second".to_owned()], true));
+        assert!(present(cx, o.window, "queue-resume"));
+        click(cx, o.window, "queue-resume");
+        wait_until(cx, "second sent", |cx| user_texts(cx, &o, &id).len() == 2);
+        wait_idle(cx, &o, &id);
+        assert_eq!(queue_of(cx, &o, &id).0.len(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_message_sent_while_paused_does_not_resume_the_queue(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "hold", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        send_message(cx, &o, &id, "second", false);
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| agents_entity.read(cx).cancel(&id));
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "direct", false);
+        wait_until(cx, "direct sent", |cx| user_texts(cx, &o, &id).len() == 2);
+        wait_idle(cx, &o, &id);
+        assert_eq!(queue_of(cx, &o, &id), (vec!["second".to_owned()], true));
+    }
+
+    #[gpui_kit::test]
+    fn a_steer_sits_where_it_was_sent_and_only_when_the_agent_steers(cx: &mut TestAppContext) {
+        let script = slow().caps(false, false, false, false, true);
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "hold", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        wait_until(cx, "text", |cx| {
+            entries(cx, &o, &id)
+                .iter()
+                .any(|e| matches!(e, Entry::Agent { .. }))
+        });
+        send_message(cx, &o, &id, "also this", true);
+        wait_until(cx, "steered", |_| {
+            log.calls()
+                .contains(&"session/steering:also this".to_owned())
+        });
+        wait_until(cx, "accepted", |cx| {
+            matches!(
+                entries(cx, &o, &id).last(),
+                Some(Entry::User {
+                    steered: true,
+                    state: SendState::Sent,
+                    ..
+                })
+            )
+        });
+        assert_eq!(state(cx, &o, &id), SessionState::Running);
+        // A queued row offers the chip, and the hint shows.
+        send_message(cx, &o, &id, "later", false);
+        assert!(present(cx, o.window, "queue-hint"));
+        assert_eq!(label_text(cx, &o, "queue-kind-0"), "After this turn");
+    }
+
+    #[gpui_kit::test]
+    fn without_steering_there_is_no_steer_hint_and_alt_enter_queues(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "hold", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        send_message(cx, &o, &id, "later", true);
+        assert_eq!(queue_of(cx, &o, &id).0, ["later"]);
+        assert!(present(cx, o.window, "queue-row-0"));
+        assert!(!present(cx, o.window, "queue-hint"));
+    }
+
+    #[gpui_kit::test]
+    fn each_session_keeps_its_own_queue(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let first = start(cx, &o, "");
+        wait_idle(cx, &o, &first);
+        send_message(cx, &o, &first, "hold", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &first) == SessionState::Running
+        });
+        send_message(cx, &o, &first, "queued", false);
+        let second = start(cx, &o, "");
+        wait_idle(cx, &o, &second);
+        assert!(queue_of(cx, &o, &second).0.is_empty());
+        click(cx, o.window, &format!("session-{}", first.0));
+        assert_eq!(queue_of(cx, &o, &first).0, ["queued"]);
+        assert!(present(cx, o.window, "queue-row-0"));
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_queue_comes_back_paused(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "hold", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        send_message(cx, &o, &id, "queued", false);
+        forget_sessions(cx, &o);
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.restore_sessions(w, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(queue_of(cx, &o, &id), (vec!["queued".to_owned()], true));
+    }
+
+    #[gpui_kit::test]
+    fn copy_puts_the_message_on_the_clipboard_and_shows_a_check(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
+        assert!(present(cx, o.window, &format!("toolbar-{user}")));
+        click(cx, o.window, &format!("copy-message-{user}"));
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("first"));
+        let agents_entity = agents(cx, &o);
+        assert_eq!(
+            cx.update(|cx| agents_entity.read(cx).session(&id).unwrap().copied),
+            Some(user)
+        );
+        // An agent reply copies as well.
+        let reply = index_of(cx, &o, &id, |e| matches!(e, Entry::Agent { .. }));
+        click(cx, o.window, &format!("copy-message-{reply}"));
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("one"));
+    }
+
+    #[gpui_kit::test]
+    fn edit_forks_a_session_holding_the_draft_and_sends_nothing(cx: &mut TestAppContext) {
+        let script = Script::new()
+            .on_prompt("*", vec![Step::say("", &["ok"])])
+            .caps(false, false, true, true, false)
+            .echo_ids(true);
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let source = start(cx, &o, "");
+        wait_idle(cx, &o, &source);
+        send(cx, &o, &source, "first idea");
+        wait_idle(cx, &o, &source);
+        wait_until(cx, "the cursor", |cx| {
+            entries(cx, &o, &source).iter().any(|e| {
+                matches!(
+                    e,
+                    Entry::User {
+                        fork_cursor: Some(_),
+                        ..
+                    }
+                )
+            })
+        });
+        let user = index_of(cx, &o, &source, |e| matches!(e, Entry::User { .. }));
+        let before = entries(cx, &o, &source);
+        click(cx, o.window, &format!("edit-message-{user}"));
+        let fork = selected(cx, &o);
+        assert_ne!(fork, source);
+        wait_idle(cx, &o, &fork);
+        let agents_entity = agents(cx, &o);
+        let draft = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&fork)
+                .unwrap()
+                .composer
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert_eq!(draft, "first idea");
+        assert!(
+            log.calls()
+                .iter()
+                .any(|c| c.starts_with("session/fork:") && c.ends_with(":before:u1"))
+        );
+        // No new prompt, and the original is as it was.
+        let prompts = log
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("session/prompt:"))
+            .count();
+        assert_eq!(prompts, 1);
+        assert_eq!(entries(cx, &o, &source), before);
+        assert!(user_texts(cx, &o, &fork).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn there_is_no_edit_without_a_fork_cursor(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
+        assert!(present(cx, o.window, &format!("copy-message-{user}")));
+        assert!(!present(cx, o.window, &format!("edit-message-{user}")));
+    }
+
+    #[gpui_kit::test]
+    fn a_finished_turn_has_a_header_and_a_footer(cx: &mut TestAppContext) {
+        let tool = |cost| {
+            vec![
+                Step::tool("t1", ToolKind::Read, "Read a", ToolStatus::Completed),
+                Step::tool("t2", ToolKind::Read, "Read b", ToolStatus::Completed),
+                Step::Usage {
+                    used: 1,
+                    size: 100,
+                    cost_cents: Some(cost),
+                },
+            ]
+        };
+        let mut script = Script::new()
+            .on_prompt("one", tool(100))
+            .on_prompt("two", tool(250));
+        script.models = vec![("m1".into(), "Model One".into())];
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "one");
+        turn_done(cx, &o, &id);
+        send(cx, &o, &id, "two");
+        turn_done(cx, &o, &id);
+        let ends: Vec<usize> = entries(cx, &o, &id)
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, Entry::TurnEnd { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        // No cost for the first turn: its part and separator are left out.
+        let first = label(cx, o.window, &format!("turn-footer-{}", ends[0]));
+        assert!(first.contains("Fake \u{b7} Model One \u{b7} "), "{first}");
+        assert!(!first.contains('$'), "{first}");
+        let second = label(cx, o.window, &format!("turn-footer-{}", ends[1]));
+        assert!(second.contains("$1.50"), "{second}");
+        // The header counts the steps and folds them.
+        let header = index_of(cx, &o, &id, |e| matches!(e, Entry::Tool(_)));
+        let text = label(cx, o.window, &format!("turn-header-{header}"));
+        assert!(text.starts_with("Completed 2 steps in "), "{text}");
+        click(cx, o.window, &format!("turn-header-{header}"));
+        assert!(present(cx, o.window, &format!("turn-header-{header}")));
+        assert!(!present(cx, o.window, &format!("tool-{}", header + 1)));
+    }
+
+    #[gpui_kit::test]
+    fn a_long_message_collapses_and_expands(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let long = (1..=8)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        send_message(cx, &o, &id, &long, false);
+        turn_done(cx, &o, &id);
+        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
+        assert_eq!(
+            label(cx, o.window, &format!("show-more-{user}")),
+            "Show 5 more lines"
+        );
+        click(cx, o.window, &format!("show-more-{user}"));
+        assert!(present(cx, o.window, &format!("show-less-{user}")));
+        click(cx, o.window, &format!("show-less-{user}"));
+        assert!(present(cx, o.window, &format!("show-more-{user}")));
+    }
+
+    fn open_menu(cx: &mut TestAppContext, o: &Opened, id: &SessionId, text: &str, quotable: bool) {
+        let agents = agents(cx, o);
+        let (id, text) = (id.clone(), text.to_owned());
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.open_selection_menu(
+                    &id,
+                    SelectionMenu {
+                        text,
+                        at: gpui_kit::point(gpui_kit::px(40.), gpui_kit::px(40.)),
+                        quotable,
+                    },
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_quoted_selection_is_sent_as_a_block_quote_before_the_text(cx: &mut TestAppContext) {
+        let script = slow();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        open_menu(cx, &o, &id, "picked line", true);
+        click(cx, o.window, "selection-quote");
+        assert!(!present(cx, o.window, "selection-menu"));
+        assert!(present(cx, o.window, "draft-quote-0"));
+        send(cx, &o, &id, "why");
+        turn_done(cx, &o, &id);
+        assert!(
+            log.calls()
+                .contains(&"session/prompt:> picked line\n\nwhy".to_owned())
+        );
+        // Cleared after Send, and shown as a quote in the sent bubble.
+        assert!(!present(cx, o.window, "draft-quote-0"));
+        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
+        assert!(present(cx, o.window, &format!("sent-quote-{user}-0")));
+    }
+
+    #[gpui_kit::test]
+    fn a_selection_in_a_message_offers_copy_only(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        open_menu(cx, &o, &id, "mine", false);
+        assert!(present(cx, o.window, "selection-copy"));
+        assert!(!present(cx, o.window, "selection-quote"));
+        click(cx, o.window, "selection-copy");
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("mine"));
+        assert!(!present(cx, o.window, "selection-menu"));
+    }
+
+    #[gpui_kit::test]
+    fn two_quotes_stack_in_order_and_one_can_be_removed(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        for text in ["first", "second"] {
+            open_menu(cx, &o, &id, text, true);
+            click(cx, o.window, "selection-quote");
+        }
+        assert!(present(cx, o.window, "draft-quote-1"));
+        click(cx, o.window, "draft-quote-remove-0");
+        let agents = agents(cx, &o);
+        let left: Vec<String> = cx.update(|cx| {
+            agents
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .quotes
+                .iter()
+                .map(|q| q.text.clone())
+                .collect()
+        });
+        assert_eq!(left, ["second"]);
+        assert!(!present(cx, o.window, "draft-quote-1"));
+    }
+
+    #[gpui_kit::test]
+    fn quotes_alone_make_a_message(cx: &mut TestAppContext) {
+        let script = slow();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        open_menu(cx, &o, &id, "only this", true);
+        click(cx, o.window, "selection-quote");
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        cx.run_until_parked();
+        turn_done(cx, &o, &id);
+        assert!(
+            log.calls()
+                .contains(&"session/prompt:> only this".to_owned())
+        );
+    }
+
+    fn attach(cx: &mut TestAppContext, o: &Opened, id: &SessionId, paths: Vec<PathBuf>) {
+        let agents = agents(cx, o);
+        let id = id.clone();
+        cx.update(|cx| agents.update(cx, |a, cx| a.attach_paths(&id, &paths, cx)));
+        cx.run_until_parked();
+    }
+
+    fn attach_png(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
+        let agents = agents(cx, o);
+        let id = id.clone();
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.attach_image(&id, "image/png", vec![1, 2, 3], cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn send_composer(cx: &mut TestAppContext, o: &Opened, id: &SessionId, text: &str) {
+        send(cx, o, id, text);
+    }
+
+    #[gpui_kit::test]
+    fn a_dropped_file_and_a_pasted_image_are_sent_as_the_agent_allows(cx: &mut TestAppContext) {
+        let script = slow().caps(true, true, false, false, false);
+        let log = script.clone();
+        let o = open_with(cx, script, "", |dir| {
+            std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let file = o.dir.path().join("proj").join("notes.txt");
+        attach(cx, &o, &id, vec![file]);
+        attach_png(cx, &o, &id);
+        assert!(present(cx, o.window, "attachment-0") && present(cx, o.window, "attachment-1"));
+        send_composer(cx, &o, &id, "look");
+        turn_done(cx, &o, &id);
+        let calls = log.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("prompt/part:[embedded file://")),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&"prompt/part:[image image/png]".to_owned()),
+            "{calls:?}"
+        );
+        // Cleared after Send, and shown on the sent bubble.
+        assert!(!present(cx, o.window, "attachment-0"));
+        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
+        assert!(present(cx, o.window, &format!("sent-attachment-{user}-0")));
+    }
+
+    #[gpui_kit::test]
+    fn an_image_the_agent_does_not_take_blocks_send_until_removed(cx: &mut TestAppContext) {
+        let script = slow();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        attach_png(cx, &o, &id);
+        assert!(label(cx, o.window, "attachment-reason").contains("not supported by Fake"));
+        send_composer(cx, &o, &id, "look");
+        assert!(
+            !log.calls()
+                .iter()
+                .any(|c| c.starts_with("session/prompt:look"))
+        );
+        click(cx, o.window, "attachment-remove-0");
+        assert!(!present(cx, o.window, "attachment-0"));
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        cx.run_until_parked();
+        turn_done(cx, &o, &id);
+        assert!(log.calls().iter().any(|c| c == "session/prompt:look"));
+    }
+
+    #[gpui_kit::test]
+    fn a_big_file_is_refused_and_a_deleted_one_turns_to_an_error(cx: &mut TestAppContext) {
+        let script = slow().caps(true, true, false, false, false);
+        let o = open_with(cx, script, "", |dir| {
+            std::fs::write(dir.join("big.txt"), vec![b'a'; 1_100_000]).unwrap();
+            std::fs::write(dir.join("small.txt"), "x").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let proj = o.dir.path().join("proj");
+        attach(cx, &o, &id, vec![proj.join("big.txt")]);
+        assert!(label(cx, o.window, "attachment-reason").contains("1 MB"));
+        click(cx, o.window, "attachment-remove-0");
+        attach(cx, &o, &id, vec![proj.join("small.txt")]);
+        std::fs::remove_file(proj.join("small.txt")).unwrap();
+        send_composer(cx, &o, &id, "go");
+        assert!(label(cx, o.window, "attachment-reason").contains("is missing"));
+        assert!(user_texts(cx, &o, &id).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn without_embedded_context_a_file_goes_as_a_link(cx: &mut TestAppContext) {
+        let script = slow().caps(true, false, false, false, false);
+        let log = script.clone();
+        let o = open_with(cx, script, "", |dir| {
+            std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        attach(
+            cx,
+            &o,
+            &id,
+            vec![o.dir.path().join("proj").join("notes.txt")],
+        );
+        send_composer(cx, &o, &id, "look");
+        turn_done(cx, &o, &id);
+        let calls = log.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("prompt/part:[link file://")),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("prompt/part:[embedded")),
+            "{calls:?}"
+        );
+    }
+
+    fn command_script() -> Script {
+        slow().on_prompt(
+            "/compact",
+            vec![
+                Step::Usage {
+                    used: 180_000,
+                    size: 200_000,
+                    cost_cents: None,
+                },
+                Step::Compact {
+                    id: "c1".into(),
+                    summary: "we fixed A".into(),
+                    status: coris_agent::CompactionStatus::InProgress,
+                },
+                Step::Compact {
+                    id: "c1".into(),
+                    summary: String::new(),
+                    status: coris_agent::CompactionStatus::Completed,
+                },
+                Step::Usage {
+                    used: 21_000,
+                    size: 200_000,
+                    cost_cents: None,
+                },
+            ],
+        )
+    }
+
+    fn open_session_menu(cx: &mut TestAppContext, o: &Opened) {
+        click(cx, o.window, "session-more");
+        assert!(present(cx, o.window, "session-menu"));
+    }
+
+    #[gpui_kit::test]
+    fn the_more_menu_lists_its_items_and_hides_compact_without_the_command(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        open_session_menu(cx, &o);
+        for item in [
+            "session-menu-rename",
+            "session-menu-copy",
+            "session-menu-export",
+            "session-menu-clear",
+            "session-menu-archive",
+        ] {
+            assert!(present(cx, o.window, item), "{item}");
+        }
+        assert!(!present(cx, o.window, "session-menu-compact"));
+        assert!(!present(cx, o.window, "session-menu-delete"));
+    }
+
+    #[gpui_kit::test]
+    fn rename_survives_a_title_from_the_agent(cx: &mut TestAppContext) {
+        let script = slow().on_prompt("name", vec![Step::Title("Agent title".into())]);
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let agents = agents(cx, &o);
+        let target = id.clone();
+        cx.update(|cx| agents.update(cx, |a, cx| a.rename(&target, "  My name ", cx)));
+        send(cx, &o, &id, "name");
+        turn_done(cx, &o, &id);
+        let (title, set) = cx.update(|cx| {
+            let a = agents.read(cx);
+            let s = a.session(&id).unwrap();
+            (s.info.title.clone(), s.info.title_set_by_user)
+        });
+        assert_eq!((title.as_str(), set), ("My name", true));
+    }
+
+    #[gpui_kit::test]
+    fn copy_transcript_puts_the_markdown_on_the_clipboard(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        let expected = {
+            let agents = agents(cx, &o);
+            cx.update(|cx| agents.read(cx).transcript(&id).unwrap())
+        };
+        assert!(expected.contains("## You"));
+        open_session_menu(cx, &o);
+        click(cx, o.window, "session-menu-copy");
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some(expected.as_str()));
+    }
+
+    #[gpui_kit::test]
+    fn clear_asks_then_empties_the_transcript_and_keeps_a_before_clear_copy(
+        cx: &mut TestAppContext,
+    ) {
+        let script = slow();
+        let log = script.clone().caps(false, false, false, true, false);
+        let o = open_with(cx, log, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        assert!(!entries(cx, &o, &id).is_empty());
+        open_session_menu(cx, &o);
+        click(cx, o.window, "session-menu-clear");
+        assert!(present(cx, o.window, "dialog"));
+        // Cancelling changes nothing.
+        click(cx, o.window, "dialog-cancel");
+        assert!(!entries(cx, &o, &id).is_empty());
+        open_session_menu(cx, &o);
+        click(cx, o.window, "session-menu-clear");
+        click(cx, o.window, "dialog-confirm");
+        wait_until(cx, "an empty transcript", |cx| {
+            entries(cx, &o, &id).is_empty() && state(cx, &o, &id) == SessionState::Idle
+        });
+        let agents = agents(cx, &o);
+        let copies = cx.update(|cx| {
+            agents
+                .read(cx)
+                .sessions()
+                .iter()
+                .filter(|s| s.info.read_only)
+                .map(|s| {
+                    (
+                        s.info.title.clone(),
+                        s.info.closed,
+                        s.conversation.entries().len(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(copies.len(), 1);
+        assert!(copies[0].0.ends_with("(before clear)"));
+        assert!(copies[0].1 && copies[0].2 > 0);
+    }
+
+    #[gpui_kit::test]
+    fn clear_is_disabled_during_a_turn_and_typed_clear_opens_the_dialog(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "hold", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        {
+            let agents = agents(cx, &o);
+            assert!(!cx.update(|cx| agents.read(cx).can_clear(&id)));
+        }
+        open_session_menu(cx, &o);
+        click(cx, o.window, "session-menu-clear");
+        assert!(!present(cx, o.window, "dialog"));
+        let agents = agents(cx, &o);
+        cx.update(|cx| agents.update(cx, |a, _| a.cancel(&id)));
+        wait_idle(cx, &o, &id);
+        let before = user_texts(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.input("/clear", cx));
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog"));
+        assert_eq!(user_texts(cx, &o, &id), before);
+    }
+
+    #[gpui_kit::test]
+    fn a_compaction_shows_its_divider_and_counts(cx: &mut TestAppContext) {
+        let o = open_with(cx, command_script(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "/compact");
+        turn_done(cx, &o, &id);
+        let ix = index_of(cx, &o, &id, |e| matches!(e, Entry::Compaction { .. }));
+        let line = label_text(cx, &o, &format!("compaction-{ix}"));
+        assert!(line.contains("Context compacted"), "{line}");
+        assert!(line.contains("180k") && line.contains("21k"), "{line}");
+    }
+
+    #[gpui_kit::test]
+    fn the_context_notice_appears_from_85_percent_only(cx: &mut TestAppContext) {
+        let o = open_with(cx, command_script(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "context-notice"));
+        let agents = agents(cx, &o);
+        let target = id.clone();
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.session_mut(&target).unwrap().info.usage.context = Some((180_000, 200_000));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(label_text(cx, &o, "context-notice"), "Context 90% full");
+    }
+
+    #[gpui_kit::test]
+    fn archive_then_unarchive_from_the_history(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        open_session_menu(cx, &o);
+        click(cx, o.window, "session-menu-archive");
+        let agents = agents(cx, &o);
+        assert!(cx.update(|cx| agents.read(cx).session(&id).unwrap().info.closed));
+        click(cx, o.window, "session-history");
+        assert_eq!(label_text(cx, &o, "history-archived-0"), "Archived");
+        click(cx, o.window, "history-unarchive-0");
+        assert!(!cx.update(|cx| agents.read(cx).session(&id).unwrap().info.closed));
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_session_restores_without_contacting_an_agent(cx: &mut TestAppContext) {
+        let script = command_script();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "/compact");
+        turn_done(cx, &o, &id);
+        let calls = log.calls().len();
+        forget_sessions(cx, &o);
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.restore_sessions(w, cx))
+        });
+        cx.run_until_parked();
+        let kinds = entries(cx, &o, &id);
+        assert!(kinds.iter().any(|e| matches!(e, Entry::Compaction { .. })));
+        assert!(kinds.iter().any(|e| matches!(e, Entry::TurnEnd { .. })));
+        assert!(
+            kinds
+                .iter()
+                .any(|e| matches!(e, Entry::User { at, .. } if *at > 0))
+        );
+        let ix = index_of(cx, &o, &id, |e| matches!(e, Entry::Compaction { .. }));
+        assert!(present(cx, o.window, &format!("compaction-{ix}")));
+        assert_eq!(log.calls().len(), calls, "no agent was contacted");
+    }
+
+    fn composer_of(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> Entity<TextareaState> {
+        let agents = agents(cx, o);
+        cx.update(|cx| agents.read(cx).session(id).unwrap().composer.clone())
+    }
+
+    fn type_in(cx: &mut TestAppContext, o: &Opened, text: &str) {
+        let text = text.to_owned();
+        with(cx, o.window, |w, cx| w.input(&text, cx));
+        cx.run_until_parked();
+    }
+
+    fn press_key(cx: &mut TestAppContext, o: &Opened, key: &str) {
+        let key = key.to_owned();
+        with(cx, o.window, |w, cx| w.press(&key, cx));
+        cx.run_until_parked();
+    }
+
+    fn composer_text(cx: &mut TestAppContext, composer: &Entity<TextareaState>) -> String {
+        cx.update(|cx| composer.read(cx).value().to_string())
+    }
+
+    fn mention_script() -> Script {
+        slow()
+            .on_prompt(
+                "hi",
+                vec![Step::Commands(vec![
+                    ("review".into(), "Review the changes".into(), None),
+                    ("init".into(), "Write CLAUDE.md".into(), None),
+                ])],
+            )
+            .caps(false, true, false, false, false)
+    }
+
+    #[gpui_kit::test]
+    fn the_at_menu_lists_only_the_kinds_on_offer(cx: &mut TestAppContext) {
+        let o = open_with(cx, mention_script(), "", |dir| {
+            std::fs::write(dir.join("orders.rs"), "fn main() {}\n").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "@");
+        assert!(present(cx, o.window, "mention-menu"));
+        wait_until(cx, "the files", |cx| {
+            present(cx, o.window, "mention-heading-files")
+        });
+        // No other session, no repository and no terminal: nothing else.
+        for heading in ["sessions", "changes", "terminal", "symbols", "problems"] {
+            assert!(
+                !present(cx, o.window, &format!("mention-heading-{heading}")),
+                "{heading}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_picked_file_is_one_token_and_is_sent_as_embedded_context(cx: &mut TestAppContext) {
+        let script = mention_script();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |dir| {
+            std::fs::write(dir.join("orders.rs"), "fn main() {}\n").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let composer = composer_of(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "@orders");
+        wait_until(cx, "the file row", |cx| present(cx, o.window, "mention-0"));
+        press_key(cx, &o, "enter");
+        assert_eq!(composer_text(cx, &composer), "@orders.rs ");
+        assert!(!present(cx, o.window, "mention-menu"));
+        type_in(cx, &o, "explain");
+        press_key(cx, &o, "enter");
+        turn_done(cx, &o, &id);
+        let mentions = entries(cx, &o, &id)
+            .into_iter()
+            .find_map(|e| match e {
+                Entry::User { message, .. } => Some(message.mentions),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(mentions.len(), 1);
+        assert!(
+            log.calls()
+                .iter()
+                .any(|c| c.contains("embedded") && c.contains("orders.rs")),
+            "{:?}",
+            log.calls()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_token_deletes_as_one_character(cx: &mut TestAppContext) {
+        let o = open_with(cx, mention_script(), "", |dir| {
+            std::fs::write(dir.join("orders.rs"), "x").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let composer = composer_of(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "@orders");
+        wait_until(cx, "the file row", |cx| present(cx, o.window, "mention-0"));
+        press_key(cx, &o, "enter");
+        assert_eq!(composer_text(cx, &composer), "@orders.rs ");
+        // The space, then the token as a whole.
+        press_key(cx, &o, "backspace");
+        press_key(cx, &o, "backspace");
+        assert_eq!(composer_text(cx, &composer), "");
+    }
+
+    #[gpui_kit::test]
+    fn a_skill_picked_with_tab_is_a_token_sent_as_its_name(cx: &mut TestAppContext) {
+        let script = mention_script();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "hi");
+        turn_done(cx, &o, &id);
+        wait_until(cx, "the commands", |cx| {
+            present(cx, o.window, "composer-commands")
+        });
+        let composer = composer_of(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "please /rev");
+        assert!(present(cx, o.window, "commands-menu"));
+        press_key(cx, &o, "tab");
+        assert_eq!(composer_text(cx, &composer), "please /review ");
+        let tokens = cx.update(|cx| composer.read(cx).tokens().len());
+        assert_eq!(tokens, 1);
+        press_key(cx, &o, "enter");
+        wait_until(cx, "the prompt", |_| {
+            log.calls()
+                .iter()
+                .any(|c| c == "session/prompt:please /review")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_slash_inside_a_path_opens_nothing(cx: &mut TestAppContext) {
+        let o = open_with(cx, mention_script(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "hi");
+        turn_done(cx, &o, &id);
+        wait_until(cx, "the commands", |cx| {
+            present(cx, o.window, "composer-commands")
+        });
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "see src/main.rs and me@example.com");
+        assert!(!present(cx, o.window, "commands-menu"));
+        assert!(!present(cx, o.window, "mention-menu"));
+    }
+
+    #[gpui_kit::test]
+    fn a_mentioned_file_that_is_gone_blocks_send(cx: &mut TestAppContext) {
+        let o = open_with(cx, mention_script(), "", |dir| {
+            std::fs::write(dir.join("orders.rs"), "x").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "@orders");
+        wait_until(cx, "the file row", |cx| present(cx, o.window, "mention-0"));
+        press_key(cx, &o, "enter");
+        let path = o.proj().join("orders.rs");
+        std::fs::remove_file(&path).unwrap();
+        assert!(std::fs::metadata(&path).is_err());
+        type_in(cx, &o, "explain");
+        press_key(cx, &o, "enter");
+        cx.run_until_parked();
+        assert!(user_texts(cx, &o, &id).is_empty());
+        let agents = agents(cx, &o);
+        let gone = cx.update(|cx| agents.read(cx).session(&id).unwrap().gone.len());
+        assert_eq!(gone, 1);
+    }
+
+    #[gpui_kit::test]
+    fn pasting_what_the_editor_has_selected_becomes_a_range_chip(cx: &mut TestAppContext) {
+        let o = open_with(cx, mention_script(), "", |proj| {
+            write(proj, "orders.rs", "one\ntwo\nthree\nfour\n")
+        });
+        let path = o.proj().join("orders.rs");
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let shell = o.shell.clone();
+        let p = path.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_file(p, w, cx))
+        });
+        cx.run_until_parked();
+        // "two\nthree" is lines 2 and 3.
+        cx.update(|cx| {
+            let editors = o.shell.read(cx).editors.clone();
+            let state = {
+                let editors = editors.read(cx);
+                let doc = editors.find(&path).unwrap();
+                editors
+                    .docs()
+                    .iter()
+                    .find(|d| d.id == doc)
+                    .unwrap()
+                    .state
+                    .clone()
+            };
+            state.update(cx, |s, cx| s.set_selected_range(4..13, cx));
+        });
+        let id2 = id.clone();
+        let handled = with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.paste_as_range(&id2, "two\nthree", w, cx))
+        });
+        assert!(handled);
+        let composer = composer_of(cx, &o, &id);
+        assert_eq!(composer_text(cx, &composer), "@orders.rs:2\u{2013}3 ");
+        // Text that is not the selection is not a chip.
+        let shell = o.shell.clone();
+        let other = with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.paste_as_range(&id, "something else", w, cx))
+        });
+        assert!(!other);
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_with_no_capabilities_gets_no_edit_steer_compact_or_extra_mentions(
+        cx: &mut TestAppContext,
+    ) {
+        let script = slow().caps(false, false, false, false, false);
+        let o = open_with(cx, script, "", |dir| {
+            std::fs::write(dir.join("orders.rs"), "x").unwrap();
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        // No fork cursor: no Edit.
+        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
+        assert!(!present(cx, o.window, &format!("edit-message-{user}")));
+        // No steering: Alt Enter queues, and the hint is not shown.
+        let agents = agents(cx, &o);
+        assert!(!cx.update(|cx| agents.read(cx).session(&id).unwrap().info.caps.steering));
+        // No `compact` command: no Compact, no notice action.
+        open_session_menu(cx, &o);
+        assert!(!present(cx, o.window, "session-menu-compact"));
+        click(cx, o.window, "session-more");
+        // "@" offers files and a URL only.
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "@");
+        wait_until(cx, "the files", |cx| {
+            present(cx, o.window, "mention-heading-files")
+        });
+        for heading in ["sessions", "changes", "terminal"] {
+            assert!(!present(
+                cx,
+                o.window,
+                &format!("mention-heading-{heading}")
+            ));
+        }
+        // Images are blocked.
+        attach_png(cx, &o, &id);
+        assert!(label(cx, o.window, "attachment-reason").contains("not supported by Fake"));
     }
 }

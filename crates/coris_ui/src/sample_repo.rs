@@ -315,6 +315,10 @@ impl Repository for SampleRepository {
         Err(GitError::Unsupported)
     }
 
+    fn diff_to(&self, _rev: &str) -> Result<Vec<FileDiff>, GitError> {
+        Err(GitError::Unsupported)
+    }
+
     fn branch_choices(&self) -> Result<Vec<BranchChoice>, GitError> {
         Err(GitError::Unsupported)
     }

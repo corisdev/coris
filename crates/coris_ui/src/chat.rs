@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use coris_agent::{
     Entry, FileReview, HunkState, Notice, PermissionKind, PermissionOptionKind, PermissionRequest,
-    PermissionState, PlanStatus, SessionId, SessionState, ToolCall, ToolGroup, ToolStatus,
+    PermissionState, PlanStatus, SendState, SessionId, SessionState, ToolCall, ToolGroup,
+    ToolStatus,
 };
 use coris_git::LineKind;
 use gpui_kit::component::input::TextareaState;
@@ -437,6 +438,37 @@ struct Item {
     group: Option<GroupPlace>,
     /// The session waits for a permission decision.
     waiting: bool,
+    /// Copy shows its check.
+    copied: bool,
+    /// On a finished turn's first tool call: "Completed N steps in T".
+    header: Option<TurnHeader>,
+    /// Before a completed compaction: the context no longer holds it.
+    dimmed: bool,
+}
+
+/// The line that opens a finished turn's steps (US2.4).
+#[derive(Clone)]
+struct TurnHeader {
+    first: usize,
+    steps: u32,
+    secs: u64,
+    folded: bool,
+}
+
+/// The finished turn a tool call at `ix` belongs to: its first tool call
+/// and its `TurnEnd`. None while the turn runs.
+fn turn_tools(entries: &[Entry], ix: usize) -> Option<(usize, usize)> {
+    let start = entries[..ix]
+        .iter()
+        .rposition(|e| matches!(e, Entry::User { .. }))
+        .map_or(0, |i| i + 1);
+    let end = ix
+        + entries[ix..]
+            .iter()
+            .position(|e| matches!(e, Entry::User { .. } | Entry::TurnEnd { .. }))?;
+    matches!(entries[end], Entry::TurnEnd { .. }).then_some(())?;
+    let first = (start..end).find(|&i| matches!(entries[i], Entry::Tool(_)))?;
+    Some((first, end))
 }
 
 /// Where a tool call sits in its run of consecutive tool calls.
@@ -504,10 +536,26 @@ pub(crate) fn chat(
                 a.still_starting.contains(&s.info.agent_id)
                     && s.info.state == SessionState::Starting,
                 (s.command_pick, s.command_scroll.clone()),
+                (
+                    s.quotes.clone(),
+                    s.selection_menu.clone(),
+                    s.attachments.clone(),
+                    s.mention.clone(),
+                    s.gone.clone(),
+                ),
             )
         })
     };
-    let Some((info, composer, list_state, menu, still_starting, (pick, scroll))) = data else {
+    let Some((
+        info,
+        composer,
+        list_state,
+        menu,
+        still_starting,
+        (pick, scroll),
+        (quotes, selection, attached, mention, gone),
+    )) = data
+    else {
         return div()
             .id("chat-view")
             .flex_1()
@@ -553,6 +601,21 @@ pub(crate) fn chat(
             .child(chip().child("own worktree"));
     }
     chips = chips.child(usage_button(&info, menu, &mono, cx));
+    let (renaming, can_clear) = {
+        let a = agents.read(cx);
+        (
+            a.session(&info.id)
+                .and_then(|s| s.renaming.as_ref().map(|(input, _)| input.clone())),
+            a.can_clear(&info.id),
+        )
+    };
+    chips = chips.child(crate::session_menu::button(
+        &info,
+        menu,
+        renaming.as_ref(),
+        can_clear,
+        cx,
+    ));
 
     let weak_agents = agents.downgrade();
     let shell = cx.entity().downgrade();
@@ -563,11 +626,22 @@ pub(crate) fn chat(
         // The row after the entries is the status line, right under them.
         let footer = weak_agents.upgrade().and_then(|agents| {
             let s = agents.read(cx).session(&sid)?;
-            (ix == s.conversation.entries().len()).then(|| status(s))
+            (ix == s.conversation.entries().len()).then(|| {
+                let compacting = s.conversation.entries().iter().rev().any(|e| {
+                    matches!(
+                        e,
+                        Entry::Compaction {
+                            status: coris_agent::CompactionStatus::InProgress,
+                            ..
+                        }
+                    )
+                });
+                (status(s), compacting)
+            })
         });
-        if let Some(status) = footer {
+        if let Some((status, compacting)) = footer {
             return match status {
-                Some(since) => status_line(since, cx.reduce_motion()),
+                Some(since) => status_line(since, cx.reduce_motion(), compacting),
                 None => div().into_any_element(),
             };
         }
@@ -614,6 +688,27 @@ pub(crate) fn chat(
                 Some((place, shown)) => (Some(place), shown),
                 None => (None, true),
             };
+            // The steps of a finished turn: a header, and folded away when asked.
+            let mut header = None;
+            if matches!(entry, Entry::Tool(_))
+                && let Some((first, end)) = turn_tools(entries, ix)
+            {
+                let folded = s.folded.contains(&first);
+                if let Entry::TurnEnd { record, .. } = &entries[end]
+                    && ix == first
+                    && record.steps > 0
+                {
+                    header = Some(TurnHeader {
+                        first,
+                        steps: record.steps,
+                        secs: record.duration_ms() / 1000,
+                        folded,
+                    });
+                }
+                if folded && ix != first {
+                    return None;
+                }
+            }
             if !shown {
                 return None;
             }
@@ -634,6 +729,17 @@ pub(crate) fn chat(
                 timeline,
                 group,
                 waiting: s.info.state == SessionState::NeedsApproval,
+                copied: s.copied == Some(ix),
+                header,
+                dimmed: entries[ix + 1..].iter().any(|e| {
+                    matches!(
+                        e,
+                        Entry::Compaction {
+                            status: coris_agent::CompactionStatus::Completed,
+                            ..
+                        }
+                    )
+                }),
             })
         });
         match item {
@@ -647,6 +753,7 @@ pub(crate) fn chat(
                     _ => (theme::SPACE_6, theme::SPACE_6),
                 };
                 let timeline = item.timeline;
+                let dimmed = item.dimmed;
                 let dot = timeline_dot(&item);
                 let element = entry_element(ix, item, &item_shell, &sid, &item_mono);
                 let inner = match timeline {
@@ -667,6 +774,7 @@ pub(crate) fn chat(
                     .w_full()
                     .flex()
                     .justify_center()
+                    .when(dimmed, |d| d.opacity(theme::OPACITY_COMPACTED))
                     .child(
                         div()
                             .w_full()
@@ -686,8 +794,16 @@ pub(crate) fn chat(
     let pill_list = list_state.clone();
     let key_id = info.id.clone();
     let key_composer = composer.clone();
+    let drop_id = info.id.clone();
     div()
         .id("chat-view")
+        .group("chat-drop")
+        .on_drop(
+            cx.listener(move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                this.agents
+                    .update(cx, |a, cx| a.attach_paths(&drop_id, paths.paths(), cx));
+            }),
+        )
         .relative()
         .flex_1()
         .min_h_0()
@@ -699,6 +815,12 @@ pub(crate) fn chat(
             let id = info.id.clone();
             cx.listener(move |this, _: &composer::NextMode, window, cx| {
                 this.next_mode(&id, window, cx);
+            })
+        })
+        .on_action({
+            let composer = composer.clone();
+            cx.listener(move |this, _: &composer::SteerSend, window, cx| {
+                this.steer_from(&composer, window, cx);
             })
         })
         .on_action({
@@ -830,14 +952,55 @@ pub(crate) fn chat(
                     .test_support(),
             )
         })
-        .child(composer::render(
-            &info,
-            &composer,
-            menu,
-            (pick, &scroll),
-            cx,
-        ))
-        .child(composer_cap(&agents, &info.id, &composer))
+        .children(selection.map(|menu| selection_overlay(&info.id, menu, cx)))
+        .when(info.read_only, |d| {
+            d.child(
+                div()
+                    .id("read-only-note")
+                    .m(size(theme::SPACE_12))
+                    .py(size(theme::SPACE_10))
+                    .flex()
+                    .justify_center()
+                    .text_color(color(theme::MUTED))
+                    .child("Read-only copy from before Clear")
+                    .test_support(),
+            )
+        })
+        .when(!info.read_only, |d| {
+            d.children(composer::quotes(&info.id, &quotes, cx))
+                .children(composer::attachments(&info, &attached, cx))
+                .children(composer::queue(&info, &composer, cx))
+                .children(composer::context_notice(&info, cx))
+                .child(composer::render(
+                    &info,
+                    &composer,
+                    menu,
+                    (pick, &scroll),
+                    (mention.as_ref(), &gone),
+                    cx,
+                ))
+                .child(composer_cap(&agents, &info.id, &composer))
+        })
+        .child(
+            div()
+                .id("drop-zone")
+                .absolute()
+                .inset_0()
+                .m(size(theme::SPACE_12))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_CARD))
+                .border_2()
+                .border_dashed()
+                .border_color(color(theme::PRIMARY))
+                .bg(color(theme::ELEVATED))
+                .text_color(color(theme::PRIMARY))
+                .invisible()
+                .group_drag_over::<gpui_kit::ExternalPaths>("chat-drop", |s| s.visible())
+                .child("Drop files to attach")
+                .test_support(),
+        )
         .test_support()
         .into_any_element()
 }
@@ -970,6 +1133,24 @@ fn usage_button(
                     .child(value),
             )
     };
+    let compact_id = info.id.clone();
+    let compact_now = (coris_agent::context_fill(&info.usage).is_some()
+        && !info.read_only
+        && !info.state.is_live_turn()
+        && info.commands.iter().any(|c| c.name == "compact"))
+    .then(|| {
+        div()
+            .id("usage-compact-now")
+            .aria_label("Compact now")
+            .mt(size(theme::SPACE_6))
+            .cursor_pointer()
+            .text_color(color(theme::PRIMARY))
+            .child("Compact now")
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.run_session_item(&compact_id, crate::session_menu::Item::Compact, window, cx)
+            }))
+            .test_support()
+    });
     let popover = open.then(|| {
         let folder = info
             .folder
@@ -1042,6 +1223,7 @@ fn usage_button(
                                 .bg(color(theme::PRIMARY)),
                         ),
                 )
+                .children(compact_now)
         });
         let spent = (usage.tokens.is_some() || usage.cost.is_some()).then(|| {
             let mut s = section(false).child(heading("USAGE \u{b7} THIS SESSION"));
@@ -1181,7 +1363,7 @@ fn status(s: &crate::agent_sessions::SessionView) -> Option<std::time::Instant> 
     Some(since)
 }
 
-fn status_line(since: std::time::Instant, still: bool) -> AnyElement {
+fn status_line(since: std::time::Instant, still: bool, compacting: bool) -> AnyElement {
     let ring = icon(
         IconName::LoaderCircle,
         theme::TIMELINE_SPINNER,
@@ -1202,7 +1384,11 @@ fn status_line(since: std::time::Instant, still: bool) -> AnyElement {
         )
         .into_any_element()
     };
-    let text = format!("{}\u{2026}", status_verb(since));
+    let text = if compacting {
+        "Compacting\u{2026}".to_owned()
+    } else {
+        format!("{}\u{2026}", status_verb(since))
+    };
     let activity = div()
         .id("status-verb")
         .aria_label(text.clone())
@@ -1365,39 +1551,131 @@ fn entry_element(
     mono: &SharedString,
 ) -> AnyElement {
     match item.entry.clone() {
-        Entry::User { text } => div()
-            .id(eid("entry", ix))
-            .flex()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(size(theme::MESSAGE_MAX_WIDTH))
-                    .py(size(theme::SPACE_10))
-                    .px(size(theme::SPACE_14))
-                    .rounded(size(theme::RADIUS_INPUT))
-                    .bg(color(theme::SELECTED))
-                    .text_size(size(theme::TEXT_MESSAGE))
-                    .child(text),
-            )
-            .test_support()
-            .into_any_element(),
-        Entry::Agent { text, .. } => div()
-            .id(eid("entry", ix))
-            .text_size(size(theme::TEXT_MESSAGE))
-            .line_height(size(theme::LINE_HEIGHT_MESSAGE))
-            .child(TextView::markdown(eid("agent-text", ix), text.clone()).selectable(true))
-            .when(item.streaming, |this| {
-                this.child(
-                    div()
-                        .id(eid("caret", ix))
-                        .w(size(theme::CARET_WIDTH))
-                        .h(size(theme::TEXT_MESSAGE))
-                        .bg(color(theme::FOREGROUND))
-                        .test_support(),
+        Entry::User {
+            message,
+            state,
+            at,
+            fork_cursor,
+            ..
+        } => {
+            let group: SharedString = format!("message-{ix}").into();
+            let tools = (state == SendState::Sent).then(|| {
+                toolbar(
+                    ix,
+                    at,
+                    fork_cursor.is_some(),
+                    &item,
+                    shell,
+                    sid,
+                    group.clone(),
                 )
-            })
-            .test_support()
-            .into_any_element(),
+            });
+            let sending = state == SendState::Sending;
+            let failed = match &state {
+                SendState::Failed { reason } => Some(reason.clone()),
+                _ => None,
+            };
+            let retry = sid.clone();
+            div()
+                .id(eid("entry", ix))
+                .group(group)
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Right,
+                    selection_menu_on(sid, false, shell),
+                )
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(size(theme::SPACE_4))
+                .child(
+                    div()
+                        .max_w(size(theme::MESSAGE_MAX_WIDTH))
+                        .py(size(theme::SPACE_10))
+                        .px(size(theme::SPACE_14))
+                        .rounded(size(theme::RADIUS_INPUT))
+                        .bg(color(theme::SELECTED))
+                        .text_size(size(theme::TEXT_MESSAGE))
+                        .when(sending, |b| b.opacity(theme::OPACITY_SENDING))
+                        .children(message.quotes.iter().enumerate().map(|(q, quote)| {
+                            div()
+                                .id(eid(&format!("sent-quote-{ix}"), q))
+                                .mb(size(theme::SPACE_6))
+                                .pl(size(theme::SPACE_8))
+                                .border_l(size(theme::QUOTE_BAR_WIDTH))
+                                .border_color(color(theme::PRIMARY))
+                                .text_color(color(theme::MUTED))
+                                .child(quote.text.clone())
+                                .test_support()
+                        }))
+                        .children(message.attachments.iter().enumerate().map(|(a, att)| {
+                            chip()
+                                .id(eid(&format!("sent-attachment-{ix}"), a))
+                                .mb(size(theme::SPACE_6))
+                                .child(att.name.clone())
+                                .test_support()
+                        }))
+                        .child(user_text(ix, &message.text, item.expanded, shell, sid)),
+                )
+                .children(tools)
+                .when(sending, |b| {
+                    b.child(
+                        div()
+                            .id(eid("sending", ix))
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::SUBTLE))
+                            .child("Sending\u{2026}")
+                            .test_support(),
+                    )
+                })
+                .when_some(failed, |b, reason| {
+                    b.child(
+                        div()
+                            .flex()
+                            .gap(size(theme::SPACE_12))
+                            .text_size(size(theme::TEXT_SM))
+                            .child(
+                                div()
+                                    .id(eid("not-sent", ix))
+                                    .text_color(color(theme::DANGER))
+                                    .child(format!("Not sent \u{b7} {reason}"))
+                                    .test_support(),
+                            )
+                            .child(
+                                link(eid("retry-send", ix), "Retry")
+                                    .on_click(act(shell, move |this, _, cx| {
+                                        this.agents.update(cx, |a, cx| a.retry(&retry, ix, cx));
+                                    }))
+                                    .test_support(),
+                            ),
+                    )
+                })
+                .test_support()
+                .into_any_element()
+        }
+        Entry::Agent { text, at, .. } => {
+            let group: SharedString = format!("message-{ix}").into();
+            let tools =
+                (!item.streaming).then(|| toolbar(ix, at, false, &item, shell, sid, group.clone()));
+            div()
+                .id(eid("entry", ix))
+                .group(group)
+                .text_size(size(theme::TEXT_MESSAGE))
+                .line_height(size(theme::LINE_HEIGHT_MESSAGE))
+                .child(TextView::markdown(eid("agent-text", ix), text.clone()).selectable(true))
+                .when(item.streaming, |this| {
+                    this.child(
+                        div()
+                            .id(eid("caret", ix))
+                            .w(size(theme::CARET_WIDTH))
+                            .h(size(theme::TEXT_MESSAGE))
+                            .bg(color(theme::FOREGROUND))
+                            .test_support(),
+                    )
+                })
+                .children(tools)
+                .test_support()
+                .into_any_element()
+        }
         Entry::Thought { text, .. } => {
             let secs = item.entry.thought_secs().unwrap_or(0);
             let sid = sid.clone();
@@ -1491,28 +1769,323 @@ fn entry_element(
             }
             plan.test_support().into_any_element()
         }
-        Entry::Tool(call) => tool_element(ix, &call, &item, shell, sid, mono),
+        Entry::Tool(call) => match item.header.clone() {
+            Some(header) => {
+                let folded = header.folded;
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(turn_header(ix, &header, shell, sid))
+                    .when(!folded, |d| {
+                        d.child(tool_element(ix, &call, &item, shell, sid, mono))
+                    })
+                    .into_any_element()
+            }
+            None => tool_element(ix, &call, &item, shell, sid, mono),
+        },
         Entry::Permission(request) => permission_element(ix, &request, &item, shell, sid, mono),
         Entry::Notice(notice) => notice_element(ix, &notice, &item, shell, sid),
         Entry::TurnSummary { turn } => summary_element(ix, turn, &item, shell, sid, mono),
-        Entry::TurnEnd { at } => {
+        Entry::Compaction {
+            status,
+            summary,
+            before,
+            after,
+            ..
+        } => compaction_element(ix, status, &summary, before, after, &item, shell, sid),
+        Entry::TurnEnd { at, record } => {
             let (short, full) = turn_time(at, &jiff::tz::TimeZone::system());
+            let mut rest = vec![item.agent.clone()];
+            rest.extend(record.model.clone());
+            rest.extend(
+                record
+                    .cost
+                    .as_ref()
+                    .map(|(cents, currency)| cost_text(*cents, currency)),
+            );
+            rest.push(crate::agent_sessions::duration_text(
+                record.duration_ms() / 1000,
+            ));
+            let text = format!("{short} \u{b7} {}", rest.join(" \u{b7} "));
             div()
+                .id(eid("turn-footer", ix))
+                .aria_label(text)
                 .flex()
                 .justify_end()
+                .gap(size(theme::SPACE_6))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::SUBTLE))
                 .child(
                     div()
                         .id(eid("turn-time", ix))
                         .aria_label(full.clone())
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::SUBTLE))
                         .child(short)
                         .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                         .test_support(),
                 )
+                .child(
+                    div()
+                        .id(eid("turn-details", ix))
+                        .child(format!("\u{b7} {}", rest.join(" \u{b7} ")))
+                        .test_support(),
+                )
+                .test_support()
                 .into_any_element()
         }
     }
+}
+
+/// A sent message's text: whole, or folded to its first lines, a "Show N
+/// more lines" and its last line when it is long (US2.8).
+fn user_text(
+    ix: usize,
+    text: &str,
+    expanded: bool,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+) -> AnyElement {
+    let Some(folded) = coris_agent::collapse(text) else {
+        return div().child(text.to_owned()).into_any_element();
+    };
+    let sid = sid.clone();
+    let toggle = move |label: String, id: &'static str| {
+        let sid = sid.clone();
+        link(eid(id, ix), label.clone())
+            .aria_label(label)
+            .on_click(act(shell, move |this, _, cx| {
+                this.toggle_entry(&sid, ix, cx)
+            }))
+    };
+    if expanded {
+        return div()
+            .flex()
+            .flex_col()
+            .child(text.to_owned())
+            .child(toggle("Show less".into(), "show-less").test_support())
+            .into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .child(div().opacity(theme::OPACITY_COLLAPSED).child(folded.head))
+        .child(toggle(format!("Show {} more lines", folded.hidden), "show-more").test_support())
+        .child(folded.last)
+        .into_any_element()
+}
+
+/// "Completed N steps in T ›": folds the turn's steps.
+fn turn_header(
+    ix: usize,
+    header: &TurnHeader,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+) -> AnyElement {
+    let (sid, first) = (sid.clone(), header.first);
+    let text = format!(
+        "Completed {} step{} in {}",
+        header.steps,
+        if header.steps == 1 { "" } else { "s" },
+        crate::agent_sessions::duration_text(header.secs)
+    );
+    div()
+        .id(eid("turn-header", ix))
+        .aria_label(text.clone())
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .min_h(size(theme::TIMELINE_LINE_HEIGHT))
+        .cursor_pointer()
+        .text_size(size(theme::TEXT_BASE))
+        .text_color(color(theme::MUTED))
+        .child(text)
+        .child(chevron(!header.folded))
+        .on_click(act(shell, move |this, _, cx| {
+            this.toggle_fold(&sid, first, cx)
+        }))
+        .test_support()
+        .into_any_element()
+}
+
+/// A cost in hundredths of its currency: "$1.50", or "1.50 EUR".
+fn cost_text(hundredths: u64, currency: &str) -> String {
+    let amount = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+    if currency == "USD" {
+        format!("${amount}")
+    } else {
+        format!("{amount} {currency}")
+    }
+}
+
+/// A right-click on a message or reply: the selection, when there is one,
+/// opens Quote (replies only) and Copy at the pointer (US3, R12).
+fn selection_menu_on(
+    sid: &SessionId,
+    quotable: bool,
+    shell: &WeakEntity<Shell>,
+) -> impl Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App) + 'static {
+    let (sid, shell) = (sid.clone(), shell.clone());
+    move |event, window, cx| {
+        let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+        if text.trim().is_empty() {
+            return;
+        }
+        let (sid, at) = (sid.clone(), event.position);
+        shell
+            .update(cx, |this, cx| {
+                this.agents.update(cx, |a, cx| {
+                    a.open_selection_menu(
+                        &sid,
+                        crate::agent_sessions::SelectionMenu { text, at, quotable },
+                        cx,
+                    )
+                });
+            })
+            .ok();
+    }
+}
+
+/// The menu over a selection, with a backdrop that closes it.
+fn selection_overlay(
+    sid: &SessionId,
+    menu: crate::agent_sessions::SelectionMenu,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let (close, quote, copy) = (sid.clone(), sid.clone(), sid.clone());
+    let text = menu.text.clone();
+    let mut frame = div()
+        .id("selection-menu")
+        .occlude()
+        .w(size(theme::SELECTION_MENU_WIDTH))
+        .py(size(theme::MENU_PADDING))
+        .flex()
+        .flex_col()
+        .bg(color(theme::ELEVATED))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .rounded(size(theme::RADIUS_CARD))
+        .shadow_lg()
+        .text_size(size(theme::TEXT_BASE));
+    if menu.quotable {
+        frame = frame.child(
+            crate::graph_view::menu_item("selection-quote".into(), "Quote".into(), false)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.agents
+                        .update(cx, |a, cx| a.quote_selection(&quote, cx));
+                }))
+                .test_support(),
+        );
+    }
+    frame = frame.child(
+        crate::graph_view::menu_item("selection-copy".into(), "Copy".into(), false)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
+                this.agents
+                    .update(cx, |a, cx| a.close_selection_menu(&copy, cx));
+            }))
+            .test_support(),
+    );
+    let backdrop_close = close.clone();
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .id("selection-menu-backdrop")
+                .absolute()
+                .inset_0()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.agents
+                        .update(cx, |a, cx| a.close_selection_menu(&backdrop_close, cx));
+                }))
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| {
+                        this.agents
+                            .update(cx, |a, cx| a.close_selection_menu(&close, cx));
+                    }),
+                )
+                .test_support(),
+        )
+        .child(deferred(
+            gpui_kit::anchored()
+                .position(menu.at)
+                .anchor(gpui_kit::Anchor::TopLeft)
+                .child(frame.test_support()),
+        ))
+        .into_any_element()
+}
+
+/// The toolbar under a message or reply: its time, Copy, and Edit when the
+/// message can be forked. It shows on hover.
+fn toolbar(
+    ix: usize,
+    at: u64,
+    edit: bool,
+    item: &Item,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+    group: SharedString,
+) -> AnyElement {
+    let (time, full) = turn_time(at, &jiff::tz::TimeZone::system());
+    let (copy_sid, edit_sid) = (sid.clone(), sid.clone());
+    let button = |name: &'static str, token: IconName| {
+        div()
+            .id(eid(name, ix))
+            .aria_label(name)
+            .size(size(theme::TOOLBAR_BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(size(theme::RADIUS_ICON_BUTTON))
+            .cursor_pointer()
+            .hover(|b| b.bg(color(theme::ELEVATED)))
+            .child(icon(token, theme::ICON_SIZE_SMALL, theme::MUTED))
+    };
+    div()
+        .id(eid("toolbar", ix))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_4))
+        .opacity(0.)
+        .group_hover(group, |s| s.opacity(1.))
+        .when(!time.is_empty(), |b| {
+            b.child(
+                div()
+                    .id(eid("message-time", ix))
+                    .aria_label(time.clone())
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::SUBTLE))
+                    .child(time)
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .test_support(),
+            )
+        })
+        .child(
+            button(
+                "copy-message",
+                if item.copied {
+                    IconName::Check
+                } else {
+                    IconName::Copy
+                },
+            )
+            .on_click(act(shell, move |this, _, cx| {
+                this.agents
+                    .update(cx, |a, cx| a.copy_entry(&copy_sid, ix, cx));
+            }))
+            .test_support(),
+        )
+        .when(edit, |b| {
+            b.child(
+                button("edit-message", IconName::Pencil)
+                    .on_click(act(shell, move |this, window, cx| {
+                        this.edit_message(&edit_sid, ix, window, cx);
+                    }))
+                    .test_support(),
+            )
+        })
+        .test_support()
+        .into_any_element()
 }
 
 /// When a turn ended, in the given zone: the time under the turn
@@ -1597,6 +2170,70 @@ fn line_counts(added: usize, removed: usize) -> Vec<AnyElement> {
         );
     }
     out
+}
+
+/// "Context compacted · 180k → 21k tokens ⌄": counts only when both are
+/// known, and the summary under it when opened (US6.5).
+#[allow(clippy::too_many_arguments)]
+fn compaction_element(
+    ix: usize,
+    status: coris_agent::CompactionStatus,
+    summary: &str,
+    before: Option<u64>,
+    after: Option<u64>,
+    item: &Item,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+) -> AnyElement {
+    use coris_agent::CompactionStatus as S;
+    let text = match status {
+        S::InProgress => "Compacting\u{2026}".to_owned(),
+        S::Failed => "Compaction failed".to_owned(),
+        S::Cancelled => "Compaction cancelled".to_owned(),
+        S::Completed => match (before, after) {
+            (Some(b), Some(a)) => format!(
+                "Context compacted \u{b7} {} \u{2192} {} tokens",
+                compact_tokens(b),
+                compact_tokens(a)
+            ),
+            _ => "Context compacted".to_owned(),
+        },
+    };
+    let has_summary = status == S::Completed && !summary.trim().is_empty();
+    let sid = sid.clone();
+    let line = div()
+        .id(eid("compaction", ix))
+        .aria_label(text.clone())
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .child(div().flex_1().h(size(1.)).bg(color(theme::BORDER_STRONG)))
+        .child(text)
+        .when(has_summary, |l| l.child(chevron(item.expanded)))
+        .child(div().flex_1().h(size(1.)).bg(color(theme::BORDER_STRONG)))
+        .when(has_summary, |l| {
+            l.cursor_pointer().on_click(act(shell, move |this, _, cx| {
+                this.toggle_entry(&sid, ix, cx)
+            }))
+        })
+        .test_support();
+    div()
+        .flex()
+        .flex_col()
+        .child(line)
+        .when(has_summary && item.expanded, |d| {
+            d.child(
+                div()
+                    .id(eid("compaction-summary", ix))
+                    .mt(size(theme::SPACE_6))
+                    .text_color(color(theme::MUTED))
+                    .child(summary.trim().to_owned())
+                    .test_support(),
+            )
+        })
+        .into_any_element()
 }
 
 fn chevron(open: bool) -> AnyElement {
@@ -2378,6 +3015,21 @@ impl Shell {
                     .iter()
                     .position(|e| !matches!(e, Entry::Tool(_)))
                     .map_or(s.conversation.entries().len(), |n| first + n);
+                s.list.splice(first..end, end - first);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Folds or opens the steps of the finished turn starting at `first`.
+    pub(crate) fn toggle_fold(&mut self, id: &SessionId, first: usize, cx: &mut Context<Self>) {
+        self.agents.update(cx, |a, cx| {
+            if let Some(s) = a.session_mut(id) {
+                if !s.folded.remove(&first) {
+                    s.folded.insert(first);
+                }
+                let entries = s.conversation.entries();
+                let end = turn_tools(entries, first).map_or(first + 1, |(_, end)| end);
                 s.list.splice(first..end, end - first);
             }
             cx.notify();

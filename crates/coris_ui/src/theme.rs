@@ -125,6 +125,28 @@ pub const CONTROL_HEIGHT: f32 = 28.;
 pub const ICON_BUTTON_SIZE: f32 = 28.;
 pub const SEND_BUTTON_SIZE: f32 = 30.;
 pub const ICON_SIZE: f32 = 17.;
+
+// Chat details (`ChatDetails.dc.html`).
+/// A message toolbar button: Copy, Edit.
+pub const MESSAGE_TOOL_WIDTH: f32 = 24.;
+pub const MESSAGE_TOOL_HEIGHT: f32 = 22.;
+pub const MESSAGE_TOOL_RADIUS: f32 = 4.;
+/// An image attached in the composer or shown in a sent message.
+pub const THUMBNAIL_WIDTH: f32 = 64.;
+pub const THUMBNAIL_HEIGHT: f32 = 48.;
+pub const THUMBNAIL_RADIUS: f32 = 6.;
+/// The blue bar on the left of a quote.
+pub const QUOTE_BAR_WIDTH: f32 = 3.;
+/// A skill token in the composer (`#c678dd` on 15% of itself).
+pub const SKILL_TOKEN_BACKGROUND_ALPHA: f32 = 0.15;
+/// A sent message not yet accepted by the agent.
+pub const OPACITY_SENDING: f32 = 0.60;
+/// The head of a collapsed long message.
+pub const OPACITY_COLLAPSED: f32 = 0.55;
+/// Entries above a compaction divider.
+pub const OPACITY_COMPACTED: f32 = 0.70;
+/// How long the check stays after Copy, in milliseconds.
+pub const COPY_CHECK_MS: u64 = 1500;
 /// The settings icon in the title bar.
 pub const TITLE_BAR_ICON_SIZE: f32 = 18.;
 pub const CHIP_HEIGHT: f32 = 20.;
@@ -358,6 +380,9 @@ pub const BADGE_INFO: u32 = 0x2d3b4d;
 
 /// The composer starts at 2 rows and grows with its text up to the whole
 /// rows that fit in this share of the chat's height, then scrolls inside.
+pub const SELECTION_MENU_WIDTH: f32 = 140.;
+pub const TOOLBAR_BUTTON: f32 = 24.;
+pub const QUEUE_ROW_HEIGHT: f32 = 26.;
 pub const COMPOSER_MIN_ROWS: usize = 2;
 pub const COMPOSER_MAX_SHARE: f32 = 0.35;
 

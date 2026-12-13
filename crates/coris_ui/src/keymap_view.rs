@@ -106,6 +106,7 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("split::SplitRight", "Split right", General),
         entry("agent::NewSession", "New session", Sessions),
         entry("composer::NextMode", "Next mode", Sessions),
+        entry("composer::SteerSend", "Steer the running turn", Sessions),
         entry("agent::KeepAgentHunk", "Keep agent change", Sessions),
         entry("agent::RejectAgentHunk", "Reject agent change", Sessions),
         entry("palette::GoToFile", "Go to file", FilesSearch),
