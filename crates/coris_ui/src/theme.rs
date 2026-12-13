@@ -343,6 +343,10 @@ pub const COMPOSER_MAX_SHARE: f32 = 0.35;
 /// 10 above their button, their rows and the Effort control.
 pub const MODEL_MENU_WIDTH: f32 = 390.;
 pub const MODE_MENU_WIDTH: f32 = 440.;
+/// The commands menu (no design screen yet): as wide as the mode menu,
+/// scrolling past about eight rows.
+pub const COMMANDS_MENU_WIDTH: f32 = 440.;
+pub const COMMANDS_MENU_MAX_HEIGHT: f32 = 340.;
 pub const COMPOSER_MENU_GAP: f32 = 10.;
 pub const COMPOSER_MENU_ROW_HEIGHT: f32 = 30.;
 pub const COMPOSER_MENU_FOOTER_HEIGHT: f32 = 28.;

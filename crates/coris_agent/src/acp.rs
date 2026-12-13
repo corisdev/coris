@@ -8,20 +8,21 @@
 
 use std::path::PathBuf;
 
-use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities,
-    ContentBlock, FileSystemCapabilities, InitializeRequest, ListSessionsRequest,
-    LoadSessionRequest, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry,
-    PlanEntryStatus, PlanUpdateContent, PromptRequest, QuotaStatusRequest,
-    QuotaStatusUpdateNotification, ReadTextFileRequest, ReadTextFileResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
-    SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionModeRequest, StopReason as AcpStopReason, TextContent, ToolCallContent,
-    ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
+    AuthCapabilities, AuthMethod, AuthenticateRequest, AvailableCommandInput, CancelNotification,
+    ClientCapabilities, ContentBlock, FileSystemCapabilities, InitializeRequest,
+    ListSessionsRequest, LoadSessionRequest, NewSessionRequest,
+    PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus, PlanUpdateContent,
+    PromptRequest, QuotaStatusRequest, QuotaStatusUpdateNotification, ReadTextFileRequest,
+    ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelectOptions, SessionModeState, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason as AcpStopReason, TextContent,
+    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
+    WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
@@ -35,7 +36,7 @@ use crate::conversation::{
 use crate::process::Pipes;
 use crate::{
     AgentError, ConfigChoice, ConfigKind, ConfigValue, ListedSession, ModeChoice, QuotaMeter,
-    QuotaPool, SessionModes,
+    QuotaPool, SessionModes, SlashCommand,
 };
 
 /// What the agent offered in `initialize`.
@@ -143,6 +144,10 @@ pub(crate) enum AgentUpdate {
         context: (u64, u64),
         cost: Option<(f64, String)>,
     },
+    /// `session_info_update`: the title the agent gives the session.
+    Title(String),
+    /// `available_commands_update`: the session's commands, all of them.
+    Commands(Vec<SlashCommand>),
 }
 
 /// How a turn ended, and the session's input and output tokens when the
@@ -788,6 +793,23 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
             context: (u.used, u.size),
             cost: u.cost.map(|c| (c.amount, c.currency)),
         },
+        SessionUpdate::SessionInfoUpdate(u) => match u.title {
+            MaybeUndefined::Value(t) if !t.trim().is_empty() => AgentUpdate::Title(t.trim().into()),
+            _ => return None,
+        },
+        SessionUpdate::AvailableCommandsUpdate(u) => AgentUpdate::Commands(
+            u.available_commands
+                .into_iter()
+                .map(|c| SlashCommand {
+                    name: c.name.trim_start_matches('/').to_owned(),
+                    description: c.description,
+                    hint: c.input.and_then(|i| match i {
+                        AvailableCommandInput::Unstructured(u) => Some(u.hint),
+                        _ => None,
+                    }),
+                })
+                .collect(),
+        ),
         _ => return None,
     })
 }

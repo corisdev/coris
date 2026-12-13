@@ -57,7 +57,8 @@ A virtualised `gpui::list`, max 760 wide, centred. The entries follow R15:
 | Turn summary | "<n> files changed +a −r · Review · Keep all · Reject all"; after a decision, "Kept" / "Rejected 2 of 5 hunks" |
 | Notices | "Stopped by you"; "Still starting… · Cancel"; "Disconnected: <hint> · Reconnect"; failure box with the hint, "Show output", Retry and Open in terminal; "Login needed" with the agent's methods (a terminal method opens a terminal tab); "Cannot continue this conversation · Start new conversation"; "New conversation" divider |
 
-- **Status line** (`Main.dc.html` @ `ab12363`): under the transcript while a turn runs, 24 high, `TEXT_BASE` in `muted`: the spinner (11, `agent`), one verb per turn in `foreground`, picked from a Claude Code style list and kept while tool calls run (their group line says what runs), then on the right the elapsed time, "·" and an "Esc" keycap with "to interrupt" (a click stops the turn). Hidden while the last entry is the agent's text and in Needs approval. Reduce motion: a still spinner.
+- **Status line** (`Main.dc.html` @ `ab12363`): the transcript's last row, right under the last entry, while a turn runs; its clock is redrawn every second, 24 high, `TEXT_BASE` in `muted`: the spinner (11, `agent`), one verb per turn in `foreground`, picked from a Claude Code style list and kept while tool calls run (their group line says what runs), then right after it the elapsed time with its seconds ("45s", "4m 5s", "1h 5m 3s"); no stop hint (Stop and Esc in the composer stop the turn). Hidden while the last entry is the agent's text and in Needs approval. Reduce motion: a still spinner.
+- **Turn time**: when a turn ends, however it ended, the time it ended ("3:42 PM") under it at the right, `TEXT_SM` in `subtle`; hovering shows the date, time and time zone ("Sunday, December 13, 2026 3:42:07 PM +07 (Asia/Ho_Chi_Minh, UTC+07:00)").
 - The view follows the bottom while the user is at the bottom. Scrolling up stops it, and a "↓ New messages" pill returns to the end.
 - Expanding and collapsing fades over 120 ms, and nothing jumps while text streams.
 - Number keys, ⏎ and Esc act on the oldest pending request when the composer is empty (US3.8).
@@ -80,6 +81,7 @@ A virtualised `gpui::list`, max 760 wide, centred. The entries follow R15:
   - **Model menu** (390 wide): "MODEL", the models with their description and a tick; an Effort row of steps when the agent has a `thought_level` option; footer "The list comes from <agent>. This session only."
   - **Mode menu** (440 wide): "MODE" with Shift / Tab keycaps and "to switch", each mode with its icon (hand for ask, code for accept edits, clipboard for plan, else its letter in a ring), description and tick; footer "This session only".
 - ⇧⇥ in the composer switches to the next mode. A choice in a session that is not open reopens it first (no prompt).
+- **Commands** (US1.15): the square-slash button left of the agent, shown once the agent offered commands. "/" at the start of the field, or the button, opens the **Commands menu** above the whole field, so the field stays in view (440 wide, scrolls past 340): "COMMANDS", rows "/<name>" with the agent's hint in `subtle` and the description in `muted`, the highlighted row in `selected`; "No command matches"; footer "Commands and skills from <agent>. This session only." ↑ ↓ move, ⏎ / ⇥ / click put "/<name> " in the field (before typed text when opened by the button), Esc closes; ⏎ with nothing listed sends.
 - The draft is kept per session.
 
 ## Permission from another session (`dialog.rs`)

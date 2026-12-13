@@ -17,21 +17,22 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, AuthenticateRequest, AuthenticateResponse,
-    CancelNotification, Content, ContentBlock, ContentChunk, Cost, CurrentModeUpdate, Diff,
-    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
-    LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
-    PermissionOption as AcpOption, PermissionOptionKind as AcpOptionKind, Plan, PlanEntry,
-    PlanEntryPriority, PlanEntryStatus, PromptRequest, PromptResponse, QuotaCapabilities,
-    QuotaMeter as AcpMeter, QuotaPool as AcpPool, QuotaStatusRequest, QuotaStatusResponse,
-    QuotaStatusUpdateNotification, ReadTextFileRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
-    SessionInfo as AcpSessionInfo, SessionListCapabilities, SessionMode, SessionModeState,
-    SessionNotification, SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CancelNotification, Content,
+    ContentBlock, ContentChunk, Cost, CurrentModeUpdate, Diff, InitializeRequest,
+    InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
+    LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption as AcpOption,
+    PermissionOptionKind as AcpOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+    PromptRequest, PromptResponse, QuotaCapabilities, QuotaMeter as AcpMeter, QuotaPool as AcpPool,
+    QuotaStatusRequest, QuotaStatusResponse, QuotaStatusUpdateNotification, ReadTextFileRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
+    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionInfo as AcpSessionInfo, SessionInfoUpdate,
+    SessionListCapabilities, SessionMode, SessionModeState, SessionNotification,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
     StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall, ToolCallContent,
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
-    ToolKind as AcpToolKind, Usage, UsageUpdate, WriteTextFileRequest,
+    ToolKind as AcpToolKind, UnstructuredCommandInput, Usage, UsageUpdate, WriteTextFileRequest,
 };
 use agent_client_protocol::{Client, Lines};
 use futures::StreamExt as _;
@@ -117,6 +118,11 @@ pub enum Step {
     },
     /// A `quota/status_update` with these pools.
     Quota(Vec<FakePool>),
+    /// A `session_info_update` with this title.
+    Title(String),
+    /// An `available_commands_update` with these `(name, description,
+    /// input hint)` commands.
+    Commands(Vec<(String, String, Option<String>)>),
     Stderr(String),
     /// A line that is not JSON.
     Garbage(String),
@@ -1233,6 +1239,26 @@ impl Fake {
             }
             Step::Quota(pools) => {
                 let _ = cx.send_notification(QuotaStatusUpdateNotification::new(acp_pools(pools)));
+            }
+            Step::Title(title) => {
+                let update = SessionInfoUpdate::new().title(title.clone());
+                self.notify(cx, session, SessionUpdate::SessionInfoUpdate(update));
+            }
+            Step::Commands(commands) => {
+                let commands = commands
+                    .iter()
+                    .map(|(name, description, hint)| {
+                        AvailableCommand::new(name.clone(), description.clone()).input(
+                            hint.clone().map(|h| {
+                                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
+                                    h,
+                                ))
+                            }),
+                        )
+                    })
+                    .collect();
+                let update = AvailableCommandsUpdate::new(commands);
+                self.notify(cx, session, SessionUpdate::AvailableCommandsUpdate(update));
             }
             Step::Stderr(line) => (self.wire.stderr)(line),
             Step::Garbage(line) => {

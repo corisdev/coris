@@ -9,6 +9,7 @@ use coris_agent::{
 use coris_git::LineKind;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight,
@@ -393,11 +394,11 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 s.menu,
                 a.still_starting.contains(&s.info.agent_id)
                     && s.info.state == SessionState::Starting,
-                status(s),
+                (s.command_pick, s.command_scroll.clone()),
             )
         })
     };
-    let Some((info, composer, list_state, menu, still_starting, status)) = data else {
+    let Some((info, composer, list_state, menu, still_starting, (pick, scroll))) = data else {
         return div()
             .id("chat-view")
             .flex_1()
@@ -450,6 +451,17 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
     let item_shell = shell.clone();
     let item_mono = mono.clone();
     let body = list(list_state.clone(), move |ix, _, cx| {
+        // The row after the entries is the status line, right under them.
+        let footer = weak_agents.upgrade().and_then(|agents| {
+            let s = agents.read(cx).session(&sid)?;
+            (ix == s.conversation.entries().len()).then(|| status(s))
+        });
+        if let Some(status) = footer {
+            return match status {
+                Some(since) => status_line(since, cx.reduce_motion()),
+                None => div().into_any_element(),
+            };
+        }
         let item = weak_agents.upgrade().and_then(|agents| {
             let a = agents.read(cx);
             let s = a.session(&sid)?;
@@ -580,6 +592,39 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 this.next_mode(&id, window, cx);
             })
         })
+        .on_action({
+            let id = info.id.clone();
+            cx.listener(move |this, _: &composer::CommandUp, _, cx| {
+                this.move_command_pick(&id, -1, cx);
+            })
+        })
+        .on_action({
+            let id = info.id.clone();
+            cx.listener(move |this, _: &composer::CommandDown, _, cx| {
+                this.move_command_pick(&id, 1, cx);
+            })
+        })
+        .on_action({
+            let (id, composer) = (info.id.clone(), composer.clone());
+            // ⏎ with no command listed sends the text as typed.
+            cx.listener(move |this, _: &composer::PickCommand, window, cx| {
+                if !this.pick_command(&id, None, window, cx) {
+                    this.send_from(&composer, window, cx);
+                }
+            })
+        })
+        .on_action({
+            let id = info.id.clone();
+            cx.listener(move |this, _: &composer::CompleteCommand, window, cx| {
+                this.pick_command(&id, None, window, cx);
+            })
+        })
+        .on_action({
+            let id = info.id.clone();
+            cx.listener(move |this, _: &composer::CloseCommands, _, cx| {
+                this.close_composer_menu(&id, cx);
+            })
+        })
         .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             let key = event.keystroke.key.as_str();
             if this.chat_key(&key_id, &key_composer, key, window, cx) {
@@ -642,9 +687,6 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 })
                 .test_support(),
         )
-        .when_some(status, |this, since| {
-            this.child(status_line(since, &info.id, cx))
-        })
         .when(still_starting, |this| {
             let id = info.id.clone();
             this.child(
@@ -677,7 +719,13 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                     .test_support(),
             )
         })
-        .child(composer::render(&info, &composer, menu, cx))
+        .child(composer::render(
+            &info,
+            &composer,
+            menu,
+            (pick, &scroll),
+            cx,
+        ))
         .child(composer_cap(&agents, &info.id, &composer))
         .test_support()
         .into_any_element()
@@ -1022,8 +1070,7 @@ fn status(s: &crate::agent_sessions::SessionView) -> Option<std::time::Instant> 
     Some(since)
 }
 
-fn status_line(since: std::time::Instant, id: &SessionId, cx: &mut Context<Shell>) -> AnyElement {
-    let still = cx.reduce_motion();
+fn status_line(since: std::time::Instant, still: bool) -> AnyElement {
     let ring = icon(
         IconName::LoaderCircle,
         theme::TIMELINE_SPINNER,
@@ -1052,12 +1099,12 @@ fn status_line(since: std::time::Instant, id: &SessionId, cx: &mut Context<Shell
         .min_w_0()
         .truncate()
         .test_support();
-    let stop = id.clone();
-    div()
+    let line = div()
         .id("chat-status")
         .w_full()
         .max_w(size(theme::CHAT_MAX_WIDTH))
         .px(size(theme::SPACE_24))
+        .pt(size(theme::SPACE_6))
         .pb(size(theme::SPACE_8))
         .child(
             div()
@@ -1081,25 +1128,21 @@ fn status_line(since: std::time::Instant, id: &SessionId, cx: &mut Context<Shell
                         .text_color(color(theme::FOREGROUND))
                         .child(activity),
                 )
-                .child(div().flex_1())
-                .child(crate::agent_sessions::elapsed(since))
-                .child("\u{b7}")
-                .child(
+                .child({
+                    let clock = crate::agent_sessions::elapsed(since);
                     div()
-                        .id("status-stop")
-                        .flex()
-                        .items_center()
-                        .gap(size(theme::SPACE_5))
-                        .cursor_pointer()
-                        .child(composer::keycap("Esc").text_color(color(theme::FOREGROUND)))
-                        .child("to interrupt")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.agents.read(cx).cancel(&stop);
-                        }))
-                        .test_support(),
-                ),
+                        .id("status-elapsed")
+                        .aria_label(clock.clone())
+                        .child(clock)
+                        .test_support()
+                }),
         )
-        .test_support()
+        .test_support();
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .child(line)
         .into_any_element()
 }
 
@@ -1341,7 +1384,38 @@ fn entry_element(
         Entry::Permission(request) => permission_element(ix, &request, &item, shell, sid, mono),
         Entry::Notice(notice) => notice_element(ix, &notice, &item, shell, sid),
         Entry::TurnSummary { turn } => summary_element(ix, turn, &item, shell, sid, mono),
+        Entry::TurnEnd { at } => {
+            let (short, full) = turn_time(at, &jiff::tz::TimeZone::system());
+            div()
+                .flex()
+                .justify_end()
+                .child(
+                    div()
+                        .id(eid("turn-time", ix))
+                        .aria_label(full.clone())
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::SUBTLE))
+                        .child(short)
+                        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                        .test_support(),
+                )
+                .into_any_element()
+        }
     }
+}
+
+/// When a turn ended, in the given zone: the time under the turn
+/// ("3:42 PM") and its tooltip with the date and the zone.
+fn turn_time(at: u64, tz: &jiff::tz::TimeZone) -> (String, String) {
+    let Ok(when) = jiff::Timestamp::from_millisecond(at as i64) else {
+        return (String::new(), String::new());
+    };
+    let when = when.to_zoned_datetime(tz.clone());
+    (
+        when.strftime("%-I:%M %p").to_string(),
+        when.strftime("%A, %B %-d, %Y %-I:%M:%S %p %Z (%:Q, UTC%:z)")
+            .to_string(),
+    )
 }
 
 /// A tool call: the group's line on its first call, and the call's row
@@ -2406,7 +2480,22 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::compact_tokens;
+    use super::{compact_tokens, turn_time};
+
+    #[test]
+    fn a_turn_end_reads_as_a_time_and_its_tooltip_has_the_date_and_zone() {
+        // 2026-12-13 08:42:07 UTC.
+        let at = 1_797_151_327_000;
+        let utc7 = jiff::tz::TimeZone::fixed(jiff::tz::offset(7));
+        let (short, full) = turn_time(at, &utc7);
+        assert_eq!(short, "3:42 PM");
+        assert_eq!(
+            full,
+            "Sunday, December 13, 2026 3:42:07 PM +07 (+07:00, UTC+07:00)"
+        );
+        let (morning, _) = turn_time(at, &jiff::tz::TimeZone::UTC);
+        assert_eq!(morning, "8:42 AM");
+    }
 
     #[test]
     fn tokens_read_as_in_the_design() {

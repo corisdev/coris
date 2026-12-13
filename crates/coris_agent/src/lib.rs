@@ -400,6 +400,56 @@ pub struct SessionInfo {
     /// history, from which it opens again.
     #[serde(default)]
     pub closed: bool,
+    /// The commands and skills the agent last offered for the session.
+    #[serde(default)]
+    pub commands: Vec<SlashCommand>,
+}
+
+/// A command the agent offers in a session with `available_commands_update`:
+/// its slash commands, including the skills of the folder it works in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    /// Without the slash.
+    pub name: String,
+    pub description: String,
+    /// What to type after the command, when it takes text.
+    pub hint: Option<String>,
+}
+
+/// The commands the composer's text asks for: `None` unless the text is a
+/// slash and part of a name with nothing after it; otherwise the commands
+/// whose name starts with that part, then those that contain it (case
+/// ignored).
+pub fn matching_commands<'a>(
+    commands: &'a [SlashCommand],
+    text: &str,
+) -> Option<Vec<&'a SlashCommand>> {
+    let query = text.strip_prefix('/')?;
+    if query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let query = query.to_lowercase();
+    let (mut first, mut then) = (Vec::new(), Vec::new());
+    for c in commands {
+        let name = c.name.to_lowercase();
+        if name.starts_with(&query) {
+            first.push(c);
+        } else if name.contains(&query) {
+            then.push(c);
+        }
+    }
+    first.extend(then);
+    Some(first)
+}
+
+/// The composer's text after picking command `name`: it replaces a slash
+/// being typed, else goes before the text.
+pub fn insert_command(text: &str, name: &str) -> String {
+    if text.starts_with('/') && !text.chars().any(char::is_whitespace) {
+        format!("/{name} ")
+    } else {
+        format!("/{name} {text}")
+    }
 }
 
 /// What the agent last reported a session uses (FR-021); each part stays
@@ -583,5 +633,38 @@ mod tests {
         assert!(ModeChoice::skips("bypassPermissions", "Bypass"));
         assert!(ModeChoice::skips("x", "YOLO mode"));
         assert!(!ModeChoice::skips("default", "Ask"));
+    }
+
+    fn cmd(name: &str) -> SlashCommand {
+        SlashCommand {
+            name: name.into(),
+            description: String::new(),
+            hint: None,
+        }
+    }
+
+    #[test]
+    fn commands_match_the_slash_being_typed() {
+        let all = [cmd("review"), cmd("init"), cmd("pr-review"), cmd("Release")];
+        let names = |text: &str| {
+            matching_commands(&all, text)
+                .map(|m| m.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(names("/").unwrap().len(), 4);
+        assert_eq!(names("/re").unwrap(), ["review", "Release", "pr-review"]);
+        assert_eq!(names("/zz").unwrap(), Vec::<String>::new());
+        assert_eq!(names("review"), None);
+        assert_eq!(names("/review now"), None);
+        assert_eq!(names(""), None);
+    }
+
+    #[test]
+    fn a_picked_command_replaces_the_slash_or_leads_the_text() {
+        assert_eq!(insert_command("/re", "review"), "/review ");
+        assert_eq!(insert_command("", "review"), "/review ");
+        assert_eq!(
+            insert_command("the tax code", "review"),
+            "/review the tax code"
+        );
     }
 }

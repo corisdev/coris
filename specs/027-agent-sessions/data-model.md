@@ -24,7 +24,7 @@ Validation: an entry needs a non-empty `name` and at least one of `acp`, `cli`; 
 | `SessionId` (exists) | `String`, `s-<unix millis>-<counter>`, no new dependency | Coris's id, stable across restarts |
 | `SessionWorkdir` (exists) | `Project(path)` \| `Worktree { project, worktree }`; add `branch`, `base` to `Worktree` | FR-003 |
 | `RunMode` | `Chat` \| `Terminal` | US6.3 |
-| `SessionInfo` | `id`, `agent_id`, `agent_name`, `folder` (workspace folder root), `workdir`, `run_mode`, `title`, `created_at`, `state`, `agent_session_id: Option<String>`, `changes: ChangeTally` | sidebar row, saved |
+| `SessionInfo` | `id`, `agent_id`, `agent_name`, `folder` (workspace folder root), `workdir`, `run_mode`, `title`, `created_at`, `state`, `agent_session_id: Option<String>`, `changes: ChangeTally`, `commands: Vec<SlashCommand { name, description, hint }>` (from `available_commands_update`) | sidebar row, saved |
 | `SessionState` | `Starting`, `Idle`, `Running`, `NeedsApproval`, `Done`, `Failed { reason }` | FR-005; `connected: bool` alongside, false when the agent's process is stopped (idle, crash) and the session reconnects on demand |
 | `ChangeTally` | `files: BTreeSet<PathBuf>`, `added`, `removed` | US2.6 |
 | `SessionModes` | `current: Option<String>`, `available: Vec<ModeChoice { id, name, description, skips_permissions }>` | R6 |
@@ -59,6 +59,7 @@ Starting ──ready──► Idle ──prompt──► Running ──end_turn 
 | `Permission(PermissionRequest)` | see below |
 | `Notice(Notice)` | `Stopped`, `Failed { reason, stderr_hint }`, `Disconnected { stderr_hint }`, `StillStarting`, `LoginNeeded { message, methods }`, `CannotResume`, `ContextLost`, `NewConversation` (divider), `Unsupported { kind, name }` |
 | `TurnSummary { turn }` | end of a turn with changes; the UI draws Review / Keep all / Reject all from `ReviewStore` |
+| `TurnEnd { at }` | end of every turn, however it ended (Unix ms); the UI shows the time under the turn |
 
 `ToolCall { id, kind: ToolKind, title, status: Pending \| Running \| Completed \| Failed \| Cancelled, locations: Vec<PathBuf>, command: Option<String>, output: Vec<String> (text contents), diffs: Vec<ProposedDiff>, added, removed, started_at, ended_at }`. `Agent` and `Thought` entries carry `message_id: Option<String>`; `Thought` also its duration (R8, R15).
 
