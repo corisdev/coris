@@ -841,9 +841,12 @@ pub(crate) fn chat(
         })
         .on_action({
             let (id, composer) = (info.id.clone(), composer.clone());
-            // ⏎ with no command listed sends the text as typed.
+            // ⏎ with no command listed sends the text as typed; on a command
+            // that takes no text and is the whole message, it picks and
+            // sends (US5.6).
             cx.listener(move |this, _: &composer::PickCommand, window, cx| {
-                if !this.pick_command(&id, None, window, cx) {
+                let send = this.picks_a_whole_command(&id, cx);
+                if !this.pick_command(&id, None, window, cx) || send {
                     this.send_from(&composer, window, cx);
                 }
             })
@@ -1563,7 +1566,8 @@ fn entry_element(
             ..
         } => {
             let group: SharedString = format!("message-{ix}").into();
-            let tools = (state == SendState::Sent).then(|| {
+            // A failed message keeps Copy, so its text is not lost.
+            let tools = (state != SendState::Sending).then(|| {
                 toolbar(
                     ix,
                     at,
@@ -1852,8 +1856,17 @@ fn user_text(
     shell: &WeakEntity<Shell>,
     sid: &SessionId,
 ) -> AnyElement {
-    let Some(folded) = coris_agent::collapse(text) else {
-        return div().child(text.to_owned()).into_any_element();
+    // Selectable, so part of a message can be copied (US2.2).
+    let selectable =
+        |id: &'static str, text: String| gpui_kit::base::SelectableText::new(eid(id, ix), text);
+    // Characters on a line of the bubble, for counting wrapped lines: its
+    // text width over half the font size, a fair average for Inter.
+    const COLUMNS: usize =
+        ((theme::MESSAGE_MAX_WIDTH - 2. * theme::SPACE_14) / (theme::TEXT_MESSAGE / 2.)) as usize;
+    let Some(folded) = coris_agent::collapse(text, COLUMNS) else {
+        return div()
+            .child(selectable("user-text", text.to_owned()))
+            .into_any_element();
     };
     let sid = sid.clone();
     let toggle = move |label: String, id: &'static str| {
@@ -1868,16 +1881,20 @@ fn user_text(
         return div()
             .flex()
             .flex_col()
-            .child(text.to_owned())
+            .child(selectable("user-text", text.to_owned()))
             .child(toggle("Show less".into(), "show-less").test_support())
             .into_any_element();
     }
     div()
         .flex()
         .flex_col()
-        .child(div().opacity(theme::OPACITY_COLLAPSED).child(folded.head))
+        .child(
+            div()
+                .opacity(theme::OPACITY_COLLAPSED)
+                .child(selectable("user-text-head", folded.head)),
+        )
         .child(toggle(format!("Show {} more lines", folded.hidden), "show-more").test_support())
-        .child(folded.last)
+        .child(selectable("user-text-last", folded.last))
         .into_any_element()
 }
 

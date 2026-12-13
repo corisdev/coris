@@ -1314,6 +1314,26 @@ impl Shell {
     /// Puts the listed command at `ix` (the highlighted one when `None`)
     /// into the composer, after a slash being typed is removed, and closes
     /// the menu; false when no command is listed there.
+    /// Whether ⏎ in the commands menu would pick a command that takes no
+    /// text while the composer holds nothing but its slash word: then the
+    /// command is sent at once, as typed in a terminal.
+    pub(crate) fn picks_a_whole_command(&self, id: &SessionId, cx: &gpui_kit::App) -> bool {
+        let Some(s) = self.agents.read(cx).session(id) else {
+            return false;
+        };
+        if s.menu != Some(ComposerMenu::Commands) || !s.quotes.is_empty() {
+            return false;
+        }
+        let value = s.composer.read(cx).value().to_string();
+        let word = value.trim();
+        if !word.starts_with('/') || word.contains(char::is_whitespace) {
+            return false;
+        }
+        listed_commands(&s.info, &skill_text(&s.composer, cx))
+            .get(s.command_pick)
+            .is_some_and(|c| c.hint.is_none())
+    }
+
     pub(crate) fn pick_command(
         &mut self,
         id: &SessionId,
