@@ -1354,6 +1354,7 @@ name = "coris_agent"
 version = "0.1.0-alpha.1"
 dependencies = [
  "agent-client-protocol",
+ "base64 0.22.1",
  "coris_git",
  "futures",
  "nix",

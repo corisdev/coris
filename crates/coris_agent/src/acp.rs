@@ -12,26 +12,30 @@ use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthenticateRequest, AvailableCommandInput, CancelNotification,
-    ClientCapabilities, ContentBlock, FileSystemCapabilities, InitializeRequest,
-    ListSessionsRequest, LoadSessionRequest, NewSessionRequest,
-    PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus, PlanUpdateContent,
-    PromptRequest, QuotaStatusRequest, QuotaStatusUpdateNotification, ReadTextFileRequest,
-    ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind,
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-    SessionConfigSelectOptions, SessionModeState, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason as AcpStopReason, TextContent,
-    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
-    WriteTextFileResponse,
+    ClientCapabilities, ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities,
+    CompactionStatus as AcpCompactionStatus, ContentBlock, CursorAnchor as AcpCursorAnchor,
+    CursorAnchorPosition, EmbeddedResource, EmbeddedResourceResource, FileSystemCapabilities,
+    ForkSessionRequest, ImageContent, InitializeRequest, ListSessionsRequest, LoadSessionRequest,
+    NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus,
+    PlanUpdateContent, PromptRequest, QuotaStatusRequest, QuotaStatusUpdateNotification,
+    ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResourceLink, ResumeSessionRequest, SelectedPermissionOutcome,
+    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    StopReason as AcpStopReason, TextContent, TextResourceContents, ToolCallContent,
+    ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, SinkExt as _};
 
+use crate::compose::{PromptCaps, PromptPart};
 use crate::conversation::{
-    LoginMethod, PermissionKind, PermissionOption, PermissionOptionKind, PlanItem, PlanStatus,
-    ProposedDiff, ToolCallFields, ToolKind, ToolStatus, Update,
+    CompactionStatus, CursorAnchor, EntityRef, LoginMethod, PermissionKind, PermissionOption,
+    PermissionOptionKind, PlanItem, PlanStatus, ProposedDiff, ToolCallFields, ToolKind, ToolStatus,
+    Update,
 };
 use crate::process::Pipes;
 use crate::{
@@ -48,6 +52,14 @@ pub(crate) struct AgentInfo {
     /// `quota/status` and `quota/status_update` (FR-022).
     pub quota: bool,
     pub login_methods: Vec<LoginMethod>,
+    /// What a prompt may hold (research R1).
+    pub prompt: PromptCaps,
+    /// `session/fork` (needs cursors to fork before a message).
+    pub fork: bool,
+    /// `session/close`.
+    pub close: bool,
+    /// The steering extension: `_meta.steering.supported`.
+    pub steering: bool,
 }
 
 /// A session the agent opened, loaded or resumed.
@@ -156,6 +168,15 @@ pub(crate) enum AgentUpdate {
 pub(crate) struct Prompted {
     pub stop: StopReason,
     pub tokens: Option<(u64, u64)>,
+}
+
+/// How the agent answered a steer (research R3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Steered {
+    /// The message joined the running turn.
+    Injected,
+    /// No turn is running: the message must go as a prompt.
+    PromptRequired,
 }
 
 pub(crate) type Reply<T> = Box<dyn FnOnce(T) + Send>;
@@ -337,6 +358,12 @@ impl Conn {
                 .write_text_file(true))
             .terminal(false)
             .auth(AuthCapabilities::new().terminal(true))
+            // Fork points and compaction come only to a client that asks (R5, R9).
+            .session(
+                ClientSessionCapabilities::new()
+                    .compaction(CompactionCapabilities::new())
+                    .cursors(SessionCursorsCapabilities::new()),
+            )
             .meta(meta);
         let response = self
             .cx
@@ -365,8 +392,22 @@ impl Conn {
                 .unwrap_or_default();
             return Err(AgentError::UnsupportedProtocol(version as u16));
         }
+        let steering = response
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("steering"))
+            .and_then(|s| s.get("supported"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         let caps = response.agent_capabilities;
         Ok(AgentInfo {
+            prompt: PromptCaps {
+                image: caps.prompt_capabilities.image,
+                embedded_context: caps.prompt_capabilities.embedded_context,
+            },
+            fork: caps.session_capabilities.fork.is_some(),
+            close: caps.session_capabilities.close.is_some(),
+            steering,
             load_session: caps.load_session,
             resume_session: caps.session_capabilities.resume.is_some(),
             list_sessions: caps.session_capabilities.list.is_some(),
@@ -383,6 +424,62 @@ impl Conn {
         let sent = self
             .cx
             .send_request(NewSessionRequest::new(cwd))
+            .block_task();
+        async move {
+            let r = sent.await.map_err(acp_error)?;
+            Ok(Opened {
+                session_id: r.session_id.0.to_string(),
+                modes: r.modes.map(modes),
+                config: r.config_options.map(config),
+            })
+        }
+        .boxed()
+    }
+
+    /// Clear: `session/close` for the old conversation when the agent offers
+    /// it, then `session/new` in the same folder. A close that fails is
+    /// ignored: the old id is forgotten either way.
+    pub fn clear_session(
+        &self,
+        old: Option<String>,
+        cwd: PathBuf,
+    ) -> BoxFuture<'static, Result<Opened, AcpError>> {
+        let cx = self.cx.clone();
+        async move {
+            if let Some(old) = old {
+                let _ = cx
+                    .send_request(CloseSessionRequest::new(old))
+                    .block_task()
+                    .await;
+            }
+            let r = cx
+                .send_request(NewSessionRequest::new(cwd))
+                .block_task()
+                .await
+                .map_err(acp_error)?;
+            Ok(Opened {
+                session_id: r.session_id.0.to_string(),
+                modes: r.modes.map(modes),
+                config: r.config_options.map(config),
+            })
+        }
+        .boxed()
+    }
+
+    /// `session/fork` at a cursor: a new agent session whose history is the
+    /// source's before the cursor.
+    pub fn fork_session(
+        &self,
+        session: String,
+        cursor: String,
+        cwd: PathBuf,
+    ) -> BoxFuture<'static, Result<Opened, AcpError>> {
+        let sent = self
+            .cx
+            .send_request(
+                ForkSessionRequest::new(session, cwd)
+                    .cursor_id(agent_client_protocol::v1::schema::CursorId::new(cursor)),
+            )
             .block_task();
         async move {
             let r = sent.await.map_err(acp_error)?;
@@ -436,17 +533,45 @@ impl Conn {
         .boxed()
     }
 
+    /// `_session/steering`: the message joins the running turn without
+    /// cancelling it; `promptRequired` when no turn runs.
+    pub fn steer(
+        &self,
+        session: &str,
+        parts: Vec<PromptPart>,
+    ) -> BoxFuture<'static, Result<Steered, AcpError>> {
+        let blocks: Vec<ContentBlock> = parts.into_iter().map(content_block).collect();
+        let message = agent_client_protocol::UntypedMessage::new(
+            "_session/steering",
+            serde_json::json!({
+                "sessionId": session,
+                "prompt": blocks,
+                "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+            }),
+        );
+        let sent = message.map(|m| self.cx.send_request(m).block_task());
+        async move {
+            let sent = sent.map_err(acp_error)?;
+            let answer = sent.await.map_err(acp_error)?;
+            Ok(match answer.get("result").and_then(|r| r.as_str()) {
+                Some("promptRequired") => Steered::PromptRequired,
+                _ => Steered::Injected,
+            })
+        }
+        .boxed()
+    }
+
     /// `session/prompt` with the user's text, exactly as typed (R14).
     pub fn prompt(
         &self,
         session: &str,
-        text: String,
+        parts: Vec<PromptPart>,
     ) -> BoxFuture<'static, Result<Prompted, AcpError>> {
         let sent = self
             .cx
             .send_request(PromptRequest::new(
                 session.to_owned(),
-                vec![ContentBlock::Text(TextContent::new(text))],
+                parts.into_iter().map(content_block).collect::<Vec<_>>(),
             ))
             .block_task();
         async move {
@@ -723,6 +848,33 @@ fn config(options: Vec<SessionConfigOption>) -> Vec<ConfigChoice> {
         .collect()
 }
 
+/// A prompt part as a protocol content block; images are base64-encoded.
+fn content_block(part: PromptPart) -> ContentBlock {
+    use base64::Engine as _;
+    match part {
+        PromptPart::Text(text) => ContentBlock::Text(TextContent::new(text)),
+        PromptPart::Image { mime, data } => ContentBlock::Image(ImageContent::new(
+            base64::engine::general_purpose::STANDARD.encode(&*data),
+            mime,
+        )),
+        PromptPart::Link {
+            uri,
+            name,
+            mime,
+            size,
+        } => ContentBlock::ResourceLink(
+            ResourceLink::new(name, uri)
+                .mime_type(mime)
+                .size(size.map(|s| s as i64)),
+        ),
+        PromptPart::Embedded { uri, mime, text } => ContentBlock::Resource(EmbeddedResource::new(
+            EmbeddedResourceResource::TextResourceContents(
+                TextResourceContents::new(text, uri).mime_type(mime),
+            ),
+        )),
+    }
+}
+
 fn text_of(block: ContentBlock) -> Option<String> {
     match block {
         ContentBlock::Text(t) => Some(t.text),
@@ -793,6 +945,40 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
             context: (u.used, u.size),
             cost: u.cost.map(|c| (c.amount, c.currency)),
         },
+        SessionUpdate::CursorUpdate(c) => AgentUpdate::Conversation(Update::Cursor {
+            id: c.cursor_id.0.to_string(),
+            anchor: c.anchor.and_then(cursor_anchor),
+            fork: match c.capabilities {
+                MaybeUndefined::Value(caps) => Some(caps.fork.is_some()),
+                MaybeUndefined::Null => Some(false),
+                MaybeUndefined::Undefined => None,
+            },
+        }),
+        SessionUpdate::CompactionUpdate(c) => AgentUpdate::Conversation(Update::Compaction {
+            id: c.compaction_id.0.to_string(),
+            status: match c.status {
+                AcpCompactionStatus::InProgress => CompactionStatus::InProgress,
+                AcpCompactionStatus::Completed => CompactionStatus::Completed,
+                AcpCompactionStatus::Failed => CompactionStatus::Failed,
+                AcpCompactionStatus::Cancelled => CompactionStatus::Cancelled,
+                _ => return None,
+            },
+            summary: match c.summary {
+                MaybeUndefined::Value(blocks) => {
+                    Some(blocks.into_iter().filter_map(text_of).collect::<String>())
+                }
+                MaybeUndefined::Null => Some(String::new()),
+                MaybeUndefined::Undefined => None,
+            },
+            before: None,
+            after: None,
+        }),
+        SessionUpdate::CompactionSummaryChunk(c) => {
+            AgentUpdate::Conversation(Update::CompactionChunk {
+                id: c.compaction_id.0.to_string(),
+                text: chunk_text(c.content),
+            })
+        }
         SessionUpdate::SessionInfoUpdate(u) => match u.title {
             MaybeUndefined::Value(t) if !t.trim().is_empty() => AgentUpdate::Title(t.trim().into()),
             _ => return None,
@@ -812,6 +998,32 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
         ),
         _ => return None,
     })
+}
+
+/// Where a cursor lies, in Coris's terms. A cursor Coris cannot place (an
+/// unknown anchor, or a side other than the one it understands) is dropped
+/// and never guessed at (research R5).
+fn cursor_anchor(anchor: AcpCursorAnchor) -> Option<CursorAnchor> {
+    let before = |p: &CursorAnchorPosition| matches!(p, CursorAnchorPosition::Before);
+    let after = |p: &CursorAnchorPosition| matches!(p, CursorAnchorPosition::After);
+    match anchor {
+        AcpCursorAnchor::UserMessage(a) if before(&a.position) => {
+            Some(CursorAnchor::BeforeUser(a.message_id.0.to_string()))
+        }
+        AcpCursorAnchor::AgentMessage(a) if after(&a.position) => Some(CursorAnchor::After(
+            EntityRef::Agent(a.message_id.0.to_string()),
+        )),
+        AcpCursorAnchor::AgentThought(a) if after(&a.position) => Some(CursorAnchor::After(
+            EntityRef::Thought(a.message_id.0.to_string()),
+        )),
+        AcpCursorAnchor::ToolCall(a) if after(&a.position) => Some(CursorAnchor::After(
+            EntityRef::Tool(a.tool_call_id.0.to_string()),
+        )),
+        AcpCursorAnchor::Compaction(a) if after(&a.position) => Some(CursorAnchor::After(
+            EntityRef::Compaction(a.compaction_id.0.to_string()),
+        )),
+        _ => None,
+    }
 }
 
 fn plan_items(entries: Vec<PlanEntry>) -> Vec<PlanItem> {

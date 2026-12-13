@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use super::*;
 use crate::testing::{Script, Step};
-use crate::{Command, Notice, PermissionOptionKind, PlanStatus, ToolCall, ToolKind, ToolStatus};
+use crate::{
+    Attachment, AttachmentSource, AttachmentState, Command, Notice, OutgoingMessage,
+    PermissionOptionKind, PlanStatus, SendState, ToolCall, ToolKind, ToolStatus, TurnRecord,
+};
 
 fn agent() -> AgentDefinition {
     AgentDefinition {
@@ -70,6 +73,10 @@ impl Harness {
                 }
                 SessionEvent::State(state) => {
                     self.states.insert(session.clone(), state.clone());
+                }
+                SessionEvent::Cleared => {
+                    self.mirrors
+                        .insert(session.clone(), Conversation::default());
                 }
                 _ => {}
             }
@@ -1289,4 +1296,520 @@ fn line_and_limit_are_one_based() {
     );
     assert!(slice_lines("a\n", Some(5), None).is_err());
     assert_eq!(slice_lines("", Some(1), None).unwrap(), "");
+}
+
+fn user_state(h: &Harness, id: &SessionId) -> Option<SendState> {
+    h.entries(id).iter().rev().find_map(|e| match e {
+        Entry::User { state, .. } => Some(state.clone()),
+        _ => None,
+    })
+}
+
+fn saw(h: &Harness, id: &SessionId, wanted: impl Fn(&SessionEvent) -> bool) -> bool {
+    h.seen.iter().any(
+        |e| matches!(e, AgentEvent::Session { session, event } if session == id && wanted(event)),
+    )
+}
+
+#[test]
+fn a_late_first_update_leaves_the_prompt_sending_until_it_is_accepted() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::AcceptLate(300), Step::say("", &["ok"])]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    h.until_state(&id, SessionState::Running);
+    assert!(!saw(&h, &id, |e| matches!(e, SessionEvent::Accepted)));
+    h.until("accepted", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Accepted,
+                ..
+            }
+        )
+    });
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(user_state(&h, &id), Some(SendState::Sent));
+}
+
+fn send_failures(h: &Harness, id: &SessionId) -> usize {
+    h.seen
+        .iter()
+        .filter(|e| {
+            matches!(e, AgentEvent::Session { session, event: SessionEvent::SendFailed { .. } } if session == id)
+        })
+        .count()
+}
+
+#[test]
+fn a_refused_prompt_fails_the_message_and_a_retry_sends_the_same_text_again() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::RefusePrompt("nope".into())]);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    h.until_state(&id, SessionState::Running);
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(send_failures(&h, &id), 1);
+    assert!(matches!(
+        user_state(&h, &id),
+        Some(SendState::Failed { .. })
+    ));
+    // The failed turn leaves no end row.
+    assert!(
+        !h.entries(&id)
+            .iter()
+            .any(|e| matches!(e, Entry::TurnEnd { .. }))
+    );
+    // A retry is the same text: one user row, sending again, and a second line.
+    h.process.prompt(&id, "go".into());
+    h.until_state(&id, SessionState::Running);
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(send_failures(&h, &id), 2);
+    let users = h
+        .entries(&id)
+        .iter()
+        .filter(|e| matches!(e, Entry::User { .. }))
+        .count();
+    assert_eq!(users, 1);
+    let lines: Vec<String> = log
+        .calls()
+        .into_iter()
+        .filter(|c| c == "session/prompt:go")
+        .collect();
+    assert_eq!(lines.len(), 2);
+}
+
+#[test]
+fn a_prompt_sent_while_starting_is_applied_and_sent_once_ready() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::say("", &["hi"])]);
+    let mut h = Harness::new(script);
+    let id = SessionId::new();
+    h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+    h.process.prompt(&id, "early".into());
+    h.until_state(&id, SessionState::Running);
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(h.agent_text(&id), ["hi"]);
+    assert_eq!(user_state(&h, &id), Some(SendState::Sent));
+}
+
+#[test]
+fn an_exit_before_acceptance_fails_the_send() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::AcceptLate(200), Step::Exit(1)]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    h.until("send failed", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::SendFailed { .. },
+                ..
+            }
+        )
+    });
+    assert!(matches!(
+        user_state(&h, &id),
+        Some(SendState::Failed { .. }) | None
+    ));
+}
+
+#[test]
+fn a_turn_records_its_model_and_the_cost_it_added() {
+    let tmp = dir();
+    let usage = |cost| Step::Usage {
+        used: 10,
+        size: 100,
+        cost_cents: Some(cost),
+    };
+    let mut script = Script::new()
+        .on_prompt("one", vec![Step::say("", &["a"]), usage(100)])
+        .on_prompt(
+            "two",
+            vec![
+                Step::tool("t1", ToolKind::Read, "Read", ToolStatus::Completed),
+                usage(250),
+            ],
+        );
+    script.models = vec![("m1".into(), "Model One".into())];
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    h.turn(&id, "two");
+    let records: Vec<TurnRecord> = h
+        .entries(&id)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::TurnEnd { record, .. } => Some(record),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].model.as_deref(), Some("Model One"));
+    // The first turn has no cost before it, so none is claimed.
+    assert_eq!(records[0].cost, None);
+    assert_eq!(records[1].cost, Some((150, "USD".to_owned())));
+    assert_eq!(records[1].steps, 1);
+}
+
+#[test]
+fn a_prompt_goes_out_as_the_parts_the_agent_accepts() {
+    let tmp = dir();
+    let file = tmp.path().join("a.txt");
+    std::fs::write(&file, "hello").unwrap();
+    for (embedded, expected) in [(true, "embedded"), (false, "link")] {
+        let script = Script::new()
+            .on_prompt("*", vec![])
+            .caps(true, embedded, false, false, false);
+        let log = script.clone();
+        let mut h = Harness::new(script);
+        h.ready();
+        let id = h.open(tmp.path());
+        let message = OutgoingMessage {
+            text: "look".into(),
+            attachments: vec![
+                Attachment {
+                    id: 1,
+                    name: "a.txt".into(),
+                    size: 5,
+                    source: AttachmentSource::File {
+                        path: file.clone(),
+                        text: true,
+                        content: Some("hello".into()),
+                    },
+                    state: AttachmentState::Ok,
+                },
+                Attachment {
+                    id: 2,
+                    name: "p.png".into(),
+                    size: 3,
+                    source: AttachmentSource::Image {
+                        mime: "image/png".into(),
+                        bytes: Some(vec![1, 2, 3].into()),
+                    },
+                    state: AttachmentState::Ok,
+                },
+            ],
+            ..Default::default()
+        };
+        h.process.prompt(&id, message);
+        h.until_state(&id, SessionState::Running);
+        h.until_state(&id, SessionState::Idle);
+        let calls = log.calls();
+        assert!(
+            calls.iter().any(|c| c.starts_with("session/prompt:look")),
+            "{calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with(&format!("prompt/part:[{expected} file://"))),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&"prompt/part:[image image/png]".to_owned()),
+            "{calls:?}"
+        );
+    }
+}
+
+fn steer_script(steering: bool) -> Script {
+    Script::new()
+        .on_prompt("*", vec![Step::say("", &["working"]), Step::WaitCancel])
+        .caps(false, false, false, false, steering)
+}
+
+fn running_turn(h: &mut Harness, id: &SessionId) {
+    h.process.prompt(id, "go".into());
+    h.until("text", |e| matches!(e, AgentEvent::Session { event: SessionEvent::Conversation(c), .. } if c.iter().any(|(_, e)| matches!(e, Entry::Agent { .. }))));
+}
+
+#[test]
+fn a_steer_joins_the_running_turn_without_stopping_it() {
+    let tmp = dir();
+    let script = steer_script(true);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    running_turn(&mut h, &id);
+    h.process.steer(&id, "also this".into());
+    h.until("accepted", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Accepted,
+                ..
+            }
+        )
+    });
+    assert!(
+        log.calls()
+            .contains(&"session/steering:also this".to_owned())
+    );
+    assert!(!log.calls().iter().any(|c| c.starts_with("session/cancel")));
+    // The steered message sits after the agent's text, sent, and the turn runs.
+    let entries = h.entries(&id);
+    assert!(matches!(
+        entries.as_slice(),
+        [
+            Entry::User { .. },
+            Entry::Agent { .. },
+            Entry::User {
+                steered: true,
+                state: SendState::Sent,
+                ..
+            }
+        ]
+    ));
+    assert_eq!(h.states[&id], SessionState::Running);
+}
+
+#[test]
+fn a_steer_on_an_agent_that_does_not_steer_is_not_sent() {
+    let tmp = dir();
+    let script = steer_script(false);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    running_turn(&mut h, &id);
+    h.process.steer(&id, "also this".into());
+    h.process.cancel(&id);
+    h.until_state(&id, SessionState::Idle);
+    assert!(
+        !log.calls()
+            .iter()
+            .any(|c| c.starts_with("session/steering"))
+    );
+    assert_eq!(
+        h.entries(&id)
+            .iter()
+            .filter(|e| matches!(e, Entry::User { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_steer_with_no_turn_running_goes_as_a_prompt() {
+    let tmp = dir();
+    let script = steer_script(true).on_prompt("late", vec![Step::say("", &["ok"])]);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.steer(&id, "late".into());
+    h.until_state(&id, SessionState::Running);
+    h.until_state(&id, SessionState::Idle);
+    assert!(log.calls().contains(&"session/prompt:late".to_owned()));
+    assert!(
+        !log.calls()
+            .iter()
+            .any(|c| c.starts_with("session/steering"))
+    );
+}
+
+fn forking() -> Script {
+    Script::new()
+        .on_prompt("*", vec![Step::say("", &["ok"])])
+        .caps(false, false, true, true, false)
+        .echo_ids(true)
+}
+
+fn fork_cursors(h: &Harness, id: &SessionId) -> Vec<Option<String>> {
+    h.entries(id)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::User { fork_cursor, .. } => Some(fork_cursor),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_echoed_prompt_gets_a_fork_cursor() {
+    let tmp = dir();
+    let mut h = Harness::new(forking());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    h.turn(&id, "two");
+    assert_eq!(
+        fork_cursors(&h, &id),
+        [Some("before:u1".to_owned()), Some("before:u2".to_owned())]
+    );
+}
+
+#[test]
+fn a_fork_records_its_cursor_and_leaves_the_source_alone() {
+    let tmp = dir();
+    let script = forking();
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let source = h.open(tmp.path());
+    h.turn(&source, "one");
+    let before = h.entries(&source);
+    let fork = SessionId::new();
+    h.process.fork(
+        &source,
+        fork.clone(),
+        "before:u1".into(),
+        tmp.path().to_path_buf(),
+    );
+    h.until_state(&fork, SessionState::Idle);
+    assert!(saw(
+        &h,
+        &fork,
+        |e| matches!(e, SessionEvent::Forked { from } if *from == source)
+    ));
+    assert!(
+        log.calls()
+            .iter()
+            .any(|c| c.ends_with(":before:u1") && c.starts_with("session/fork:"))
+    );
+    assert_eq!(h.entries(&source), before);
+}
+
+#[test]
+fn a_fork_is_refused_when_the_agent_cannot_fork() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let source = h.open(tmp.path());
+    h.turn(&source, "one");
+    let fork = SessionId::new();
+    h.process.fork(
+        &source,
+        fork.clone(),
+        "before:u1".into(),
+        tmp.path().to_path_buf(),
+    );
+    h.until("failed", |e| {
+        matches!(e, AgentEvent::Session { session, event: SessionEvent::State(SessionState::Failed { .. }) } if *session == fork)
+    });
+    assert!(!log.calls().iter().any(|c| c.starts_with("session/fork")));
+}
+
+#[test]
+fn clear_closes_the_old_session_and_opens_a_new_one_for_the_same_id() {
+    let tmp = dir();
+    let script = forking();
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    assert!(!h.entries(&id).is_empty());
+    h.process.clear(&id);
+    h.until("cleared", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Cleared,
+                ..
+            }
+        )
+    });
+    h.until_state(&id, SessionState::Idle);
+    assert!(h.entries(&id).is_empty());
+    let calls = log.calls();
+    let close = calls.iter().position(|c| c.starts_with("session/close:"));
+    assert!(close.is_some(), "{calls:?}");
+    // The next turn runs in the new agent session.
+    h.turn(&id, "two");
+    assert_eq!(h.agent_text(&id), vec!["ok".to_string()]);
+}
+
+#[test]
+fn clear_sends_no_close_when_the_agent_does_not_offer_it() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    h.process.clear(&id);
+    h.until("cleared", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Cleared,
+                ..
+            }
+        )
+    });
+    h.until_state(&id, SessionState::Idle);
+    assert!(!log.calls().iter().any(|c| c.starts_with("session/close:")));
+    assert!(h.entries(&id).is_empty());
+}
+
+fn compaction_of(h: &Harness, id: &SessionId) -> (Option<u64>, Option<u64>) {
+    h.entries(id)
+        .into_iter()
+        .find_map(|e| match e {
+            Entry::Compaction { before, after, .. } => Some((before, after)),
+            _ => None,
+        })
+        .expect("a compaction entry")
+}
+
+fn compact(id: &str, status: crate::CompactionStatus) -> Step {
+    Step::Compact {
+        id: id.into(),
+        summary: String::new(),
+        status,
+    }
+}
+
+#[test]
+fn a_compaction_records_the_context_before_and_after() {
+    use crate::CompactionStatus::{Completed, InProgress};
+    let tmp = dir();
+    let usage = |used| Step::Usage {
+        used,
+        size: 200_000,
+        cost_cents: None,
+    };
+    let script = Script::new().on_prompt(
+        "go",
+        vec![
+            usage(180_000),
+            compact("c1", InProgress),
+            compact("c1", Completed),
+            usage(21_000),
+        ],
+    );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    assert_eq!(compaction_of(&h, &id), (Some(180_000), Some(21_000)));
+}
+
+#[test]
+fn a_compaction_without_usage_reports_has_no_counts() {
+    use crate::CompactionStatus::{Completed, InProgress};
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "go",
+        vec![compact("c1", InProgress), compact("c1", Completed)],
+    );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    assert_eq!(compaction_of(&h, &id), (None, None));
 }

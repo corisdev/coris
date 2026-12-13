@@ -18,17 +18,20 @@ use futures::future::{AbortHandle, BoxFuture, abortable};
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
 
+use crate::CompactionStatus;
 use crate::acp::{self, AcpError, AgentInfo, AgentUpdate, Conn, FsError, Incoming, Opened, Reply};
+use crate::compose::{OutgoingMessage, compose_prompt};
 use crate::conversation::{
     Change, Conversation, Entry, Notice, PermissionKind, PermissionOptionKind, PermissionRequest,
     PermissionState, ToolCallFields, ToolStatus, Update,
 };
 use crate::permissions::{self, Decision, Policy};
 use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
+use crate::queue::TurnOutcome;
 use crate::review::ChangeSource;
 use crate::{
-    AgentDefinition, ConfigChoice, ListedSession, QuotaPool, RequestId, SessionId, SessionModes,
-    SessionState, SessionUsage, SlashCommand, sleep,
+    AgentDefinition, ConfigChoice, ConfigKind, ListedSession, QuotaPool, RequestId, SessionId,
+    SessionModes, SessionState, SessionUsage, SlashCommand, sleep,
 };
 
 /// What happens to the agent's process.
@@ -82,6 +85,8 @@ pub enum SessionEvent {
         source: ChangeSource,
     },
     AgentSessionId(String),
+    /// The conversation was cleared: the UI empties its copy.
+    Cleared,
     /// What the agent reported the session uses; a `None` part is
     /// unchanged.
     Usage(SessionUsage),
@@ -89,6 +94,24 @@ pub enum SessionEvent {
     TurnStarted(u32),
     /// The title the agent gave the session.
     Title(String),
+    /// The agent took the message just sent: its first update of the turn,
+    /// or the prompt's answer (spec Assumptions).
+    Accepted,
+    /// The message just sent could not go out.
+    SendFailed {
+        reason: String,
+    },
+    /// The session was opened as a fork of `from`.
+    Forked {
+        from: SessionId,
+    },
+    /// What the agent offers, when the session opens.
+    Caps(crate::AgentCaps),
+    /// The agent could not take the steer into the running turn and the
+    /// message goes as a prompt.
+    SteerFellBack,
+    /// A turn ended, and how, for the queue (FR-002).
+    TurnEnded(TurnOutcome),
     /// The commands the agent offers in the session, all of them.
     Commands(Vec<SlashCommand>),
     Ended {
@@ -128,7 +151,20 @@ enum AgentCommand {
     Quota,
     Prompt {
         session: SessionId,
-        text: String,
+        message: OutgoingMessage,
+    },
+    Steer {
+        session: SessionId,
+        message: OutgoingMessage,
+    },
+    Fork {
+        source: SessionId,
+        session: SessionId,
+        cursor: String,
+        workdir: PathBuf,
+    },
+    Clear {
+        session: SessionId,
     },
     Cancel {
         session: SessionId,
@@ -356,10 +392,42 @@ impl AgentProcess {
         self.send(AgentCommand::Quota);
     }
 
-    pub fn prompt(&self, session: &SessionId, text: String) {
+    /// Sends the message as a prompt. It enters the transcript at once and
+    /// is `Sent` when the agent takes it, or `Failed` with its reason; a
+    /// prompt sent during a turn is ignored (the queue holds it, FR-002).
+    pub fn prompt(&self, session: &SessionId, message: OutgoingMessage) {
         self.send(AgentCommand::Prompt {
             session: session.clone(),
-            text,
+            message,
+        });
+    }
+
+    /// Sends the message into the running turn without stopping it. When the
+    /// agent does not steer, or no turn runs, it goes as a prompt instead.
+    pub fn steer(&self, session: &SessionId, message: OutgoingMessage) {
+        self.send(AgentCommand::Steer {
+            session: session.clone(),
+            message,
+        });
+    }
+
+    /// Opens `session` as a fork of `source` at a cursor the agent announced
+    /// with fork (FR-006); the source is untouched. The new session emits
+    /// `Forked { from }` once open, or fails with the reason.
+    pub fn fork(&self, source: &SessionId, session: SessionId, cursor: String, workdir: PathBuf) {
+        self.send(AgentCommand::Fork {
+            source: source.clone(),
+            session,
+            cursor,
+            workdir,
+        });
+    }
+
+    /// Starts the session's conversation again with an empty context in the
+    /// same working directory (FR-015). Ignored during a turn.
+    pub fn clear(&self, session: &SessionId) {
+        self.send(AgentCommand::Clear {
+            session: session.clone(),
         });
     }
 
@@ -485,6 +553,7 @@ fn run(
                 info: AgentInfo::default(),
                 sessions: BTreeMap::new(),
                 by_acp: HashMap::new(),
+                forks: HashMap::new(),
                 buffered: HashMap::new(),
                 permissions: HashMap::new(),
                 reads: HashMap::new(),
@@ -564,6 +633,10 @@ enum OpenHow {
     ContextLost,
     /// A new session because the agent can neither load nor resume.
     CannotResume,
+    /// A fork of another session.
+    Fork,
+    /// The same session with an empty context (Clear).
+    Clear,
 }
 
 enum Done {
@@ -576,6 +649,11 @@ enum Done {
         session: SessionId,
         turn: u32,
         result: Result<acp::Prompted, AcpError>,
+    },
+    Steered {
+        session: SessionId,
+        message: OutgoingMessage,
+        result: Result<acp::Steered, AcpError>,
     },
     PermissionCancelled(RequestId),
     ReadTimeout(RequestId),
@@ -617,7 +695,21 @@ struct Session {
     replaying: bool,
     show_replay: bool,
     /// A prompt sent while the session was still opening.
-    queued_prompt: Option<String>,
+    queued_prompt: Option<OutgoingMessage>,
+    /// The agent has taken the prompt of the running turn.
+    accepted: bool,
+    /// The running turn's prompt could not go out: no turn record.
+    unsent: bool,
+    /// The model the agent reports for the session, by name.
+    model: Option<String>,
+    /// The session cost last reported, in hundredths and currency, and what it
+    /// was when the turn began.
+    last_cost: Option<(u64, String)>,
+    /// Context tokens in use as last reported, and the compaction waiting
+    /// for the first report after it ended (R9).
+    context_used: Option<u64>,
+    compaction_after: Option<String>,
+    cost_before: Option<(u64, String)>,
     /// A mode and config values chosen while the session was still opening,
     /// sent once it is open.
     queued_mode: Option<String>,
@@ -656,6 +748,8 @@ struct Driver {
     info: AgentInfo,
     sessions: BTreeMap<SessionId, Session>,
     by_acp: HashMap<String, SessionId>,
+    /// The source of each fork being opened.
+    forks: HashMap<SessionId, SessionId>,
     /// Updates for an agent session id not yet known (R2).
     buffered: HashMap<String, Vec<AgentUpdate>>,
     permissions: HashMap<RequestId, PendingPermission>,
@@ -856,7 +950,15 @@ impl Driver {
             } => self.open(session, workdir, resume, turn, replay),
             AgentCommand::List { cwd } => self.list(cwd),
             AgentCommand::Quota => self.quota(),
-            AgentCommand::Prompt { session, text } => self.prompt(&session, text),
+            AgentCommand::Prompt { session, message } => self.prompt(&session, message),
+            AgentCommand::Steer { session, message } => self.steer(&session, message),
+            AgentCommand::Fork {
+                source,
+                session,
+                cursor,
+                workdir,
+            } => self.fork(&source, session, cursor, workdir),
+            AgentCommand::Clear { session } => self.clear(&session),
             AgentCommand::Cancel { session } => self.cancel(&session),
             AgentCommand::Decide {
                 session,
@@ -965,28 +1067,7 @@ impl Driver {
         turn: u32,
         show_replay: bool,
     ) {
-        let canonical = std::fs::canonicalize(&workdir).unwrap_or_else(|_| workdir.clone());
-        self.sessions.insert(
-            id.clone(),
-            Session {
-                acp: None,
-                workdir: canonical,
-                conversation: Conversation::default(),
-                state: SessionState::Starting,
-                turn,
-                turn_changes: 0,
-                prompting: false,
-                cancel_requested: false,
-                replaying: false,
-                show_replay,
-                queued_prompt: None,
-                queued_mode: None,
-                queued_config: Vec::new(),
-                snapshots: HashMap::new(),
-                modes: SessionModes::default(),
-                policy: Policy::default(),
-            },
-        );
+        self.insert_session(&id, &workdir, turn, show_replay);
         let (how, future) = match resume {
             Some(agent_id) if self.info.load_session => {
                 // Registered first, so the replay is routed here and dropped.
@@ -1013,6 +1094,107 @@ impl Driver {
         );
     }
 
+    /// A session of this agent with nothing in it yet, still starting.
+    fn insert_session(&mut self, id: &SessionId, workdir: &Path, turn: u32, show_replay: bool) {
+        let canonical = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+        self.sessions.insert(
+            id.clone(),
+            Session {
+                acp: None,
+                workdir: canonical,
+                conversation: Conversation::default(),
+                state: SessionState::Starting,
+                turn,
+                turn_changes: 0,
+                prompting: false,
+                cancel_requested: false,
+                replaying: false,
+                show_replay,
+                queued_prompt: None,
+                accepted: true,
+                unsent: false,
+                model: None,
+                last_cost: None,
+                context_used: None,
+                compaction_after: None,
+                cost_before: None,
+                queued_mode: None,
+                queued_config: Vec::new(),
+                snapshots: HashMap::new(),
+                modes: SessionModes::default(),
+                policy: Policy::default(),
+            },
+        );
+    }
+
+    /// A new conversation for the same session: the old agent session is
+    /// closed when the agent offers it, and a new one opens in the same folder.
+    fn clear(&mut self, id: &SessionId) {
+        let Some(old) = self.sessions.get(id) else {
+            return;
+        };
+        if old.prompting || old.state.is_live_turn() {
+            return;
+        }
+        let (workdir, policy, turn) = (old.workdir.clone(), old.policy.clone(), old.turn);
+        let acp = old.acp.clone();
+        if let Some(acp) = &acp {
+            self.by_acp.remove(acp);
+        }
+        self.cancel_requests(id);
+        self.insert_session(id, &workdir, turn, false);
+        if let Some(s) = self.sessions.get_mut(id) {
+            s.policy = policy;
+        }
+        self.emit(id, SessionEvent::Cleared);
+        self.set_state(id, SessionState::Starting);
+        let old = acp.filter(|_| self.info.close);
+        let id = id.clone();
+        self.pending.push(
+            self.conn
+                .clear_session(old, workdir)
+                .map(move |result| Done::Opened {
+                    session: id,
+                    how: OpenHow::Clear,
+                    result,
+                })
+                .boxed(),
+        );
+    }
+
+    /// `session/fork` at a cursor, as a new session of this agent.
+    fn fork(&mut self, source: &SessionId, id: SessionId, cursor: String, workdir: PathBuf) {
+        self.insert_session(&id, &workdir, 0, false);
+        let source_acp = self.sessions.get(source).and_then(|s| s.acp.clone());
+        let Some(source_acp) = source_acp.filter(|_| self.info.fork) else {
+            self.apply(
+                &id,
+                Update::Notice(Notice::Failed {
+                    reason: "this agent cannot fork the conversation".into(),
+                    stderr_hint: None,
+                }),
+            );
+            self.set_state(
+                &id,
+                SessionState::Failed {
+                    reason: "this agent cannot fork the conversation".into(),
+                },
+            );
+            return;
+        };
+        self.forks.insert(id.clone(), source.clone());
+        self.pending.push(
+            self.conn
+                .fork_session(source_acp, cursor, workdir)
+                .map(move |result| Done::Opened {
+                    session: id,
+                    how: OpenHow::Fork,
+                    result,
+                })
+                .boxed(),
+        );
+    }
+
     fn opened(&mut self, id: SessionId, how: OpenHow, result: Result<Opened, AcpError>) {
         if result.as_ref().is_err_and(|e| e.closed) {
             // The crash handling fails the session.
@@ -1030,6 +1212,13 @@ impl Driver {
                 }
                 self.by_acp.insert(opened.session_id.clone(), id.clone());
                 self.emit(&id, SessionEvent::AgentSessionId(opened.session_id.clone()));
+                let caps = crate::AgentCaps {
+                    prompt: self.info.prompt,
+                    fork: self.info.fork,
+                    close: self.info.close,
+                    steering: self.info.steering,
+                };
+                self.emit(&id, SessionEvent::Caps(caps));
                 self.emit(&id, SessionEvent::Connected(true));
                 match how {
                     OpenHow::CannotResume => {
@@ -1040,12 +1229,18 @@ impl Driver {
                         self.apply(&id, Update::Notice(Notice::ContextLost));
                         self.apply(&id, Update::Notice(Notice::NewConversation));
                     }
-                    OpenHow::New | OpenHow::Load | OpenHow::Resume => {}
+                    OpenHow::New | OpenHow::Load | OpenHow::Resume | OpenHow::Clear => {}
+                    OpenHow::Fork => {
+                        if let Some(from) = self.forks.remove(&id) {
+                            self.emit(&id, SessionEvent::Forked { from });
+                        }
+                    }
                 }
                 if let Some(modes) = opened.modes {
                     self.emit(&id, SessionEvent::Modes(modes));
                 }
                 if let Some(config) = opened.config {
+                    self.note_model(&id, &config);
                     self.emit(&id, SessionEvent::Config(config));
                 }
                 // Updates that arrived before the id was known (R2).
@@ -1069,8 +1264,8 @@ impl Driver {
                     .sessions
                     .get_mut(&id)
                     .and_then(|s| s.queued_prompt.take());
-                if let Some(text) = queued {
-                    self.prompt(&id, text);
+                if let Some(message) = queued {
+                    self.begin_turn(&id, message, false);
                 }
             }
             Err(error) => {
@@ -1130,31 +1325,135 @@ impl Driver {
             .and_then(AgentChild::stderr_hint)
     }
 
-    fn prompt(&mut self, id: &SessionId, text: String) {
+    fn prompt(&mut self, id: &SessionId, message: OutgoingMessage) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if session.acp.is_none() {
+            if session.state == SessionState::Starting {
+                // Drawn at once; sent when the agent's session is open.
+                session.queued_prompt = Some(message.clone());
+                self.apply(id, Update::UserPrompt(message));
+            }
+            return;
+        }
+        if session.state != SessionState::Idle {
+            return;
+        }
+        self.begin_turn(id, message, true);
+    }
+
+    /// A message for the running turn. Without steering, or when no turn
+    /// runs, it is a plain prompt.
+    fn steer(&mut self, id: &SessionId, message: OutgoingMessage) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let Some(acp) = session.acp.clone() else {
+            return self.prompt(id, message);
+        };
+        if !self.info.steering || session.state != SessionState::Running {
+            return self.prompt(id, message);
+        }
+        let parts = match compose_prompt(&message, self.info.prompt) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.apply(id, Update::UserSteer(message));
+                self.fail_steer(id, error.to_string());
+                return;
+            }
+        };
+        self.apply(id, Update::UserSteer(message.clone()));
+        let session = id.clone();
+        self.pending.push(
+            self.conn
+                .steer(&acp, parts)
+                .map(move |result| Done::Steered {
+                    session,
+                    message,
+                    result,
+                })
+                .boxed(),
+        );
+    }
+
+    /// The agent answered a steer: it joined the turn, it needs a prompt
+    /// instead, or it failed.
+    fn steered(
+        &mut self,
+        id: &SessionId,
+        message: OutgoingMessage,
+        result: Result<acp::Steered, AcpError>,
+    ) {
+        match result {
+            Ok(acp::Steered::Injected) => {
+                self.apply(id, Update::Accepted);
+                self.emit(id, SessionEvent::Accepted);
+            }
+            Ok(acp::Steered::PromptRequired) => {
+                self.emit(id, SessionEvent::SteerFellBack);
+                let idle = self
+                    .sessions
+                    .get(id)
+                    .is_some_and(|s| s.state == SessionState::Idle);
+                if idle {
+                    self.begin_turn(id, message, false);
+                } else {
+                    self.fail_steer(id, "the turn is still running".into());
+                }
+            }
+            Err(error) => self.fail_steer(id, error.message),
+        }
+    }
+
+    /// A steer that did not go in: the message fails, the running turn goes on.
+    fn fail_steer(&mut self, id: &SessionId, reason: String) {
+        self.apply(
+            id,
+            Update::SendFailed {
+                reason: reason.clone(),
+            },
+        );
+        self.emit(id, SessionEvent::SendFailed { reason });
+    }
+
+    /// Starts a turn with `message`; `show` adds it to the transcript (a
+    /// message queued while starting is already there).
+    fn begin_turn(&mut self, id: &SessionId, message: OutgoingMessage, show: bool) {
+        let parts = compose_prompt(&message, self.info.prompt);
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
         let Some(acp) = session.acp.clone() else {
-            if session.state == SessionState::Starting {
-                session.queued_prompt = Some(text);
-            }
             return;
         };
-        if session.state != SessionState::Idle {
-            return;
+        if show {
+            self.apply(id, Update::UserPrompt(message));
         }
+        let parts = match parts {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.refuse_send(id, error.to_string());
+                return;
+            }
+        };
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
         session.turn += 1;
         session.turn_changes = 0;
         session.prompting = true;
         session.cancel_requested = false;
+        session.accepted = false;
+        session.unsent = false;
+        session.cost_before = session.last_cost.clone();
         let turn = session.turn;
         self.emit(id, SessionEvent::TurnStarted(turn));
-        self.apply(id, Update::UserPrompt(text.clone()));
         self.set_state(id, SessionState::Running);
         let session = id.clone();
         self.pending.push(
             self.conn
-                .prompt(&acp, text)
+                .prompt(&acp, parts)
                 .map(move |result| Done::Prompted {
                     session,
                     turn,
@@ -1162,6 +1461,46 @@ impl Driver {
                 })
                 .boxed(),
         );
+    }
+
+    /// The message cannot go out: it stays in the transcript, failed, and no
+    /// turn starts.
+    fn refuse_send(&mut self, id: &SessionId, reason: String) {
+        self.apply(
+            id,
+            Update::SendFailed {
+                reason: reason.clone(),
+            },
+        );
+        self.emit(id, SessionEvent::SendFailed { reason });
+        self.emit(id, SessionEvent::TurnEnded(TurnOutcome::Failed));
+    }
+
+    /// The first sign of the agent for the running turn: the prompt is taken.
+    fn mark_accepted(&mut self, id: &SessionId) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if session.prompting && !session.accepted {
+            session.accepted = true;
+            self.apply(id, Update::Accepted);
+            self.emit(id, SessionEvent::Accepted);
+        }
+    }
+
+    /// The model's name among the session's config choices.
+    fn note_model(&mut self, id: &SessionId, config: &[ConfigChoice]) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if let Some(model) = config.iter().find(|c| c.kind == ConfigKind::Model) {
+            session.model = model
+                .values
+                .iter()
+                .find(|v| v.value == model.current)
+                .map(|v| v.name.clone())
+                .or_else(|| Some(model.current.clone()));
+        }
     }
 
     fn prompted(&mut self, id: SessionId, turn: u32, result: Result<acp::Prompted, AcpError>) {
@@ -1177,6 +1516,32 @@ impl Driver {
         }
         session.prompting = false;
         let cancelled = session.cancel_requested;
+        // A prompt the agent answered with an error before saying anything
+        // never went out; one it answered, or a stop it took, was accepted
+        // (spec Assumptions).
+        let unaccepted = !session.accepted;
+        let refusal = match &result {
+            Err(e) if unaccepted && !(cancelled && e.is_abort()) => Some(e.message.clone()),
+            _ => None,
+        };
+        session.accepted = true;
+        session.unsent = refusal.is_some();
+        match refusal {
+            Some(reason) => {
+                self.apply(
+                    &id,
+                    Update::SendFailed {
+                        reason: reason.clone(),
+                    },
+                );
+                self.emit(&id, SessionEvent::SendFailed { reason });
+            }
+            None if unaccepted => {
+                self.apply(&id, Update::Accepted);
+                self.emit(&id, SessionEvent::Accepted);
+            }
+            None => {}
+        }
         if let Ok(acp::Prompted {
             tokens: Some(tokens),
             ..
@@ -1214,6 +1579,24 @@ impl Driver {
         };
         session.prompting = false;
         let (turn, changed) = (session.turn, session.turn_changes > 0);
+        let unsent = std::mem::take(&mut session.unsent);
+        let model = session.model.clone();
+        let cost = match (&session.cost_before, &session.last_cost) {
+            (Some((before, a)), Some((now, b))) if a == b && now >= before => {
+                Some((now - before, a.clone()))
+            }
+            _ => None,
+        };
+        let outcome = match &notice {
+            None => TurnOutcome::Ended,
+            Some(Notice::Stopped) => TurnOutcome::Stopped,
+            Some(_) => TurnOutcome::Failed,
+        };
+        // The "Not sent" mark already says why the prompt failed.
+        let notice = match notice {
+            Some(Notice::Failed { .. }) if unsent => None,
+            other => other,
+        };
         let running: Vec<String> = session
             .conversation
             .entries()
@@ -1238,11 +1621,15 @@ impl Driver {
         if let Some(notice) = notice {
             self.apply(id, Update::Notice(notice));
         }
-        if changed {
-            self.apply(id, Update::TurnSummary { turn });
+        // A message that never went out began no turn: no summary or footer.
+        if !unsent {
+            if changed {
+                self.apply(id, Update::TurnSummary { turn });
+            }
+            self.apply(id, Update::TurnEnd { model, cost });
         }
-        self.apply(id, Update::TurnEnd);
         self.set_state(id, SessionState::Idle);
+        self.emit(id, SessionEvent::TurnEnded(outcome));
     }
 
     /// Every pending permission of the session is answered Cancelled.
@@ -1365,12 +1752,42 @@ impl Driver {
                 continue;
             };
             if session.state == SessionState::Starting {
+                let unsent = session.queued_prompt.take().is_some();
+                if unsent {
+                    self.apply(
+                        id,
+                        Update::SendFailed {
+                            reason: reason.clone(),
+                        },
+                    );
+                    self.emit(
+                        id,
+                        SessionEvent::SendFailed {
+                            reason: reason.clone(),
+                        },
+                    );
+                }
                 fail_session(&self.events, id, &reason, hint.clone());
                 continue;
             }
             if session.prompting {
                 session.prompting = false;
+                let unaccepted = !std::mem::replace(&mut session.accepted, true);
                 session.conversation.cancel_pending();
+                if unaccepted {
+                    self.apply(
+                        id,
+                        Update::SendFailed {
+                            reason: reason.clone(),
+                        },
+                    );
+                    self.emit(
+                        id,
+                        SessionEvent::SendFailed {
+                            reason: reason.clone(),
+                        },
+                    );
+                }
                 self.apply(
                     id,
                     Update::Notice(Notice::Disconnected {
@@ -1378,6 +1795,7 @@ impl Driver {
                     }),
                 );
                 self.set_state(id, SessionState::Idle);
+                self.emit(id, SessionEvent::TurnEnded(TurnOutcome::Failed));
             }
             self.emit(id, SessionEvent::Connected(false));
         }
@@ -1400,6 +1818,11 @@ impl Driver {
                 turn,
                 result,
             } => self.prompted(session, turn, result),
+            Done::Steered {
+                session,
+                message,
+                result,
+            } => self.steered(&session, message, result),
             Done::Listed { cwd, result } => {
                 // An agent that fails to list adds nothing to the history.
                 let sessions = result.unwrap_or_default();
@@ -1452,6 +1875,7 @@ impl Driver {
             }
             Done::ConfigSet { session, result } => {
                 if let Ok(config) = result {
+                    self.note_model(&session, &config);
                     self.emit(&session, SessionEvent::Config(config));
                 }
             }
@@ -1582,10 +2006,29 @@ impl Driver {
         if replaying && !shown {
             return;
         }
+        if !replaying {
+            self.mark_accepted(id);
+        }
         match update {
             // A replayed edit is history, not a change to review.
             AgentUpdate::Conversation(update) if replaying => self.apply(id, update),
-            AgentUpdate::Conversation(update) => {
+            AgentUpdate::Conversation(mut update) => {
+                if let Update::Compaction {
+                    id: compaction,
+                    status,
+                    before,
+                    ..
+                } = &mut update
+                    && let Some(session) = self.sessions.get_mut(id)
+                {
+                    match status {
+                        CompactionStatus::InProgress => *before = before.or(session.context_used),
+                        CompactionStatus::Completed => {
+                            session.compaction_after = Some(compaction.clone());
+                        }
+                        _ => {}
+                    }
+                }
                 let tool = match &update {
                     Update::ToolCall(f) | Update::ToolCallUpdate(f) => Some(f.id.clone()),
                     _ => None,
@@ -1609,7 +2052,10 @@ impl Driver {
                     self.emit(id, SessionEvent::Modes(modes));
                 }
             }
-            AgentUpdate::Config(config) => self.emit(id, SessionEvent::Config(config)),
+            AgentUpdate::Config(config) => {
+                self.note_model(id, &config);
+                self.emit(id, SessionEvent::Config(config));
+            }
             AgentUpdate::Usage { context, cost } => {
                 let usage = SessionUsage {
                     context: Some(context),
@@ -1624,6 +2070,28 @@ impl Driver {
                         )
                     }),
                 };
+                if let Some(spent) = &usage.spent
+                    && let Some(session) = self.sessions.get_mut(id)
+                {
+                    session.last_cost = Some(spent.clone());
+                }
+                let used = usage.context.map(|(used, _)| used);
+                let finished = self.sessions.get_mut(id).and_then(|s| {
+                    s.context_used = used.or(s.context_used);
+                    s.compaction_after.take()
+                });
+                if let (Some(compaction), Some(used)) = (finished, used) {
+                    self.apply(
+                        id,
+                        Update::Compaction {
+                            id: compaction,
+                            status: CompactionStatus::Completed,
+                            summary: None,
+                            before: None,
+                            after: Some(used),
+                        },
+                    );
+                }
                 self.emit(id, SessionEvent::Usage(usage));
             }
             AgentUpdate::Title(_) | AgentUpdate::Commands(_) => {}

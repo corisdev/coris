@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::compose::{OutgoingMessage, prompt_text};
 use crate::{RequestId, now_millis};
 
 /// One entry of the transcript.
@@ -16,12 +17,30 @@ use crate::{RequestId, now_millis};
 pub enum Entry {
     /// The prompt as sent.
     User {
-        text: String,
+        message: OutgoingMessage,
+        #[serde(default = "SendState::sent")]
+        state: SendState,
+        /// Unix milliseconds the user sent it.
+        #[serde(default)]
+        at: u64,
+        /// The id the agent gave this message in its echo (research R2).
+        #[serde(default)]
+        message_id: Option<String>,
+        /// A session cursor just before this message that the agent can
+        /// fork at (research R5). Never saved: the agent announces it again.
+        #[serde(skip)]
+        fork_cursor: Option<String>,
+        /// Sent into the running turn as a steer, not as a prompt (US1.7).
+        #[serde(default)]
+        steered: bool,
     },
     /// Markdown, grown by chunks.
     Agent {
         text: String,
         message_id: Option<String>,
+        /// Unix milliseconds of the first chunk.
+        #[serde(default)]
+        at: u64,
     },
     /// The agent's reasoning, collapsed in the UI (US1.8).
     Thought {
@@ -47,7 +66,91 @@ pub enum Entry {
     TurnEnd {
         /// Unix milliseconds.
         at: u64,
+        #[serde(default)]
+        record: TurnRecord,
     },
+    /// The agent compacted its context (research R9).
+    Compaction {
+        id: String,
+        status: CompactionStatus,
+        /// The summary the agent kept, as it reports it.
+        summary: String,
+        /// Context used just before and after, as the agent reported it.
+        before: Option<u64>,
+        after: Option<u64>,
+    },
+}
+
+/// Whether the agent has taken a sent message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendState {
+    /// Drawn at once, not yet accepted by the agent (US1.1).
+    Sending,
+    Sent,
+    /// Stays in place with its reason and Retry (US1.3).
+    Failed {
+        reason: String,
+    },
+}
+
+impl SendState {
+    fn sent() -> Self {
+        SendState::Sent
+    }
+}
+
+/// What a finished turn shows in its header and footer (US2.4–5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRecord {
+    /// Unix milliseconds the user sent the message that began the turn.
+    pub started_at: u64,
+    pub ended_at: u64,
+    /// Tool calls of the turn.
+    pub steps: u32,
+    /// The model the agent reported, if any.
+    pub model: Option<String>,
+    /// What the turn cost as the agent reported it: hundredths of the
+    /// currency and the currency code.
+    pub cost: Option<(u64, String)>,
+}
+
+impl TurnRecord {
+    pub fn duration_ms(&self) -> u64 {
+        self.ended_at.saturating_sub(self.started_at)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompactionStatus {
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Where a session cursor lies, in the entities the client holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CursorAnchor {
+    /// Just before the user message with this id.
+    BeforeUser(String),
+    /// Just after this entity.
+    After(EntityRef),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntityRef {
+    Agent(String),
+    Thought(String),
+    Tool(String),
+    Compaction(String),
+}
+
+/// One cursor the agent announced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CursorRecord {
+    id: String,
+    anchor: CursorAnchor,
+    fork: bool,
 }
 
 impl Entry {
@@ -376,8 +479,17 @@ pub enum Notice {
 /// Coris's own form of what changes a transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Update {
-    /// The prompt Coris sent.
-    UserPrompt(String),
+    /// The prompt Coris sent. A failed message sent again flips back to
+    /// `Sending` in place (Retry).
+    UserPrompt(OutgoingMessage),
+    /// A message steered into the running turn.
+    UserSteer(OutgoingMessage),
+    /// The agent took the newest `Sending` message.
+    Accepted,
+    /// The newest `Sending` message could not be sent.
+    SendFailed {
+        reason: String,
+    },
     /// A user message chunk sent by the agent (its echo of the prompt).
     UserChunk {
         text: String,
@@ -406,8 +518,66 @@ pub enum Update {
     TurnSummary {
         turn: u32,
     },
-    /// The turn ended; stamped with the time it is applied.
-    TurnEnd,
+    /// The turn ended; stamped with the time it is applied. The record's
+    /// start and steps come from the conversation itself.
+    TurnEnd {
+        model: Option<String>,
+        cost: Option<(u64, String)>,
+    },
+    /// A session cursor the agent announced (research R5).
+    Cursor {
+        id: String,
+        /// Required the first time; never changes after.
+        anchor: Option<CursorAnchor>,
+        /// `None` leaves what the agent said before.
+        fork: Option<bool>,
+    },
+    /// A compaction: an upsert by id. A `Some` field replaces, `None` keeps.
+    Compaction {
+        id: String,
+        status: CompactionStatus,
+        summary: Option<String>,
+        before: Option<u64>,
+        after: Option<u64>,
+    },
+    /// More of a compaction's summary.
+    CompactionChunk {
+        id: String,
+        text: String,
+    },
+}
+
+fn user_entry(message: OutgoingMessage, now: u64, steered: bool) -> Entry {
+    Entry::User {
+        message,
+        state: SendState::Sending,
+        at: now,
+        message_id: None,
+        fork_cursor: None,
+        steered,
+    }
+}
+
+fn entity_is(entry: &Entry, entity: &EntityRef) -> bool {
+    match (entry, entity) {
+        (
+            Entry::Agent {
+                message_id: Some(id),
+                ..
+            },
+            EntityRef::Agent(want),
+        )
+        | (
+            Entry::Thought {
+                message_id: Some(id),
+                ..
+            },
+            EntityRef::Thought(want),
+        ) => id == want,
+        (Entry::Tool(t), EntityRef::Tool(want)) => &t.id == want,
+        (Entry::Compaction { id, .. }, EntityRef::Compaction(want)) => id == want,
+        _ => false,
+    }
 }
 
 /// What [`Conversation::apply`] changed.
@@ -428,11 +598,17 @@ impl Change {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
     entries: Vec<Entry>,
+    /// Not saved: the agent announces them again.
+    #[serde(skip)]
+    cursors: Vec<CursorRecord>,
 }
 
 impl Conversation {
     pub fn from_entries(entries: Vec<Entry>) -> Self {
-        Conversation { entries }
+        Conversation {
+            entries,
+            cursors: Vec::new(),
+        }
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -466,17 +642,86 @@ impl Conversation {
     /// [`apply`](Self::apply) with the time given, for tests.
     pub fn apply_at(&mut self, update: Update, now: u64) -> Vec<Change> {
         match update {
-            Update::UserPrompt(text) => self.push(Entry::User { text }),
-            Update::UserChunk { text, .. } => {
-                // The agent's echo of the prompt just sent is dropped (Zed).
-                let echo = self.entries.iter().rev().find_map(|e| match e {
-                    Entry::User { text } => Some(text),
-                    _ => None,
+            Update::UserPrompt(message) => {
+                // Retry: the same message, failed, goes back to Sending.
+                let failed = self
+                    .entries
+                    .iter()
+                    .rposition(|e| matches!(e, Entry::User { .. }));
+                if let Some(i) = failed
+                    && let Entry::User {
+                        message: old,
+                        state,
+                        ..
+                    } = &mut self.entries[i]
+                    && matches!(state, SendState::Failed { .. })
+                    && *old == message
+                {
+                    *state = SendState::Sending;
+                    return vec![Change::Changed(i)];
+                }
+                let changes = self.push(user_entry(message, now, false));
+                self.resolve_cursors();
+                changes
+            }
+            Update::UserSteer(message) => {
+                let changes = self.push(user_entry(message, now, true));
+                self.resolve_cursors();
+                changes
+            }
+            Update::Accepted => self.set_newest_user_state(SendState::Sending, SendState::Sent),
+            Update::SendFailed { reason } => {
+                self.set_newest_user_state(SendState::Sending, SendState::Failed { reason })
+            }
+            Update::UserChunk { text, message_id } => {
+                // The agent's echo of the prompt just sent is dropped (Zed);
+                // its id is kept (research R2).
+                let newest = self
+                    .entries
+                    .iter()
+                    .rposition(|e| matches!(e, Entry::User { .. }));
+                let echo_of = newest.filter(|&i| match &self.entries[i] {
+                    Entry::User {
+                        message,
+                        message_id: known,
+                        ..
+                    } => match (known, &message_id) {
+                        (Some(known), Some(id)) => known == id,
+                        _ => prompt_text(message).contains(text.trim()),
+                    },
+                    _ => false,
                 });
-                if echo.is_some_and(|prompt| prompt.contains(text.trim())) {
-                    Vec::new()
-                } else {
-                    self.push(Entry::User { text })
+                match echo_of {
+                    Some(i) => {
+                        let mut changes = Vec::new();
+                        if let Entry::User {
+                            message_id: known, ..
+                        } = &mut self.entries[i]
+                            && known.is_none()
+                            && message_id.is_some()
+                        {
+                            *known = message_id;
+                            changes.push(Change::Changed(i));
+                        }
+                        self.resolve_cursors();
+                        changes
+                    }
+                    None => {
+                        let mut entry = user_entry(
+                            OutgoingMessage {
+                                text,
+                                ..Default::default()
+                            },
+                            now,
+                            false,
+                        );
+                        if let Entry::User { message_id: id, .. } = &mut entry {
+                            *id = message_id;
+                        }
+                        let changes = self.push(entry);
+                        self.resolve_cursors();
+                        changes
+                    }
                 }
             }
             Update::AgentChunk { text, message_id } => self.chunk(false, text, message_id, now),
@@ -519,8 +764,195 @@ impl Conversation {
             }
             Update::Notice(notice) => self.push(Entry::Notice(notice)),
             Update::TurnSummary { turn } => self.push(Entry::TurnSummary { turn }),
-            Update::TurnEnd => self.push(Entry::TurnEnd { at: now }),
+            Update::TurnEnd { model, cost } => {
+                let record = self.turn_record(now, model, cost);
+                self.push(Entry::TurnEnd { at: now, record })
+            }
+            Update::Cursor { id, anchor, fork } => {
+                match self.cursors.iter_mut().find(|c| c.id == id) {
+                    Some(known) => {
+                        if let Some(fork) = fork {
+                            known.fork = fork;
+                        }
+                    }
+                    // A cursor Coris cannot place is ignored (research R5).
+                    None => match anchor {
+                        Some(anchor) => self.cursors.push(CursorRecord {
+                            id,
+                            anchor,
+                            fork: fork.unwrap_or(false),
+                        }),
+                        None => return Vec::new(),
+                    },
+                }
+                self.resolve_cursors()
+            }
+            Update::Compaction {
+                id,
+                status,
+                summary,
+                before,
+                after,
+            } => self.compaction(id, status, summary, before, after),
+            Update::CompactionChunk { id, text } => {
+                match self
+                    .entries
+                    .iter()
+                    .position(|e| matches!(e, Entry::Compaction { id: known, .. } if *known == id))
+                {
+                    Some(i) => {
+                        if let Entry::Compaction { summary, .. } = &mut self.entries[i] {
+                            summary.push_str(&text);
+                        }
+                        vec![Change::Changed(i)]
+                    }
+                    None => self.push(Entry::Compaction {
+                        id,
+                        status: CompactionStatus::InProgress,
+                        summary: text,
+                        before: None,
+                        after: None,
+                    }),
+                }
+            }
         }
+    }
+
+    /// The newest user entry in state `from` takes state `to`.
+    fn set_newest_user_state(&mut self, from: SendState, to: SendState) -> Vec<Change> {
+        let found = self
+            .entries
+            .iter()
+            .rposition(|e| matches!(e, Entry::User { state, .. } if *state == from));
+        match found {
+            Some(i) => {
+                if let Entry::User { state, .. } = &mut self.entries[i] {
+                    *state = to;
+                }
+                vec![Change::Changed(i)]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Start, steps and the rest of the record of the turn ending now.
+    fn turn_record(
+        &self,
+        now: u64,
+        model: Option<String>,
+        cost: Option<(u64, String)>,
+    ) -> TurnRecord {
+        let began = self
+            .entries
+            .iter()
+            .rposition(|e| matches!(e, Entry::User { steered: false, .. }));
+        let (started_at, steps) = match began {
+            Some(i) => {
+                let at = match &self.entries[i] {
+                    Entry::User { at, .. } => *at,
+                    _ => now,
+                };
+                let steps = self.entries[i..]
+                    .iter()
+                    .filter(|e| matches!(e, Entry::Tool(_)))
+                    .count();
+                (at, steps as u32)
+            }
+            None => (now, 0),
+        };
+        TurnRecord {
+            started_at,
+            ended_at: now,
+            steps,
+            model,
+            cost,
+        }
+    }
+
+    fn compaction(
+        &mut self,
+        id: String,
+        status: CompactionStatus,
+        summary: Option<String>,
+        before: Option<u64>,
+        after: Option<u64>,
+    ) -> Vec<Change> {
+        let found = self
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::Compaction { id: known, .. } if *known == id));
+        match found {
+            Some(i) => {
+                if let Entry::Compaction {
+                    status: s,
+                    summary: text,
+                    before: b,
+                    after: a,
+                    ..
+                } = &mut self.entries[i]
+                {
+                    *s = status;
+                    if let Some(summary) = summary {
+                        *text = summary;
+                    }
+                    if before.is_some() {
+                        *b = before;
+                    }
+                    if after.is_some() {
+                        *a = after;
+                    }
+                }
+                self.resolve_cursors();
+                vec![Change::Changed(i)]
+            }
+            None => {
+                let changes = self.push(Entry::Compaction {
+                    id,
+                    status,
+                    summary: summary.unwrap_or_default(),
+                    before,
+                    after,
+                });
+                self.resolve_cursors();
+                changes
+            }
+        }
+    }
+
+    /// Sets each user entry's fork cursor from the cursors announced: one
+    /// before its message id, or one after an entity that the user entry
+    /// directly follows (research R5). Returns the entries that changed.
+    fn resolve_cursors(&mut self) -> Vec<Change> {
+        let mut want: Vec<Option<String>> = vec![None; self.entries.len()];
+        for cursor in self.cursors.iter().filter(|c| c.fork) {
+            let target = match &cursor.anchor {
+                CursorAnchor::BeforeUser(mid) => self.entries.iter().position(
+                    |e| matches!(e, Entry::User { message_id: Some(id), .. } if id == mid),
+                ),
+                CursorAnchor::After(entity) => {
+                    let after = self.entries.iter().position(|e| entity_is(e, entity));
+                    after.and_then(|i| {
+                        self.entries[i + 1..]
+                            .iter()
+                            .position(|e| matches!(e, Entry::User { .. }))
+                            .map(|n| i + 1 + n)
+                    })
+                }
+            };
+            if let Some(t) = target {
+                want[t] = Some(cursor.id.clone());
+            }
+        }
+        let mut changes = Vec::new();
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            if let Entry::User { fork_cursor, .. } = entry
+                && *fork_cursor != want[i]
+            {
+                *fork_cursor = want[i].take();
+                changes.push(Change::Changed(i));
+            }
+        }
+        changes
     }
 
     fn push(&mut self, entry: Entry) -> Vec<Change> {
@@ -581,6 +1013,7 @@ impl Conversation {
             None => self.push(Entry::Agent {
                 text,
                 message_id: id,
+                at: now,
             }),
         }
     }
@@ -781,7 +1214,7 @@ mod tests {
         c.entries()
             .iter()
             .map(|e| match e {
-                Entry::User { text } => format!("U:{text}"),
+                Entry::User { message, .. } => format!("U:{}", message.text),
                 Entry::Agent { text, .. } => format!("A:{text}"),
                 Entry::Thought { text, .. } => format!("T:{text}"),
                 Entry::Tool(t) => format!("tool:{}", t.id),
@@ -791,19 +1224,291 @@ mod tests {
             .collect()
     }
 
+    fn echo(text: &str, id: &str) -> Update {
+        Update::UserChunk {
+            text: text.into(),
+            message_id: Some(id.into()),
+        }
+    }
+
+    fn user(c: &Conversation, i: usize) -> (&SendState, Option<&str>, Option<&str>) {
+        match &c.entries()[i] {
+            Entry::User {
+                state,
+                message_id,
+                fork_cursor,
+                ..
+            } => (state, message_id.as_deref(), fork_cursor.as_deref()),
+            other => panic!("not a user entry: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_sent_message_is_sending_then_sent_or_failed() {
+        let mut c = Conversation::default();
+        assert_eq!(
+            c.apply(Update::UserPrompt("hi".into())),
+            [Change::Appended(0)]
+        );
+        assert_eq!(user(&c, 0).0, &SendState::Sending);
+        assert_eq!(c.apply(Update::Accepted), [Change::Changed(0)]);
+        assert_eq!(user(&c, 0).0, &SendState::Sent);
+        // Nothing is sending now.
+        assert!(c.apply(Update::Accepted).is_empty());
+        assert!(
+            c.apply(Update::SendFailed { reason: "x".into() })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_failed_message_goes_back_to_sending_when_sent_again() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("hi".into()));
+        c.apply(Update::SendFailed {
+            reason: "not connected".into(),
+        });
+        assert!(matches!(user(&c, 0).0, SendState::Failed { reason } if reason == "not connected"));
+        // The same message again is Retry: in place, not a second entry.
+        assert_eq!(
+            c.apply(Update::UserPrompt("hi".into())),
+            [Change::Changed(0)]
+        );
+        assert_eq!(c.entries().len(), 1);
+        assert_eq!(user(&c, 0).0, &SendState::Sending);
+        // Another message is a new entry.
+        c.apply(Update::SendFailed { reason: "x".into() });
+        c.apply(Update::UserPrompt("other".into()));
+        assert_eq!(c.entries().len(), 2);
+    }
+
+    #[test]
+    fn the_echo_is_dropped_and_its_id_kept() {
+        let mut c = Conversation::default();
+        let mut message = OutgoingMessage::text("Use 422.");
+        message.quotes.push(crate::Quote { text: "a".into() });
+        c.apply(Update::UserPrompt(message));
+        // The echo carries the quote too, and may come in chunks.
+        assert_eq!(c.apply(echo("> a\n\nUse 422.", "m1")), [Change::Changed(0)]);
+        assert!(c.apply(echo("Use 422.", "m1")).is_empty());
+        assert_eq!(c.entries().len(), 1);
+        assert_eq!(user(&c, 0).1, Some("m1"));
+    }
+
+    #[test]
+    fn a_user_chunk_that_is_no_echo_is_a_new_entry() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("hi".into()));
+        c.apply(echo("something else entirely", "m9"));
+        assert_eq!(c.entries().len(), 2);
+        assert_eq!(user(&c, 1).1, Some("m9"));
+    }
+
+    #[test]
+    fn a_steered_message_sits_where_it_was_sent() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("go".into()));
+        c.apply(agent("working", Some("a1")));
+        c.apply(Update::UserSteer("also this".into()));
+        c.apply(agent(" more", Some("a2")));
+        assert_eq!(texts(&c), ["U:go", "A:working", "U:also this", "A: more"]);
+        assert!(matches!(&c.entries()[2], Entry::User { steered: true, .. }));
+    }
+
+    #[test]
+    fn a_cursor_before_a_user_message_lands_on_it_whenever_it_arrives() {
+        let before = |id: &str, mid: &str| Update::Cursor {
+            id: id.into(),
+            anchor: Some(CursorAnchor::BeforeUser(mid.into())),
+            fork: Some(true),
+        };
+        // The cursor first, the echo after.
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("one".into()));
+        c.apply(before("before:m1", "m1"));
+        assert_eq!(user(&c, 0).2, None);
+        c.apply(echo("one", "m1"));
+        assert_eq!(user(&c, 0).2, Some("before:m1"));
+        // The echo first, the cursor after.
+        c.apply(Update::UserPrompt("two".into()));
+        c.apply(echo("two", "m2"));
+        assert_eq!(user(&c, 1).2, None);
+        assert_eq!(c.apply(before("before:m2", "m2")), [Change::Changed(1)]);
+        assert_eq!(user(&c, 1).2, Some("before:m2"));
+    }
+
+    #[test]
+    fn a_cursor_that_stops_offering_fork_is_cleared() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("one".into()));
+        c.apply(echo("one", "m1"));
+        let cursor = |fork| Update::Cursor {
+            id: "before:m1".into(),
+            anchor: Some(CursorAnchor::BeforeUser("m1".into())),
+            fork,
+        };
+        c.apply(cursor(Some(true)));
+        assert_eq!(user(&c, 0).2, Some("before:m1"));
+        // An update that says nothing about capabilities changes nothing.
+        c.apply(cursor(None));
+        assert_eq!(user(&c, 0).2, Some("before:m1"));
+        c.apply(cursor(Some(false)));
+        assert_eq!(user(&c, 0).2, None);
+    }
+
+    #[test]
+    fn a_cursor_after_an_entity_lands_on_the_next_user_message() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("one".into()));
+        c.apply(agent("done", Some("a1")));
+        c.apply(Update::UserPrompt("two".into()));
+        c.apply(Update::Cursor {
+            id: "after:e".into(),
+            anchor: Some(CursorAnchor::After(EntityRef::Agent("a1".into()))),
+            fork: Some(true),
+        });
+        assert_eq!(user(&c, 0).2, None);
+        assert_eq!(user(&c, 2).2, Some("after:e"));
+    }
+
+    #[test]
+    fn a_cursor_without_a_known_anchor_is_ignored() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("one".into()));
+        assert!(
+            c.apply(Update::Cursor {
+                id: "x".into(),
+                anchor: None,
+                fork: Some(true),
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn cursors_are_not_saved() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("one".into()));
+        c.apply(echo("one", "m1"));
+        c.apply(Update::Cursor {
+            id: "before:m1".into(),
+            anchor: Some(CursorAnchor::BeforeUser("m1".into())),
+            fork: Some(true),
+        });
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Conversation = serde_json::from_str(&json).unwrap();
+        assert_eq!(user(&back, 0).2, None);
+        assert_eq!(user(&back, 0).1, Some("m1"));
+    }
+
+    #[test]
+    fn a_compaction_is_an_upsert_with_its_summary_and_counts() {
+        let mut c = Conversation::default();
+        let up = |status, summary: Option<&str>, before, after| Update::Compaction {
+            id: "c1".into(),
+            status,
+            summary: summary.map(str::to_owned),
+            before,
+            after,
+        };
+        assert_eq!(
+            c.apply(up(CompactionStatus::InProgress, None, Some(180_000), None)),
+            [Change::Appended(0)]
+        );
+        c.apply(Update::CompactionChunk {
+            id: "c1".into(),
+            text: "Kept: the plan.".into(),
+        });
+        assert_eq!(
+            c.apply(up(CompactionStatus::Completed, None, None, Some(21_000))),
+            [Change::Changed(0)]
+        );
+        assert_eq!(c.entries().len(), 1);
+        assert!(matches!(
+            &c.entries()[0],
+            Entry::Compaction {
+                status: CompactionStatus::Completed,
+                summary,
+                before: Some(180_000),
+                after: Some(21_000),
+                ..
+            } if summary == "Kept: the plan."
+        ));
+    }
+
+    #[test]
+    fn a_summary_chunk_before_its_compaction_creates_it() {
+        let mut c = Conversation::default();
+        c.apply(Update::CompactionChunk {
+            id: "c2".into(),
+            text: "s".into(),
+        });
+        assert!(matches!(&c.entries()[0],
+            Entry::Compaction { status: CompactionStatus::InProgress, summary, .. } if summary == "s"));
+    }
+
+    #[test]
+    fn a_turn_record_counts_steps_since_the_message_and_keeps_model_and_cost() {
+        let mut c = Conversation::default();
+        c.apply_at(Update::UserPrompt("first".into()), 1_000);
+        c.apply_at(Update::ToolCall(tool("old")), 1_100);
+        c.apply_at(
+            Update::TurnEnd {
+                model: None,
+                cost: None,
+            },
+            2_000,
+        );
+        c.apply_at(Update::UserPrompt("second".into()), 10_000);
+        c.apply_at(Update::ToolCall(tool("t1")), 10_100);
+        c.apply_at(Update::ToolCall(tool("t2")), 10_200);
+        c.apply_at(Update::ToolCall(tool("t3")), 10_300);
+        c.apply_at(
+            Update::TurnEnd {
+                model: Some("Opus".into()),
+                cost: Some((12, "USD".into())),
+            },
+            82_000,
+        );
+        let Some(Entry::TurnEnd { at, record }) = c.entries().last() else {
+            panic!("no turn end");
+        };
+        assert_eq!(*at, 82_000);
+        assert_eq!(record.steps, 3);
+        assert_eq!((record.started_at, record.ended_at), (10_000, 82_000));
+        assert_eq!(record.duration_ms(), 72_000);
+        assert_eq!(record.model.as_deref(), Some("Opus"));
+        assert_eq!(record.cost, Some((12, "USD".into())));
+    }
+
+    #[test]
+    fn an_agent_message_carries_the_time_of_its_first_chunk() {
+        let mut c = Conversation::default();
+        c.apply_at(agent("a", Some("m")), 5_000);
+        c.apply_at(agent("b", Some("m")), 6_000);
+        assert!(matches!(&c.entries()[0], Entry::Agent { at: 5_000, .. }));
+    }
+
     #[test]
     fn a_turn_end_is_stamped_with_the_time_it_is_applied() {
         let mut c = Conversation::default();
         assert_eq!(
-            c.apply_at(Update::TurnEnd, 1_700_000_000_000),
+            c.apply_at(
+                Update::TurnEnd {
+                    model: None,
+                    cost: None
+                },
+                1_700_000_000_000
+            ),
             [Change::Appended(0)]
         );
-        assert_eq!(
+        assert!(matches!(
             c.entries(),
             [Entry::TurnEnd {
-                at: 1_700_000_000_000
+                at: 1_700_000_000_000,
+                ..
             }]
-        );
+        ));
     }
 
     fn tool(id: &str) -> ToolCallFields {

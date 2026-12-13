@@ -34,7 +34,14 @@ use agent_client_protocol::v1::schema::{
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
     ToolKind as AcpToolKind, UnstructuredCommandInput, Usage, UsageUpdate, WriteTextFileRequest,
 };
-use agent_client_protocol::{Client, Lines};
+use agent_client_protocol::v1::schema::{
+    CloseSessionRequest, CloseSessionResponse, CompactionStatus as AcpCompactionStatus,
+    CompactionSummaryChunk, CompactionUpdate, CursorAnchor as AcpCursorAnchor,
+    CursorAnchorPosition, CursorCapabilities, CursorForkCapabilities, CursorMessageAnchor,
+    CursorUpdate, ForkSessionRequest, ForkSessionResponse, PromptCapabilities,
+    SessionCloseCapabilities, SessionForkCapabilities,
+};
+use agent_client_protocol::{Client, Lines, UntypedMessage};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
 use serde::{Deserialize, Serialize};
@@ -123,6 +130,18 @@ pub enum Step {
     /// An `available_commands_update` with these `(name, description,
     /// input hint)` commands.
     Commands(Vec<(String, String, Option<String>)>),
+    /// A `compaction_update` with this id and status, and a summary sent as a
+    /// chunk when not empty.
+    Compact {
+        id: String,
+        summary: String,
+        status: crate::conversation::CompactionStatus,
+    },
+    /// Sleeps before the turn's first update, so the prompt is not yet
+    /// accepted (FR-001).
+    AcceptLate(u64),
+    /// The prompt is refused with this error message before any update.
+    RefusePrompt(String),
     Stderr(String),
     /// A line that is not JSON.
     Garbage(String),
@@ -282,6 +301,27 @@ pub struct Script {
     /// Offers `quota` and answers `quota/status` with these pools.
     #[serde(default)]
     pub quota: Option<Vec<FakePool>>,
+    /// Prompt capabilities: images and embedded context.
+    #[serde(default)]
+    pub image: bool,
+    #[serde(default)]
+    pub embedded: bool,
+    /// Offers `session/fork` and `session/close`.
+    #[serde(default)]
+    pub fork: bool,
+    #[serde(default)]
+    pub close: bool,
+    /// Offers the `_session/steering` extension.
+    #[serde(default)]
+    pub steering: bool,
+    /// Echoes each prompt as a `user_message_chunk` with a message id.
+    #[serde(default)]
+    pub echo_ids: bool,
+    /// Announces a `before:<id>` cursor for each echoed user message and an
+    /// `after:<id>` cursor for each agent message with an id; they carry
+    /// `fork` when `fork` is set.
+    #[serde(default)]
+    pub cursors: bool,
     #[serde(skip)]
     log: Arc<Mutex<Vec<String>>>,
 }
@@ -346,6 +386,33 @@ impl Script {
     pub fn supports_load(mut self, load: bool, replay: Vec<Step>) -> Self {
         self.load = load;
         self.replay = replay;
+        self
+    }
+
+    /// What a prompt may hold, and whether the agent steers, forks and
+    /// closes sessions (`image, embedded, fork, close, steering`).
+    pub fn caps(
+        mut self,
+        image: bool,
+        embedded: bool,
+        fork: bool,
+        close: bool,
+        steering: bool,
+    ) -> Self {
+        (
+            self.image,
+            self.embedded,
+            self.fork,
+            self.close,
+            self.steering,
+        ) = (image, embedded, fork, close, steering);
+        self
+    }
+
+    /// Echoes user messages with ids, and announces cursors when `cursors`.
+    pub fn echo_ids(mut self, cursors: bool) -> Self {
+        self.echo_ids = true;
+        self.cursors = cursors;
         self
     }
 
@@ -617,6 +684,7 @@ struct Fake {
     chosen: Arc<Mutex<HashMap<String, String>>>,
     authenticated: Arc<Mutex<bool>>,
     next_session: Arc<AtomicU64>,
+    next_message: Arc<AtomicU64>,
     /// Unix millis of the last turn's end, for the idle exit.
     last_turn: Arc<AtomicU64>,
     turns: Arc<AtomicU64>,
@@ -643,6 +711,7 @@ fn serve(script: Script, wire: Wire) -> std::thread::JoinHandle<()> {
         chosen: Arc::default(),
         authenticated: Arc::default(),
         next_session: Arc::default(),
+        next_message: Arc::default(),
         last_turn: Arc::new(AtomicU64::new(crate::now_millis())),
         turns: Arc::default(),
         wire: WireHandles {
@@ -691,6 +760,7 @@ async fn run_fake(
     transport: impl agent_client_protocol::ConnectTo<agent_client_protocol::Agent> + 'static,
 ) -> Result<(), agent_client_protocol::Error> {
     let fq = fake.clone();
+    let (f11, f12, f13) = (fake.clone(), fake.clone(), fake.clone());
     let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) = (
         fake.clone(),
         fake.clone(),
@@ -732,13 +802,29 @@ async fn run_fake(
                 if !f1.script.listed.is_empty() {
                     session = session.list(SessionListCapabilities::new());
                 }
+                if f1.script.fork {
+                    session = session.fork(SessionForkCapabilities::new());
+                }
+                if f1.script.close {
+                    session = session.close(SessionCloseCapabilities::new());
+                }
                 let mut capabilities = AgentCapabilities::new()
                     .load_session(f1.script.load)
+                    .prompt_capabilities(
+                        PromptCapabilities::new()
+                            .image(f1.script.image)
+                            .embedded_context(f1.script.embedded),
+                    )
                     .session_capabilities(session);
                 if f1.script.quota.is_some() {
                     capabilities = capabilities.quota(QuotaCapabilities::new());
                 }
                 let mut response = InitializeResponse::new(version).agent_capabilities(capabilities);
+                if f1.script.steering {
+                    let mut meta = serde_json::Map::new();
+                    meta.insert("steering".into(), serde_json::json!({ "supported": true }));
+                    response = response.meta(meta);
+                }
                 if f1.script.login {
                     response = response.auth_methods(vec![AuthMethod::Agent(
                         AuthMethodAgent::new("fake-login", "Log in to Fake"),
@@ -834,6 +920,25 @@ async fn run_fake(
                     })
                     .collect();
                 f6.script.record(format!("session/prompt:{text}"));
+                for block in &r.prompt {
+                    match block {
+                        ContentBlock::Image(i) => {
+                            f6.script.record(format!("prompt/part:[image {}]", i.mime_type));
+                        }
+                        ContentBlock::ResourceLink(l) => {
+                            f6.script.record(format!("prompt/part:[link {}]", l.uri));
+                        }
+                        ContentBlock::Resource(e) => {
+                            let uri = match &e.resource {
+                                agent_client_protocol::v1::schema::EmbeddedResourceResource::TextResourceContents(t) => &t.uri,
+                                agent_client_protocol::v1::schema::EmbeddedResourceResource::BlobResourceContents(b) => &b.uri,
+                                _ => continue,
+                            };
+                            f6.script.record(format!("prompt/part:[embedded {uri}]"));
+                        }
+                        _ => {}
+                    }
+                }
                 let id = r.session_id.0.to_string();
                 f6.cancels
                     .lock()
@@ -845,7 +950,7 @@ async fn run_fake(
                 let cx2 = cx.clone();
                 cx.spawn(async move {
                     let cx = cx2;
-                    let outcome = f.play(&cx, &id, &steps).await;
+                    let outcome = f.play(&cx, &id, &steps, &text).await;
                     f.turns.fetch_sub(1, Ordering::Relaxed);
                     f.last_turn.store(crate::now_millis(), Ordering::Relaxed);
                     let usage = f
@@ -917,6 +1022,28 @@ async fn run_fake(
             },
             agent_client_protocol::on_receive_request!(),
         )
+        .on_receive_request(
+            async move |r: ForkSessionRequest, responder, _cx| {
+                let cursor = r.cursor_id.as_ref().map(|c| c.0.to_string()).unwrap_or_default();
+                f11.script.record(format!("session/fork:{}:{cursor}", r.session_id.0));
+                if !f11.script.fork {
+                    return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                let n = f11.next_session.fetch_add(1, Ordering::Relaxed) + 1;
+                responder.respond(ForkSessionResponse::new(format!("fake-{n}")))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: CloseSessionRequest, responder, _cx| {
+                f12.script.record(format!("session/close:{}", r.session_id.0));
+                if !f12.script.close {
+                    return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                responder.respond(CloseSessionResponse::new())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         .on_receive_notification(
             async move |n: CancelNotification, _cx| {
                 let id = n.session_id.0.to_string();
@@ -930,6 +1057,33 @@ async fn run_fake(
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |r: UntypedMessage, responder, _cx| {
+                if r.method() != "_session/steering" || !f13.script.steering {
+                    return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                let text: String = r
+                    .params()
+                    .get("prompt")
+                    .and_then(|p| p.as_array())
+                    .map(|blocks| {
+                        blocks
+                            .iter()
+                            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                f13.script.record(format!("session/steering:{text}"));
+                // A steer lands only while a turn runs.
+                let result = if f13.turns.load(Ordering::Relaxed) > 0 {
+                    "injected"
+                } else {
+                    "promptRequired"
+                };
+                responder.respond(serde_json::json!({ "result": result, "priority": "next" }))
+            },
+            agent_client_protocol::on_receive_request!(),
         )
         .connect_to(transport)
         .await
@@ -997,6 +1151,22 @@ impl Fake {
         let _ = rx.await;
     }
 
+    /// A `cursor_update` that forks when the script offers fork.
+    fn cursor(
+        &self,
+        cx: &ConnectionTo<Client>,
+        session: &str,
+        id: String,
+        anchor: AcpCursorAnchor,
+    ) {
+        let mut update = CursorUpdate::new(id).anchor(anchor);
+        if self.script.fork {
+            update =
+                update.capabilities(CursorCapabilities::new().fork(CursorForkCapabilities::new()));
+        }
+        self.notify(cx, session, SessionUpdate::CursorUpdate(update));
+    }
+
     fn notify(&self, cx: &ConnectionTo<Client>, session: &str, update: SessionUpdate) {
         let _ = cx.send_notification(SessionNotification::new(session.to_owned(), update));
     }
@@ -1017,8 +1187,46 @@ impl Fake {
         cx: &ConnectionTo<Client>,
         session: &str,
         steps: &[Step],
+        prompt: &str,
     ) -> Result<AcpStopReason, agent_client_protocol::Error> {
         let mut queue: Vec<Step> = steps.iter().rev().cloned().collect();
+        // Steps that come before any update: a late acceptance, a refusal.
+        while let Some(step) = queue.last() {
+            match step {
+                Step::AcceptLate(ms) => {
+                    let ms = *ms;
+                    queue.pop();
+                    let _ = crate::sleep(Duration::from_millis(ms)).await;
+                }
+                Step::RefusePrompt(reason) => {
+                    return Err(agent_client_protocol::Error::invalid_params().data(reason.clone()));
+                }
+                _ => break,
+            }
+        }
+        if self.script.echo_ids {
+            let n = self.next_message.fetch_add(1, Ordering::Relaxed) + 1;
+            let id = format!("u{n}");
+            self.notify(
+                cx,
+                session,
+                SessionUpdate::UserMessageChunk(
+                    ContentChunk::new(ContentBlock::Text(TextContent::new(prompt.to_owned())))
+                        .message_id(id.as_str()),
+                ),
+            );
+            if self.script.cursors {
+                self.cursor(
+                    cx,
+                    session,
+                    format!("before:{id}"),
+                    AcpCursorAnchor::UserMessage(CursorMessageAnchor::new(
+                        id,
+                        CursorAnchorPosition::Before,
+                    )),
+                );
+            }
+        }
         while let Some(step) = queue.pop() {
             match step {
                 Step::WaitCancel => {
@@ -1106,6 +1314,50 @@ impl Fake {
                         c = c.message_id(id.as_str());
                     }
                     self.notify(cx, session, SessionUpdate::AgentMessageChunk(c));
+                }
+                if let (true, Some(id)) = (self.script.cursors, id) {
+                    self.cursor(
+                        cx,
+                        session,
+                        format!("after:{id}"),
+                        AcpCursorAnchor::AgentMessage(CursorMessageAnchor::new(
+                            id.clone(),
+                            CursorAnchorPosition::After,
+                        )),
+                    );
+                }
+            }
+            Step::Compact {
+                id,
+                summary,
+                status,
+            } => {
+                let acp = match status {
+                    crate::conversation::CompactionStatus::InProgress => {
+                        AcpCompactionStatus::InProgress
+                    }
+                    crate::conversation::CompactionStatus::Completed => {
+                        AcpCompactionStatus::Completed
+                    }
+                    crate::conversation::CompactionStatus::Failed => AcpCompactionStatus::Failed,
+                    crate::conversation::CompactionStatus::Cancelled => {
+                        AcpCompactionStatus::Cancelled
+                    }
+                };
+                self.notify(
+                    cx,
+                    session,
+                    SessionUpdate::CompactionUpdate(CompactionUpdate::new(id.clone(), acp)),
+                );
+                if !summary.is_empty() {
+                    self.notify(
+                        cx,
+                        session,
+                        SessionUpdate::CompactionSummaryChunk(CompactionSummaryChunk::new(
+                            id.clone(),
+                            ContentBlock::Text(TextContent::new(summary.clone())),
+                        )),
+                    );
                 }
             }
             Step::Think { chunks } => {
@@ -1270,7 +1522,11 @@ impl Fake {
                 let _ = crate::sleep(Duration::from_millis(*ms)).await;
             }
             Step::Exit(code) => (self.wire.exit)(*code),
-            Step::WaitCancel | Step::AbortError | Step::AskPermission { .. } => {}
+            Step::WaitCancel
+            | Step::AbortError
+            | Step::AcceptLate(_)
+            | Step::RefusePrompt(_)
+            | Step::AskPermission { .. } => {}
         }
     }
 }

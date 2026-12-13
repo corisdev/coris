@@ -1,0 +1,425 @@
+//! The transcript as Markdown, collapse, session context and context fill (research R7, R13).
+
+use crate::compose::prompt_text;
+use crate::conversation::{CompactionStatus, PermissionState, PlanStatus, SendState, ToolStatus};
+use crate::{Entry, SavedSession, SessionId, SessionInfo, SessionUsage};
+
+/// Longer user messages than this many lines are collapsed (FR-007).
+pub const COLLAPSE_AFTER_LINES: usize = 6;
+/// Lines kept at the top of a collapsed message.
+const HEAD_LINES: usize = 2;
+
+/// A long message folded to its first lines, a count and its last line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collapsed {
+    pub head: String,
+    /// The lines between the head and the last line.
+    pub hidden: usize,
+    pub last: String,
+}
+
+/// A message or reply as Markdown, for Copy; none for other entries.
+pub fn entry_markdown(entry: &Entry) -> Option<String> {
+    match entry {
+        Entry::User { message, .. } => {
+            let mut text = prompt_text(message);
+            if !message.attachments.is_empty() {
+                let names: Vec<&str> = message
+                    .attachments
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect();
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(&format!("Attached: {}", names.join(", ")));
+            }
+            Some(text)
+        }
+        Entry::Agent { text, .. } => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// What another session says for a mention (R7): its title, the latest
+/// compaction summary it kept, and the last agent reply. Only Coris's saved
+/// copy is read; no agent is contacted.
+pub fn session_context(saved: &crate::SavedSession) -> String {
+    let mut out = format!("# {}", saved.info.title);
+    let summary = saved.entries.iter().rev().find_map(|e| match e {
+        Entry::Compaction { summary, .. } if !summary.trim().is_empty() => Some(summary),
+        _ => None,
+    });
+    if let Some(summary) = summary {
+        out.push_str(&format!("\n\n## Summary\n\n{}", summary.trim()));
+    }
+    let reply = saved.entries.iter().rev().find_map(|e| match e {
+        Entry::Agent { text, .. } if !text.trim().is_empty() => Some(text),
+        _ => None,
+    });
+    if let Some(reply) = reply {
+        out.push_str(&format!("\n\n## Last reply\n\n{}", reply.trim()));
+    }
+    out
+}
+
+/// The context fill, in percent, once it is high enough to offer Compact now.
+pub const CONTEXT_FILL_WARN: u8 = 85;
+
+/// How full the context window is, only from `CONTEXT_FILL_WARN` percent up.
+pub fn context_fill(usage: &SessionUsage) -> Option<u8> {
+    let (used, size) = usage.context?;
+    if size == 0 {
+        return None;
+    }
+    let pct = (used.saturating_mul(100) / size).min(100) as u8;
+    (pct >= CONTEXT_FILL_WARN).then_some(pct)
+}
+
+/// The copy kept in the history when a conversation is cleared (R8): the
+/// same transcript under a new id, never connected and never in the sidebar.
+pub fn before_clear_copy(saved: &SavedSession, new_id: SessionId) -> SavedSession {
+    let mut copy = saved.clone();
+    copy.info.id = new_id;
+    copy.info.title = format!("{} (before clear)", saved.info.title);
+    copy.info.read_only = true;
+    copy.info.closed = true;
+    copy.info.connected = false;
+    copy.info.agent_session_id = None;
+    copy.info.queue = Default::default();
+    copy
+}
+
+/// `YYYY-MM-DD` of a Unix time in milliseconds (UTC).
+fn date_text(ms: u64) -> String {
+    let days = (ms / 86_400_000) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The whole transcript as Markdown, for Copy transcript and Export (FR-014):
+/// a header, then every message in order, one line per tool call, the plan,
+/// permission outcomes and turn footers. Thoughts and diffs are left out.
+pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
+    let mut out = format!(
+        "# {}\n\n{} · {} · {}\n",
+        info.title,
+        info.agent_name,
+        info.folder.display(),
+        date_text(info.created_at)
+    );
+    for entry in entries {
+        let block = match entry {
+            Entry::User { message, state, .. } => {
+                if matches!(state, SendState::Failed { .. }) {
+                    continue;
+                }
+                let text = entry_markdown(entry).unwrap_or_default();
+                let mentions: Vec<&str> =
+                    message.mentions.iter().map(|m| m.label.as_str()).collect();
+                let mut block = format!("## You\n\n{text}");
+                if !mentions.is_empty() {
+                    block.push_str(&format!("\n\nMentioned: {}", mentions.join(", ")));
+                }
+                block
+            }
+            Entry::Agent { text, .. } => format!("## {}\n\n{}", info.agent_name, text.trim()),
+            Entry::Plan { items } => {
+                let lines: Vec<String> = items
+                    .iter()
+                    .map(|i| {
+                        let mark = if i.status == PlanStatus::Done {
+                            "x"
+                        } else {
+                            " "
+                        };
+                        format!("- [{mark}] {}", i.text)
+                    })
+                    .collect();
+                format!("Plan:\n\n{}", lines.join("\n"))
+            }
+            Entry::Tool(call) => format!(
+                "- {} {} · {}",
+                call.kind.verb(),
+                call.command
+                    .clone()
+                    .or_else(|| call.locations.first().map(|p| p.display().to_string()))
+                    .unwrap_or_else(|| call.title.clone()),
+                tool_outcome(call.status)
+            ),
+            Entry::Permission(request) => match &request.state {
+                PermissionState::Decided { option, kind } => format!(
+                    "- Permission for {}: {} ({})",
+                    request.title,
+                    if kind.allows() { "allowed" } else { "rejected" },
+                    option
+                ),
+                _ => continue,
+            },
+            Entry::TurnEnd { record, .. } => {
+                let mut parts = vec![format!("{} steps", record.steps)];
+                if let Some(model) = &record.model {
+                    parts.push(model.clone());
+                }
+                parts.push(format!("{} s", record.duration_ms() / 1000));
+                format!("_{}_", parts.join(" · "))
+            }
+            Entry::Compaction {
+                status, summary, ..
+            } if *status == CompactionStatus::Completed => {
+                format!("Context compacted.\n\n{}", summary.trim())
+            }
+            _ => continue,
+        };
+        out.push('\n');
+        out.push_str(&block);
+        out.push('\n');
+    }
+    out
+}
+
+fn tool_outcome(status: ToolStatus) -> &'static str {
+    match status {
+        ToolStatus::Completed => "done",
+        ToolStatus::Failed => "failed",
+        ToolStatus::Cancelled => "cancelled",
+        ToolStatus::Pending | ToolStatus::Running => "running",
+    }
+}
+
+/// The folded form of a long message; none when it fits in 6 lines.
+pub fn collapse(text: &str) -> Option<Collapsed> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= COLLAPSE_AFTER_LINES {
+        return None;
+    }
+    Some(Collapsed {
+        head: lines[..HEAD_LINES].join("\n"),
+        hidden: lines.len() - HEAD_LINES - 1,
+        last: lines[lines.len() - 1].to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compose::{Attachment, AttachmentSource, AttachmentState, OutgoingMessage, Quote};
+    use crate::conversation::SendState;
+
+    fn user(message: OutgoingMessage) -> Entry {
+        Entry::User {
+            message,
+            state: SendState::Sent,
+            at: 0,
+            message_id: None,
+            fork_cursor: None,
+            steered: false,
+        }
+    }
+
+    #[test]
+    fn quotes_become_block_quotes_and_attachments_are_named() {
+        let message = OutgoingMessage {
+            text: "why?".into(),
+            quotes: vec![Quote {
+                text: "line one\nline two".into(),
+            }],
+            attachments: vec![Attachment {
+                id: 1,
+                name: "a.txt".into(),
+                size: 3,
+                source: AttachmentSource::File {
+                    path: "/a.txt".into(),
+                    text: true,
+                    content: None,
+                },
+                state: AttachmentState::Ok,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            entry_markdown(&user(message)).unwrap(),
+            "> line one\n> line two\n\nwhy?\n\nAttached: a.txt"
+        );
+    }
+
+    #[test]
+    fn only_messages_and_replies_have_markdown() {
+        assert_eq!(
+            entry_markdown(&Entry::Agent {
+                text: "**hi**".into(),
+                message_id: None,
+                at: 0,
+            })
+            .as_deref(),
+            Some("**hi**")
+        );
+        assert_eq!(entry_markdown(&Entry::TurnSummary { turn: 1 }), None);
+    }
+
+    fn saved(entries: Vec<Entry>) -> crate::SavedSession {
+        let mut info = crate::saved::tests::info();
+        info.title = "Fix rounding".into();
+        crate::SavedSession {
+            version: 2,
+            info,
+            entries,
+            review: Default::default(),
+        }
+    }
+
+    fn reply(text: &str) -> Entry {
+        Entry::Agent {
+            text: text.into(),
+            message_id: None,
+            at: 0,
+        }
+    }
+
+    #[test]
+    fn a_session_context_is_its_title_summary_and_last_reply() {
+        let compaction = |summary: &str| Entry::Compaction {
+            id: "c".into(),
+            status: crate::CompactionStatus::Completed,
+            summary: summary.into(),
+            before: None,
+            after: None,
+        };
+        let both = session_context(&saved(vec![
+            reply("first"),
+            compaction("we fixed A"),
+            reply("done"),
+        ]));
+        assert_eq!(
+            both,
+            "# Fix rounding\n\n## Summary\n\nwe fixed A\n\n## Last reply\n\ndone"
+        );
+        let no_summary = session_context(&saved(vec![reply("done")]));
+        assert_eq!(no_summary, "# Fix rounding\n\n## Last reply\n\ndone");
+        assert_eq!(session_context(&saved(vec![])), "# Fix rounding");
+    }
+
+    #[test]
+    fn six_lines_stay_whole_and_seven_collapse_to_four_hidden() {
+        let lines = |n: usize| {
+            (1..=n)
+                .map(|i| format!("l{i}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(collapse(&lines(6)), None);
+        assert_eq!(
+            collapse(&lines(7)),
+            Some(Collapsed {
+                head: "l1\nl2".into(),
+                hidden: 4,
+                last: "l7".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn context_fill_shows_from_85_percent() {
+        let usage = |used| SessionUsage {
+            context: Some((used, 1000)),
+            ..Default::default()
+        };
+        assert_eq!(context_fill(&usage(849)), None);
+        assert_eq!(context_fill(&usage(850)), Some(85));
+        assert_eq!(context_fill(&usage(5000)), Some(100));
+        assert_eq!(context_fill(&SessionUsage::default()), None);
+    }
+
+    #[test]
+    fn the_before_clear_copy_is_closed_read_only_and_renamed() {
+        let copy = before_clear_copy(&saved(vec![reply("hi")]), SessionId("s-new".into()));
+        assert_eq!(copy.info.id, SessionId("s-new".into()));
+        assert_eq!(copy.info.title, "Fix rounding (before clear)");
+        assert!(copy.info.read_only && copy.info.closed && !copy.info.connected);
+        assert_eq!(copy.entries.len(), 1);
+    }
+
+    #[test]
+    fn dates_are_written_as_iso_days() {
+        assert_eq!(date_text(0), "1970-01-01");
+        assert_eq!(date_text(1_709_164_800_000), "2024-02-29");
+    }
+
+    #[test]
+    fn the_export_lists_messages_tools_plan_and_footers_without_thoughts() {
+        use crate::conversation::{PlanItem, ToolCall, ToolKind};
+        let tool = ToolCall {
+            id: "t".into(),
+            kind: ToolKind::Read,
+            title: "Read".into(),
+            status: ToolStatus::Completed,
+            locations: vec!["src/a.rs".into()],
+            command: None,
+            output: vec!["SECRET OUTPUT".into()],
+            diffs: vec![],
+            added: 0,
+            removed: 0,
+            started_at: 0,
+            ended_at: None,
+        };
+        let entries = vec![
+            user(OutgoingMessage {
+                text: "fix it".into(),
+                quotes: vec![Quote { text: "bad".into() }],
+                ..Default::default()
+            }),
+            Entry::Thought {
+                text: "SECRET THOUGHT".into(),
+                message_id: None,
+                started_at: 0,
+                ended_at: 0,
+            },
+            Entry::Plan {
+                items: vec![PlanItem {
+                    text: "step".into(),
+                    priority: "high".into(),
+                    status: PlanStatus::Done,
+                }],
+            },
+            Entry::Tool(tool),
+            reply("done"),
+            Entry::TurnEnd {
+                at: 0,
+                record: crate::conversation::TurnRecord {
+                    steps: 1,
+                    model: Some("m".into()),
+                    ..Default::default()
+                },
+            },
+        ];
+        let md = to_markdown(&saved(entries.clone()).info, &entries);
+        assert!(md.starts_with("# Fix rounding\n\n"));
+        let at = |needle: &str| {
+            md.find(needle)
+                .unwrap_or_else(|| panic!("{needle} in {md}"))
+        };
+        assert!(at("> bad") < at("fix it"));
+        assert!(at("fix it") < at("- [x] step"));
+        assert!(at("- [x] step") < at("- Read src/a.rs · done"));
+        assert!(at("- Read src/a.rs · done") < at("done\n"));
+        assert!(md.contains("_1 steps · m · 0 s_"));
+        assert!(!md.contains("SECRET"));
+    }
+
+    #[test]
+    fn a_2000_entry_export_is_fast() {
+        let entries: Vec<Entry> = (0..2000).map(|i| reply(&format!("reply {i}"))).collect();
+        let started = std::time::Instant::now();
+        let md = to_markdown(&saved(entries.clone()).info, &entries);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(md.contains("reply 1999"));
+    }
+}
