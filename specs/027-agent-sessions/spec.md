@@ -4,13 +4,15 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented (the side-by-side check with the real Claude Code and Codex adapters is still to be walked through)
+**Status**: Implemented (the side-by-side check with the real Claude Code and Codex adapters is still to be walked through); design `b0b3d17` specified, not built: User Stories 1b and 8, FR-025 to FR-028
 
 **Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
 
 **Design reference**: `corisdev/coris-design` @ `ec65498` (agent usage in the sidebar; was `ab12363`, `33b7fe5`, `4ec2942`, `c31c1b2`, before that `26e4c8c`)
 
-**Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
+**Design sync pending**: `b0b3d17` (new session as a draft chat `4b72b43`, Done group and Mark as done `f8046e5`); the Design reference moves there once User Stories 1b and 8 are built
+
+**Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog up to `ec65498`; from `4b72b43` the draft chat of User Story 1b); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -34,12 +36,21 @@ Direction from the user: take whichever of Zed's and Athas's ACP clients does it
 - Q: One adapter process per session, or shared? → A: One process per agent, shared by all of that agent's sessions, as Zed does; an idle process is stopped and sessions reconnect on their next message (FR-004, SC-007, SC-010).
 - Q: How are built-in adapters found and started? → A: An adapter installed by Coris into its own data folder at a pinned version, else one on the search path, else a pinned `npx` fallback, as Athas does (FR-002, User Story 1 scenario 3).
 
+### Session 2026-12-13 (design `4b72b43`, `f8046e5`, `de6c5d2`: new session as a chat, Done group)
+
+- Q: What replaces the New session dialog? → A: A "New session" tab with an empty chat and pickers on the composer (Folder, Where, Branch, Agent, Run as); the session is created by the first message, and nothing exists on disk before (User Story 1b; FR-025, FR-026). The dialog's rules that still hold (agent found or not, Install, worktree creation, the defaults of Settings › General, the warning for two sessions in one working copy) move to the pickers unchanged.
+- Q: What is "Done" now? → A: A flag Coris keeps itself, set by "Mark as done" in the session header; flagged sessions leave their folder group for a collapsed "Done" group at the end of the sidebar (User Story 8; FR-027). The adapter offers no archive that Coris can rely on.
+- Q: The sessions sidebar already calls an ended or restored session "Done" (User Story 5, scenarios 4 and 7). Does every such session go to the Done group? → A: [NEEDS CLARIFICATION: recommended: no; the group holds only sessions the user marked, and the state of an ended session is renamed "Ended" so the two words do not clash.]
+- Q: The status line rule of `ChatDetails.dc.html` card 8 (text replaced on every tool call, rotating verbs only when no tool runs) contradicts User Story 2 scenario 7 (one verb per turn, kept while tools run), which the user asked for. Which wins? → A: [NEEDS CLARIFICATION: the design restates its rule on purpose ("the application keeps the first text"); User Story 2 scenario 7 stays until the user decides.]
+- Message actions, the time under a message, the turn header and footer, quotes, attachments, mentions, queueing, the session "⋯" menu and compaction are specified in `028-chat-details`; the side chat in `029-side-chat`; following the agent, line comments and Keep / Reject per change in `030-agent-review`.
+
 ## Relation to other specs
 
 This spec is the Part B of several earlier specs, as far as they concern agents, and replaces their sample data with real sessions:
 
 - `003-main-shell`: the sessions sidebar, the Chat tab and the composer.
-- `006-new-session`: the whole dialog. Its Part A is not built yet; this spec builds it with real data directly, and answers its two open questions (User Story 1, scenarios 8 and 9).
+- `006-new-session`: the whole dialog. Its Part A is not built yet; this spec builds it with real data directly, and answers its two open questions (User Story 1, scenarios 8 and 9). From design `4b72b43` the dialog is replaced by the draft chat of User Story 1b.
+- `028-chat-details`, `029-side-chat`, `030-agent-review`: later specs that extend the chat, the composer and the review built here.
 - `012-main-window-controls`: User Story 1 (the permission card), the agent selector and the title bar counters. Its other stories (language servers, problems, terminal, file tab) stay with that spec.
 - `011-split-view`: only so far as two chat sessions can be shown side by side; the split itself is that spec's.
 
@@ -87,6 +98,33 @@ A developer opens New session, picks Claude Code and a folder, types a task and 
 13. **Given** a second session with the same agent, **When** it starts, **Then** it uses the agent's running process and is ready without a new process start.
 14. **Given** a session, **When** it starts, **Then** its sidebar row and chat header show its title: the first line of the task, or "New session" without one; a session still titled "New session" (or "Untitled session") takes the first line of its first message; once the agent gives the session a title (`session_info_update`), that title replaces Coris's and is saved (FR-023).
 15. **Given** the agent offers commands for the session (`available_commands_update`, which carries its slash commands and the skills of the folder it works in), **When** the user types "/" at the start of an empty composer or presses the Commands button, **Then** a menu above the composer lists them, "/<name>" with the agent's input hint and description, filtered as the user types the name (names that start with the text first); ↑ ↓ move the highlight, ⏎ or ⇥ or a click puts "/<name> " in the composer without sending it, Esc closes the menu; ⏎ with nothing listed sends the text as typed. The Commands button shows only once the agent offered commands (FR-024).
+
+---
+
+### User Story 1b - Start a session from a draft chat (Priority: P1)
+
+*Design `4b72b43` (`NewSession.dc.html`); replaces the dialog of User Story 1, scenarios 1 to 4, 6 and 11. Not built yet.*
+
+A developer presses "+", sees an empty chat that asks what the agent should do, sets folder, worktree, branch and agent on the pickers above the composer, and types the first message. The session exists from that message on.
+
+**Why this priority**: It is the new way into every session; the dialog it replaces is gone from the design.
+
+**Independent Test**: In a workspace with two folders, press "+" on the second folder's row, keep "New worktree", type a task and press Enter; the draft row turns into a running session under that folder on a new worktree, and closing a second, untouched draft leaves nothing on disk.
+
+**Acceptance Scenarios**:
+
+1. **Given** the main window, **When** the user presses "+" in the SESSIONS header or runs "New Session" (Ctrl N), **Then** a "New session" tab opens (italic title, hollow dot) with an empty chat: the heading "What should <agent> do in <folder>?", the composer in the middle of the tab, and a row of pickers attached to the top of the composer: Folder, Where, Branch, Agent, Run as. The defaults come from Settings › General as the dialog's did.
+2. **Given** a folder row in the sidebar, **When** the pointer is over it, **Then** it shows its own "+", which opens the draft with that folder chosen.
+3. **Given** a draft, **When** it is open, **Then** the sidebar shows a "New session · Draft" row under the chosen folder with "<agent> · new worktree" or "<agent> · <branch>" under it, and moves the row when the folder changes; nothing is created on disk and no adapter starts.
+4. **Given** the Folder picker, **When** it opens, **Then** it lists "FOLDERS IN THIS WORKSPACE" with a filter box, each folder with its path and language, "No matching folders" when nothing matches, and "Add Folder to Workspace…" at the end; in a window with one folder the pill shows the folder without a menu.
+5. **Given** the Where picker, **When** it opens, **Then** it offers "New worktree" (a separate copy and branch for this session) and "Folder itself".
+6. **Given** the Branch picker with "New worktree", **When** it opens, **Then** it starts with "NEW BRANCH FOR THE WORKTREE" (the proposed name, editable) and lists the branches to pick its base "from"; with "Folder itself" it lists BRANCHES to work on, the default branch first; both lists have a filter box.
+7. **Given** the Agent picker, **When** it opens, **Then** it lists the registry's agents with their found state (User Story 1, scenarios 2 and 3); an agent not installed is dimmed and cannot be picked; "Add Agent…" ends the list.
+8. **Given** the Run as picker, **When** it opens, **Then** it offers Chat and Terminal; Terminal starts the agent's CLI as User Story 6 does.
+9. **Given** the pickers, **When** any of them changes, **Then** one line under the composer says the choice in words: "<agent> in <folder>, as chat, on a new worktree from <base>" or "…, in your working copy on <branch>"; only one picker menu is open at a time.
+10. **Given** a draft with a message, **When** the user sends it, **Then** the session is created as User Story 1, scenarios 4 and 5, describe, the tab becomes its Chat tab and the draft row its session row.
+11. **Given** a draft, **When** the user closes its tab, **Then** the draft is discarded without a question; nothing was created.
+12. **Given** the session cannot start (User Story 1, scenario 11), **When** it fails, **Then** the first message and the pickers' choice stay in the session for Retry.
 
 ---
 
@@ -240,6 +278,27 @@ The developer reopens an older session from a history list, including one the ag
 15. **Given** the sessions sidebar, **When** it renders, **Then** its foot holds "AGENTS · USAGE" and one row per agent (`Main.dc.html` @ `ec65498`): a dot (`agent` while one of its sessions runs a turn, `success` when installed, `subtle` when not), its name, and either "Not installed" or, when the agent reports quota, a 44-wide meter and the percentage of its tightest limit, blue below 70%, yellow from 70%, red from 90%. An agent that reports no quota (for example one billed by API key) shows no meter.
 16. **Given** an agent's row, **When** the user clicks it, **Then** a usage popover opens above the section with one tab per agent, Refresh and Close. PLAN LIMITS lists each meter the agent reports, in its own words, with a bar, "<p>% used" and "Resets in <time>"; IN CORIS · LAST 24 HOURS shows the agent's sessions Coris started in the last day, their input and output tokens and their cost when the agent reports it; the footer says when the limits were last reported. A tab of an agent that is not installed says "<agent> is not installed". Refresh and opening a tab ask a running agent again; no agent is started for it (constitution III). Escape, Close or a click beside it closes the popover.
 
+---
+
+### User Story 8 - Mark a session as done (Priority: P2)
+
+*Design `f8046e5` (`Main.dc.html`). Not built yet.*
+
+The developer marks a finished session as done; it leaves its folder group and waits in a collapsed Done group at the end of the sidebar.
+
+**Why this priority**: Keeps the sidebar to the sessions that still need attention; without it the list only grows.
+
+**Independent Test**: Mark one of two sessions as done; it moves into "Done 1" at the end of the list, collapsed; open the group, select it, and its chat is as it was; restart Coris and it is still in Done.
+
+**Acceptance Scenarios**:
+
+1. **Given** a chat session, **When** its header renders, **Then** a "Mark as done" button (double check, 26 × 22) sits before the usage button, titled "Mark as done: moves the session to Done".
+2. **Given** a session not in the middle of a turn, **When** the user presses "Mark as done" (or runs "Session: Mark as Done"), **Then** the session leaves its folder group and joins the "Done" group at the end of the session list; its agent session is ended as "End session" does when it was still open.
+3. **Given** a session with a running turn, **When** the user marks it as done, **Then** Coris asks first, as "End session" does.
+4. **Given** the Done group, **When** it renders, **Then** it is a 26-high row "▸ Done <count>" (600 weight, count in regular weight), collapsed by default; a click opens and closes it, and its rows show the title in `muted` and "<folder> · <agent> · <state>" under it.
+5. **Given** a session in Done, **When** the user sends it a message or resumes it, **Then** it returns to its folder group.
+6. **Given** the Done flag, **When** Coris restarts, **Then** the flag is kept with the saved session; it is never sent to the agent.
+
 ### Edge Cases
 
 - The agent sends a message, tool call or plan update for a session that has ended: it is ignored.
@@ -304,6 +363,11 @@ The developer reopens an older session from a history list, including one the ag
 - **FR-024**: The composer's commands MUST be the ones the agent offered for the session, shown as the agent describes them; Coris MUST NOT read the folder's skill files itself, and picking a command only edits the composer.
 - **FR-022**: Plan limits MUST come only from the agent over ACP's `quota` capability (`quota/status` and `quota/status_update`), shown as the agent reports them; Coris MUST NOT read an agent's account or credentials to get them, and MUST NOT start an agent to refresh them.
 
+- **FR-025**: A new session MUST start as a draft chat; nothing MUST be created on disk and no adapter started until the first message is sent (User Story 1b).
+- **FR-026**: The draft's pickers MUST offer the same choices, defaults and checks as the dialog they replace (agents found without running them, worktree or folder itself, base branch, Chat or Terminal); the line under the composer MUST describe the current choice.
+- **FR-027**: The Done flag MUST be kept by Coris with the saved session and MUST NOT depend on the agent; marking a session done MUST end it with its agent as "End session" does.
+- **FR-028**: The sessions sidebar MUST list Done sessions only in the Done group, collapsed by default, after every folder group.
+
 ### Key Entities
 
 - **Agent**: id, name, ACP command, CLI command, environment, installed state (`docs/ARCHITECTURE.md`, Agents).
@@ -311,12 +375,13 @@ The developer reopens an older session from a history list, including one the ag
 - **Conversation entry**: one of user message, agent message, thought, plan, tool call, permission request, notice (stopped, failed, login needed), in arrival order.
 - **Tool call**: id, kind, title, target paths or command, state (pending, running, completed, failed, cancelled), output, diffs.
 - **Permission request**: the tool call it is about, the options the agent offered, state (pending, decided with the chosen option, cancelled).
-- **Saved session**: the session's fields, its conversation entries and the agent's own conversation id when it gave one, kept per workspace.
+- **Saved session**: the session's fields, its conversation entries and the agent's own conversation id when it gave one, kept per workspace; from User Story 8 also the Done flag.
+- **Draft session**: folder, where (worktree or folder itself), branch or base, agent, run mode and the unsent text; held in memory only, never saved.
 - **Worktree**: folder, path, branch, base branch, created by which session.
 
 ## Out of scope
 
-- Mentioning files with `@` and attaching files or images in the composer; dictation.
+- Mentioning files with `@` and attaching files or images in the composer (now `028-chat-details`); dictation.
 - Applying the rules of Settings › Permissions to requests, and adding rules from "Always allow" (FR-011; `015-settings-permissions` Part B).
 - Notifications when Coris is in the background (`014-settings-general`); the in-app dialog of User Story 3, scenario 6 is in scope.
 - Removing a worktree automatically after its branch is merged ("Remove worktree after merge", `014-settings-general`).

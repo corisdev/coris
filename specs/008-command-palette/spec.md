@@ -4,13 +4,15 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented (symbols wait for `019-lsp`)
+**Status**: Implemented (symbols wait for `019-lsp`); design `de6c5d2` and `b0b3d17` specified, not built: User Stories 4 to 6, FR-010 to FR-015
 
 **Input**: One field to jump to a session, file or symbol, or run a command. Depends on `003-main-shell`.
 
 **Design reference**: `corisdev/coris-design` @ `c6021cd`
 
-**Screens**: `screens/CommandPalette.dc.html`; `screens/SettingsKeymap.dc.html` (bindings)
+**Design sync pending**: `b0b3d17` (command center and quick pick `de6c5d2`; menu items as commands `b0b3d17`); the Design reference moves there once User Stories 4 to 6 are built
+
+**Screens**: `screens/CommandPalette.dc.html`; `screens/SettingsKeymap.dc.html` (bindings); from `de6c5d2` also `screens/Main.dc.html` (the command center in the title bar); `screens/MenuBar.dc.html` (rules: every menu item is a command)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -27,6 +29,13 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - Q: Where do symbols come from? → A: Only from folders whose language servers are on; no index of our own. With no server running, the SYMBOLS group is empty.
 - Q: Are content matches part of FILES? → A: No. FILES matches file names and paths only; searching contents belongs to the Search tab (`010-search`).
 - Q: Can Ctrl/Cmd Shift P open the palette, as in VS Code? → A: Yes, alongside Ctrl K: Ctrl K opens it with an empty query, Ctrl Shift P (⌘⇧P on macOS) opens it with `>` already typed, so only commands show.
+
+### Session 2026-12-13 (design `de6c5d2`: command center and quick pick)
+
+- Q: What replaces the palette of User Story 1? → A: A quick pick after VS Code, opened from the command center in the title bar, with three modes: Files (Ctrl P), Commands (`>` or Ctrl Shift P) and Recent (Ctrl R). User Stories 4 to 6 replace User Story 1, scenarios 1, 2 and 7, User Story 2, scenarios 2 and 3, and FR-001.
+- Q: Does Ctrl K still open the palette? → A: No. Ctrl K is left free as the first step of chords (Ctrl K Ctrl W, Ctrl K U); `017-settings-keymap` drops it from the defaults.
+- Q: Which prefixes exist now? → A: `>` commands, `%` search for text (hands the query to `010-search`), `#` go to session, `@` go to symbol in the active editor, `?` lists the modes. The old `@` for symbols of the whole workspace becomes "Go to Symbol in Workspace…" (Ctrl T) of the Go menu, still served by `019-lsp`.
+- Q: Where do Go Back and Go Forward take the user? → A: [NEEDS CLARIFICATION: recommended: through a per-window history of places, where a place is an editor tab with its caret line or a session's Chat tab; a jump of more than 10 lines in one file counts as a new place, as in VS Code.]
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -85,6 +94,60 @@ Part B. Sessions, files, symbols and commands are those of the open workspace, r
 5. **Given** a file whose name does not match but whose contents do, **When** results render, **Then** it is not listed: FILES matches names and paths only, and content search stays in the Search tab (`010-search`).
 6. **Given** a large workspace, **When** the user types, **Then** results update without blocking typing.
 
+### User Story 4 - The command center opens a quick pick (Priority: P1)
+
+*Design `de6c5d2`. Not built yet.*
+
+The centre of the title bar is a box with the workspace name; clicking it or pressing Ctrl P opens a quick pick that lists the modes, then recent sessions and files, and filters as the user types.
+
+**Why this priority**: It replaces the entry point of User Story 1; without it the new title bar has no palette.
+
+**Independent Test**: Click the command center: the quick pick opens over it with the mode rows and recent items; type "ord"; the mode rows go away and `orders.rs` is first; Enter opens it.
+
+**Acceptance Scenarios**:
+
+1. **Given** the title bar, **When** it renders, **Then** the command center is Go Back and Go Forward (26 × 26, Alt ← and Alt →; Forward dimmed when there is nothing ahead) and a 420 × 26 box, radius 6, `sunken` with a `border` outline, a search icon and the name of the open folder or workspace centred ("shop-platform (Workspace)"), in `muted` at 12.
+2. **Given** a click on the box or Ctrl P, **When** the quick pick opens, **Then** it is 600 wide, anchored at the top over the command center, with no dimmed backdrop; the input has focus.
+3. **Given** an empty input in Files mode, **When** it renders, **Then** it lists the mode rows (Go to File · Ctrl P, Show and Run Commands `>` · Ctrl Shift P, Search for Text `%`, Go to Session `#`, Go to Symbol in Editor `@` · Ctrl Shift O, Open Recent · Ctrl R, More `?`), each 24 high at 13 with key chips on the right, then the recently opened sessions and files, the first marked "recently opened"; a session row reads "session · <folder> · <agent>", a file row "<folder> · <path>".
+4. **Given** typed text, **When** it does not start with a prefix, **Then** the mode rows are hidden and sessions and files are filtered by name; "No matching results" when none match.
+5. **Given** a mode row, **When** the user picks it, **Then** the input takes its prefix and the list switches to that mode.
+6. **Given** the footer, **When** it renders, **Then** it reads "Ctrl P files", "Ctrl Shift P commands", "Ctrl R recent folders and workspaces" and "Esc".
+7. **Given** Go Back or Go Forward (button or Alt ← / Alt →), **When** pressed, **Then** the window returns to the previous or next place in its history (Clarifications).
+
+---
+
+### User Story 5 - Commands mode (Priority: P1)
+
+*Design `de6c5d2` and `b0b3d17`. Not built yet.*
+
+**Why this priority**: Commands are how every menu item and many features without a button are reached.
+
+**Independent Test**: Press Ctrl Shift P; the input holds `>`; the first row is marked "recently used"; type "pull"; "Git: Pull (Rebase)" appears and runs on Enter.
+
+**Acceptance Scenarios**:
+
+1. **Given** `>` as the first character or Ctrl Shift P, **When** the list renders, **Then** it shows "Category: Name" rows ("Git: Pull (Rebase)", "Session: Clear Conversation"), key binding chips on the right, the most recently used command first and marked "recently used".
+2. **Given** the menu bar of `035-menu-bar`, **When** commands are listed, **Then** every menu item is also a command named "<Menu>: <Item>"; a command whose menu item is disabled is not run and says why.
+3. **Given** Backspace on the `>` of an otherwise empty input, **When** pressed, **Then** the quick pick returns to Files mode.
+
+---
+
+### User Story 6 - Recent folders and workspaces (Priority: P2)
+
+*Design `de6c5d2`. Not built yet.*
+
+**Why this priority**: Replaces the Open Recent list of the removed workspace chip.
+
+**Independent Test**: Press Ctrl R; the folders and workspaces opened before are listed with their paths; point at one and press ×; it leaves the list; Ctrl+Enter on another opens it in a new window.
+
+**Acceptance Scenarios**:
+
+1. **Given** Ctrl R (⌃R on macOS), **When** the quick pick opens, **Then** it lists the recently opened folders and workspaces, newest first, each with its path; workspaces read "<name> (Workspace)" with their own icon; the first row is marked "folders & workspaces".
+2. **Given** the pointed row, **When** it renders, **Then** it shows × which removes it from the list without touching the disk.
+3. **Given** a row, **When** the user presses Enter, **Then** it opens in this window (asking about unsaved files as closing would); Ctrl+Enter opens it in a new window.
+
+---
+
 ### Edge Cases
 
 - No results: the palette shows a single line saying nothing matches.
@@ -111,10 +174,21 @@ Part B. Sessions, files, symbols and commands are those of the open workspace, r
 - **FR-008**: Commands MUST be the same commands the keymap binds, with their current binding shown.
 - **FR-009**: Opening the palette MUST NOT start any language server.
 
+**Design `de6c5d2` and `b0b3d17`** (not built yet)
+
+- **FR-010**: The quick pick MUST open with Ctrl P and a click on the command center (Files), Ctrl Shift P (Commands) and Ctrl R (Recent), and close with Escape or a click outside; Ctrl K MUST NOT open it.
+- **FR-011**: The prefixes `>`, `%`, `#`, `@` and `?` MUST switch mode as User Story 4 describes; `%` MUST hand the query to the Search view of `010-search`.
+- **FR-012**: Every item of the menu bar MUST be a command under "<Menu>: <Item>" with the same enabled state.
+- **FR-013**: The recent list MUST be kept per user, outside any settings layer, and removing an entry MUST NOT touch the disk.
+- **FR-014**: Opening a recent folder MUST execute nothing in it (constitution III).
+- **FR-015**: The command center MUST show the name of the open folder or workspace; with none open it reads "No workspace open" (`009-welcome`).
+
 ### Key Entities
 
 - **Palette item**: kind (session, file, symbol, command), kind label, name, detail, action.
-- **Query**: text with an optional prefix (`>` or `@`).
+- **Query**: text with an optional prefix (`>` or `@`; from `de6c5d2` also `%`, `#`, `?`).
+- **Recent entry**: path, kind (folder or workspace file), last opened.
+- **Place**: tab and caret line, in the window's back / forward history.
 
 ## Out of scope
 

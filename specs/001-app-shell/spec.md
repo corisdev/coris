@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented
+**Status**: Implemented; design `b0b3d17` removes the workspace chip (see Clarifications, Session 2026-12-13), not built yet
 
 **Input**: Milestone M1 of `docs/ARCHITECTURE.md`: multi-folder workspace, file tree, layered settings and the saved window layout, fed into the Files tab of the right sidebar that `003-main-shell` drew with sample data. Rewritten on 2026-12-12 against the design: the first draft (written before the design) asked for a generic left/bottom/right dock with the explorer on the left and for settings edited only as files; the design instead fixes the columns of `003-main-shell`, puts Files in the right sidebar, opens workspaces from Welcome (`009-welcome`) and edits settings in Settings (`007-settings`, `014-settings-general`).
 
@@ -42,6 +42,11 @@ Until `009-welcome` Part B lands, a workspace is opened from the command line (`
 - Q: Are ignored entries dimmed or hidden? → A: Settings › General "Hide ignored files" decides (`014-settings-general`), on by default: when on, ignored entries are left out of Files; when off, they are shown in `muted`, as the design draws `target`.
 - Q: Can the sidebars be resized? → A: No. The design gives fixed widths (264 and 320); resizing is not designed. "Layout" in this feature means what the design does let the user change: the active right tab, which Files folders and directories are expanded, the selected entry, and (once `011-split-view` lands) the split and whether the right sidebar is shown.
 - Q: Where are Remove folder and Save workspace as… offered? The design draws the title bar chip with ▾ but no menu. → A: The chip opens a menu (styled as the dropdowns of `Menus.dc.html`): "Open folder…", "Open workspace file…", "Add folder to workspace…", "Remove folder" with one item per folder, "Save workspace as…". This extends the design and is listed under Deviations until the design draws it.
+
+### Session 2026-12-13 (design `de6c5d2`, `b0b3d17`: command center and menu bar)
+
+- Q: The title bar no longer has the workspace chip. Where do its items go? → A: The workspace name moves into the command center (`008-command-palette`, FR-015). "Open Folder…", "Open Workspace from File…", "Open Recent ›", "Add Folder to Workspace…", "Save Workspace As…" and "Close Folder" are File menu items (`035-menu-bar`), and "Workspaces: Add Folder to Workspace…" / "Workspaces: Remove Folder from Workspace…" are palette commands. Open Recent is also the quick pick's Recent mode (Ctrl R, `008-command-palette` User Story 6). The behavior of User Story 2 and FR-002 is unchanged; only the place of the controls moves, so User Story 2, scenarios 2, 3 and 5, read "the File menu or the palette" in place of "the workspace chip menu" once `035-menu-bar` lands, and the chip is removed then.
+- Q: Can the sidebars be resized now? → A: Yes, from design `e26a2e6` (`EditorDetails.dc.html` card 3); widths are saved per workspace with the layout built here. The rule is `003-main-shell` User Story 6; this answers the 2026-12-12 question above anew.
 
 ## User Scenarios & Testing *(mandatory)*
 

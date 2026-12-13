@@ -8,7 +8,9 @@
 
 **Input**: The Keymap page of Settings: bindings grouped by area with When and Source columns, search by name or by keys, filters for changed bindings and conflicts, recording a new binding, a conflict warning, reset, the base keymap and the `keymap.json` file. Depends on `007-settings` (the Settings tab and navigation); the bindings it lists are used by `008-command-palette`, `010-search`, `011-split-view`, `012-main-window-controls` and others.
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`; `screens/SettingsKeymap.dc.html` changes only the shared chrome at `ec65498`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`; `screens/SettingsKeymap.dc.html` changes only the shared chrome at `ec65498`, and again only the chrome up to `b0b3d17` (menu labels, command center)
+
+**Design sync pending**: `b0b3d17` changes the default bindings, not the page (FR-008a, not built yet)
 
 **Screens**: `screens/SettingsKeymap.dc.html`
 
@@ -28,6 +30,12 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - Q: When two bindings on the same keys are equally specific, which runs? → A: a User binding wins over a Default one; between two User bindings the later one in `keymap.json` wins; the pair still counts as a conflict.
 - Q: Should the Default bindings be what Coris binds today or the design's list (FR-008), including actions that do not exist? → A: what Coris binds today, plus three small new actions from the design: Toggle sessions sidebar (Ctrl B), Toggle right sidebar (Ctrl Alt B) and Go to file (Ctrl P, the palette with files); approve and deny stay on the mouse and New session gets no keys (⌘N is Reject hunk, `027`); the differences are listed under Deviations.
 - Q: Which actions does the table list? → A: every command a user can run, Save, Close tab, the terminal's and F4 included, in the design's four groups plus EDITOR and TERMINAL; navigation keys inside menus and popups (the composer's up, down, enter, tab, escape) are not listed and cannot be changed.
+
+### Session 2026-12-13 (design `de6c5d2` and `b0b3d17`: quick pick and menu bar)
+
+- Q: Does Ctrl K keep opening the palette? → A: No. The design frees Ctrl K as the first step of chords (Ctrl K Ctrl W close all, Ctrl K U close saved, Ctrl K Shift Enter pin); the palette opens with Ctrl P, Ctrl Shift P and Ctrl R (`008-command-palette`, User Stories 4 to 6). FR-008a.
+- Q: Which key does New Session take? → A: Ctrl N, as the File and Session menus show (`035-menu-bar`). In the review of an agent's changes Ctrl N is Reject on the focused change (`030-agent-review`); the review's context is more specific, so it wins there, and the pair is not a conflict.
+- Every other key the menu bar names comes with the spec of its action, not with this page: Ctrl L clear conversation (`028-chat-details`), Ctrl Shift ; side chat (`029-side-chat`), Ctrl Y / Ctrl N keep and reject, Ctrl Enter send and follow (`030-agent-review`), Alt ← / Alt → back and forward (`008-command-palette`), the tab chords (`018-editor`).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -112,6 +120,7 @@ Part B. The table lists Coris's actual actions and bindings, changes are saved t
 **Part B, real data** (depends on the keymap, M7; `coris_settings`, M1; the editor, M2, for opening the file)
 
 - **FR-008**: The default bindings MUST be the ones Coris binds today (among them Ctrl K open command palette, Ctrl Shift P show all commands, Ctrl , open settings, Ctrl \ split right, Ctrl Shift F find in workspace, Ctrl Shift G show Git Graph, Ctrl Enter commit staged changes with the commit message focused), plus three new actions: Toggle sessions sidebar on Ctrl B, Toggle right sidebar on Ctrl Alt B and Go to file on Ctrl P (the command palette, listing files). New session, approve and deny have no default keys. On Linux each new Ctrl binding also reaches programs in the terminal, as `020-terminal` requires.
+- **FR-008a**: (design `b0b3d17`, not built) The defaults MUST drop Ctrl K for the palette and add Ctrl R (Open Recent; ⌃R on macOS, as the design writes it), Alt ← / Alt → (Go Back / Go Forward) and Ctrl N (New Session).
 - **FR-009**: `keymap.json` MUST hold only the user's differences from the base keymap, and changes MUST apply without a restart.
 - **FR-010**: The keymap MUST be user only; no workspace or folder layer changes bindings.
 - **FR-011**: Of two bindings on the same keys, the one with the more specific When context MUST run; when equally specific, User beats Default and a later User entry beats an earlier one. Both stay marked as a conflict.

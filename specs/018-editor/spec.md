@@ -4,13 +4,13 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented
+**Status**: Implemented; `EditorDetails.dc.html` cards 1 and 4 (design `e26a2e6`) specified, not built: User Stories 7 and 8, FR-018 to FR-022
 
 **Input**: Milestone M2 of `docs/ARCHITECTURE.md`, part 1 of 3: the File tab of the center column becomes a real editor. Search (`010-search`, Part B) and language servers (a later spec) are the other two parts of M2.
 
 **Design reference**: `corisdev/coris-design` @ `caee77e`
 
-**Screens**: `screens/Main.dc.html` (center column, File tab and path bar), `screens/Dialogs.dc.html` (Save changes), `screens/SettingsGeneral.dc.html` (Auto save, "Confirm before closing unsaved tabs")
+**Screens**: `screens/Main.dc.html` (center column, File tab and path bar), `screens/Dialogs.dc.html` (Save changes), `screens/SettingsGeneral.dc.html` (Auto save, "Confirm before closing unsaved tabs"); from `e26a2e6` also `screens/EditorDetails.dc.html` (card 1, tab context menu; card 4, Git blame). Cards 2 and 3 belong to `011-split-view` and `003-main-shell`
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -39,6 +39,12 @@ Not part of this feature:
 - Q: What does "very large" mean? → A: Files over 5 MiB are refused. The limit is a constant, not a setting.
 - Q: Which encodings? → A: UTF-8 only (with or without BOM). Anything else is treated like a binary file and refused, so nothing is silently corrupted on save.
 - Q: Is a tab a preview that the next open replaces? → A: No. Every open adds a tab; opening a file that is already open selects its tab.
+
+### Session 2026-12-13 (design `e26a2e6`: `EditorDetails.dc.html`)
+
+- Q: Who owns the tab context menu? → A: This spec (User Story 7); its split items act through `011-split-view` User Story 4.
+- Q: Where does blame come from? → A: From the repository through `coris_git` reads (`git2`), never by running `git blame`; agent commits are told apart by the agent trailers or author Coris writes for agent sessions, else shown as ordinary authors. [NEEDS CLARIFICATION: how a commit is recognised as an agent's when the agent itself committed, e.g. by the `Co-Authored-By` trailer or by the session's worktree branch.]
+- Q: Does "Pin" make a preview tab permanent? → A: No preview tabs exist here (Clarifications above); Pin keeps a tab leftmost, shrunk to its icon, and not closed by Close Others, Close to the Right or Close All.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -149,6 +155,40 @@ The developer closes Coris and reopens the same workspace.
 2. **Given** a restored file that no longer exists or is now refused, **When** the workspace opens, **Then** its tab is skipped without a message per file, and the rest still open.
 3. **Given** unsaved edits at quit, **When** the user picked Don't save or the setting was off, **Then** they are not restored; the file reopens from disk.
 
+### User Story 7 - Tab context menu (Priority: P2)
+
+*`EditorDetails.dc.html` card 1. Not built yet.*
+
+**Why this priority**: Closing many tabs one by one is slow; the menu is where users look for it.
+
+**Independent Test**: Open four files, right-click the second: Close Others leaves only it; reopen, Pin the first: it shrinks to its icon and stays leftmost; Close All leaves only the pinned tab.
+
+**Acceptance Scenarios**:
+
+1. **Given** a right-click on any tab, **When** the menu opens, **Then** it lists Close (Ctrl W), Close Others, Close to the Right, Close Saved (Ctrl K U), Close All (Ctrl K W), a separator, Copy Path, Copy Relative Path, Reveal in Explorer, a separator, Pin (Ctrl K Shift Enter), a separator, Split Right (Ctrl \), Split Left, Split Down, Move to Other Group.
+2. **Given** a Chat, Terminal or Git Graph tab, **When** the menu opens, **Then** it is the same without the three path items.
+3. **Given** a close item that reaches tabs with unsaved changes, **When** chosen, **Then** the Save changes dialog of User Story 2 asks for each, as closing them one by one would.
+4. **Given** Pin, **When** chosen, **Then** the tab shrinks to its icon and moves to the left end; Unpin reverses it.
+5. **Given** Copy Path or Copy Relative Path, **When** chosen, **Then** the absolute path or the path relative to its workspace folder is copied, with the platform's separators; Reveal in Explorer selects the file in the Explorer view.
+
+---
+
+### User Story 8 - Git blame in the editor (Priority: P3)
+
+*`EditorDetails.dc.html` card 4. Not built yet.*
+
+**Why this priority**: Tells human lines from agent lines at a glance; useful, not essential.
+
+**Independent Test**: In a repository file, run "Toggle File Blame": a gutter shows author, age and short hash on the first line of each run of lines from one commit, with an age bar; hover opens the commit card; "Open in Git Graph" selects the commit.
+
+**Acceptance Scenarios**:
+
+1. **Given** "Toggle File Blame" (editor toolbar, palette "File: Toggle File Blame", View › File Blame), **When** on, **Then** a gutter left of the line numbers shows author, relative age and short hash on the first line of each run from one commit, and a 3 px bar whose strength is the age (newest strongest); agent commits use the `agent` color.
+2. **Given** the caret on a line, **When** blame is known, **Then** the line shows "<author>, <age> ago · <summary>" after the code in subtle text, whether or not the gutter is on.
+3. **Given** hover on a gutter entry or the inline text, **When** it rests, **Then** a commit card shows author, hash, summary, age, the session for agent commits, and Open in Git Graph, Show changes, Copy hash.
+4. **Given** lines not committed yet, **When** blamed, **Then** they read "Not committed yet".
+5. **Given** a file outside any repository, an untracked file or a file over the editor's size limit, **When** the command runs, **Then** it is disabled with the reason.
+
 ### Edge Cases
 
 - A file opened through two workspace folders that overlap resolves to one path and one tab.
@@ -182,6 +222,11 @@ The developer closes Coris and reopens the same workspace.
 - **FR-015**: Reading, writing and change detection MUST live in core crates with no GPUI dependency, and MUST NOT run any program; opening reads only the opened file, or its target when it is a symlink (constitution I, III).
 - **FR-016**: File content MUST NOT be logged or sent anywhere; only the path and the size may appear in messages (constitution IV).
 - **FR-017**: Sizes, colours, spacing and labels MUST come from `corisdev/coris-design` @ `caee77e`; where the design has no value for something this feature needs (the "Changed on disk" notice, refusal messages), the existing banner and message styles of `001` MUST be reused.
+- **FR-018**: (card 1) Close items on tabs with unsaved changes MUST go through the Save changes dialog of User Story 2.
+- **FR-019**: (card 1) Pinned tabs MUST be kept by Close Others, Close to the Right and Close All, and MUST be saved with the open files.
+- **FR-020**: (card 4) Blame MUST be read through `coris_git` with `git2`, off the UI thread, and recomputed after a save or a change of HEAD; `git2` types MUST NOT leave `coris_git`.
+- **FR-021**: (card 4) Blame of unsaved buffer lines MUST read "Not committed yet" and MUST NOT shift the blame of other lines.
+- **FR-022**: (card 4) Blame MUST be off by default and remembered per workspace.
 
 ### Key Entities
 

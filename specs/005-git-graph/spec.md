@@ -8,7 +8,7 @@
 
 **Input**: The Git Graph tab of the center column: commit graph, action bar for the selected commit, file diff in Unified and Split modes, and 3-way conflict resolution. Depends on `003-main-shell` and `004-git-panel` (the right sidebar of this screen is the git panel).
 
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`
+**Design reference**: `corisdev/coris-design` @ `b0b3d17` (synced 2026-12-13: its screens changed since `26e4c8c` only in the shared chrome — sessions sidebar `ec65498`/`4ec2942`/`f8046e5`, command center `de6c5d2`, Tasks and Timeline icons `51bedab`, menu labels `b0b3d17` — owned by `027`, `003`, `008`, `033`, `034`, `035`)
 
 **Screens**: `screens/SourceControl.dc.html`; `screens/Dialogs.dc.html` (confirm and error dialogs); `screens/SettingsKeymap.dc.html` ("Open Git Graph")
 
@@ -96,6 +96,8 @@ The developer reads the changes to a file either as one interleaved column or as
 ---
 
 ### User Story 4 - Resolve a conflict in three panes (Priority: P1)
+
+*Superseded by `032-merge-editor` (design `5d2c747`, `85de048`: the merge pane in `SourceControl.dc.html` predates `MergeEditor.dc.html` and is to be read as replaced by it). Kept for the record; build conflict resolution from `032`.*
 
 The developer opens a conflicted file from Merge Changes, takes the incoming side, the current side or both, checks the result and marks the file resolved.
 

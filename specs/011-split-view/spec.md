@@ -4,13 +4,15 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented
+**Status**: Implemented; design `e26a2e6` (`EditorDetails.dc.html` card 2) specified, not built: User Story 4, FR-011 to FR-014
 
 **Input**: Split the center column in two so one session's chat sits beside another session's terminal. Depends on `003-main-shell`.
 
 **Design reference**: `corisdev/coris-design` @ `ec65498` (Split screen changed since `c6021cd` only in the sessions sidebar, built by `027`)
 
-**Screens**: `screens/Split.dc.html`; `screens/SettingsKeymap.dc.html` ("Split right")
+**Design sync pending**: `b0b3d17`; `Split.dc.html` changed only in the shared chrome (`de6c5d2`, `f8046e5`, `b0b3d17`); the new rules come from `EditorDetails.dc.html` cards 1 to 3. The Design reference moves there once User Story 4 is built
+
+**Screens**: `screens/Split.dc.html`; `screens/SettingsKeymap.dc.html` ("Split right"); from `e26a2e6` also `screens/EditorDetails.dc.html` (card 2, split by dragging a tab; card 3, the shared resize handle)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -28,6 +30,10 @@ Both parts are built together on live sessions: the sessions of `027-agent-sessi
 - Q: What does the new right pane show after "Split right"? → A: The next running session after the left pane's in the sessions sidebar; the same session when no other is running.
 - Q: In the split, which pane shows a session chosen in the sidebar? → A: The pane that last had focus.
 - Q: Can the divider be dragged to resize the panes? → A: No; the panes stay equal.
+
+### Session 2026-12-13 (design `e26a2e6`: editor groups)
+
+- Q: The design now allows up to 3 groups, splitting down, any tab (files, Git Graph) and a draggable divider. Do the 2026-12-13 answers above still hold? → A: No for these three: groups split right, left or down, up to 3 side by side; any tab can move between groups; the divider uses the 6 px handle of `003-main-shell` User Story 6. User Story 4 replaces User Story 2, scenario 4, and the first three items of Out of scope. The first two answers above (what a new pane shows, which pane takes a session) still hold.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -85,6 +91,25 @@ Part B. Each pane runs its own session: the chat streams and asks for approvals,
 4. **Given** the split is closed, **When** the panes disappear, **Then** no session stops; each stays reachable from the sessions sidebar.
 5. **Given** a workspace closed while split, **When** it is opened again, **Then** the split and the session in each pane are restored.
 
+### User Story 4 - Editor groups: drag a tab to split, up to three (Priority: P2)
+
+*`EditorDetails.dc.html` card 2. Not built yet.*
+
+The developer drags a file tab beside the chat to read both, or moves a tab into another group; each group has its own tab bar.
+
+**Why this priority**: Reading code next to the agent's chat is the common case the two-pane split does not cover.
+
+**Independent Test**: With Chat and `orders.rs` open, drag `orders.rs` over the right 30% of the center: a drop zone shows "Drop to split right"; release; two groups, each with its own tab bar; close `orders.rs`; the group goes away.
+
+**Acceptance Scenarios**:
+
+1. **Given** a tab dragged over the center, **When** it is over the left, right or bottom 30%, **Then** a drop zone shows the side it would split to ("Drop to split right"); over the middle, the zone says the tab moves into that group.
+2. **Given** a drop on a side zone, **When** released, **Then** a new group opens on that side with the tab; a drop in the middle moves the tab into that group.
+3. **Given** groups, **When** they render, **Then** each has its own tab bar and the focused group has the blue (`primary`) top line; at most 3 groups stand side by side, and a drop that would make a fourth moves the tab instead.
+4. **Given** the last tab of a group is closed or moved out, **When** that happens, **Then** the group is removed and its space goes to its neighbours.
+5. **Given** "Split right" in the tab bar, "Split Right / Left / Down" or "Move to Other Group" in a tab's context menu (`018-editor`), **When** chosen, **Then** they do the same without dragging.
+6. **Given** the border between two groups, **When** dragged, **Then** it resizes them with the handle of `003-main-shell` User Story 6.
+
 ### Edge Cases
 
 - A window too narrow for two panes plus the left sidebar: below the minimum width of `003-main-shell` the window may clip, as there.
@@ -111,6 +136,10 @@ Part B. Each pane runs its own session: the chat streams and asks for approvals,
 - **FR-008**: Permission decisions in a pane MUST go to that pane's session only, and Coris MUST NOT approve on the user's behalf (constitution III).
 - **FR-009**: Closing the split MUST NOT stop any session.
 - **FR-010**: The split and its pane assignment MUST be saved with the workspace's layout, not in the workspace file (`docs/ARCHITECTURE.md`, Workspace).
+- **FR-011**: (design `e26a2e6`) The center MUST hold up to 3 editor groups, split right, left or down, each with its own tab bar.
+- **FR-012**: Any tab (chat, terminal, file, Git Graph, diff) MUST be able to move between groups; a session's chat MUST stay in only one group at a time.
+- **FR-013**: An empty group MUST be removed.
+- **FR-014**: The groups, their tabs and sizes MUST be saved per workspace with the split (FR-010).
 
 ### Key Entities
 
@@ -119,7 +148,7 @@ Part B. Each pane runs its own session: the chat streams and asks for approvals,
 
 ## Out of scope
 
-More than two panes, splitting top and bottom, splitting the editor or Git Graph into panes (the design shows chat and terminal only), dragging tabs between windows.
+More than two panes, splitting top and bottom, splitting the editor or Git Graph into panes (the design shows chat and terminal only) — all three superseded by User Story 4 (design `e26a2e6`); dragging tabs between windows.
 
 ## Deviations from the design
 

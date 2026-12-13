@@ -4,13 +4,13 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented
+**Status**: Implemented; `AgentFlow.dc.html` card 7 (design `8ccec54`) specified, not built: User Story 5, FR-012 to FR-014
 
 **Input**: The General page of Settings: startup, files (auto save, ignored files, unsaved tabs), notifications, defaults for new sessions (agent, worktree or folder, worktree location, branch prefix, cleanup after merge), updates and privacy, with the User / Workspace / folder scope and settings marked "user only". Depends on `007-settings` (the Settings tab, navigation and scope chips); its values feed `006-new-session`, `009-welcome`, `010-search`, `012-main-window-controls` and `013-dialogs`.
 
 **Design reference**: `corisdev/coris-design` @ `8ccec54` (synced 2026-12-13 from `c6021cd`: the scope chips now switch scope, with set-here dots, "From …" labels, Reset and locked user-only sections)
 
-**Screens**: `screens/SettingsGeneral.dc.html`
+**Screens**: `screens/SettingsGeneral.dc.html` (unchanged at `b0b3d17` but for the menu labels of the title bar); `screens/AgentFlow.dc.html` card 7 (system notification and sound)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -28,6 +28,11 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - Q: How real are the notification rows, with no system notifications in Coris yet? → A: real system notifications through `notify-rust` (macOS and Linux), sent when a session not on screen needs approval and when a session finishes or fails while Coris is in the background; "Play a sound" uses the notification's default system sound; the chips name "System notification" and open no menu.
 - Q: Does "Remove worktree after merge" remove worktrees by itself? → A: yes, safely: when Coris reads the branches again (fetch, refresh, start), a session's worktree is removed if its branch is merged into the session's base, the worktree has no uncommitted changes and the session is not running; the branch is kept and a notice says what was removed.
 - Q: Does the "Default agent ▾" chip open a menu, though the design does not draw one? → A: yes, a dropdown listing the registry's agents (built-in and user-added), those not installed dimmed as in New session; the notification chips open nothing (a deviation from the design).
+
+### Session 2026-12-13 (design `8ccec54`: `AgentFlow.dc.html` card 7)
+
+- Q: The board asks for "a new page or group: Settings › Notifications" with one choice per event. Page or group? → A: [NEEDS CLARIFICATION: recommended: keep the NOTIFICATIONS · USER ONLY group of this page and give it the board's four rows, since the interactive Settings screens do not draw a Notifications page yet; a separate page only once the design draws it.]
+- Q: Which events? → A: Four rows: "Agent needs you" (a permission request or a question), "Agent finished a turn", "Agent failed", each Always / When Coris is in the background (default) / Never, and "Play a sound", Off by default. They replace the two dropdown chips and the switch of User Story 3, scenario 1.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -90,6 +95,27 @@ The developer decides how Coris tells them an agent needs them, and what Coris s
 
 ---
 
+### User Story 5 - System notifications per event (Priority: P2)
+
+*`AgentFlow.dc.html` card 7. Not built yet.*
+
+The developer works in another app while an agent runs; the operating system tells them when the agent needs them, finishes or fails, and lets them allow a request without switching back.
+
+**Why this priority**: Agents run for minutes; without a notification the user polls the window.
+
+**Independent Test**: Set "Agent needs you" to "When Coris is in the background", switch to another app, let the fake agent ask for permission: a system notification "<agent> needs your approval" appears with Allow once and Open; Allow once answers the request and Coris stays in the background.
+
+**Acceptance Scenarios**:
+
+1. **Given** NOTIFICATIONS · USER ONLY, **When** it renders, **Then** it lists "Agent needs you", "Agent finished a turn" and "Agent failed", each with a chip Always / When Coris is in the background / Never (default: in the background, "Agent failed" drawn as Always in the sample), and "Play a sound" with Off (default) / On.
+2. **Given** an event whose setting allows it, **When** a session asks for permission, asks a question, finishes a turn or fails, **Then** a system notification shows the agent, what happened and the session's title with what it wants ("Add refund endpoint · wants to run cargo test -p api refund").
+3. **Given** a notification, **When** the user clicks it, **Then** Coris comes to the front with that session selected.
+4. **Given** a permission notification on a system that allows buttons, **When** the user presses "Allow once", **Then** the request is answered with the agent's allow-once option, exactly as the card's button would, without opening Coris; "Open" brings Coris to the session. No other option (Always allow, Deny) is offered from the notification.
+5. **Given** Coris in the foreground, **When** an event happens, **Then** the in-app toasts stay as they are and the system notification follows the setting (only "Always" shows it).
+6. **Given** "Play a sound" On, **When** a notification is shown, **Then** the system's notification sound plays with it.
+
+---
+
 ### User Story 4 - The settings are saved and take effect (Priority: P2)
 
 Part B. Each control reads its resolved value, writes changes to the selected scope at once, and the feature that owns the setting follows it.
@@ -139,6 +165,9 @@ Part B. Each control reads its resolved value, writes changes to the selected sc
 - **FR-009**: Nothing from a folder MUST run because of a setting on this page (constitution III).
 - **FR-010**: Coris MUST contact the network for updates only when "Check now" is pressed, and MUST send nothing but the request for the release list.
 - **FR-011**: System notifications MUST go through one dependency, `notify-rust`, pinned in `[workspace.dependencies]` and used only in `coris_ui`; when the system refuses a notification, Coris carries on without it.
+- **FR-012**: (card 7) Each event MUST be decided by its own setting, Always / When Coris is in the background / Never, kept in the user layer only.
+- **FR-013**: A notification's "Allow once" MUST answer only the request it was shown for and only if that request is still pending; a request already decided or cancelled MUST NOT be answered again.
+- **FR-014**: Notifications MUST NOT carry file contents or command output beyond the one-line description of the request.
 
 ### Key Entities
 
