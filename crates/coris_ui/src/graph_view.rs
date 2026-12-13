@@ -1486,7 +1486,11 @@ fn menu_rule() -> impl IntoElement {
         .bg(color(theme::BORDER_STRONG))
 }
 
-fn menu_item(id: String, label: String, active: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(crate) fn menu_item(
+    id: String,
+    label: String,
+    active: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(ElementId::Name(id.into()))
         .h(size(theme::MENU_ITEM_HEIGHT))

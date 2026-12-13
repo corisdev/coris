@@ -1,0 +1,382 @@
+//! The session header's "⋯" menu: rename, copy, export, clear, compact, archive.
+//!
+//! The logic lives in `coris_agent` (`to_markdown`, `before_clear_copy`) and
+//! in `AgentSessions` (rename, clear); this file draws the menu and forwards
+//! the choices.
+
+use std::rc::Rc;
+
+use coris_agent::{OutgoingMessage, SessionId, SessionInfo};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, deferred, div,
+};
+
+use crate::Shell;
+use crate::composer::ComposerMenu;
+use crate::dialog::{self, Destructive};
+use crate::graph_view::menu_item;
+use crate::theme::{self, color, size};
+use crate::widgets::icon;
+
+/// What the menu offers, in the order of `contracts/ui.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    Rename,
+    Copy,
+    Export,
+    Clear,
+    Compact,
+    Archive,
+    Delete,
+}
+
+impl Item {
+    fn label(self) -> &'static str {
+        match self {
+            Item::Rename => "Rename\u{2026}",
+            Item::Copy => "Copy transcript",
+            Item::Export => "Export as Markdown\u{2026}",
+            Item::Clear => "Clear conversation\u{2026}",
+            Item::Compact => "Compact conversation",
+            Item::Archive => "Archive session",
+            Item::Delete => "Delete session",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Item::Rename => "session-menu-rename",
+            Item::Copy => "session-menu-copy",
+            Item::Export => "session-menu-export",
+            Item::Clear => "session-menu-clear",
+            Item::Compact => "session-menu-compact",
+            Item::Archive => "session-menu-archive",
+            Item::Delete => "session-menu-delete",
+        }
+    }
+}
+
+/// The items for a session: a read-only copy offers only Copy, Export and
+/// Delete; Compact only with a `compact` command (FR-016).
+pub(crate) fn items(info: &SessionInfo) -> Vec<Vec<Item>> {
+    if info.read_only {
+        return vec![vec![Item::Copy, Item::Export, Item::Delete]];
+    }
+    let mut groups = vec![vec![Item::Rename, Item::Copy, Item::Export]];
+    let mut conversation = vec![Item::Clear];
+    if info.commands.iter().any(|c| c.name == "compact") {
+        conversation.push(Item::Compact);
+    }
+    groups.push(conversation);
+    groups.push(vec![Item::Archive]);
+    groups
+}
+
+/// The "⋯" button after the usage button and, when open, its popover.
+pub(crate) fn button(
+    info: &SessionInfo,
+    menu: Option<ComposerMenu>,
+    renaming: Option<&gpui_kit::Entity<InputState>>,
+    can_clear: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let open = menu == Some(ComposerMenu::Session);
+    let toggle = info.id.clone();
+    let popover = open.then(|| {
+        let mut list = div()
+            .id("session-menu")
+            .absolute()
+            .right_0()
+            .top(size(theme::USAGE_TOP))
+            .w(size(theme::MENU_WIDTH))
+            .py(size(theme::SPACE_4))
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_POPOVER))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .shadow_lg()
+            .occlude()
+            .text_size(size(theme::TEXT_BASE))
+            .text_color(color(theme::FOREGROUND));
+        if let Some(input) = renaming {
+            list = list.child(
+                div()
+                    .p(size(theme::SPACE_8))
+                    .child(Input::new(input).id("session-rename")),
+            );
+            return deferred(list.test_support());
+        }
+        for (n, group) in items(info).into_iter().enumerate() {
+            if n > 0 {
+                list = list.child(
+                    div()
+                        .h(px_one())
+                        .my(size(theme::SPACE_4))
+                        .bg(color(theme::BORDER_STRONG)),
+                );
+            }
+            for item in group {
+                let id = info.id.clone();
+                let enabled = item != Item::Clear || can_clear;
+                if !enabled {
+                    list = list.child(
+                        div()
+                            .id(item.id())
+                            .aria_label(item.label())
+                            .h(size(theme::MENU_ITEM_HEIGHT))
+                            .px(size(theme::SPACE_10))
+                            .flex()
+                            .items_center()
+                            .opacity(theme::DISABLED_OPACITY)
+                            .child(item.label())
+                            .test_support(),
+                    );
+                    continue;
+                }
+                list = list.child(
+                    menu_item(item.id().into(), item.label().into(), false)
+                        .aria_label(item.label())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.run_session_item(&id, item, window, cx)
+                        }))
+                        .test_support(),
+                );
+            }
+        }
+        deferred(list.test_support())
+    });
+    div()
+        .relative()
+        .flex()
+        .child(
+            div()
+                .id("session-more")
+                .w(size(theme::USAGE_BUTTON_WIDTH))
+                .h(size(theme::USAGE_BUTTON_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_ICON_BUTTON))
+                .cursor_pointer()
+                .when(open, |b| b.bg(color(theme::ELEVATED)))
+                .hover(|b| b.bg(color(theme::ELEVATED)))
+                .child(icon(
+                    IconName::Ellipsis,
+                    theme::ICON_SIZE_SMALL,
+                    if open {
+                        theme::FOREGROUND_BRIGHT
+                    } else {
+                        theme::MUTED
+                    },
+                ))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_composer_menu(&toggle, ComposerMenu::Session, cx)
+                }))
+                .test_support(),
+        )
+        .children(popover)
+        .into_any_element()
+}
+
+fn px_one() -> gpui_kit::Pixels {
+    gpui_kit::px(1.)
+}
+
+/// A file name for the export: the title without path separators.
+fn file_name(title: &str) -> String {
+    let clean: String = title
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("{}.md", clean.trim())
+}
+
+impl Shell {
+    pub(crate) fn run_session_item(
+        &mut self,
+        id: &SessionId,
+        item: Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            Item::Rename => self.begin_rename(id, window, cx),
+            Item::Copy => {
+                self.close_composer_menu(id, cx);
+                if let Some(markdown) = self.agents.read(cx).transcript(id) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+                }
+            }
+            Item::Export => {
+                self.close_composer_menu(id, cx);
+                self.export_transcript(id, window, cx);
+            }
+            Item::Clear => {
+                self.close_composer_menu(id, cx);
+                self.confirm_clear(id, window, cx);
+            }
+            Item::Compact => {
+                self.close_composer_menu(id, cx);
+                let id = id.clone();
+                let result = self.agents.update(cx, |agents, cx| {
+                    let message = OutgoingMessage {
+                        text: "/compact".into(),
+                        ..Default::default()
+                    };
+                    agents.send_message(&id, message, false, cx)
+                });
+                if let Err(message) = result {
+                    window.push_notification(Notification::warning(message), cx);
+                }
+            }
+            Item::Archive => {
+                self.close_composer_menu(id, cx);
+                self.agents.update(cx, |agents, cx| agents.close(id, cx));
+            }
+            Item::Delete => {
+                self.close_composer_menu(id, cx);
+                self.agents.update(cx, |agents, cx| agents.delete(id, cx));
+            }
+        }
+    }
+
+    /// Rename…: the menu turns into an input holding the title; Enter keeps
+    /// the name, Escape (or leaving) cancels.
+    fn begin_rename(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self
+            .agents
+            .read(cx)
+            .session(id)
+            .map(|s| s.info.title.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let target = id.clone();
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let name = input.read(cx).value().to_string();
+                    this.agents.update(cx, |agents, cx| {
+                        agents.rename(&target, &name, cx);
+                        if let Some(s) = agents.session_mut(&target) {
+                            s.renaming = None;
+                            s.menu = None;
+                        }
+                        cx.notify();
+                    });
+                }
+                InputEvent::Blur => {
+                    this.agents.update(cx, |agents, cx| {
+                        if let Some(s) = agents.session_mut(&target) {
+                            s.renaming = None;
+                        }
+                        cx.notify();
+                    });
+                }
+                _ => {}
+            },
+        );
+        self.agents.update(cx, |agents, cx| {
+            if let Some(s) = agents.session_mut(id) {
+                s.renaming = Some((input.clone(), subscription));
+            }
+            cx.notify();
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Export as Markdown…: a save dialog named after the title; the file
+    /// is written there and nowhere else (FR-014).
+    fn export_transcript(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let agents = self.agents.read(cx);
+        let (Some(markdown), Some(session)) = (agents.transcript(id), agents.session(id)) else {
+            return;
+        };
+        let start = session.info.folder.clone();
+        let name = file_name(&session.info.title);
+        let rx = cx.prompt_for_new_path(&start, Some(&name));
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let written = std::fs::write(&path, markdown);
+                cx.update(|window, cx| {
+                    if let Err(e) = written {
+                        let text = format!("Could not write {}: {e}", path.display());
+                        window.push_notification(Notification::warning(text), cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Clear conversation…: asks first (`013-dialogs`).
+    pub(crate) fn confirm_clear(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agents = self.agents.read(cx);
+        if !agents.can_clear(id) {
+            return;
+        }
+        let agent = agents
+            .session(id)
+            .map(|s| s.info.agent_name.clone())
+            .unwrap_or_default();
+        let this = cx.entity().downgrade();
+        let id = id.clone();
+        let on_confirm: dialog::Action = Rc::new(move |window, cx| {
+            let id = id.clone();
+            this.update(cx, |this, cx| this.clear_session(&id, window, cx))
+                .ok();
+        });
+        dialog::destructive(
+            Destructive {
+                title: "Clear this conversation?".into(),
+                names: Vec::new(),
+                consequence: format!(
+                    "{agent} starts again with an empty context. Files, the branch and the worktree are kept."
+                )
+                .into(),
+                confirm: "Clear".into(),
+                on_confirm,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn clear_session(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self
+            .agents
+            .read(cx)
+            .session(id)
+            .map(|s| s.info.agent_name.clone())
+        else {
+            return;
+        };
+        let composer = self.new_composer(&agent, window, cx);
+        self.agents
+            .update(cx, |agents, cx| agents.clear(id, composer, cx));
+    }
+}

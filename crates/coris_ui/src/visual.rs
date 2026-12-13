@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -348,8 +348,28 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             "model" => Some(crate::composer::ComposerMenu::Model),
             "mode" => Some(crate::composer::ComposerMenu::Mode),
             "usage" => Some(crate::composer::ComposerMenu::Usage),
+            "more" => Some(crate::composer::ComposerMenu::Session),
             _ => None,
         };
+        // `chat=queue` queues two messages and fills the context to 90%.
+        if query == "queue" {
+            cx.update(|cx| {
+                agents.update(cx, |a, _| {
+                    if let Some(s) = a.session_mut(&id) {
+                        for text in ["Also update the changelog", "Then run the tests"] {
+                            s.info.queue.push(
+                                coris_agent::OutgoingMessage {
+                                    text: text.into(),
+                                    ..Default::default()
+                                },
+                                coris_agent::QueueKind::AfterTurn,
+                            );
+                        }
+                        s.info.usage.context = Some((180_000, 200_000));
+                    }
+                })
+            });
+        }
         if query == "usage" {
             cx.update(|cx| {
                 agents.update(cx, |a, _| {

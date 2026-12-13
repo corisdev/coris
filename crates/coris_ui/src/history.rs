@@ -53,6 +53,10 @@ struct Row {
     at: u64,
     state: Option<SessionState>,
     selected: bool,
+    /// Closed by the user (or a copy from before Clear).
+    archived: bool,
+    /// A copy from before Clear: no Unarchive.
+    read_only: bool,
 }
 
 /// The age of a row: "now", "4m", "1h", "yesterday", "3d", "2w".
@@ -181,6 +185,8 @@ impl Shell {
                 },
                 state: Some(s.info.state.clone()),
                 selected: selected == Some(&s.info.id),
+                archived: s.info.closed,
+                read_only: s.info.read_only,
             })
             .collect();
         for (agent, folder, session) in agents.listed() {
@@ -197,6 +203,8 @@ impl Shell {
                 at: session.updated_at.unwrap_or(0),
                 state: None,
                 selected: false,
+                archived: false,
+                read_only: false,
                 target: Target::Listed {
                     agent,
                     folder,
@@ -346,6 +354,8 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
             HistoryTab::Workspace => format!("{} \u{b7} {}", row.folder, row.agent),
         };
         let target = row.target.clone();
+        let unarchive_target = row.target.clone();
+        let (archived, read_only) = (row.archived, row.read_only);
         list = list.child(
             div()
                 .id(ElementId::Name(format!("history-row-{index}").into()))
@@ -378,6 +388,32 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                         }))
                         .child(row.title),
                 )
+                .when(archived, |r| {
+                    r.child(
+                        div()
+                            .id(ElementId::Name(format!("history-archived-{index}").into()))
+                            .aria_label("Archived")
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child("Archived")
+                            .test_support(),
+                    )
+                })
+                .when(archived && !read_only, |r| {
+                    r.child(
+                        div()
+                            .id(ElementId::Name(format!("history-unarchive-{index}").into()))
+                            .aria_label("Unarchive")
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::PRIMARY))
+                            .child("Unarchive")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_history_row(unarchive_target.clone(), window, cx)
+                            }))
+                            .test_support(),
+                    )
+                })
                 .child(
                     div()
                         .text_size(size(theme::TEXT_BRANCH))
