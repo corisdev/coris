@@ -398,7 +398,6 @@ impl SearchPanel {
     }
 
     /// Puts `query` in the field and searches for it.
-    #[cfg(feature = "visual-test")]
     pub fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         let query = query.to_string();
         self.input

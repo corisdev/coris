@@ -96,6 +96,18 @@ pub const CATALOGUE: &[CatalogueAction] = {
     &[
         entry("palette::TogglePalette", "Open command palette", General),
         entry("palette::OpenCommands", "Show all commands", General),
+        entry(
+            "palette::OpenRecent",
+            "Open recent folders and workspaces",
+            General,
+        ),
+        entry(
+            "palette::GoToSymbolInEditor",
+            "Go to symbol in editor",
+            General,
+        ),
+        entry("palette::GoBack", "Go back", General),
+        entry("palette::GoForward", "Go forward", General),
         entry("settings::OpenSettings", "Open settings", General),
         entry(
             "shell::ToggleSessionsSidebar",
@@ -1093,7 +1105,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn every_catalogue_action_exists_and_is_bound_but_new_session(cx: &mut TestAppContext) {
+    fn every_catalogue_action_exists_and_is_bound_but_new_session_and_the_box_click(
+        cx: &mut TestAppContext,
+    ) {
         let _o = open_with(cx, "");
         cx.update(|cx| {
             for item in CATALOGUE {
@@ -1106,7 +1120,10 @@ mod tests {
             for d in default_bindings(cx) {
                 assert_eq!(
                     d.keys.is_none(),
-                    d.action == "agent::NewSession",
+                    matches!(
+                        d.action.as_str(),
+                        "agent::NewSession" | "palette::TogglePalette"
+                    ),
                     "{} has {:?}",
                     d.action,
                     d.keys
@@ -1139,16 +1156,7 @@ mod tests {
     fn go_to_file_opens_the_palette_on_files(cx: &mut TestAppContext) {
         let o = open_with(cx, "");
         press(cx, o.window, palette::FILES_KEY);
-        assert!(present(cx, o.window, "palette"));
-        assert!(cx.update(|cx| {
-            o.shell
-                .read(cx)
-                .palette
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .only_files
-        }));
+        assert!(present(cx, o.window, "quick-pick"));
     }
 
     #[gpui_kit::test]
@@ -1193,11 +1201,11 @@ mod tests {
             px(theme::KEYMAP_GROUP_HEIGHT)
         );
         assert_eq!(
-            height(cx, &o, &row("palette::TogglePalette")),
+            height(cx, &o, &row("palette::GoToFile")),
             px(theme::KEYMAP_ROW_HEIGHT)
         );
         assert_eq!(
-            height(cx, &o, &element_id("keymap-keys", "palette::TogglePalette")),
+            height(cx, &o, &element_id("keymap-keys", "palette::GoToFile")),
             px(theme::KEYMAP_KEY_SIZE)
         );
         let search = with(cx, o.window, |w, _| w.find("keymap-search").bounds().size);
@@ -1248,9 +1256,12 @@ mod tests {
 
         type_search(cx, &o, "");
         focus_search(cx, &o);
-        press(cx, o.window, palette::TOGGLE_KEY);
-        assert!(!present(cx, o.window, "palette"), "the keys search instead");
-        assert!(present(cx, o.window, &row("palette::TogglePalette")));
+        press(cx, o.window, palette::FILES_KEY);
+        assert!(
+            !present(cx, o.window, "quick-pick"),
+            "the keys search instead"
+        );
+        assert!(present(cx, o.window, &row("palette::GoToFile")));
         assert!(!present(cx, o.window, &row("split::SplitRight")));
         assert!(present(cx, o.window, "keymap-search-keys"));
     }
@@ -1346,11 +1357,11 @@ mod tests {
 
         click(cx, o.window, &element_id("keymap-keys", action));
         // Recording takes the palette's keys instead of opening it.
-        press(cx, o.window, palette::TOGGLE_KEY);
-        assert!(!present(cx, o.window, "palette"));
+        press(cx, o.window, palette::FILES_KEY);
+        assert!(!present(cx, o.window, "quick-pick"));
         cx.executor().advance_clock(Duration::from_millis(300));
         press(cx, o.window, "s");
-        assert_eq!(written(&o)[0].keys, format!("{} s", palette::TOGGLE_KEY));
+        assert_eq!(written(&o)[0].keys, format!("{} s", palette::FILES_KEY));
         assert!(!present(cx, o.window, "keymap-recording"));
     }
 
@@ -1380,10 +1391,10 @@ mod tests {
             cx,
             &format!(
                 r#"[ {{ "keys": "{}", "action": "palette::OpenCommands" }} ]"#,
-                palette::TOGGLE_KEY
+                palette::FILES_KEY
             ),
         );
-        press(cx, o.window, palette::TOGGLE_KEY);
+        press(cx, o.window, palette::FILES_KEY);
         assert_eq!(palette_query(cx, &o).as_deref(), Some(">"));
     }
 

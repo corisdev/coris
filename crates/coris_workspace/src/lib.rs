@@ -10,6 +10,7 @@
 //! is run.
 
 mod file;
+pub mod nav;
 pub mod palette;
 mod paths;
 mod state;

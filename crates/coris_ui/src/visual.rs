@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -183,13 +183,19 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         })
         .expect("the window is open");
     }
-    // `palette=query` opens the command palette on that query (`008`).
-    if view == "palette" {
+    // `palette=query` opens the quick pick on that query; `quick-pick=<mode>`
+    // opens it in the Files, Commands or Recent mode (`008`).
+    if view == "palette" || view == "quick-pick" {
         cx.update_window(window.into(), |_, window, cx| {
-            shell.update(cx, |shell, cx| {
-                shell.toggle_palette(window, cx);
-                if let Some(palette) = shell.palette.clone() {
-                    palette.update(cx, |p, cx| p.set_query(query, window, cx));
+            shell.update(cx, |shell, cx| match (view, query) {
+                ("quick-pick", "commands") => shell.open_palette_commands(window, cx),
+                ("quick-pick", "recent") => shell.open_palette_recent(window, cx),
+                ("quick-pick", _) => shell.open_palette_files(window, cx),
+                _ => {
+                    shell.toggle_palette(window, cx);
+                    if let Some(palette) = shell.palette.clone() {
+                        palette.update(cx, |p, cx| p.set_query(query, window, cx));
+                    }
                 }
             })
         })

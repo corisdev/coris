@@ -40,9 +40,12 @@ pub const KEYS_FOR_PROGRAMS: &[&str] = &[
     "ctrl-shift-f",
     "ctrl-shift-g",
     "ctrl-enter",
-    "ctrl-k",
     "ctrl-shift-p",
     "ctrl-p",
+    "ctrl-shift-o",
+    "ctrl-r",
+    "alt-left",
+    "alt-right",
     "ctrl-b",
     "ctrl-alt-b",
 ];
@@ -52,7 +55,15 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(SHOW_KEY, ShowTerminal, Some(editing::CONTEXT)),
         KeyBinding::new(NEW_KEY, NewTerminal, Some(editing::CONTEXT)),
     ]);
-    if !cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
+        // Open Recent is ⌃R on every platform (`008`), and a shell uses ⌃R for
+        // its reverse search.
+        cx.bind_keys([KeyBinding::new(
+            "ctrl-r",
+            NoAction,
+            Some(terminal_view::CONTEXT),
+        )]);
+    } else {
         for key in KEYS_FOR_PROGRAMS {
             cx.bind_keys([KeyBinding::new(key, NoAction, Some(terminal_view::CONTEXT))]);
         }
@@ -868,6 +879,23 @@ mod tests {
         cx.dispatch_action(o.window.into(), Copy);
         let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
         assert!(copied.is_some_and(|t| t.contains("^[[200~one")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn ctrl_r_reaches_a_focused_terminal(cx: &mut TestAppContext) {
+        let o = start(cx);
+        open_terminal(cx, o.window);
+        let released = cx.update(|cx| {
+            cx.key_bindings().borrow().bindings().any(|b| {
+                b.action().name().contains("NoAction")
+                    && b.keystrokes().first().is_some_and(|k| {
+                        let k = k.inner();
+                        k.key == "r" && k.modifiers.control && !k.modifiers.platform
+                    })
+            })
+        });
+        assert!(released, "ctrl-r is released to the program");
     }
 
     #[cfg(not(target_os = "macos"))]

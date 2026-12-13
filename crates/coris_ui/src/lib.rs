@@ -185,7 +185,7 @@ fn apply_theme(cx: &mut App) {
     });
 }
 
-fn open_main_window(boot: Boot, cx: &mut App) {
+pub(crate) fn open_main_window(boot: Boot, cx: &mut App) {
     let bounds = Bounds::centered(
         None,
         gpui_kit::size(size(theme::WINDOW_WIDTH), size(theme::WINDOW_HEIGHT)),
@@ -270,6 +270,10 @@ pub struct Shell {
     palette_recent: Vec<coris_workspace::palette::ItemKey>,
     /// The palette's SYMBOLS; filled by language servers from `019-lsp`.
     palette_symbols: Vec<palette::PaletteSymbol>,
+    /// The places this window showed, for Go Back and Go Forward (`008`).
+    nav: coris_workspace::nav::History,
+    /// Going back or forward is showing a place: it is not a new one.
+    nav_replaying: bool,
     /// A commit message asked of a session: its id, the repository root and
     /// where the session's entries stood when the prompt went (`004` FR-014).
     asked_message: Option<(coris_agent::SessionId, PathBuf, usize)>,
@@ -402,6 +406,8 @@ impl Shell {
             file_index: Vec::new(),
             palette_recent: Vec::new(),
             palette_symbols: Vec::new(),
+            nav: coris_workspace::nav::History::default(),
+            nav_replaying: false,
             asked_message: None,
             sessions_hidden: false,
             right_hidden: false,
@@ -579,9 +585,12 @@ impl Shell {
 
     pub(crate) fn select_center(&mut self, tab: CenterTab, cx: &mut Context<Self>) {
         if tab != self.center {
+            // Leaving a file: its place keeps the line the caret was on.
+            self.nav_sync(cx);
             self.previous = self.center;
         }
         self.center = tab;
+        self.record_place(cx);
         cx.notify();
     }
 
@@ -666,6 +675,20 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &palette::GoToFile, window, cx| {
                 this.open_palette_files(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &palette::OpenRecent, window, cx| {
+                this.open_palette_recent(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &palette::GoToSymbolInEditor, window, cx| {
+                    this.open_palette_symbols(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &palette::GoBack, window, cx| this.go_back(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &palette::GoForward, window, cx| this.go_forward(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &agent_sessions::NewSession, window, cx| {
                     this.open_new_session(window, cx)
@@ -726,6 +749,7 @@ impl Render for Shell {
                 &self.mark,
                 &self.workspace,
                 &self.agents,
+                (self.nav.can_back(), self.nav.can_forward()),
                 cx,
             ))
             .children(self.banner(cx).as_ref().map(banner::render))

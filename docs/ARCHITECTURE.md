@@ -29,7 +29,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching and recents, reading GitHub's release list for the update check (`updates`). | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), reading GitHub's release list for the update check (`updates`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
@@ -84,27 +84,37 @@ trusted.
 
 ### Command palette
 
-Ctrl K (⌘K) opens one field over sessions, files, symbols and commands;
-Ctrl Shift P (⌘⇧P) opens it on `>`, commands only (`008-command-palette`).
+The quick pick (`008-command-palette`) has three modes. Ctrl P (⌘P) opens
+Files: sessions and files, with the prefixes `>` (commands), `%` (text in
+files), `#` (sessions), `@` (symbols of the active file) and `?` (help).
+Ctrl Shift P (⌘⇧P) opens it on `>`. Ctrl R opens Recent, the folders and
+workspaces opened before. Ctrl K is free. The command center in the title bar
+shows the open folder and opens the same quick pick, beside Back and Forward.
 The logic is split by layer:
 
-- `coris_workspace::palette` parses the query (`>`, `@`), scores names with an
-  in-house subsequence matcher, ranks each group (best 50) and orders the
-  recent items. Items arrive as plain strings and paths (`ItemKey`,
-  `Candidate`), so the crate depends on no other core crate.
+- `coris_workspace::palette` parses the query (`Mode`, `Scope`), scores names
+  with an in-house subsequence matcher, ranks each group (best 50) and orders
+  the recent items and the commands. Items arrive as plain strings and paths
+  (`ItemKey`, `Candidate`), so the crate depends on no other core crate.
+- `coris_workspace::nav` is the Back/Forward history: places (a file and
+  line, or a session), at most 50, a jump of ten lines or more or a change of
+  file starts a new place. It is cleared when the workspace changes.
 - The state database keeps each workspace's ten most recent palette items
-  (`palette_recent`, schema 3); an empty query shows them.
+  (`palette_recent`, schema 3); an empty query shows them. Recent mode reads
+  the existing `recent` table (`StateStore::recent`, `forget_recent`) and
+  opens through `open_path_or_notify`, so unsaved tabs are asked about first.
 - `coris_project::files::list_files` walks a folder on worker threads with
   the Search tab's ignore rules and hands paths over in batches.
 - `coris_ui::palette` builds the candidates from the shell (sessions, the
   walked files, symbols, and a fixed table of commands whose bindings are
-  read from the window keymap), ranks on the background executor, keeps the
-  highlight on its item when results change, and acts on the chosen item.
+  read from the window keymap; an unavailable command is listed and says why
+  when chosen), ranks on the background executor, keeps the highlight on its
+  item when results change, and acts on the chosen item.
   The last finished walk of each folder is kept and shown at the next open
   while a new walk runs.
 
 Symbols come only from running language servers; until `019-lsp` the group
-is empty. Opening the palette starts nothing.
+is empty. Opening the quick pick starts nothing.
 
 ### Settings
 

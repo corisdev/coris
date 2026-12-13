@@ -69,6 +69,14 @@ pub struct RecentWorkspace {
     pub opened_at: i64,
 }
 
+impl RecentWorkspace {
+    /// A saved workspace (a `.coris-workspace` file), not a folder opened
+    /// alone.
+    pub fn is_workspace_file(&self) -> bool {
+        self.key.as_str().starts_with("file:")
+    }
+}
+
 pub struct StateStore {
     conn: Connection,
     read_only: bool,
@@ -506,6 +514,15 @@ mod tests {
         store.set_trusted(&api, false).unwrap();
         assert!(!store.is_trusted(&sub).unwrap());
         assert!(store.trusted_folders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_recent_entry_knows_whether_it_is_a_workspace_file() {
+        let mut entry = recent("one", 1);
+        entry.key = WorkspaceKey::file(Path::new("/nowhere/x.coris-workspace"));
+        assert!(entry.is_workspace_file());
+        entry.key = WorkspaceKey::folder(Path::new("/nowhere/x"));
+        assert!(!entry.is_workspace_file());
     }
 
     #[test]
