@@ -110,6 +110,7 @@ impl Shell {
             SettingsSection::Keymap => self.keymap_page(cx),
             SettingsSection::General => self.general_page(cx),
             SettingsSection::Git => self.git_page(cx),
+            SettingsSection::Permissions => self.permissions_page(cx),
             other => placeholder(other).into_any_element(),
         };
         div()
@@ -497,12 +498,14 @@ mod tests {
         assert!(label(cx, o.window, "settings-nav-general").ends_with("(current)"));
         assert!(present(cx, o.window, "general-page"));
         assert!(!present(cx, o.window, "settings-agents"));
-        for id in ["settings-nav-permissions", "settings-nav-appearance"] {
-            click(cx, o.window, id);
-            assert!(label(cx, o.window, id).ends_with("(current)"));
-            assert!(present(cx, o.window, "settings-placeholder"));
-            assert!(!present(cx, o.window, "settings-agents"));
-        }
+        // Permissions has its page (`015`).
+        click(cx, o.window, "settings-nav-permissions");
+        assert!(present(cx, o.window, "perm-page"));
+        let id = "settings-nav-appearance";
+        click(cx, o.window, id);
+        assert!(label(cx, o.window, id).ends_with("(current)"));
+        assert!(present(cx, o.window, "settings-placeholder"));
+        assert!(!present(cx, o.window, "settings-agents"));
         // Git has its page (`026`), between Permissions and Appearance.
         let y = |cx: &mut TestAppContext, id: &str| bounds(cx, o.window, id).origin.y;
         let git = y(cx, "settings-nav-git");

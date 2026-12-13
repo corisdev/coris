@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|general[=user]|git[=user]|keymap|palette[=query]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -151,6 +151,20 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                 let folder = shell.workspace.projects.first().map(|p| p.root.clone());
                 let root = folder.filter(|_| query != "user");
                 shell.open_git_settings(root, window, cx);
+            })
+        })
+        .expect("the window is open");
+    }
+    // `permissions` shows the user's scope (`015`).
+    if view == "permissions" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_settings(cx);
+                shell.select_settings_section(
+                    crate::settings_view::SettingsSection::Permissions,
+                    window,
+                    cx,
+                );
             })
         })
         .expect("the window is open");
