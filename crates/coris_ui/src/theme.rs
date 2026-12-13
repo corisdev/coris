@@ -143,6 +143,12 @@ pub const INDICATOR_THICKNESS: f32 = 2.;
 /// The bar beside lines the agent wrote, in the open file.
 pub const AGENT_LINE_BAR_WIDTH: f32 = 3.;
 pub const TERMINAL_TAB_BAR_HEIGHT: f32 = 30.;
+/// The header of a pane in the split view (`011`).
+pub const PANE_HEADER_HEIGHT: f32 = 30.;
+/// The share of the center column's width an edge drop zone takes.
+pub const DROP_ZONE_SHARE: f32 = 0.25;
+/// The opacity of the primary tint over a drop zone a session is dragged over.
+pub const DROP_ZONE_ALPHA: f32 = 0.15;
 pub const TERMINAL_CURSOR_WIDTH: f32 = 8.;
 pub const TERMINAL_CURSOR_HEIGHT: f32 = 16.;
 /// The breadcrumb bar above the open file.

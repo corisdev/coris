@@ -179,11 +179,13 @@ impl Shell {
         layout.right_tab = tab_to_layout(self.right);
         self.files.read(cx).save_into(&mut layout);
         self.save_open_tabs(&mut layout, cx);
+        self.save_split(&mut layout, cx);
         let _ = self.state.save_layout(&key, &layout);
     }
 
     /// Applies the layout saved for the open workspace, if there is one.
     pub(crate) fn apply_saved_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.split = None;
         let Some(key) = self.workspace.key() else {
             return;
         };
@@ -194,6 +196,7 @@ impl Shell {
         self.files
             .update(cx, |files, cx| files.restore(&layout, cx));
         self.restore_open_tabs(&layout, window, cx);
+        self.restore_split(&layout, cx);
         cx.notify();
     }
 

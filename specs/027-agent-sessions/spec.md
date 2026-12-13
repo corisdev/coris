@@ -342,7 +342,7 @@ The developer reopens an older session from a history list, including one the ag
 | Row menu | Rename | No Rename | Not needed for the done-when; left for later |
 | Row (`4ec2942`) | No close button | A × over the row's top right on hover, and "Close session" in the menu | Asked for by the user; the design has no way to take a session out of the sidebar without deleting it |
 | Editor | Keep / Reject next to each agent hunk, ⌘Y / ⌘N | Agent hunks are marked in the gutter and tinted; one bar above the text, "Agent change K of N" with Keep ⌘Y and Reject ⌘N, acts on the hunk at or after the cursor. On Linux the keys are Ctrl+Shift+Y / Ctrl+Shift+N | One bar instead of buttons on each hunk; Ctrl+Y is Redo outside macOS |
-| Split view | Sessions bound to split panes (T053) | Not built | Blocked: `011-split-view` has a spec only, and the spec leaves the split itself to it. "Split right" in the tab bar is still a label |
+| Split view | Sessions bound to split panes (T053) | Built with `011-split-view`: the focused pane is the selected session; a terminal session's pane shows its terminal | — |
 | Idle stop | Only agents that can load | Idle processes stop after 30 min whatever the agent supports | Resume falls back to a new conversation with a notice |
 | Permission card | "Claude Code wants to run a command" | Title "<agent> wants to run a command" / "<agent> wants to edit a file" with the command or the path relative to the session's folder; other kinds keep the agent's title | As the design; the edit's diff is in the tool card just above |
 | New session dialog | 600 wide | 560 wide (`NEW_SESSION_WIDTH`); its height follows the content and the worktree row reads "Branch … from <base> ▾" | Width chosen in T005; base is cycled by click, not a list |

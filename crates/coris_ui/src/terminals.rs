@@ -62,6 +62,8 @@ pub struct TerminalTab {
     pub label: SharedString,
     /// A program other than the shell is running.
     pub busy: bool,
+    /// The terminal session this tab runs, if any (`011` R2).
+    pub session: Option<coris_agent::SessionId>,
 }
 
 pub struct TerminalList {
@@ -191,6 +193,7 @@ impl Shell {
             id,
             label: label.into(),
             busy: false,
+            session: None,
         });
         self.terminals.active = Some(id);
         self.terminals

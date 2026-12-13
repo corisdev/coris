@@ -20,6 +20,43 @@ use gpui_kit::assets::IconName;
 /// The hover group of a session row, for its close button.
 const ROW_GROUP: &str = "session-row";
 
+/// The workspace folders, by name and root.
+pub(crate) fn roots(shell: &Shell) -> Vec<(String, PathBuf)> {
+    shell
+        .workspace
+        .projects
+        .iter()
+        .map(|p| (p.name.clone(), p.root.clone()))
+        .collect()
+}
+
+/// The sidebar's order: each workspace folder's sessions, newest first, then
+/// an "Other" group for sessions outside them. The split (`011`) follows it.
+pub(crate) fn groups<'a, T>(
+    roots: &[(String, PathBuf)],
+    items: impl Iterator<Item = &'a T> + Clone,
+    info: impl Fn(&T) -> &SessionInfo,
+) -> Vec<(String, Vec<&'a T>)> {
+    let newest_first = |mut v: Vec<&'a T>| {
+        v.sort_by_key(|t| std::cmp::Reverse(info(t).created_at));
+        v
+    };
+    let mut groups: Vec<(String, Vec<&'a T>)> = roots
+        .iter()
+        .map(|(name, root)| {
+            let inside = items.clone().filter(|t| info(t).folder == *root).collect();
+            (name.clone(), newest_first(inside))
+        })
+        .collect();
+    let other: Vec<&'a T> = items
+        .filter(|t| !roots.iter().any(|(_, r)| *r == info(t).folder))
+        .collect();
+    if !other.is_empty() {
+        groups.push(("Other".into(), newest_first(other)));
+    }
+    groups
+}
+
 /// What a row shows, read before the listeners borrow the context.
 struct Row {
     info: SessionInfo,
@@ -53,28 +90,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .flex_col()
         .gap(size(theme::SPACE_2))
         .px(size(theme::SPACE_6));
-    let roots: Vec<(String, PathBuf)> = shell
-        .workspace
-        .projects
-        .iter()
-        .map(|p| (p.name.clone(), p.root.clone()))
-        .collect();
-    let mut groups: Vec<(String, Vec<&Row>)> = roots
-        .iter()
-        .map(|(name, root)| {
-            let mut sessions: Vec<&Row> = all.iter().filter(|s| s.info.folder == *root).collect();
-            sessions.sort_by_key(|s| std::cmp::Reverse(s.info.created_at));
-            (name.clone(), sessions)
-        })
-        .collect();
-    let mut other: Vec<&Row> = all
-        .iter()
-        .filter(|s| !roots.iter().any(|(_, r)| *r == s.info.folder))
-        .collect();
-    if !other.is_empty() {
-        other.sort_by_key(|s| std::cmp::Reverse(s.info.created_at));
-        groups.push(("Other".into(), other));
-    }
+    let groups = groups(&roots(shell), all.iter(), |row| &row.info);
     let mono = Fonts::mono(cx);
     let mut rows: Vec<AnyElement> = Vec::new();
     for (index, (name, sessions)) in groups.iter().enumerate() {
@@ -186,9 +202,12 @@ fn session_row(
 ) -> AnyElement {
     let id = session.info.id.clone();
     let menu_id = id.clone();
+    let drag = crate::split::DraggedSession {
+        id: id.clone(),
+        title: session.info.title.clone().into(),
+    };
     let mut card =
-        div()
-            .id(row_id("session", &id))
+        crate::chat::draggable(div().id(row_id("session", &id)), drag)
             .group(ROW_GROUP)
             .relative()
             .flex()
@@ -260,7 +279,7 @@ fn session_row(
                         .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            this.agents.update(cx, |a, cx| a.close(&id, cx));
+                            this.remove_session(&id, false, cx);
                         }))
                         .test_support(),
                 )

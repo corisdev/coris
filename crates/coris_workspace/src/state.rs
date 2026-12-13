@@ -407,7 +407,7 @@ mod tests {
         };
         layout
             .extra
-            .insert("split".into(), serde_json::json!({ "panes": 2 }));
+            .insert("later".into(), serde_json::json!({ "panes": 2 }));
         store.save_layout(&key, &layout).unwrap();
         assert_eq!(store.load_layout(&key).unwrap(), Some(layout.clone()));
         layout.right_tab = LayoutTab::Files;
