@@ -30,7 +30,7 @@ fn data_dir_from(env: impl Fn(&str) -> Option<OsString>, macos: bool) -> Option<
 }
 
 /// `~/.config/coris` (or `$XDG_CONFIG_HOME/coris`), on macOS too: it holds
-/// the user's `settings.toml`.
+/// the user's `settings.json`.
 pub fn user_config_dir() -> PathBuf {
     config_dir_from(|k| std::env::var_os(k)).unwrap_or_else(|| PathBuf::from(".coris-config"))
 }

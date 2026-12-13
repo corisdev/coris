@@ -2,7 +2,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
@@ -14,15 +14,33 @@ use crate::widgets::{Fonts, dot};
 
 /// `position` is the active file's cursor, one-based, when a file tab is
 /// active. `graph` is the shown repository's state while the Git Graph tab is
-/// active; it replaces the sample branch.
+/// active; it replaces the sample branch. `settings` is set while the
+/// Settings tab is active: the file of the last settings write, if any; the
+/// bar then reads only "Settings" and where it was saved (`007` R7).
 pub fn render(
     position: Option<(u32, u32)>,
     graph: Option<GraphStatus>,
     rebase: Option<String>,
     pane_branches: Option<[Option<String>; 2]>,
+    settings: Option<Option<String>>,
     agents: &gpui_kit::Entity<crate::agent_sessions::AgentSessions>,
     cx: &mut Context<Shell>,
-) -> impl IntoElement {
+) -> AnyElement {
+    if let Some(saved) = settings {
+        return bar()
+            .child(div().id("status-settings").child("Settings").test_support())
+            .child(div().flex_1())
+            .children(saved.map(|file| {
+                let text = format!("Saved to {file}");
+                div()
+                    .id("status-saved")
+                    .aria_label(text.clone())
+                    .child(text)
+                    .test_support()
+            }))
+            .test_support()
+            .into_any_element();
+    }
     let (agent_name, session_branch) = {
         let agents = agents.read(cx);
         let selected = agents.selected();
@@ -47,20 +65,7 @@ pub fn render(
             Some(format!("\u{2191}{ahead} \u{2193}{behind}")),
         ),
     };
-    div()
-        .id("status-bar")
-        .h(size(theme::STATUS_BAR_HEIGHT))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(size(theme::SPACE_16))
-        .px(size(theme::SPACE_12))
-        .bg(color(theme::PANEL))
-        .border_t_1()
-        .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_SM))
-        .text_color(color(theme::FOREGROUND))
-        .whitespace_nowrap()
+    bar()
         .when(!split, |bar| {
             bar.child(
                 div()
@@ -170,4 +175,23 @@ pub fn render(
         )
         .children(agent_name.map(|agent| format!("{agent} \u{b7} {}", sample::AGENT_PROTOCOL)))
         .test_support()
+        .into_any_element()
+}
+
+/// The bar itself, before its items.
+fn bar() -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id("status-bar")
+        .h(size(theme::STATUS_BAR_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_16))
+        .px(size(theme::SPACE_12))
+        .bg(color(theme::PANEL))
+        .border_t_1()
+        .border_color(color(theme::BORDER))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::FOREGROUND))
+        .whitespace_nowrap()
 }

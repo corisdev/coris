@@ -45,7 +45,7 @@ added by the milestone that first uses it.
 | Area | Crate | Status |
 |---|---|---|
 | UI | `gpui-kit` 0.13 (pins and re-exports GPUI, `gpui-base`, `gpui-component`) | in use |
-| Settings, files | `serde`, `toml`, `serde_json` (with `preserve_order`); `toml_edit` 0.25 to change one key and keep comments | in use |
+| Settings, files | `serde`, `serde_json` (with `preserve_order`); `jsonc-parser` 0.34 with `cst` and `serde`, only inside `coris_settings`: reads settings files with comments and trailing commas, and changes one key keeping the rest of the file | in use |
 | UI tests | `gpui-kit` feature `test-support`, development only: headless windows for layout and interaction tests in `coris_ui` | in use |
 | File tree | `notify` 9 (non-recursive watches on the directories shown), `ignore` 0.4 (gitignore matching) | in use |
 | Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout and trusted folders | in use |
@@ -83,18 +83,25 @@ trusted.
 
 Three layers, the later overriding the earlier per key:
 
-1. user: `~/.config/coris/settings.toml`
+1. user: `~/.config/coris/settings.json`
 2. workspace: the `settings` key of the workspace file
-3. project: `<project>/.coris/settings.toml`
+3. project: `<project>/.coris/settings.json`
+
+User and project files are JSON with comments (`//`, `/* */`) and trailing
+commas, as Zed and VS Code read theirs; a `null` value means not set. Writing a
+setting edits the file's syntax tree, so only that key changes and comments,
+key order and indentation stay; a file that does not parse, or a read-only one,
+is not written. The workspace file is plain JSON, rewritten by Coris.
 
 ### Language servers, per project
 
-```toml
-[lsp]
-enabled = true                 # master switch for this project
-
-[lsp.servers.rust-analyzer]
-enabled = false                # switch off one server
+```jsonc
+{
+  "lsp": {
+    "enabled": true,                                // master switch for this project
+    "servers": { "rust-analyzer": { "enabled": false } } // switch off one server
+  }
+}
 ```
 
 `coris_lsp` keys servers by `(project root, server name)`. When settings change

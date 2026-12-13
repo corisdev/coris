@@ -1,8 +1,9 @@
 //! Layered settings.
 //!
 //! Settings are resolved from three layers, later layers overriding earlier
-//! ones: user (`~/.config/coris/settings.toml`), workspace (the `settings` key
-//! of the `.coris-workspace` file) and project (`<project>/.coris/settings.toml`).
+//! ones: user (`~/.config/coris/settings.json`), workspace (the `settings` key
+//! of the `.coris-workspace` file) and project (`<project>/.coris/settings.json`).
+//! User and project files are JSON with comments and trailing commas.
 //!
 //! This crate owns the settings schema and the layers: [`SettingsStore`] reads
 //! the three files, merges them per key (the most specific layer wins),
@@ -14,7 +15,10 @@ mod write;
 
 use std::collections::BTreeMap;
 
-pub use layers::{Layer, LayerError, SettingsStore, json_to_table, table_to_json};
+pub use layers::{Layer, LayerError, SettingsStore};
+
+/// The content of one layer: a JSON object.
+pub type Table = serde_json::Map<String, serde_json::Value>;
 
 pub use write::{Scope, SettingsError};
 
@@ -85,7 +89,7 @@ pub struct CommandSettings {
     pub args: Vec<String>,
 }
 
-/// One `[agents.<id>]` entry. User only: an agent entry is a command Coris
+/// One `agents.<id>` entry. User only: an agent entry is a command Coris
 /// runs (research R12).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -205,44 +209,41 @@ mod tests {
 
     #[test]
     fn files_and_startup_have_defaults() {
-        let settings: Settings = toml::from_str("").unwrap();
+        let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.files.hide_ignored);
         assert_eq!(settings.startup.open, StartupOpen::Last);
     }
 
     #[test]
     fn startup_open_parses_and_rejects_unknown_values() {
-        let settings: Settings = toml::from_str("[startup]\nopen = \"welcome\"").unwrap();
+        let settings: Settings =
+            serde_json::from_str(r#"{"startup": {"open": "welcome"}}"#).unwrap();
         assert_eq!(settings.startup.open, StartupOpen::Welcome);
-        assert!(toml::from_str::<Settings>("[startup]\nopen = \"nowhere\"").is_err());
+        assert!(serde_json::from_str::<Settings>(r#"{"startup": {"open": "nowhere"}}"#).is_err());
     }
 
     #[test]
     fn sessions_have_the_014_defaults() {
-        let settings: Settings = toml::from_str("").unwrap();
+        let settings: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.sessions.default_agent, "claude-code");
         assert_eq!(settings.sessions.run_in, RunIn::Worktree);
         assert_eq!(settings.sessions.worktree_location, "~/.coris/worktrees");
         assert_eq!(settings.sessions.branch_prefix, "agent/");
-        let folder: Settings = toml::from_str("[sessions]\nrun_in = \"folder\"").unwrap();
+        let folder: Settings =
+            serde_json::from_str(r#"{"sessions": {"run_in": "folder"}}"#).unwrap();
         assert_eq!(folder.sessions.run_in, RunIn::Folder);
     }
 
     #[test]
     fn lsp_is_off_by_default() {
-        let settings: Settings = toml::from_str("").unwrap();
+        let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(!settings.lsp.is_server_enabled("rust-analyzer"));
     }
 
     #[test]
     fn server_can_be_disabled_individually() {
-        let settings: Settings = toml::from_str(
-            r#"
-            [lsp]
-            enabled = true
-            [lsp.servers.rust-analyzer]
-            enabled = false
-            "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{ "lsp": { "enabled": true, "servers": { "rust-analyzer": { "enabled": false } } } }"#,
         )
         .unwrap();
         assert!(!settings.lsp.is_server_enabled("rust-analyzer"));

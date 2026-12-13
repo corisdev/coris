@@ -39,6 +39,7 @@ pub fn render(
     rebase_tab: bool,
     rebase_body: Option<AnyElement>,
     (split_body, split): (Option<AnyElement>, Option<bool>),
+    (settings_tab, settings_body): (bool, Option<AnyElement>),
     scroll: &ScrollHandle,
     file: Option<&FileView>,
     terminals: &TerminalList,
@@ -51,6 +52,9 @@ pub fn render(
             rebase_body.expect("checked by the guard")
         }
         (CenterTab::Graph, _) if graph_body.is_some() => graph_body.expect("checked by the guard"),
+        (CenterTab::Settings, _) if settings_body.is_some() => {
+            settings_body.expect("checked by the guard")
+        }
         (CenterTab::Terminal, _) => terminals::render(terminals, cx).into_any_element(),
         (CenterTab::Diff(_), _) if diff_body.is_some() => diff_body.expect("checked by the guard"),
         (CenterTab::File(_), Some(view)) => file_view(view, cx),
@@ -78,7 +82,14 @@ pub fn render(
         .flex()
         .flex_col()
         .child(tab_bar(
-            tab, tabs, diff_tabs, scroll, rebase_tab, split, drags, cx,
+            tab,
+            tabs,
+            diff_tabs,
+            scroll,
+            (rebase_tab, settings_tab),
+            split,
+            drags,
+            cx,
         ))
         .child(content)
         .child(split::drop_zone(false, cx))
@@ -92,7 +103,7 @@ fn tab_bar(
     tabs: &[TabInfo],
     diff_tabs: &[DiffTabInfo],
     scroll: &ScrollHandle,
-    rebase: bool,
+    (rebase, settings): (bool, bool),
     split: Option<bool>,
     (chat_drag, terminal_drag): (Option<DraggedSession>, Option<DraggedSession>),
     cx: &mut Context<Shell>,
@@ -160,54 +171,77 @@ fn tab_bar(
                     .test_support(),
             )
         })
+        .when(settings, |bar| {
+            bar.child(
+                center_tab(CenterTab::Settings, active, cx)
+                    .child("Settings")
+                    .child(
+                        div()
+                            .id("center-tab-Settings-close")
+                            .ml(size(theme::SPACE_4))
+                            .text_color(color(theme::MUTED))
+                            .cursor_pointer()
+                            .child("\u{d7}")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.close_settings(cx);
+                            }))
+                            .test_support(),
+                    )
+                    .test_support(),
+            )
+        })
         .child(files)
         .child(div().flex_1())
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(size(theme::SPACE_12))
-                .px(size(theme::SPACE_14))
-                .text_color(color(theme::MUTED))
-                .map(|row| match split {
-                    None => row.child(
-                        div()
-                            .id("split-right")
-                            .cursor_pointer()
-                            .child("Split right")
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.split_right(cx)),
-                            )
-                            .test_support(),
-                    ),
-                    Some(sidebar) => row
-                        .child(
+        // The Settings tab has no split controls (`Settings.dc.html`).
+        .when(active != CenterTab::Settings, |bar| {
+            bar.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(size(theme::SPACE_12))
+                    .px(size(theme::SPACE_14))
+                    .text_color(color(theme::MUTED))
+                    .map(|row| match split {
+                        None => row.child(
                             div()
-                                .id("close-split")
+                                .id("split-right")
                                 .cursor_pointer()
-                                .text_color(color(theme::PRIMARY))
-                                .child("Close split")
+                                .child("Split right")
                                 .on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| this.close_split(cx)),
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.split_right(cx)),
                                 )
                                 .test_support(),
-                        )
-                        .when(!sidebar, |row| {
-                            row.child(
+                        ),
+                        Some(sidebar) => row
+                            .child(
                                 div()
-                                    .id("show-sidebar")
+                                    .id("close-split")
                                     .cursor_pointer()
-                                    .child("Show sidebar")
+                                    .text_color(color(theme::PRIMARY))
+                                    .child("Close split")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.show_split_sidebar(cx)
+                                        this.close_split(cx)
                                     }))
                                     .test_support(),
                             )
-                        }),
-                })
-                .when(split.is_none(), |row| row.child("+")),
-        )
+                            .when(!sidebar, |row| {
+                                row.child(
+                                    div()
+                                        .id("show-sidebar")
+                                        .cursor_pointer()
+                                        .child("Show sidebar")
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.show_split_sidebar(cx)
+                                        }))
+                                        .test_support(),
+                                )
+                            }),
+                    })
+                    .when(split.is_none(), |row| row.child("+")),
+            )
+        })
 }
 
 /// Lets a tab or a row carry its session to an edge of the center column.

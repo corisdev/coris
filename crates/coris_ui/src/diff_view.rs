@@ -604,6 +604,7 @@ impl Shell {
         let open = match tab {
             CenterTab::File(id) => self.editors.read(cx).doc(id).is_some(),
             CenterTab::Diff(id) => self.diffs.read(cx).tab(id).is_some(),
+            CenterTab::Settings => self.settings_tab,
             _ => true,
         };
         if open { tab } else { CenterTab::Chat }

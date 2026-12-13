@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -52,7 +52,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let user_dir = std::env::temp_dir().join("coris-shot");
     // The fake agent, for the agent views only.
     std::fs::create_dir_all(&user_dir).expect("the shot's user folder");
-    let settings = user_dir.join("settings.toml");
+    let settings = user_dir.join("settings.json");
     if matches!(view, "chat" | "new-session") {
         let fake = std::env::current_exe()
             .ok()
@@ -62,8 +62,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         std::fs::write(
             &settings,
             format!(
-                "[agents.fake]\nname = \"Fake\"\nacp = {{ program = {:?}, args = [\"--script\", \"demo\"] }}\n",
-                fake.display().to_string()
+                r#"{{ "agents": {{ "fake": {{ "name": "Fake", "acp": {{ "program": {}, "args": ["--script", "demo"] }} }} }} }}"#,
+                serde_json::Value::from(fake.display().to_string())
             ),
         )
         .expect("the shot's settings");
@@ -94,6 +94,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             search.update(cx, |search, cx| search.set_query(query, window, cx))
         })
         .expect("the window is open");
+    }
+    if view == "settings" {
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.open_settings(cx)));
     }
     if view == "graph" {
         cx.update_window(window.into(), |_, window, cx| {

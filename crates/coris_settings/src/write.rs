@@ -1,7 +1,6 @@
 //! Writing one value to one layer.
 
 use std::path::{Path, PathBuf};
-use std::str::FromStr as _;
 
 use crate::SettingsStore;
 use crate::USER_ONLY;
@@ -41,15 +40,16 @@ fn is_user_only(key: &str) -> bool {
 
 impl SettingsStore {
     /// Sets `key` (dotted, for example `files.hide_ignored`) in one layer and
-    /// returns the file written. Other keys, their order and the comments of
-    /// a TOML file stay as they are; the file and its folder are created when
-    /// missing. The layer is re-read, so [`SettingsStore::resolve`] returns
-    /// the new value.
+    /// returns the file written. Other keys, their order, the indentation
+    /// and the comments of the file stay as they are; the file and its
+    /// folder are created when missing. A file that does not parse, or one
+    /// that is read-only, is left unchanged. The layer is re-read, so
+    /// [`SettingsStore::resolve`] returns the new value.
     pub fn write(
         &mut self,
         scope: Scope<'_>,
         key: &str,
-        value: toml::Value,
+        value: serde_json::Value,
     ) -> Result<PathBuf, SettingsError> {
         if scope != Scope::User && is_user_only(key) {
             return Err(SettingsError::UserOnly { key: key.into() });
@@ -70,6 +70,13 @@ impl SettingsStore {
                 .clone(),
         };
         let existing = match std::fs::read_to_string(&path) {
+            Ok(_) if is_read_only(&path) => {
+                let source = std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "the file is read-only",
+                );
+                return Err(SettingsError::Io { path, source });
+            }
             Ok(text) => Some(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(source) => {
@@ -79,10 +86,11 @@ impl SettingsStore {
         let text = if scope == Scope::Workspace {
             edit_json(&path, existing.as_deref(), key, &value)?
         } else {
-            edit_toml(&path, existing.as_deref(), key, &value)?
+            edit_jsonc(&path, existing.as_deref(), key, &value)?
         };
         write_atomic(&path, &text)?;
         self.reload(&path);
+        self.last_written = Some(path.clone());
         Ok(path)
     }
 }
@@ -94,56 +102,68 @@ fn invalid(path: &Path, message: impl ToString) -> SettingsError {
     }
 }
 
-fn edit_toml(
+fn is_read_only(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
+}
+
+/// Sets `key` in a user or project file through its syntax tree, so the rest
+/// of the text, comments included, is kept.
+fn edit_jsonc(
     path: &Path,
     existing: Option<&str>,
     key: &str,
-    value: &toml::Value,
+    value: &serde_json::Value,
 ) -> Result<String, SettingsError> {
-    if value.is_table() {
-        return Err(invalid(path, "a table cannot be written as one value"));
-    }
-    let mut doc = toml_edit::DocumentMut::from_str(existing.unwrap_or(""))
-        .map_err(|e| invalid(path, e.message()))?;
-    let new =
-        toml_edit::Value::from_str(&value.to_string()).map_err(|e| invalid(path, e.to_string()))?;
+    use jsonc_parser::cst::CstRootNode;
+    let text = existing.filter(|t| !t.trim().is_empty()).unwrap_or("{}\n");
+    let root = CstRootNode::parse(text, &jsonc_parser::ParseOptions::default()).map_err(|e| {
+        invalid(
+            path,
+            format!("{}:{}: {}", e.line_display(), e.column_display(), e.kind()),
+        )
+    })?;
+    let mut object = root
+        .object_value_or_create()
+        .ok_or_else(|| invalid(path, "the file is not a JSON object"))?;
     let mut parts: Vec<&str> = key.split('.').collect();
     let leaf = parts.pop().ok_or_else(|| invalid(path, "empty key"))?;
-    let mut table = doc.as_table_mut();
     for part in parts {
-        let entry = table
-            .entry(part)
-            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
-        table = entry
-            .as_table_mut()
-            .ok_or_else(|| invalid(path, format!("{part} is not a table")))?;
+        object = object
+            .object_value_or_create(part)
+            .ok_or_else(|| invalid(path, format!("{part} is not an object")))?;
     }
-    match table.get_mut(leaf) {
-        // Keeps the comment after the old value.
-        Some(item) if item.is_value() => {
-            let decor = item.as_value().map(|v| v.decor().clone());
-            let mut new = new;
-            if let Some(decor) = decor {
-                *new.decor_mut() = decor;
-            }
-            *item = toml_edit::Item::Value(new);
-        }
-        _ => {
-            table.insert(leaf, toml_edit::Item::Value(new));
+    let new = input(value);
+    match object.get(leaf) {
+        Some(prop) => prop.set_value(new),
+        None => {
+            object.append(leaf, new);
         }
     }
-    Ok(doc.to_string())
+    Ok(root.to_string())
+}
+
+fn input(value: &serde_json::Value) -> jsonc_parser::cst::CstInputValue {
+    use jsonc_parser::cst::CstInputValue as I;
+    use serde_json::Value as J;
+    match value {
+        J::Null => I::Null,
+        J::Bool(b) => I::Bool(*b),
+        J::Number(n) => I::Number(n.to_string()),
+        J::String(s) => I::String(s.clone()),
+        J::Array(items) => I::Array(items.iter().map(input).collect()),
+        J::Object(map) => I::Object(map.iter().map(|(k, v)| (k.clone(), input(v))).collect()),
+    }
 }
 
 fn edit_json(
     path: &Path,
     existing: Option<&str>,
     key: &str,
-    value: &toml::Value,
+    value: &serde_json::Value,
 ) -> Result<String, SettingsError> {
     let mut root: serde_json::Value =
         serde_json::from_str(existing.unwrap_or("{}")).map_err(|e| invalid(path, e))?;
-    let new = serde_json::to_value(value).map_err(|e| invalid(path, e))?;
+    let new = value.clone();
     let mut node = root
         .as_object_mut()
         .ok_or_else(|| invalid(path, "the workspace file is not an object"))?
@@ -184,29 +204,115 @@ mod tests {
     use super::*;
 
     fn store(dir: &Path) -> SettingsStore {
-        SettingsStore::new(dir.join("config/coris/settings.toml"))
+        SettingsStore::new(dir.join("config/coris/settings.json"))
     }
 
     #[test]
-    fn writing_one_key_keeps_comments_and_other_keys() {
+    fn writing_one_key_keeps_comments_order_and_indentation() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config/coris/settings.toml");
+        let file = dir.path().join("config/coris/settings.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(
-            &file,
-            "# my settings\n[lsp]\nenabled = true # on\n\n[files]\n# keep\nhide_ignored = true # old\n",
-        )
-        .unwrap();
+        let before = "// my settings\n{\n    \"lsp\": { \"enabled\": true }, // on\n    \"files\": {\n        // keep\n        \"hide_ignored\": true, // old\n    },\n}\n";
+        std::fs::write(&file, before).unwrap();
         let mut s = store(dir.path());
         s.write(Scope::User, "files.hide_ignored", false.into())
             .unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(
             text,
-            "# my settings\n[lsp]\nenabled = true # on\n\n[files]\n# keep\nhide_ignored = false # old\n"
+            before.replace("\"hide_ignored\": true", "\"hide_ignored\": false")
         );
         assert!(!s.resolve(None).files.hide_ignored);
         assert!(s.resolve(None).lsp.enabled);
+    }
+
+    #[test]
+    fn a_new_key_is_added_and_the_comments_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/coris/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            "{\n  // first\n  \"lsp\": { \"enabled\": true }\n}\n",
+        )
+        .unwrap();
+        let mut s = store(dir.path());
+        s.write(Scope::User, "files.hide_ignored", false.into())
+            .unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("{\n  // first\n  \"lsp\": { \"enabled\": true },\n"));
+        assert!(s.errors().is_empty());
+        assert!(!s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(None).lsp.enabled);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/coris/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{ \"files\": ").unwrap();
+        let mut s = store(dir.path());
+        let err = s
+            .write(Scope::User, "files.hide_ignored", false.into())
+            .unwrap_err();
+        assert!(matches!(err, SettingsError::Invalid { .. }));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"files\": ");
+        assert!(s.last_written().is_none());
+    }
+
+    #[test]
+    fn a_parent_that_is_not_an_object_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/coris/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{ \"files\": 3 }").unwrap();
+        let mut s = store(dir.path());
+        let err = s
+            .write(Scope::User, "files.hide_ignored", false.into())
+            .unwrap_err();
+        assert!(matches!(err, SettingsError::Invalid { .. }));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"files\": 3 }");
+    }
+
+    #[test]
+    fn a_read_only_file_is_left_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/coris/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).unwrap();
+        let mut s = store(dir.path());
+        let err = s
+            .write(Scope::User, "files.hide_ignored", false.into())
+            .unwrap_err();
+        assert!(matches!(err, SettingsError::Io { .. }));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        assert!(s.last_written().is_none());
+    }
+
+    #[test]
+    fn last_written_names_the_file_of_the_last_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("api");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut s = store(dir.path());
+        s.add_project(&root);
+        assert!(s.last_written().is_none());
+        s.write(Scope::User, "files.hide_ignored", false.into())
+            .unwrap();
+        assert_eq!(
+            s.last_written(),
+            Some(dir.path().join("config/coris/settings.json").as_path())
+        );
+        s.write(Scope::Project(&root), "files.hide_ignored", true.into())
+            .unwrap();
+        assert_eq!(
+            s.last_written(),
+            Some(root.join(".coris/settings.json").as_path())
+        );
     }
 
     #[test]
@@ -229,7 +335,7 @@ mod tests {
         let written = s
             .write(Scope::User, "startup.open", "welcome".into())
             .unwrap();
-        assert_eq!(written, dir.path().join("config/coris/settings.toml"));
+        assert_eq!(written, dir.path().join("config/coris/settings.json"));
         assert_eq!(s.resolve(None).startup.open, crate::StartupOpen::Welcome);
     }
 
@@ -242,7 +348,7 @@ mod tests {
         s.add_project(&root);
         s.write(Scope::Project(&root), "lsp.enabled", true.into())
             .unwrap();
-        assert!(root.join(".coris/settings.toml").exists());
+        assert!(root.join(".coris/settings.json").exists());
         assert!(s.resolve(Some(&root)).lsp.enabled);
         assert!(!s.resolve(None).lsp.enabled);
     }
@@ -257,7 +363,7 @@ mod tests {
         )
         .unwrap();
         let mut s = store(dir.path());
-        s.set_workspace(Some(file.clone()), toml::Table::new());
+        s.set_workspace(Some(file.clone()), crate::Table::new());
         s.write(Scope::Workspace, "files.hide_ignored", false.into())
             .unwrap();
         let json: serde_json::Value =
@@ -279,7 +385,7 @@ mod tests {
         s.add_project(&root);
         s.set_workspace(
             Some(dir.path().join("w.coris-workspace")),
-            toml::Table::new(),
+            crate::Table::new(),
         );
         for scope in [Scope::Workspace, Scope::Project(&root)] {
             let err = s
@@ -287,7 +393,7 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err, SettingsError::UserOnly { .. }));
         }
-        assert!(!root.join(".coris/settings.toml").exists());
+        assert!(!root.join(".coris/settings.json").exists());
     }
 
     #[test]

@@ -1274,8 +1274,8 @@ mod tests {
             sample(proj);
             write(
                 proj,
-                ".coris/settings.toml",
-                "[files]\nhide_ignored = false\n",
+                ".coris/settings.json",
+                r#"{ "files": { "hide_ignored": false } }"#,
             );
         });
         let p = panel(cx, o.window, &o.shell);

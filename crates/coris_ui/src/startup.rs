@@ -24,7 +24,7 @@ impl Boot {
     /// last workspace when Settings say so. Reads files only.
     pub fn open(path: Option<PathBuf>) -> Self {
         let mut notices = Vec::new();
-        let settings = SettingsStore::new(user_config_dir().join("settings.toml"));
+        let settings = SettingsStore::new(user_config_dir().join("settings.json"));
         let state = match StateStore::open(&user_data_dir()) {
             Ok(state) => state,
             Err(e) => {
@@ -57,7 +57,7 @@ impl Boot {
     pub fn for_test(workspace: Workspace, user_dir: &Path) -> Self {
         let mut boot = Self {
             workspace: Workspace::default(),
-            settings: SettingsStore::new(user_dir.join("settings.toml")),
+            settings: SettingsStore::new(user_dir.join("settings.json")),
             state: StateStore::in_memory(),
             watch: false,
             notices: Vec::new(),
@@ -154,7 +154,7 @@ mod tests {
     fn the_last_workspace_reopens_and_a_deleted_one_falls_through() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (folder(dir.path(), "a"), folder(dir.path(), "b"));
-        let settings = SettingsStore::new(dir.path().join("settings.toml"));
+        let settings = SettingsStore::new(dir.path().join("settings.json"));
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(a.clone())).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -181,7 +181,7 @@ mod tests {
     fn welcome_opens_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let a = folder(dir.path(), "a");
-        let mut settings = SettingsStore::new(dir.path().join("settings.toml"));
+        let mut settings = SettingsStore::new(dir.path().join("settings.json"));
         settings
             .write(
                 coris_settings::Scope::User,

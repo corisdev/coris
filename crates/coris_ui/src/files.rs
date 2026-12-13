@@ -1162,8 +1162,8 @@ pub(crate) mod tests {
             sample_project(proj);
             write(
                 proj,
-                ".coris/settings.toml",
-                "[files]\nhide_ignored = false\n",
+                ".coris/settings.json",
+                r#"{ "files": { "hide_ignored": false } }"#,
             );
         });
         assert!(present(cx, o.window, "files-row-proj-target"));

@@ -715,6 +715,7 @@ pub fn center_tab_id(tab: CenterTab) -> String {
         CenterTab::Terminal => "center-tab-Terminal".into(),
         CenterTab::Graph => "center-tab-Graph".into(),
         CenterTab::Rebase => "center-tab-Rebase".into(),
+        CenterTab::Settings => "center-tab-Settings".into(),
         CenterTab::File(id) => format!("center-tab-file-{}", id.0),
         CenterTab::Diff(id) => format!("center-tab-diff-{}", id.0),
     }
@@ -975,8 +976,8 @@ mod tests {
     fn settings(proj: &Path, editor: &str) {
         write(
             proj,
-            ".coris/settings.toml",
-            &format!("[editor]\n{editor}\n"),
+            ".coris/settings.json",
+            &format!("{{ \"editor\": {{ {editor} }} }}"),
         );
     }
 
@@ -1139,7 +1140,7 @@ mod tests {
     fn with_the_confirmation_off_a_changed_tab_closes_without_asking(cx: &mut TestAppContext) {
         let o = open_proj(cx, |p| {
             sample(p);
-            settings(p, "confirm_close_unsaved = false");
+            settings(p, r#""confirm_close_unsaved": false"#);
         });
         open(cx, &o, "main.rs");
         type_text(cx, &o, 1, "// edit\n");
@@ -1203,7 +1204,7 @@ mod tests {
     fn auto_save_after_the_delay_writes_once_typing_stops(cx: &mut TestAppContext) {
         let o = open_proj(cx, |p| {
             sample(p);
-            settings(p, "auto_save = \"after_delay\"");
+            settings(p, r#""auto_save": "after_delay""#);
         });
         open(cx, &o, "main.rs");
         type_text(cx, &o, 1, "// auto\n");
@@ -1239,7 +1240,7 @@ mod tests {
     fn auto_save_on_focus_change_writes_when_the_buffer_loses_focus(cx: &mut TestAppContext) {
         let o = open_proj(cx, |p| {
             sample(p);
-            settings(p, "auto_save = \"on_focus_change\"");
+            settings(p, r#""auto_save": "on_focus_change""#);
         });
         open(cx, &o, "main.rs");
         type_text(cx, &o, 1, "// focus\n");
@@ -1257,7 +1258,7 @@ mod tests {
     fn a_failed_auto_save_is_not_retried_until_the_next_edit(cx: &mut TestAppContext) {
         let o = open_proj(cx, |p| {
             sample(p);
-            settings(p, "auto_save = \"after_delay\"");
+            settings(p, r#""auto_save": "after_delay""#);
         });
         open(cx, &o, "main.rs");
         let path = o.proj().join("main.rs");

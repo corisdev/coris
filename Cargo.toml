@@ -48,8 +48,8 @@ thiserror = "2"
 # `git` CLI, so no network or TLS features.
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 
-toml = "1"
-toml_edit = "0.25"
+# Settings files: JSON with comments, read and edited key by key.
+jsonc-parser = { version = "0.34", features = ["cst", "serde"] }
 
 # Development
 tempfile = "3"

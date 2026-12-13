@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use coris_settings::{json_to_table, table_to_json};
 use serde::{Deserialize, Serialize};
 
 use crate::{Workspace, WorkspaceError, canonical, folder_name};
@@ -43,11 +42,10 @@ impl Workspace {
             Some(v) => serde_json::from_value(v).map_err(|e| parse(0, 0, e.to_string()))?,
             None => Vec::new(),
         };
-        let settings = object
-            .remove("settings")
-            .as_ref()
-            .and_then(json_to_table)
-            .unwrap_or_default();
+        let settings = match object.remove("settings") {
+            Some(serde_json::Value::Object(settings)) => settings,
+            _ => serde_json::Map::new(),
+        };
 
         let base = path
             .parent()
@@ -100,7 +98,10 @@ impl Workspace {
             "folders".into(),
             serde_json::to_value(folders).expect("folders serialize"),
         );
-        object.insert("settings".into(), table_to_json(&self.settings));
+        object.insert(
+            "settings".into(),
+            serde_json::Value::Object(self.settings.clone()),
+        );
         for (key, value) in &self.extra {
             object.entry(key.clone()).or_insert_with(|| value.clone());
         }
@@ -178,7 +179,10 @@ mod tests {
         ws.add_folder(dir.path().join("outside/web")).unwrap();
         ws.add_folder(dir.path().join("ws/api")).unwrap();
         ws.projects[1].name = "Web".into();
-        ws.settings = toml::from_str("[files]\nhide_ignored = false").unwrap();
+        ws.settings = serde_json::json!({ "files": { "hide_ignored": false } })
+            .as_object()
+            .cloned()
+            .unwrap();
         let file = dir.path().join("ws/shop.coris-workspace");
         ws.save_as(&file).unwrap();
         assert_eq!(ws.file, Some(canonical(&file)));
