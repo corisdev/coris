@@ -107,6 +107,7 @@ impl Shell {
     ) {
         if let Some(project) = self.workspace.remove_folder(id) {
             self.settings.remove_project(&project.root);
+            self.general.forget_missing(&self.workspace);
             self.sync_files(window, cx);
         }
     }
@@ -148,6 +149,7 @@ impl Shell {
         self.previous = CenterTab::Chat;
         let old = std::mem::replace(&mut self.workspace, workspace);
         startup::adopt(&mut self.settings, &self.state, &old, &self.workspace);
+        self.general.forget_missing(&self.workspace);
         self.files.update(cx, |files, _| files.clear());
         self.sync_files(window, cx);
         self.apply_saved_layout(window, cx);
@@ -228,11 +230,19 @@ impl Shell {
             }
         }
         if changed {
-            let settings = &self.settings;
-            self.files
-                .update(cx, |files, cx| files.apply_settings(settings, cx));
-            self.sync_search(cx);
+            self.apply_settings_change(cx);
         }
+        cx.notify();
+    }
+
+    /// Applies the settings again where they are read: Files, search and the
+    /// editor; after a change on disk or on the General page.
+    pub(crate) fn apply_settings_change(&mut self, cx: &mut Context<Self>) {
+        let settings = &self.settings;
+        self.files
+            .update(cx, |files, cx| files.apply_settings(settings, cx));
+        self.sync_search(cx);
+        self.sync_editor_settings(cx);
         cx.notify();
     }
 

@@ -128,3 +128,37 @@ fn the_default_branch_follows_origin_head_then_main() {
         Some("develop")
     );
 }
+
+#[test]
+fn is_merged_needs_the_branch_in_the_base_and_a_different_tip() {
+    let fx = repo_with_commit();
+    // A fresh branch at main's tip is not merged.
+    fx.git(&["branch", "agent/fresh"]);
+    assert!(!fx.repo.is_merged("agent/fresh", "main").unwrap());
+    // A branch with its own commit is not merged until main takes it in.
+    fx.git(&["checkout", "-q", "-b", "agent/work"]);
+    fx.write("b.txt", "b\n");
+    fx.commit_all("work");
+    fx.git(&["checkout", "-q", "main"]);
+    assert!(!fx.repo.is_merged("agent/work", "main").unwrap());
+    fx.write("c.txt", "c\n");
+    fx.commit_all("main moves");
+    fx.git(&["merge", "-q", "--no-ff", "-m", "merge", "agent/work"]);
+    assert!(fx.repo.is_merged("agent/work", "main").unwrap());
+    // A name that does not resolve.
+    assert!(!fx.repo.is_merged("agent/none", "main").unwrap());
+    assert!(!fx.repo.is_merged("agent/work", "nope").unwrap());
+}
+
+#[test]
+fn is_merged_reads_a_remote_tracking_base() {
+    let fx = repo_with_commit();
+    fx.git(&["checkout", "-q", "-b", "agent/work"]);
+    fx.write("b.txt", "b\n");
+    fx.commit_all("work");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.git(&["merge", "-q", "--no-ff", "-m", "merge", "agent/work"]);
+    let head = fx.head();
+    fx.git(&["update-ref", "refs/remotes/origin/main", &head]);
+    assert!(fx.repo.is_merged("agent/work", "origin/main").unwrap());
+}

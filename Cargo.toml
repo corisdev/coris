@@ -43,6 +43,11 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+# Version order for the update check (`014`), inside `coris_workspace::updates`.
+semver = "1"
+# System notifications (`014`), only in `coris_ui`. Default features: pure-Rust
+# D-Bus on Linux, the notification center on macOS.
+notify-rust = "4.19"
 
 # Git: reads through libgit2, built in; writes and the network go through the
 # `git` CLI, so no network or TLS features.

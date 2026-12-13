@@ -218,6 +218,78 @@ impl SessionState {
     }
 }
 
+/// What a system notification says happened to a session (`014` R9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Approval,
+    Finished,
+    Failed,
+}
+
+/// Whether moving from `prev` to `next` deserves a system notification: a
+/// session that needs approval while it is not on screen, or a turn that
+/// ends (back to Idle, or Done) or fails while the window is in the
+/// background.
+pub fn notice_for(
+    prev: &SessionState,
+    next: &SessionState,
+    on_screen: bool,
+    window_active: bool,
+) -> Option<NoticeKind> {
+    match (prev, next) {
+        (SessionState::NeedsApproval, SessionState::NeedsApproval) => None,
+        (_, SessionState::NeedsApproval) if !on_screen => Some(NoticeKind::Approval),
+        (prev, SessionState::Idle | SessionState::Done)
+            if prev.is_live_turn() && !window_active =>
+        {
+            Some(NoticeKind::Finished)
+        }
+        (SessionState::Failed { .. }, SessionState::Failed { .. }) => None,
+        (_, SessionState::Failed { .. }) if !window_active => Some(NoticeKind::Failed),
+        _ => None,
+    }
+}
+
+/// A session whose worktree the merged-worktree sweep looks at (`014` R10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeCandidate {
+    pub id: SessionId,
+    pub agent_name: String,
+    pub folder: PathBuf,
+    pub project: PathBuf,
+    pub worktree: PathBuf,
+    pub branch: String,
+    pub base: String,
+}
+
+/// The worktree sessions that are not starting or in a turn and whose
+/// worktree still exists.
+pub fn worktrees_to_check<'a>(
+    sessions: impl IntoIterator<Item = &'a SessionInfo>,
+) -> Vec<WorktreeCandidate> {
+    sessions
+        .into_iter()
+        .filter(|s| !s.state.is_live_turn() && s.state != SessionState::Starting)
+        .filter_map(|s| match &s.workdir {
+            SessionWorkdir::Worktree {
+                project,
+                worktree,
+                branch,
+                base,
+            } if worktree.is_dir() => Some(WorktreeCandidate {
+                id: s.id.clone(),
+                agent_name: s.agent_name.clone(),
+                folder: s.folder.clone(),
+                project: project.clone(),
+                worktree: worktree.clone(),
+                branch: branch.clone(),
+                base: base.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The files an agent changed and the lines it added and removed (US2.6).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeTally {
@@ -594,6 +666,99 @@ pub(crate) fn sleep(duration: Duration) -> futures::channel::oneshot::Receiver<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_follow_the_state_and_what_is_on_screen() {
+        use SessionState::*;
+        let failed = || Failed { reason: "x".into() };
+        let n = notice_for;
+        assert_eq!(
+            n(&Running, &NeedsApproval, false, true),
+            Some(NoticeKind::Approval)
+        );
+        assert_eq!(
+            n(&Idle, &NeedsApproval, false, false),
+            Some(NoticeKind::Approval)
+        );
+        assert_eq!(n(&Running, &NeedsApproval, true, true), None);
+        assert_eq!(n(&NeedsApproval, &NeedsApproval, false, false), None);
+        assert_eq!(n(&Running, &Idle, true, false), Some(NoticeKind::Finished));
+        assert_eq!(n(&Running, &Done, false, false), Some(NoticeKind::Finished));
+        assert_eq!(
+            n(&NeedsApproval, &Idle, false, false),
+            Some(NoticeKind::Finished)
+        );
+        assert_eq!(n(&Running, &Idle, false, true), None);
+        assert_eq!(n(&Starting, &Idle, false, false), None);
+        assert_eq!(n(&Idle, &Done, false, false), None);
+        assert_eq!(n(&Done, &Done, false, false), None);
+        assert_eq!(
+            n(&Running, &failed(), false, false),
+            Some(NoticeKind::Failed)
+        );
+        assert_eq!(n(&Running, &failed(), false, true), None);
+        assert_eq!(n(&failed(), &failed(), false, false), None);
+        assert_eq!(n(&Idle, &Running, false, false), None);
+    }
+
+    #[test]
+    fn worktree_candidates_leave_out_folders_live_turns_and_missing_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        let session = |id: &str, state: SessionState, worktree: Option<&Path>| SessionInfo {
+            id: SessionId(id.into()),
+            agent_id: "claude-code".into(),
+            agent_name: "Claude Code".into(),
+            folder: "/w".into(),
+            workdir: match worktree {
+                Some(path) => SessionWorkdir::Worktree {
+                    project: "/w".into(),
+                    worktree: path.to_path_buf(),
+                    branch: "agent/x".into(),
+                    base: "main".into(),
+                },
+                None => SessionWorkdir::Project("/w".into()),
+            },
+            run_mode: RunMode::Chat,
+            title: "t".into(),
+            created_at: 1,
+            state,
+            connected: false,
+            agent_session_id: None,
+            changes: ChangeTally::default(),
+            modes: Default::default(),
+            config: vec![],
+            usage: Default::default(),
+            closed: false,
+            commands: vec![],
+        };
+        let gone = dir.path().join("gone");
+        let sessions = [
+            session("done", SessionState::Done, Some(&tree)),
+            session("idle", SessionState::Idle, Some(&tree)),
+            session(
+                "failed",
+                SessionState::Failed { reason: "x".into() },
+                Some(&tree),
+            ),
+            session("running", SessionState::Running, Some(&tree)),
+            session("asking", SessionState::NeedsApproval, Some(&tree)),
+            session("starting", SessionState::Starting, Some(&tree)),
+            session("folder", SessionState::Done, None),
+            session("gone", SessionState::Done, Some(&gone)),
+        ];
+        let ids: Vec<_> = worktrees_to_check(&sessions)
+            .into_iter()
+            .map(|c| c.id.0)
+            .collect();
+        assert_eq!(ids, ["done", "idle", "failed"]);
+        let first = &worktrees_to_check(&sessions)[0];
+        assert_eq!(
+            (first.branch.as_str(), first.base.as_str()),
+            ("agent/x", "main")
+        );
+    }
 
     #[test]
     fn the_commit_message_prompt_carries_the_patch() {

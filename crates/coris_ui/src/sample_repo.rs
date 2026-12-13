@@ -450,6 +450,10 @@ impl Repository for SampleRepository {
         Err(GitError::Unsupported)
     }
 
+    fn is_merged(&self, _branch: &str, _into: &str) -> Result<bool, GitError> {
+        Ok(false)
+    }
+
     fn force_switch(&self, _branch: &BranchChoice) -> Result<SwitchOutcome, GitError> {
         Err(GitError::Unsupported)
     }

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::{AgentSettings, Settings, SettingsScope, Table, USER_ONLY};
+use crate::write::is_user_only;
+use crate::{AgentSettings, Scope, Settings, SettingsScope, Table, USER_ONLY};
 
 /// Where and why a settings file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +172,16 @@ fn strip_user_only(mut table: Table) -> Table {
     table
 }
 
+fn has_path(table: &Table, path: &str) -> bool {
+    match path.split_once('.') {
+        None => table.contains_key(path),
+        Some((head, rest)) => match table.get(head) {
+            Some(Value::Object(inner)) => has_path(inner, rest),
+            _ => false,
+        },
+    }
+}
+
 fn remove_path(table: &mut Table, path: &str) {
     match path.split_once('.') {
         None => {
@@ -257,8 +268,52 @@ impl SettingsStore {
     /// Settings for `project` (user, workspace, then the project's own), or
     /// for the workspace alone when `None`.
     pub fn resolve(&self, project: Option<&Path>) -> Settings {
+        self.merge_layers(true, project)
+    }
+
+    /// The settings that apply at `scope`: the user layer alone, user and
+    /// workspace, or all three for a project.
+    pub fn resolve_at(&self, scope: Scope<'_>) -> Settings {
+        match scope {
+            Scope::User => self.merge_layers(false, None),
+            Scope::Workspace => self.merge_layers(true, None),
+            Scope::Project(root) => self.merge_layers(true, Some(root)),
+        }
+    }
+
+    /// The most specific layer, at or below `scope`, that sets the dotted
+    /// `key`; `None` when only the default applies. A user-only key is
+    /// looked up in the user layer alone.
+    pub fn origin(&self, scope: Scope<'_>, key: &str) -> Option<SettingsScope> {
+        let mut layers = vec![&self.user];
+        if !is_user_only(key) {
+            if scope != Scope::User {
+                layers.extend(self.workspace.as_ref());
+            }
+            if let Scope::Project(root) = scope {
+                layers.extend(self.projects.get(root));
+            }
+        }
+        layers
+            .into_iter()
+            .rev()
+            .find(|layer| has_path(&layer.table, key))
+            .map(|layer| layer.scope)
+    }
+
+    /// The file of the layer at `scope`; `None` for a workspace without a
+    /// file and for a project that is not open.
+    pub fn file(&self, scope: Scope<'_>) -> Option<&Path> {
+        match scope {
+            Scope::User => Some(&self.user.path),
+            Scope::Workspace => self.workspace.as_ref().map(|l| l.path.as_path()),
+            Scope::Project(root) => self.projects.get(root).map(|l| l.path.as_path()),
+        }
+    }
+
+    fn merge_layers(&self, workspace: bool, project: Option<&Path>) -> Settings {
         let mut tables = vec![self.user.table.clone()];
-        if let Some(w) = &self.workspace {
+        if let Some(w) = self.workspace.as_ref().filter(|_| workspace) {
             tables.push(strip_user_only(w.table.clone()));
         }
         if let Some(p) = project.and_then(|p| self.projects.get(p)) {
@@ -344,6 +399,130 @@ mod tests {
         std::fs::create_dir_all(root.join(".coris")).unwrap();
         std::fs::write(root.join(".coris/settings.json"), text).unwrap();
         root
+    }
+
+    fn workspace_file(dir: &Path, settings: serde_json::Value) -> PathBuf {
+        let path = dir.join("w.coris-workspace");
+        let text = serde_json::json!({ "folders": [], "settings": settings }).to_string();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// A user file, a saved workspace and one project, each setting
+    /// `files.hide_ignored` as given (`None`: not set).
+    fn three(
+        dir: &Path,
+        u: Option<bool>,
+        w: Option<bool>,
+        p: Option<bool>,
+    ) -> (SettingsStore, PathBuf) {
+        let set = |v: Option<bool>| match v {
+            Some(v) => serde_json::json!({ "files": { "hide_ignored": v } }),
+            None => serde_json::json!({}),
+        };
+        user(dir, &set(u).to_string());
+        let mut s = store(dir);
+        s.reload(&dir.join("settings.json"));
+        let wf = workspace_file(dir, set(w));
+        s.set_workspace(Some(wf), table(set(w)));
+        let root = project(dir, "api", &set(p).to_string());
+        s.add_project(&root);
+        (s, root)
+    }
+
+    #[test]
+    fn resolve_at_each_scope_merges_the_layers_up_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, root) = three(dir.path(), Some(false), Some(true), Some(false));
+        assert!(!s.resolve_at(Scope::User).files.hide_ignored);
+        assert!(s.resolve_at(Scope::Workspace).files.hide_ignored);
+        assert_eq!(s.resolve_at(Scope::Workspace), s.resolve(None));
+        assert!(!s.resolve_at(Scope::Project(&root)).files.hide_ignored);
+        assert_eq!(s.resolve_at(Scope::Project(&root)), s.resolve(Some(&root)));
+    }
+
+    #[test]
+    fn origin_names_the_most_specific_layer_that_sets_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "files.hide_ignored";
+        let (s, root) = three(dir.path(), None, None, None);
+        assert_eq!(s.origin(Scope::Project(&root), key), None);
+        let (s, root) = three(dir.path(), Some(true), None, None);
+        assert_eq!(
+            s.origin(Scope::Project(&root), key),
+            Some(SettingsScope::User)
+        );
+        let (s, root) = three(dir.path(), Some(true), Some(false), None);
+        assert_eq!(
+            s.origin(Scope::Project(&root), key),
+            Some(SettingsScope::Workspace)
+        );
+        assert_eq!(s.origin(Scope::User, key), Some(SettingsScope::User));
+        let (s, root) = three(dir.path(), Some(true), Some(false), Some(true));
+        assert_eq!(
+            s.origin(Scope::Project(&root), key),
+            Some(SettingsScope::Project)
+        );
+        assert_eq!(
+            s.origin(Scope::Workspace, key),
+            Some(SettingsScope::Workspace)
+        );
+    }
+
+    #[test]
+    fn a_user_only_key_comes_from_the_user_layer_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        user(dir.path(), r#"{ "notifications": { "sound": true } }"#);
+        let mut s = store(dir.path());
+        s.reload(&dir.path().join("settings.json"));
+        let settings = serde_json::json!({ "notifications": { "sound": false }, "updates": { "channel": "preview" } });
+        let wf = workspace_file(dir.path(), settings.clone());
+        s.set_workspace(Some(wf), table(settings));
+        let root = project(
+            dir.path(),
+            "api",
+            r#"{ "notifications": { "sound": false } }"#,
+        );
+        s.add_project(&root);
+        let resolved = s.resolve(Some(&root));
+        assert!(resolved.notifications.sound);
+        assert_eq!(resolved.updates.channel, crate::UpdateChannel::Stable);
+        assert_eq!(
+            s.origin(Scope::Project(&root), "notifications.sound"),
+            Some(SettingsScope::User)
+        );
+        assert_eq!(s.origin(Scope::Project(&root), "updates.channel"), None);
+        assert!(matches!(
+            s.write(
+                Scope::Workspace,
+                "updates.channel",
+                serde_json::json!("preview")
+            ),
+            Err(crate::SettingsError::UserOnly { .. })
+        ));
+    }
+
+    #[test]
+    fn file_names_each_layer_and_none_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        assert_eq!(
+            s.file(Scope::User),
+            Some(dir.path().join("settings.json").as_path())
+        );
+        assert_eq!(s.file(Scope::Workspace), None);
+        s.set_workspace(None, Table::new());
+        assert_eq!(s.file(Scope::Workspace), None);
+        let wf = workspace_file(dir.path(), serde_json::json!({}));
+        s.set_workspace(Some(wf.clone()), Table::new());
+        assert_eq!(s.file(Scope::Workspace), Some(wf.as_path()));
+        let root = dir.path().join("api");
+        assert_eq!(s.file(Scope::Project(&root)), None);
+        s.add_project(&root);
+        assert_eq!(
+            s.file(Scope::Project(&root)),
+            Some(root.join(".coris/settings.json").as_path())
+        );
     }
 
     #[test]

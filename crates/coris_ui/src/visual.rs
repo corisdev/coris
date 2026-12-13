@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|keymap|palette[=query]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|general[=user]|keymap|palette[=query]]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -119,6 +119,25 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     }
     if view == "settings" {
         cx.update(|cx| shell.update(cx, |shell, cx| shell.open_settings(cx)));
+    }
+    // `general` shows the first folder's scope: inherited values and the
+    // locked user-only sections; `general=user` the user's own (`014`).
+    if view == "general" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_settings(cx);
+                shell.select_settings_section(crate::settings_view::SettingsSection::General, cx);
+                let folder = shell.workspace.projects.first().map(|p| p.root.clone());
+                if let (Some(root), false) = (folder, query == "user") {
+                    shell.select_general_scope(
+                        crate::general_view::GeneralScope::Folder(root),
+                        window,
+                        cx,
+                    );
+                }
+            })
+        })
+        .expect("the window is open");
     }
     if view == "keymap" {
         cx.update(|cx| {

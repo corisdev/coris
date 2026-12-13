@@ -29,12 +29,12 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching and recents. | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching and recents, reading GitHub's release list for the update check (`updates`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permissions, the review store, saved sessions, worktree naming. | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permissions, the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks. | no |
 
 ## Dependencies
 
@@ -57,6 +57,8 @@ added by the milestone that first uses it.
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
 | Agents | `agent-client-protocol` 5.9 with `unstable_end_turn_token_usage` (the session's tokens in each prompt response, for the usage popover) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
+| Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session needs approval off screen or finishes in the background (`014`) | in use |
+| Update check | `semver` 1, only inside `coris_workspace::updates`: release order, pre-releases included; the request is the `curl` CLI, run only when the user presses "Check now", so no HTTP or TLS stack is built in | in use |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in
 `rust-toolchain.toml`.
@@ -116,6 +118,14 @@ commas, as Zed and VS Code read theirs; a `null` value means not set. Writing a
 setting edits the file's syntax tree, so only that key changes and comments,
 key order and indentation stay; a file that does not parse, or a read-only one,
 is not written. The workspace file is plain JSON, rewritten by Coris.
+
+`SettingsStore::resolve_at(scope)` gives the values that apply at one scope
+(the user layer alone, user and workspace, or all three), `origin(scope, key)`
+the most specific layer that sets a key there, and `remove(scope, key)` takes
+a key out of one file the same way `write` sets it. Settings › General
+(`014`) draws them as a dot, "From User" / "From Workspace" and Reset.
+Sections `startup`, `terminal`, `agents`, `notifications` and `updates` are
+user only: other layers' values are ignored and cannot be written.
 
 ### Keymap
 
@@ -220,6 +230,16 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   an agent.
 - **Terminal.** Any agent's CLI can also run in an embedded terminal, for
   features only its own interface has. This also works when an adapter breaks.
+- **Notifications.** `coris_agent::notice_for` decides from a session's old
+  and new state, whether it is on screen and whether the window is active,
+  when a system notification is sent: approval needed off screen, a turn
+  that ends or fails in the background. The text names the agent and the
+  folder, never the session's title or anything from the conversation.
+- **Merged worktrees.** At start and after each refresh or fetch, the
+  worktrees of sessions that are not in a turn are checked when their folder
+  has `sessions.remove_after_merge` on: a worktree whose branch is merged into
+  its base (`coris_git::Repository::is_merged`, read through `git2`) and that
+  has no changes is removed through the `git` CLI; the branch is kept.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only.
 
@@ -228,7 +248,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 | | Scope | Done when |
 |---|---|---|
 | M0 | Workspace of crates with their boundaries, empty window, CI, docs | **done** |
-| M1 | Multi-folder workspace, Files tab, layered settings, saved layout | a folder opens and its tree can be browsed (**done**) |
+| M1 | Multi-folder workspace, Files tab, layered settings, saved layout (Settings › General with its scopes **done**, `014-settings-general`) | a folder opens and its tree can be browsed (**done**) |
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |

@@ -32,7 +32,7 @@ pub enum SettingsError {
     },
 }
 
-fn is_user_only(key: &str) -> bool {
+pub(crate) fn is_user_only(key: &str) -> bool {
     USER_ONLY
         .iter()
         .any(|k| key == *k || key.strip_prefix(k).is_some_and(|r| r.starts_with('.')))
@@ -50,6 +50,23 @@ impl SettingsStore {
         scope: Scope<'_>,
         key: &str,
         value: serde_json::Value,
+    ) -> Result<PathBuf, SettingsError> {
+        self.edit(scope, key, Some(&value))
+    }
+
+    /// Removes `key` from one layer, so the next layer's value or the default
+    /// applies again, and returns the file. The rest of the file is kept, as
+    /// in [`SettingsStore::write`]; a missing key or file changes nothing.
+    pub fn remove(&mut self, scope: Scope<'_>, key: &str) -> Result<PathBuf, SettingsError> {
+        self.edit(scope, key, None)
+    }
+
+    /// Sets `key` to `value`, or removes it when `None`.
+    fn edit(
+        &mut self,
+        scope: Scope<'_>,
+        key: &str,
+        value: Option<&serde_json::Value>,
     ) -> Result<PathBuf, SettingsError> {
         if scope != Scope::User && is_user_only(key) {
             return Err(SettingsError::UserOnly { key: key.into() });
@@ -83,12 +100,17 @@ impl SettingsStore {
                 return Err(SettingsError::Io { path, source });
             }
         };
+        if value.is_none() && existing.is_none() {
+            return Ok(path);
+        }
         let text = if scope == Scope::Workspace {
-            edit_json(&path, existing.as_deref(), key, &value)?
+            edit_json(&path, existing.as_deref(), key, value)?
         } else {
-            edit_jsonc(&path, existing.as_deref(), key, &value)?
+            edit_jsonc(&path, existing.as_deref(), key, value)?
         };
-        write_atomic(&path, &text)?;
+        if existing.as_deref() != Some(text.as_str()) {
+            write_atomic(&path, &text)?;
+        }
         self.reload(&path);
         self.last_written = Some(path.clone());
         Ok(path)
@@ -112,7 +134,7 @@ fn edit_jsonc(
     path: &Path,
     existing: Option<&str>,
     key: &str,
-    value: &serde_json::Value,
+    value: Option<&serde_json::Value>,
 ) -> Result<String, SettingsError> {
     use jsonc_parser::cst::CstRootNode;
     let text = existing.filter(|t| !t.trim().is_empty()).unwrap_or("{}\n");
@@ -127,6 +149,18 @@ fn edit_jsonc(
         .ok_or_else(|| invalid(path, "the file is not a JSON object"))?;
     let mut parts: Vec<&str> = key.split('.').collect();
     let leaf = parts.pop().ok_or_else(|| invalid(path, "empty key"))?;
+    let Some(value) = value else {
+        for part in parts {
+            match object.object_value(part) {
+                Some(inner) => object = inner,
+                None => return Ok(root.to_string()),
+            }
+        }
+        if let Some(prop) = object.get(leaf) {
+            prop.remove();
+        }
+        return Ok(root.to_string());
+    };
     for part in parts {
         object = object
             .object_value_or_create(part)
@@ -159,11 +193,27 @@ fn edit_json(
     path: &Path,
     existing: Option<&str>,
     key: &str,
-    value: &serde_json::Value,
+    value: Option<&serde_json::Value>,
 ) -> Result<String, SettingsError> {
     let mut root: serde_json::Value =
         serde_json::from_str(existing.unwrap_or("{}")).map_err(|e| invalid(path, e))?;
-    let new = value.clone();
+    let Some(new) = value.cloned() else {
+        let mut node = root.get_mut("settings");
+        let mut parts: Vec<&str> = key.split('.').collect();
+        let leaf = parts.pop().ok_or_else(|| invalid(path, "empty key"))?;
+        for part in parts {
+            node = node.and_then(|n| n.get_mut(part));
+        }
+        let removed = node
+            .and_then(|n| n.as_object_mut())
+            .and_then(|o| o.remove(leaf));
+        if removed.is_none() {
+            return Ok(existing.unwrap_or_default().to_string());
+        }
+        let mut out = serde_json::to_string_pretty(&root).map_err(|e| invalid(path, e))?;
+        out.push('\n');
+        return Ok(out);
+    };
     let mut node = root
         .as_object_mut()
         .ok_or_else(|| invalid(path, "the workspace file is not an object"))?
@@ -407,6 +457,86 @@ mod tests {
         assert!(matches!(
             s.write(Scope::Project(dir.path()), "lsp.enabled", true.into()),
             Err(SettingsError::UnknownProject(_))
+        ));
+    }
+
+    #[test]
+    fn remove_takes_one_key_out_and_keeps_comments_and_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/coris/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let before = "// mine\n{\n  \"files\": {\n    // keep\n    \"hide_ignored\": false,\n  },\n  \"lsp\": { \"enabled\": true },\n}\n";
+        std::fs::write(&file, before).unwrap();
+        let mut s = store(dir.path());
+        assert!(!s.resolve(None).files.hide_ignored);
+        let written = s.remove(Scope::User, "files.hide_ignored").unwrap();
+        assert_eq!(written, file);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("hide_ignored"), "{text}");
+        assert!(
+            text.contains("// mine") && text.contains("\"lsp\""),
+            "{text}"
+        );
+        assert!(s.errors().is_empty());
+        assert!(s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(None).lsp.enabled);
+        assert_eq!(s.last_written(), Some(file.as_path()));
+    }
+
+    #[test]
+    fn remove_from_the_workspace_file_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("w.coris-workspace");
+        std::fs::write(
+            &file,
+            r#"{ "folders": [], "settings": { "files": { "hide_ignored": false }, "lsp": { "enabled": true } } }"#,
+        )
+        .unwrap();
+        let mut s = store(dir.path());
+        s.set_workspace(Some(file.clone()), crate::Table::new());
+        s.reload(&file);
+        assert!(!s.resolve(None).files.hide_ignored);
+        s.remove(Scope::Workspace, "files.hide_ignored").unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(json["settings"]["files"].get("hide_ignored").is_none());
+        assert_eq!(json["settings"]["lsp"]["enabled"], true);
+        assert!(s.resolve(None).files.hide_ignored);
+    }
+
+    #[test]
+    fn removing_a_missing_key_or_file_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/coris/settings.json");
+        let mut s = store(dir.path());
+        assert_eq!(s.remove(Scope::User, "files.hide_ignored").unwrap(), file);
+        assert!(!file.exists());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let before = "{\n  // only\n  \"lsp\": { \"enabled\": true }\n}\n";
+        std::fs::write(&file, before).unwrap();
+        s.reload(&file);
+        s.remove(Scope::User, "files.hide_ignored").unwrap();
+        s.remove(Scope::User, "lsp.servers").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn remove_leaves_a_file_that_does_not_parse_and_refuses_user_only_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("api");
+        let file = root.join(".coris/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{ \"files\": ").unwrap();
+        let mut s = store(dir.path());
+        s.add_project(&root);
+        assert!(matches!(
+            s.remove(Scope::Project(&root), "files.hide_ignored"),
+            Err(SettingsError::Invalid { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"files\": ");
+        assert!(matches!(
+            s.remove(Scope::Project(&root), "startup.open"),
+            Err(SettingsError::UserOnly { .. })
         ));
     }
 }

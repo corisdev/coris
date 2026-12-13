@@ -981,6 +981,20 @@ impl Repository for GitRepository {
         ];
         self.run_git(&args, None).map(drop)
     }
+
+    fn is_merged(&self, branch: &str, into: &str) -> Result<bool, GitError> {
+        let repo = self.repo()?;
+        let tip = |name: &str| {
+            repo.revparse_single(name)
+                .and_then(|o| o.peel_to_commit())
+                .map(|c| c.id())
+                .ok()
+        };
+        let (Some(ours), Some(theirs)) = (tip(branch), tip(into)) else {
+            return Ok(false);
+        };
+        Ok(ours != theirs && repo.graph_descendant_of(theirs, ours).map_err(git_error)?)
+    }
 }
 
 #[cfg(test)]
