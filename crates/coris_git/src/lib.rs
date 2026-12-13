@@ -493,6 +493,8 @@ pub trait Repository: Send + Sync {
     fn sync(&self) -> Result<(), GitError>;
     /// One file's diff on one side.
     fn diff(&self, path: &Path, side: DiffSide) -> Result<FileDiff, GitError>;
+    /// Every change of the working tree and the index against `rev`.
+    fn diff_to(&self, rev: &str) -> Result<Vec<FileDiff>, GitError>;
     fn branch_choices(&self) -> Result<Vec<BranchChoice>, GitError>;
     /// Stages one hunk of an `Unstaged` diff.
     fn stage_hunk(&self, diff: &FileDiff, hunk: usize) -> Result<(), GitError>;

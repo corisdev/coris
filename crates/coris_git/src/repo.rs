@@ -554,6 +554,10 @@ impl Repository for GitRepository {
         diff::read(&self.repo()?, &self.root, path, side)
     }
 
+    fn diff_to(&self, rev: &str) -> Result<Vec<FileDiff>, GitError> {
+        diff::to_rev(&self.repo()?, &self.root, rev)
+    }
+
     fn branch_choices(&self) -> Result<Vec<BranchChoice>, GitError> {
         branch::choices(&self.repo()?)
     }
