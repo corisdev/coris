@@ -344,6 +344,27 @@ impl GitRepository {
         Ok(RebaseOutcome::Stopped(progress))
     }
 
+    /// How `git pull` should join the remote's commits, as the user's git
+    /// configuration says: `branch.<name>.rebase`, else `pull.rebase`, else
+    /// a merge (FR-017). `interactive` rebases without an editor.
+    fn pull_mode(&self, branch: &str) -> Result<&'static str, GitError> {
+        let config = self
+            .repo()?
+            .config()
+            .and_then(|mut c| c.snapshot())
+            .map_err(git_error)?;
+        let value = config
+            .get_string(&format!("branch.{branch}.rebase"))
+            .or_else(|_| config.get_string("pull.rebase"));
+        Ok(
+            match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                Ok("merges" | "m") => "--rebase=merges",
+                Ok("true" | "yes" | "on" | "1" | "interactive" | "i") => "--rebase",
+                _ => "--no-rebase",
+            },
+        )
+    }
+
     fn has_conflicts(&self) -> Result<bool, GitError> {
         let repo = self.repo()?;
         let index = repo.index().map_err(git_error)?;
@@ -492,7 +513,7 @@ impl Repository for GitRepository {
     }
 
     fn sync(&self) -> Result<(), GitError> {
-        match status::head(&self.repo()?)? {
+        let branch = match status::head(&self.repo()?)? {
             Head::Detached { .. } => {
                 return Err(GitError::Command("fatal: not on a branch".into()));
             }
@@ -504,9 +525,10 @@ impl Repository for GitRepository {
                     "fatal: the branch {name} has no upstream branch"
                 )));
             }
-            Head::Branch { .. } => {}
-        }
-        if let Err(error) = self.run_git(&["pull", "--no-rebase", "--no-edit"], None) {
+            Head::Branch { name, .. } => name,
+        };
+        let mode = self.pull_mode(&branch)?;
+        if let Err(error) = self.run_git(&["pull", mode, "--no-edit"], None) {
             return Err(if self.has_conflicts()? {
                 GitError::Conflict
             } else {

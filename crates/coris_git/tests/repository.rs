@@ -724,6 +724,90 @@ fn sync_stops_on_conflicts_without_pushing() {
     }));
 }
 
+/// A local and a remote commit on different files, then a sync with
+/// `config` set: the local commit lands on top of the remote one.
+fn sync_rebases_with(config: &[&str]) {
+    let f = Fixture::new();
+    f.write("a.txt", "1");
+    f.write("b.txt", "1");
+    f.commit_all("init");
+    let origin = f.with_origin();
+    let other = f.other_clone(&origin);
+    f.commit_in(&other, "b.txt", "2", "remote change");
+    f.git_in(&other, &["push", "-q"]);
+    let remote = f.origin_main(&origin);
+    f.write("a.txt", "2");
+    f.commit_all("local change");
+    f.git(config);
+
+    f.repo.sync().unwrap();
+    assert_eq!((f.read("a.txt"), f.read("b.txt")), ("2".into(), "2".into()));
+    let parents = f.git(&["log", "-1", "--format=%P"]);
+    assert_eq!(
+        parents.trim(),
+        remote,
+        "replayed on the remote commit, no merge"
+    );
+    assert_eq!(f.git(&["log", "-1", "--format=%s"]).trim(), "local change");
+    assert_eq!(f.origin_main(&origin), f.head());
+}
+
+#[test]
+fn sync_rebases_when_pull_rebase_is_set() {
+    sync_rebases_with(&["config", "pull.rebase", "true"]);
+}
+
+#[test]
+fn sync_rebases_when_the_branch_asks_for_it() {
+    sync_rebases_with(&["config", "branch.main.rebase", "true"]);
+}
+
+#[test]
+fn the_branch_setting_wins_over_pull_rebase() {
+    let f = Fixture::new();
+    f.write("a.txt", "1");
+    f.write("b.txt", "1");
+    f.commit_all("init");
+    let origin = f.with_origin();
+    let other = f.other_clone(&origin);
+    f.commit_in(&other, "b.txt", "2", "remote change");
+    f.git_in(&other, &["push", "-q"]);
+    f.write("a.txt", "2");
+    f.commit_all("local change");
+    f.git(&["config", "pull.rebase", "true"]);
+    f.git(&["config", "branch.main.rebase", "false"]);
+
+    f.repo.sync().unwrap();
+    let parents = f.git(&["log", "-1", "--format=%P"]);
+    assert_eq!(parents.split_whitespace().count(), 2, "a merge commit");
+    assert_eq!(f.origin_main(&origin), f.head());
+}
+
+#[test]
+fn a_rebasing_sync_stops_on_conflicts_without_pushing() {
+    let f = Fixture::new();
+    f.write("a.txt", "1");
+    f.commit_all("init");
+    let origin = f.with_origin();
+    let other = f.other_clone(&origin);
+    f.commit_in(&other, "a.txt", "theirs", "remote");
+    f.git_in(&other, &["push", "-q"]);
+    let remote = f.origin_main(&origin);
+    f.write("a.txt", "ours");
+    f.commit_all("local");
+    let local = f.head();
+    f.git(&["config", "pull.rebase", "true"]);
+
+    assert_eq!(f.repo.sync(), Err(GitError::Conflict));
+    assert_eq!(f.origin_main(&origin), remote, "nothing pushed");
+    assert!(
+        f.work.join(".git/rebase-merge").exists(),
+        "a rebase is in progress"
+    );
+    f.repo.abort_rebase().unwrap();
+    assert_eq!(f.head(), local, "the abort of 025 puts the branch back");
+}
+
 #[test]
 fn sync_reports_an_unreachable_remote() {
     let f = Fixture::new();
