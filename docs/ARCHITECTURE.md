@@ -72,7 +72,8 @@ VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 { "folders": [{ "path": "api" }, { "path": "/srv/web", "name": "Web" }], "settings": {} }
 ```
 
-Recent workspaces and per-workspace layout (open tabs, expanded entries, split) are stored
+Recent workspaces and per-workspace layout (open tabs, expanded entries, the split of the Chat tab
+with the session id in each pane) are stored
 in SQLite in the user data directory, not in the workspace file, so the file
 can be committed and shared. Trusted folders are kept there too and never in a
 settings layer, so a repository or a copied dotfile cannot declare a folder
@@ -185,7 +186,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
 | M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; 3-way merge split off) | smooth on a repository of 100,000 commits |
-| M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
+| M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; two sessions side by side in a split, `011-split-view`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
 | M7 | Command palette, keymap, themes, packaging for macOS and Linux | installable builds |
 
 The terminal comes before ACP because it gives a working agent at the lowest

@@ -22,6 +22,7 @@ use crate::agent_sessions::AgentSessions;
 use crate::diff_view::DiffTabInfo;
 use crate::editor::{self, FileView, TabInfo, file_view};
 use crate::graph_view::GraphParts;
+use crate::split::{self, DraggedSession};
 use crate::terminals::{self, TerminalList};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, icon};
@@ -37,6 +38,7 @@ pub fn render(
     graph: Option<GraphParts>,
     rebase_tab: bool,
     rebase_body: Option<AnyElement>,
+    (split_body, split): (Option<AnyElement>, Option<bool>),
     scroll: &ScrollHandle,
     file: Option<&FileView>,
     terminals: &TerminalList,
@@ -52,25 +54,47 @@ pub fn render(
         (CenterTab::Terminal, _) => terminals::render(terminals, cx).into_any_element(),
         (CenterTab::Diff(_), _) if diff_body.is_some() => diff_body.expect("checked by the guard"),
         (CenterTab::File(_), Some(view)) => file_view(view, cx),
-        _ => chat(agents.clone(), cx),
+        (CenterTab::Chat, _) if split_body.is_some() => split_body.expect("checked by the guard"),
+        _ => {
+            let selected = agents.read(cx).selected_id().cloned();
+            chat(agents.clone(), selected.as_ref(), false, cx)
+        }
+    };
+    // What the Chat and Terminal tabs carry when dragged (`011` R8).
+    let drags = {
+        let a = agents.read(cx);
+        let chat = a.selected_id().and_then(|id| DraggedSession::of(a, id));
+        let terminal = terminals
+            .active_tab()
+            .and_then(|t| t.session.as_ref())
+            .and_then(|id| DraggedSession::of(a, id));
+        (chat, terminal)
     };
     div()
         .id("center")
+        .relative()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
-        .child(tab_bar(tab, tabs, diff_tabs, scroll, rebase_tab, cx))
+        .child(tab_bar(
+            tab, tabs, diff_tabs, scroll, rebase_tab, split, drags, cx,
+        ))
         .child(content)
+        .child(split::drop_zone(false, cx))
+        .child(split::drop_zone(true, cx))
         .test_support()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tab_bar(
     active: CenterTab,
     tabs: &[TabInfo],
     diff_tabs: &[DiffTabInfo],
     scroll: &ScrollHandle,
     rebase: bool,
+    split: Option<bool>,
+    (chat_drag, terminal_drag): (Option<DraggedSession>, Option<DraggedSession>),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let mut files = div()
@@ -97,11 +121,13 @@ fn tab_bar(
             center_tab(CenterTab::Chat, active, cx)
                 .child(dot(theme::AGENT, theme::DOT_SIZE))
                 .child("Chat")
+                .when_some(chat_drag, draggable)
                 .test_support(),
         )
         .child(
             center_tab(CenterTab::Terminal, active, cx)
                 .child("Terminal")
+                .when_some(terminal_drag, draggable)
                 .test_support(),
         )
         .child(
@@ -144,9 +170,51 @@ fn tab_bar(
                 .gap(size(theme::SPACE_12))
                 .px(size(theme::SPACE_14))
                 .text_color(color(theme::MUTED))
-                .child("Split right")
-                .child("+"),
+                .map(|row| match split {
+                    None => row.child(
+                        div()
+                            .id("split-right")
+                            .cursor_pointer()
+                            .child("Split right")
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.split_right(cx)),
+                            )
+                            .test_support(),
+                    ),
+                    Some(sidebar) => row
+                        .child(
+                            div()
+                                .id("close-split")
+                                .cursor_pointer()
+                                .text_color(color(theme::PRIMARY))
+                                .child("Close split")
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.close_split(cx)),
+                                )
+                                .test_support(),
+                        )
+                        .when(!sidebar, |row| {
+                            row.child(
+                                div()
+                                    .id("show-sidebar")
+                                    .cursor_pointer()
+                                    .child("Show sidebar")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.show_split_sidebar(cx)
+                                    }))
+                                    .test_support(),
+                            )
+                        }),
+                })
+                .when(split.is_none(), |row| row.child("+")),
         )
+}
+
+/// Lets a tab or a row carry its session to an edge of the center column.
+pub(crate) fn draggable(element: Stateful<Div>, drag: DraggedSession) -> Stateful<Div> {
+    element.on_drag(drag, |drag, _, _, cx| {
+        gpui_kit::AppContext::new(cx, |_| drag.clone())
+    })
 }
 
 /// The tab of an open file: its name, a dot while it has unsaved changes,
@@ -383,10 +451,17 @@ fn link(id: ElementId, label: impl Into<SharedString>) -> Stateful<Div> {
         .child(label.into())
 }
 
-fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
+/// The chat of session `id`: its transcript, then its composer. In a pane of
+/// the split (`011`), the pane's header replaces the title row.
+pub(crate) fn chat(
+    agents: Entity<AgentSessions>,
+    id: Option<&SessionId>,
+    in_pane: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let data = {
         let a = agents.read(cx);
-        a.selected().map(|s| {
+        id.and_then(|id| a.session(id)).map(|s| {
             (
                 s.info.clone(),
                 s.composer.clone(),
@@ -631,28 +706,30 @@ fn chat(agents: Entity<AgentSessions>, cx: &mut Context<Shell>) -> AnyElement {
                 cx.stop_propagation();
             }
         }))
-        .child(
-            div()
-                .w_full()
-                .max_w(size(theme::CHAT_MAX_WIDTH))
-                .pt(size(theme::SPACE_16))
-                .px(size(theme::SPACE_24))
-                .flex()
-                .items_center()
-                .gap(size(theme::SPACE_8))
-                .child(
-                    div()
-                        .id("chat-title")
-                        .min_w_0()
-                        .truncate()
-                        .text_size(size(theme::TEXT_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(info.title.clone())
-                        .test_support(),
-                )
-                .child(div().flex_1())
-                .child(chips),
-        )
+        .when(!in_pane, |this| {
+            this.child(
+                div()
+                    .w_full()
+                    .max_w(size(theme::CHAT_MAX_WIDTH))
+                    .pt(size(theme::SPACE_16))
+                    .px(size(theme::SPACE_24))
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_8))
+                    .child(
+                        div()
+                            .id("chat-title")
+                            .min_w_0()
+                            .truncate()
+                            .text_size(size(theme::TEXT_TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(info.title.clone())
+                            .test_support(),
+                    )
+                    .child(div().flex_1())
+                    .child(chips),
+            )
+        })
         .child(
             div()
                 .id("chat-transcript")

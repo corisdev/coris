@@ -1,5 +1,6 @@
 //! Status bar: branch, sync state, problems, language server and agent link.
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
@@ -18,6 +19,7 @@ pub fn render(
     position: Option<(u32, u32)>,
     graph: Option<GraphStatus>,
     rebase: Option<String>,
+    pane_branches: Option<[Option<String>; 2]>,
     agents: &gpui_kit::Entity<crate::agent_sessions::AgentSessions>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
@@ -32,6 +34,9 @@ pub fn render(
     let errors = sample::PROBLEMS.iter().filter(|p| p.error).count();
     let warnings = sample::PROBLEMS.len() - errors;
     let (ahead, behind) = sample::AHEAD_BEHIND;
+    // The Git Graph's state wins over the panes'.
+    let pane_branches = pane_branches.filter(|_| graph.is_none());
+    let split = pane_branches.is_some();
     let (branch, counts) = match &graph {
         Some(g) => (
             g.branch.clone(),
@@ -56,19 +61,42 @@ pub fn render(
         .text_size(size(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND))
         .whitespace_nowrap()
-        .child(
+        .when(!split, |bar| {
+            bar.child(
+                div()
+                    .id("status-branch")
+                    .cursor_pointer()
+                    .font_family(Fonts::mono(cx))
+                    .aria_label(branch.clone())
+                    .child(branch)
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.show_graph(window, cx)),
+                    )
+                    .test_support(),
+            )
+        })
+        .children(pane_branches.map(|branches| {
+            let branches: Vec<String> = branches.into_iter().flatten().collect();
+            let text = std::iter::once("2 panes".to_owned())
+                .chain(branches.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" ");
             div()
-                .id("status-branch")
-                .cursor_pointer()
-                .font_family(Fonts::mono(cx))
-                .aria_label(branch.clone())
-                .child(branch)
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.show_graph(window, cx)),
-                )
-                .test_support(),
-        )
-        .children(counts)
+                .id("status-panes")
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .aria_label(text)
+                .child("2 panes")
+                .children(branches.into_iter().map(|b| {
+                    div()
+                        .font_family(Fonts::mono(cx))
+                        .text_color(color(theme::MUTED))
+                        .child(b)
+                }))
+                .test_support()
+        }))
+        .children(counts.filter(|_| !split))
         .children(graph.as_ref().map(|g| {
             div()
                 .id("status-changes")
@@ -98,6 +126,15 @@ pub fn render(
                 .child(warnings.to_string()),
         )
         .child(div().flex_1())
+        .when(split, |bar| {
+            bar.child(
+                div()
+                    .id("status-drag-hint")
+                    .text_color(color(theme::MUTED))
+                    .child("Drag a tab to an edge to split")
+                    .test_support(),
+            )
+        })
         .children(rebase.map(|text| {
             div()
                 .id("status-rebase")

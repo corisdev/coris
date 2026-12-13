@@ -270,7 +270,7 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
 
   Any failure keeps the dialog open and creates nothing (US4.1–3, US4.7).
 - [X] T052 [US4] Show the branch and the "own worktree" chip in rows and chat chips, and resolve tool call paths and Open against the worktree, in `crates/coris_ui/src/sessions.rs` and `crates/coris_ui/src/chat.rs` (US4.4). Keep each session's draft and scroll position when switching (US4.5).
-- [ ] T053 [US4] Bind each Chat pane of the split view to its own session in `crates/coris_ui/src/lib.rs` (the focused pane takes the sidebar selection), with its own composer and cards (US4.6).
+- [X] T053 [US4] Bind each Chat pane of the split view to its own session in `crates/coris_ui/src/lib.rs` (the focused pane takes the sidebar selection), with its own composer and cards (US4.6).
 - [X] T054 [US4] Add "Remove worktree" to the row menu in `crates/coris_ui/src/sessions.rs`, for ended worktree sessions: confirmation through `dialog.rs`, refusal with the reason when dirty, otherwise removal with the branch kept (US4.8).
 - [X] T055 [US4] Window tests in `crates/coris_ui/src/new_session.rs` and `crates/coris_ui/src/agent_sessions.rs`, on a temp repository:
   - the suggested branch;

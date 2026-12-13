@@ -35,6 +35,7 @@ mod search;
 mod searching;
 mod sessions;
 mod sidebar;
+mod split;
 mod startup;
 mod status_bar;
 mod syntax;
@@ -120,6 +121,7 @@ pub fn run(path: Option<PathBuf>) {
             agent_sessions::init(cx);
             composer::init(cx);
             searching::init(cx);
+            split::init(cx);
             open_main_window(Boot::open(path), cx);
         });
 }
@@ -200,6 +202,8 @@ pub struct Shell {
     history: Option<history::History>,
     /// The agent whose usage popover is open (`ec65498`).
     agent_usage: Option<String>,
+    /// The split of the Chat tab, while open (`011`).
+    split: Option<split::Split>,
     /// The debounced save of changed sessions.
     save_task: Option<gpui_kit::Task<()>>,
     git: Entity<GitPanel>,
@@ -311,6 +315,7 @@ impl Shell {
             session_menu: None,
             history: None,
             agent_usage: None,
+            split: None,
             save_task: None,
             git: cx.new(|cx| GitPanel::new(Vec::new(), window, cx)),
             files,
@@ -377,8 +382,9 @@ impl Shell {
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
         shell.sync_git(window, cx);
-        shell.apply_saved_layout(window, cx);
+        // Sessions first: the saved split names them.
         shell.restore_sessions(window, cx);
+        shell.apply_saved_layout(window, cx);
         shell
     }
 
@@ -504,6 +510,11 @@ impl Render for Shell {
         let rebase_body = (self.center == CenterTab::Rebase)
             .then(|| self.rebase_body())
             .flatten();
+        let split_body = (self.center == CenterTab::Chat)
+            .then(|| self.split_body(cx))
+            .flatten();
+        let split_sidebar = self.split.as_ref().map(|s| s.sidebar);
+        let pane_branches = self.pane_branches(cx);
         div()
             .id("shell")
             .key_context(editing::CONTEXT)
@@ -519,6 +530,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &graph_view::ShowGraph, window, cx| {
                 this.show_graph(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &split::SplitRight, _, cx| this.split_right(cx)))
             .on_action(
                 cx.listener(|this, _: &agent_sessions::KeepAgentHunk, _, cx| {
                     if !this.keep_agent_hunk(cx) {
@@ -581,24 +593,28 @@ impl Render for Shell {
                         graph,
                         self.rebase.is_some(),
                         rebase_body,
+                        (split_body, split_sidebar),
                         &self.tab_scroll,
                         file.as_ref(),
                         &self.terminals,
                         &self.agents,
                         cx,
                     ))
-                    .child(right_sidebar::render(
-                        self.right,
-                        &self.git,
-                        &self.files,
-                        &self.search,
-                        cx,
-                    )),
+                    .when(split_sidebar != Some(false), |row| {
+                        row.child(right_sidebar::render(
+                            self.right,
+                            &self.git,
+                            &self.files,
+                            &self.search,
+                            cx,
+                        ))
+                    }),
             )
             .child(status_bar::render(
                 self.cursor_position(cx),
                 graph_status,
                 rebase_status,
+                pane_branches,
                 &self.agents,
                 cx,
             ))
@@ -707,6 +723,7 @@ pub(crate) mod tests {
             agent_sessions::init(cx);
             composer::init(cx);
             searching::init(cx);
+            split::init(cx);
         });
     }
 

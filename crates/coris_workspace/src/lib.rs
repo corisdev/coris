@@ -206,8 +206,21 @@ pub struct Layout {
     /// Index into `open_tabs` of the active file tab; `None` when Chat or
     /// Terminal was active.
     pub active_tab: Option<usize>,
+    /// The split of the center column (`011-split-view`), when open.
+    pub split: Option<SplitLayout>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The two panes of a split center column: the session each shows, by id.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SplitLayout {
+    pub left: Option<String>,
+    pub right: Option<String>,
+    pub right_focused: bool,
+    /// The right sidebar is shown while split.
+    pub sidebar: bool,
 }
 
 #[cfg(test)]
@@ -325,10 +338,10 @@ mod tests {
     #[test]
     fn layout_keeps_fields_it_does_not_know() {
         let layout: Layout =
-            serde_json::from_str(r#"{ "right_tab": "changes", "split": { "panes": 2 } }"#).unwrap();
+            serde_json::from_str(r#"{ "right_tab": "changes", "later": { "panes": 2 } }"#).unwrap();
         assert_eq!(layout.right_tab, LayoutTab::Changes);
         let again = serde_json::to_value(&layout).unwrap();
-        assert_eq!(again["split"]["panes"], 2);
+        assert_eq!(again["later"]["panes"], 2);
     }
 
     #[test]
@@ -350,6 +363,25 @@ mod tests {
         assert!(old.open_tabs.is_empty());
         assert_eq!(old.active_tab, None);
         assert_eq!(serde_json::to_value(&old).unwrap()["x"], 1);
+    }
+
+    #[test]
+    fn the_split_round_trips_and_old_layouts_have_none() {
+        let layout = Layout {
+            split: Some(SplitLayout {
+                left: Some("s-1".into()),
+                right: None,
+                right_focused: true,
+                sidebar: true,
+            }),
+            ..Layout::default()
+        };
+        let json = serde_json::to_string(&layout).unwrap();
+        let back: Layout = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, layout);
+
+        let old: Layout = serde_json::from_str(r#"{ "right_tab": "files" }"#).unwrap();
+        assert_eq!(old.split, None);
     }
 
     #[test]

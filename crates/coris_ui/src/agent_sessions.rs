@@ -308,9 +308,16 @@ impl AgentSessions {
         cx.notify();
     }
 
+    /// Makes `id` the selected session as it is: a pane of the split may
+    /// show a closed or removed session, or none (`011`).
+    pub fn set_selected(&mut self, id: Option<SessionId>, cx: &mut Context<Self>) {
+        self.selected = id;
+        cx.notify();
+    }
+
     /// The newest session in the sidebar, to select when the selected one
     /// leaves it.
-    fn last_open(&self) -> Option<SessionId> {
+    pub(crate) fn last_open(&self) -> Option<SessionId> {
         self.sessions
             .iter()
             .rev()
@@ -1206,6 +1213,7 @@ impl crate::Shell {
             .detach();
         cx.observe(agents, |this, _, cx| {
             this.schedule_save(cx);
+            this.save_split_on_focus_change(cx);
             cx.notify();
         })
         .detach();
@@ -1439,7 +1447,8 @@ impl crate::Shell {
         cx: &mut Context<Self>,
     ) {
         use gpui_kit::component::WindowExt as _;
-        if window.has_active_dialog(cx) {
+        // A pane of the split shows its card (`011` FR-008).
+        if window.has_active_dialog(cx) || self.shows_session(&id, cx) {
             return;
         }
         let Some((title, detail, request, allow, deny)) =
@@ -1557,8 +1566,8 @@ impl crate::Shell {
                 }
             }
             MenuAction::RemoveWorktree => self.confirm_remove_worktree(id, window, cx),
-            MenuAction::Close => self.agents.update(cx, |a, cx| a.close(id, cx)),
-            MenuAction::Delete => self.agents.update(cx, |a, cx| a.delete(id, cx)),
+            MenuAction::Close => self.remove_session(id, false, cx),
+            MenuAction::Delete => self.remove_session(id, true, cx),
         }
         cx.notify();
     }
@@ -1887,6 +1896,9 @@ impl crate::Shell {
         if let Some(pane) = self.open_terminal_with(command, window, cx)
             && terminal
         {
+            if let Some(tab) = self.terminals.tabs.last_mut() {
+                tab.session = Some(id.clone());
+            }
             // The row follows the terminal's process.
             cx.observe(&pane, move |this, pane, cx| {
                 if pane.read(cx).terminal.exit().is_some() {
@@ -2111,7 +2123,7 @@ impl crate::Shell {
 }
 
 #[cfg(test)]
-mod window_tests {
+pub(crate) mod window_tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -2131,7 +2143,7 @@ mod window_tests {
 
     /// A folder with the fake agent in the user settings, served by
     /// `script` in process.
-    fn open_with(
+    pub(crate) fn open_with(
         cx: &mut TestAppContext,
         script: Script,
         settings: &str,
@@ -2155,7 +2167,11 @@ mod window_tests {
         o
     }
 
-    fn wait_until(cx: &mut TestAppContext, what: &str, cond: impl Fn(&mut TestAppContext) -> bool) {
+    pub(crate) fn wait_until(
+        cx: &mut TestAppContext,
+        what: &str,
+        cond: impl Fn(&mut TestAppContext) -> bool,
+    ) {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
@@ -2170,21 +2186,21 @@ mod window_tests {
         }
     }
 
-    fn agents(cx: &mut TestAppContext, o: &Opened) -> Entity<AgentSessions> {
+    pub(crate) fn agents(cx: &mut TestAppContext, o: &Opened) -> Entity<AgentSessions> {
         cx.update(|cx| o.shell.read(cx).agents.clone())
     }
 
-    fn selected(cx: &mut TestAppContext, o: &Opened) -> SessionId {
+    pub(crate) fn selected(cx: &mut TestAppContext, o: &Opened) -> SessionId {
         let agents = agents(cx, o);
         cx.update(|cx| agents.read(cx).selected_id().cloned().expect("a session"))
     }
 
-    fn state(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> SessionState {
+    pub(crate) fn state(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> SessionState {
         let agents = agents(cx, o);
         cx.update(|cx| agents.read(cx).session(id).unwrap().info.state.clone())
     }
 
-    fn entries(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> Vec<Entry> {
+    pub(crate) fn entries(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> Vec<Entry> {
         let agents = agents(cx, o);
         cx.update(|cx| {
             agents
@@ -2197,7 +2213,7 @@ mod window_tests {
         })
     }
 
-    fn index_of(
+    pub(crate) fn index_of(
         cx: &mut TestAppContext,
         o: &Opened,
         id: &SessionId,
@@ -2206,7 +2222,7 @@ mod window_tests {
         entries(cx, o, id).iter().position(pred).expect("the entry")
     }
 
-    fn wait_idle(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
+    pub(crate) fn wait_idle(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
         wait_until(cx, "the turn to end", |cx| {
             state(cx, o, id) == SessionState::Idle
         });
@@ -2219,7 +2235,7 @@ mod window_tests {
     }
 
     /// New session → Fake → in the folder → the task → Start.
-    fn start(cx: &mut TestAppContext, o: &Opened, task: &str) -> SessionId {
+    pub(crate) fn start(cx: &mut TestAppContext, o: &Opened, task: &str) -> SessionId {
         click(cx, o.window, "new-session");
         assert!(present(cx, o.window, "new-session-dialog"));
         click(cx, o.window, "agent-card-fake");
@@ -2232,7 +2248,7 @@ mod window_tests {
         selected(cx, o)
     }
 
-    fn focus_composer(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
+    pub(crate) fn focus_composer(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
         let agents = agents(cx, o);
         let composer = cx.update(|cx| agents.read(cx).session(id).unwrap().composer.clone());
         with(cx, o.window, |w, cx| {
@@ -2241,7 +2257,7 @@ mod window_tests {
         });
     }
 
-    fn send(cx: &mut TestAppContext, o: &Opened, id: &SessionId, text: &str) {
+    pub(crate) fn send(cx: &mut TestAppContext, o: &Opened, id: &SessionId, text: &str) {
         focus_composer(cx, o, id);
         let text = text.to_owned();
         with(cx, o.window, |w, cx| w.input(&text, cx));
@@ -2326,7 +2342,7 @@ mod window_tests {
         assert_eq!(title, "New session");
     }
 
-    fn asking() -> Script {
+    pub(crate) fn asking() -> Script {
         Script::new().on_prompt(
             "go",
             vec![
@@ -2931,7 +2947,11 @@ mod window_tests {
         assert!(!present(cx, o.window, "composer-commands"));
         send(cx, &o, &id, "hi");
         wait_idle(cx, &o, &id);
-        assert!(present(cx, o.window, "composer-commands"));
+        // The update and the end of the turn arrive by different paths, in
+        // either order.
+        wait_until(cx, "the commands", |cx| {
+            present(cx, o.window, "composer-commands")
+        });
         let agents = agents(cx, &o);
         let composer = cx.update(|cx| agents.read(cx).session(&id).unwrap().composer.clone());
         let text = |cx: &mut TestAppContext| cx.update(|cx| composer.read(cx).value().to_string());
@@ -3313,7 +3333,7 @@ mod window_tests {
         );
     }
 
-    fn repo(proj: &Path) {
+    pub(crate) fn repo(proj: &Path) {
         write(proj, "README.md", "# proj\n");
         git(proj, &["init", "-q", "-b", "main"]);
         git(
