@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Implemented (symbols wait for `019-lsp`)
 
 **Input**: One field to jump to a session, file or symbol, or run a command. Depends on `003-main-shell`.
 

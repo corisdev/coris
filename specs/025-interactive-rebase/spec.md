@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: The new screen `InteractiveRebase.dc.html`, opened from "Rebase current branch on this Commit…" in the Git Graph commit menu. Depends on `005-git-graph` and `023-graph-git-operations`.
 
