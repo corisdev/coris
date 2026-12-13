@@ -5123,6 +5123,40 @@ pub(crate) mod window_tests {
     }
 
     #[gpui_kit::test]
+    fn selecting_in_a_reply_opens_the_menu_without_a_right_click(cx: &mut TestAppContext) {
+        use gpui_kit::test::ClickOptions;
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        let reply = index_of(cx, &o, &id, |e| matches!(e, Entry::Agent { .. }));
+        // A plain click selects nothing and opens nothing.
+        let at = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(8.));
+        let entry = format!("entry-{reply}");
+        for (count, menu) in [(1, false), (2, true)] {
+            let entry = entry.clone();
+            with(cx, o.window, |w, cx| {
+                w.click_with_options(
+                    entry,
+                    ClickOptions::new().with_offset(at).with_count(count),
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                present(cx, o.window, "selection-quote"),
+                menu,
+                "{count} clicks"
+            );
+        }
+        // Picking Quote closes the menu; releasing on it does not reopen it.
+        click(cx, o.window, "selection-quote");
+        assert!(!present(cx, o.window, "selection-menu"));
+        assert!(present(cx, o.window, "draft-quote-0"));
+    }
+
+    #[gpui_kit::test]
     fn a_selection_in_a_sent_message_can_be_copied(cx: &mut TestAppContext) {
         let o = open_with(cx, slow(), "", |_| {});
         let id = start(cx, &o, "");

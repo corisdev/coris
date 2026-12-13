@@ -93,8 +93,8 @@ The developer selects a sentence in an agent reply, right-clicks and chooses Quo
 
 **Acceptance Scenarios**:
 
-1. **Given** a text selection inside one agent reply, **When** the user right-clicks it, **Then** a menu offers Ask in a Side Chat (`029-side-chat`, hidden when that spec says so), Quote, and Copy (Ctrl C).
-2. **Given** a selection in a user message, a tool call or across several messages, **When** the user right-clicks, **Then** only Copy is offered; there is no Quote button on any message toolbar.
+1. **Given** a text selection inside one agent reply, **When** the user releases the mouse button after selecting, or right-clicks it, **Then** a menu at the pointer offers Ask in a Side Chat (`029-side-chat`, hidden when that spec says so), Quote, and Copy (Ctrl C).
+2. **Given** a selection in a user message, a tool call or across several messages, **When** the user releases the mouse button after selecting, or right-clicks, **Then** only Copy is offered; there is no Quote button on any message toolbar. (Opening on release is not in the design, which shows a right-click; added after user feedback.)
 3. **Given** Quote, **When** chosen, **Then** the selected text appears above the draft with a blue bar on its left and × to remove it; quoting again stacks another quote under the first.
 4. **Given** quotes above the draft, **When** the message is sent, **Then** each quote is sent as a Markdown block quote before the typed text, in the order they were added, and the quotes are cleared; the sent message shows them as block quotes.
 5. **Given** quotes and an empty text, **When** the user presses Send, **Then** the quotes are sent alone.

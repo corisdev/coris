@@ -1591,6 +1591,10 @@ fn entry_element(
                     gpui_kit::MouseButton::Right,
                     selection_menu_on(sid, false, shell),
                 )
+                .on_mouse_up(
+                    gpui_kit::MouseButton::Left,
+                    selection_menu_on_release(sid, false, shell),
+                )
                 .flex()
                 .flex_col()
                 .items_end()
@@ -1670,6 +1674,10 @@ fn entry_element(
                 .on_mouse_down(
                     gpui_kit::MouseButton::Right,
                     selection_menu_on(sid, true, shell),
+                )
+                .on_mouse_up(
+                    gpui_kit::MouseButton::Left,
+                    selection_menu_on_release(sid, true, shell),
                 )
                 .text_size(size(theme::TEXT_MESSAGE))
                 .line_height(size(theme::LINE_HEIGHT_MESSAGE))
@@ -1941,32 +1949,56 @@ fn cost_text(hundredths: u64, currency: &str) -> String {
     }
 }
 
-/// A right-click on a message or reply: the selection, when there is one,
-/// opens Quote (replies only) and Copy at the pointer (US3, R12).
+/// Right-click on a selection: its menu opens where the click was.
 fn selection_menu_on(
     sid: &SessionId,
     quotable: bool,
     shell: &WeakEntity<Shell>,
 ) -> impl Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App) + 'static {
     let (sid, shell) = (sid.clone(), shell.clone());
+    move |event, window, cx| open_selection_menu(&sid, quotable, &shell, event.position, window, cx)
+}
+
+/// Releasing the button after selecting text opens the same menu, without
+/// a right-click. Deferred: the selection settles on this release.
+fn selection_menu_on_release(
+    sid: &SessionId,
+    quotable: bool,
+    shell: &WeakEntity<Shell>,
+) -> impl Fn(&gpui_kit::MouseUpEvent, &mut Window, &mut App) + 'static {
+    let (sid, shell) = (sid.clone(), shell.clone());
     move |event, window, cx| {
-        let text = gpui_kit::base::TextSelection::selected_text(window, cx);
-        if text.trim().is_empty() {
-            return;
-        }
-        let (sid, at) = (sid.clone(), event.position);
-        shell
-            .update(cx, |this, cx| {
-                this.agents.update(cx, |a, cx| {
-                    a.open_selection_menu(
-                        &sid,
-                        crate::agent_sessions::SelectionMenu { text, at, quotable },
-                        cx,
-                    )
-                });
-            })
-            .ok();
+        let (sid, shell, at) = (sid.clone(), shell.clone(), event.position);
+        window.defer(cx, move |window, cx| {
+            open_selection_menu(&sid, quotable, &shell, at, window, cx)
+        });
     }
+}
+
+/// Opens the selection menu at `at` when text is selected.
+fn open_selection_menu(
+    sid: &SessionId,
+    quotable: bool,
+    shell: &WeakEntity<Shell>,
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+    if text.trim().is_empty() {
+        return;
+    }
+    shell
+        .update(cx, |this, cx| {
+            this.agents.update(cx, |a, cx| {
+                a.open_selection_menu(
+                    sid,
+                    crate::agent_sessions::SelectionMenu { text, at, quotable },
+                    cx,
+                )
+            });
+        })
+        .ok();
 }
 
 /// The menu over a selection, with a backdrop that closes it.
