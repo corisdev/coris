@@ -638,12 +638,13 @@ pub(crate) fn chat(
                         }
                     )
                 });
-                (status(s), compacting)
+                let tool = running_tool(s.conversation.entries(), s.info.workdir.dir());
+                (status(s), compacting, tool)
             })
         });
-        if let Some((status, compacting)) = footer {
+        if let Some((status, compacting, tool)) = footer {
             return match status {
-                Some(since) => status_line(since, cx.reduce_motion(), compacting),
+                Some(since) => status_line(since, cx.reduce_motion(), compacting, tool),
                 None => div().into_any_element(),
             };
         }
@@ -1370,7 +1371,27 @@ fn status(s: &crate::agent_sessions::SessionView) -> Option<std::time::Instant> 
     Some(since)
 }
 
-fn status_line(since: std::time::Instant, still: bool, compacting: bool) -> AnyElement {
+/// What the latest running tool call does, for the status line: "Reading
+/// src/orders.rs", "Running cargo test"; none when no call runs.
+fn running_tool(entries: &[Entry], workdir: &Path) -> Option<String> {
+    entries.iter().rev().find_map(|e| match e {
+        Entry::Tool(call) if !call.status.is_finished() => Some(format!(
+            "{} {}",
+            call.kind.verb_ing(),
+            tool_target(call, workdir)
+        )),
+        _ => None,
+    })
+}
+
+/// The status line's text: compaction, else the running tool, else the
+/// turn's verb (`ChatDetails.dc.html` card 8).
+fn status_line(
+    since: std::time::Instant,
+    still: bool,
+    compacting: bool,
+    tool: Option<String>,
+) -> AnyElement {
     let ring = icon(
         IconName::LoaderCircle,
         theme::TIMELINE_SPINNER,
@@ -1391,10 +1412,10 @@ fn status_line(since: std::time::Instant, still: bool, compacting: bool) -> AnyE
         )
         .into_any_element()
     };
-    let text = if compacting {
-        "Compacting\u{2026}".to_owned()
-    } else {
-        format!("{}\u{2026}", status_verb(since))
+    let text = match tool {
+        _ if compacting => "Compacting\u{2026}".to_owned(),
+        Some(tool) => format!("{tool}\u{2026}"),
+        None => format!("{}\u{2026}", status_verb(since)),
     };
     let activity = div()
         .id("status-verb")
@@ -3331,7 +3352,45 @@ impl Shell {
 mod tests {
     use coris_agent::{Entry, SendState, TurnRecord};
 
-    use super::{compact_tokens, is_last_reply, turn_time};
+    use super::{compact_tokens, is_last_reply, running_tool, turn_time};
+
+    #[test]
+    fn the_status_names_the_latest_running_call_or_nothing() {
+        use coris_agent::{ToolCall, ToolKind, ToolStatus};
+        let call = |kind, status, path: &str| {
+            Entry::Tool(ToolCall {
+                id: path.into(),
+                kind,
+                title: "t".into(),
+                status,
+                locations: vec![std::path::Path::new("/w").join(path)],
+                command: None,
+                output: vec![],
+                diffs: vec![],
+                added: 0,
+                removed: 0,
+                started_at: 0,
+                ended_at: None,
+            })
+        };
+        let workdir = std::path::Path::new("/w");
+        let mut entries = vec![
+            call(ToolKind::Read, ToolStatus::Running, "a.rs"),
+            call(ToolKind::Edit, ToolStatus::Completed, "b.rs"),
+        ];
+        assert_eq!(
+            running_tool(&entries, workdir).as_deref(),
+            Some("Reading a.rs")
+        );
+        entries.push(call(ToolKind::Edit, ToolStatus::Pending, "c.rs"));
+        assert_eq!(
+            running_tool(&entries, workdir).as_deref(),
+            Some("Editing c.rs")
+        );
+        entries.truncate(1);
+        entries[0] = call(ToolKind::Read, ToolStatus::Completed, "a.rs");
+        assert_eq!(running_tool(&entries, workdir), None);
+    }
 
     #[test]
     fn only_the_last_reply_before_the_next_message_keeps_its_time() {
