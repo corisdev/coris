@@ -3,10 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentError, Conversation, Entry, ReviewStore, SessionInfo, SessionState};
+use crate::{AgentError, Conversation, Entry, ReviewStore, SendState, SessionInfo, SessionState};
 
-/// The version written by this build.
-const VERSION: u32 = 1;
+/// The version written by this build. Version 1 files still load.
+const VERSION: u32 = 2;
 
 /// A saved session: no environment and no stderr, only what the user saw.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,12 +31,24 @@ impl SavedSession {
             info.state = SessionState::Done;
         }
         info.connected = false;
+        info.queue.restored();
         let mut conversation = conversation.clone();
         conversation.cancel_pending();
+        let mut entries = conversation.entries().to_vec();
+        // A message not yet taken by the agent did not go out.
+        for entry in &mut entries {
+            if let Entry::User { state, .. } = entry
+                && *state == SendState::Sending
+            {
+                *state = SendState::Failed {
+                    reason: "Coris was closed".into(),
+                };
+            }
+        }
         SavedSession {
             version: VERSION,
             info,
-            entries: conversation.entries().to_vec(),
+            entries,
             review: review.clone(),
         }
     }
@@ -53,22 +65,46 @@ impl SavedSession {
         let version = serde_json::from_str::<Version>(json)
             .map_err(|e| AgentError::Protocol(e.to_string()))?
             .version;
-        if version != VERSION {
+        if version == 0 || version > VERSION {
             return Err(AgentError::SavedVersion(version));
         }
-        serde_json::from_str(json).map_err(|e| AgentError::Protocol(e.to_string()))
+        let mut value: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| AgentError::Protocol(e.to_string()))?;
+        if version == 1 {
+            upgrade_v1(&mut value);
+        }
+        let mut saved: SavedSession =
+            serde_json::from_value(value).map_err(|e| AgentError::Protocol(e.to_string()))?;
+        saved.version = VERSION;
+        saved.info.queue.restored();
+        Ok(saved)
+    }
+}
+
+/// Version 1 kept a user message as `{"User": {"text": "…"}}`.
+fn upgrade_v1(saved: &mut serde_json::Value) {
+    let Some(entries) = saved.get_mut("entries").and_then(|e| e.as_array_mut()) else {
+        return;
+    };
+    for entry in entries {
+        let Some(user) = entry.get_mut("User").and_then(|u| u.as_object_mut()) else {
+            continue;
+        };
+        if let Some(text) = user.remove("text") {
+            user.insert("message".into(), serde_json::json!({ "text": text }));
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         ChangeTally, PermissionKind, PermissionRequest, PermissionState, RequestId, RunMode,
         SessionId, SessionWorkdir, Update,
     };
 
-    fn info() -> SessionInfo {
+    pub(crate) fn info() -> SessionInfo {
         SessionInfo {
             id: SessionId("s-1-0".into()),
             agent_id: "claude-code".into(),
@@ -96,13 +132,18 @@ mod tests {
                 description: "Review the changes".into(),
                 hint: None,
             }],
+            title_set_by_user: true,
+            read_only: false,
+            queue: Default::default(),
+            caps: Default::default(),
         }
     }
 
     #[test]
     fn a_saved_session_round_trips_with_pending_requests_cancelled() {
         let mut c = Conversation::default();
-        c.apply(Update::UserPrompt("go".into()));
+        c.apply(Update::UserPrompt(crate::OutgoingMessage::text("go")));
+        c.apply(Update::Accepted);
         c.apply(Update::Permission(PermissionRequest {
             id: RequestId(1),
             tool_call: "t".into(),
@@ -134,11 +175,66 @@ mod tests {
         let json =
             SavedSession::from_live(&info(), &Conversation::default(), &ReviewStore::default())
                 .to_json()
-                .replace("\"version\":1", "\"version\":99");
+                .replace("\"version\":2", "\"version\":99");
         assert!(matches!(
             SavedSession::from_json(&json),
             Err(AgentError::SavedVersion(99))
         ));
+    }
+
+    #[test]
+    fn a_version_1_file_still_loads() {
+        let json = r#"{"version":1,"info":INFO,"entries":[{"User":{"text":"go"}},
+            {"Agent":{"text":"ok","message_id":null}},{"TurnEnd":{"at":5}}]}"#
+            .replace("INFO", &serde_json::to_string(&info()).unwrap());
+        let saved = SavedSession::from_json(&json).unwrap();
+        assert_eq!(saved.version, VERSION);
+        assert!(matches!(&saved.entries[0],
+            Entry::User { message, state: SendState::Sent, .. } if message.text == "go"));
+        assert!(matches!(&saved.entries[2], Entry::TurnEnd { at: 5, .. }));
+    }
+
+    #[test]
+    fn a_message_not_yet_taken_is_saved_as_not_sent_and_the_queue_comes_back_paused() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt(crate::OutgoingMessage::text("go")));
+        let mut live = info();
+        let id = live.queue.push(
+            crate::OutgoingMessage::text("later"),
+            crate::QueueKind::AfterTurn,
+        );
+        live.queue.after_turn(crate::TurnOutcome::Ended);
+        assert!(live.queue.rows()[0].sending && live.queue.rows()[0].id == id);
+        let back = SavedSession::from_json(
+            &SavedSession::from_live(&live, &c, &ReviewStore::default()).to_json(),
+        )
+        .unwrap();
+        assert!(matches!(&back.entries[0],
+            Entry::User { state: SendState::Failed { reason }, .. } if reason == "Coris was closed"));
+        assert!(back.info.queue.paused() && !back.info.queue.rows()[0].sending);
+        assert!(back.info.title_set_by_user);
+    }
+
+    #[test]
+    fn image_bytes_and_cursors_are_not_saved() {
+        use crate::{Attachment, AttachmentSource, AttachmentState};
+        use std::sync::Arc;
+        let mut c = Conversation::default();
+        let mut message = crate::OutgoingMessage::text("look");
+        message.attachments.push(Attachment {
+            id: 1,
+            name: "a.png".into(),
+            size: 3,
+            source: AttachmentSource::Image {
+                mime: "image/png".into(),
+                bytes: Some(Arc::from(&[1u8, 2, 3][..])),
+            },
+            state: AttachmentState::Ok,
+        });
+        c.apply(Update::UserPrompt(message));
+        let json = SavedSession::from_live(&info(), &c, &ReviewStore::default()).to_json();
+        assert!(!json.contains("bytes"));
+        assert!(!json.contains("fork_cursor"));
     }
 
     #[test]

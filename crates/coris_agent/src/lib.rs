@@ -13,15 +13,18 @@
 //! crate exports is Coris's own.
 
 mod acp;
+pub mod compose;
 mod conversation;
 mod driver;
 pub mod permissions;
 mod process;
+pub mod queue;
 mod registry;
 mod review;
 mod saved;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod transcript;
 mod worktree;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,19 +34,32 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub use compose::{
+    Attachment, AttachmentSource, AttachmentState, ComposeError, Draft, DraftToken, EditorCopy,
+    Mention, MentionInput, MentionKind, MentionSources, MentionTarget, OutgoingMessage, PromptCaps,
+    PromptPart, Quote, ResolvedContext, TERMINAL_LINES, TokenKind, Trigger, TriggerKind,
+    attachment_state, changes_base, check_file, check_image, compose_prompt, filter_skills, freeze,
+    mention_kinds, read_attachment, resolve_mention, trigger_at,
+};
 pub use conversation::{
-    Change, Conversation, Entry, LoginMethod, Notice, PermissionKind, PermissionOption,
-    PermissionOptionKind, PermissionRequest, PermissionState, PlanItem, PlanStatus, ProposedDiff,
-    ToolCall, ToolCallFields, ToolGroup, ToolKind, ToolStatus, Update,
+    Change, CompactionStatus, Conversation, CursorAnchor, EntityRef, Entry, LoginMethod, Notice,
+    PermissionKind, PermissionOption, PermissionOptionKind, PermissionRequest, PermissionState,
+    PlanItem, PlanStatus, ProposedDiff, SendState, ToolCall, ToolCallFields, ToolGroup, ToolKind,
+    ToolStatus, TurnRecord, Update,
 };
 pub use driver::{AgentEvent, AgentProcess, ProcessEvent, SessionEvent};
 pub use process::{Spawn, TrafficLog, redact};
+pub use queue::{Busy, MessageQueue, QueueKind, QueuedMessage, TurnOutcome};
 pub use registry::{
     AgentEntry, AgentSource, CommandLookup, Installed, Registry, RegistryError, ResolvedCommand,
     Via, install_command,
 };
 pub use review::{ChangeSource, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore};
 pub use saved::SavedSession;
+pub use transcript::{
+    Collapsed, before_clear_copy, collapse, context_fill, entry_markdown, session_context,
+    to_markdown,
+};
 pub use worktree::{expand_home, suggest_branch, worktree_dir};
 
 /// A command line: program plus arguments.
@@ -476,6 +492,32 @@ pub struct SessionInfo {
     /// The commands and skills the agent last offered for the session.
     #[serde(default)]
     pub commands: Vec<SlashCommand>,
+    /// The user named the session: later titles from the agent do not
+    /// replace it (FR-013).
+    #[serde(default)]
+    pub title_set_by_user: bool,
+    /// A copy of a conversation that was cleared: shown from the saved
+    /// transcript and never connected (research R8).
+    #[serde(default)]
+    pub read_only: bool,
+    /// Messages waiting for a turn to end (FR-004).
+    #[serde(default)]
+    pub queue: MessageQueue,
+    /// What the agent offers; known once the session is open.
+    #[serde(skip)]
+    pub caps: AgentCaps,
+}
+
+/// What the agent behind a session offers, from `initialize`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgentCaps {
+    pub prompt: PromptCaps,
+    /// `session/fork`, and cursors to fork at.
+    pub fork: bool,
+    /// `session/close`.
+    pub close: bool,
+    /// The steering extension.
+    pub steering: bool,
 }
 
 /// A command the agent offers in a session with `available_commands_update`:
@@ -733,6 +775,10 @@ mod tests {
             usage: Default::default(),
             closed: false,
             commands: vec![],
+            title_set_by_user: false,
+            read_only: false,
+            queue: Default::default(),
+            caps: Default::default(),
         };
         let gone = dir.path().join("gone");
         let sessions = [
@@ -773,26 +819,38 @@ mod tests {
         let agent = |text: &str| Entry::Agent {
             text: text.into(),
             message_id: None,
+            at: 0,
         };
-        let user = Entry::User { text: "ask".into() };
+        let end = || Entry::TurnEnd {
+            at: 1,
+            record: TurnRecord::default(),
+        };
+        let user = Entry::User {
+            message: "ask".into(),
+            state: SendState::Sent,
+            at: 0,
+            message_id: None,
+            fork_cursor: None,
+            steered: false,
+        };
         assert_eq!(commit_message_reply(&[user.clone(), agent("fix: a")]), None);
         let done = [
             user.clone(),
             agent("Let me look."),
             agent("  fix: handle empty input\n\nBody.\n"),
-            Entry::TurnEnd { at: 1 },
+            end(),
             agent("later"),
         ];
         assert_eq!(
             commit_message_reply(&done).as_deref(),
             Some("fix: handle empty input\n\nBody.")
         );
-        let fenced = [agent("```text\nfeat: notes\n```"), Entry::TurnEnd { at: 1 }];
+        let fenced = [agent("```text\nfeat: notes\n```"), end()];
         assert_eq!(
             commit_message_reply(&fenced).as_deref(),
             Some("feat: notes")
         );
-        let silent = [user, Entry::TurnEnd { at: 1 }];
+        let silent = [user, end()];
         assert_eq!(commit_message_reply(&silent).as_deref(), Some(""));
     }
 
