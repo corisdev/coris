@@ -34,7 +34,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permissions, the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks. | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks. | no |
 
 ## Dependencies
 
@@ -129,6 +129,11 @@ user only: other layers' values are ignored and cannot be written.
 Settings › Git (`026`) uses the same scopes and rows for `git.graph.*`
 (initial branches, stashes, tags, reflog-only commits, first parent only),
 which the Git Graph reads from the folder that holds the repository.
+Settings › Permissions (`015`) writes `permissions` (mode, six actions,
+command rules) at the same scopes, but it does not merge like other keys:
+`coris_settings::SettingsStore::layer_value` hands each layer's raw value to
+`coris_agent::permissions`, where rules from every layer add up, and the
+workspace layer and an untrusted folder's layer can only make values stricter.
 
 ### Keymap
 
@@ -227,8 +232,17 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   `(change, entry)` events the UI mirrors, a batch per frame. A crash
   disconnects only that agent's sessions; the next message restarts the
   process and resumes them (`session/load`, else `session/resume`).
-- **Permissions.** Requests are answered only by the user's choice among the
-  agent's own options, or as cancelled. Nothing is approved automatically.
+- **Permissions.** The driver first decides each request with the session's
+  `Policy` (`coris_agent::permissions`, `015`), built by `coris_ui` from the
+  `permissions` settings of the folder and the trusted folders, and re-sent
+  on every settings or trust change. Deny rules and actions set to Deny
+  refuse it, a restricted folder refuses edits and commands, Allow rules
+  (every command of a line must match; substitutions never do) and the mode
+  over the actions allow it with the agent's `AllowOnce`. Anything else, or
+  anything uncertain, waits for the user's choice among the agent's own
+  options. Answers from the settings are recorded with their reason.
+  "Allow always" adds Allow rules to the user's settings, pinned to the
+  folder.
 - **Review after the write.** Agents write at once (through the editor's
   buffer when the file is open, else the disk). Every change is recorded in
   the session's review store, from `fs/write_text_file` or from snapshots of

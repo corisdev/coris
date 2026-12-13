@@ -15,6 +15,7 @@
 mod acp;
 mod conversation;
 mod driver;
+pub mod permissions;
 mod process;
 mod registry;
 mod review;

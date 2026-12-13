@@ -30,6 +30,7 @@ mod icons;
 mod keymap_view;
 mod new_session;
 mod palette;
+mod permissions_view;
 mod rebase_view;
 mod right_sidebar;
 mod sample;
@@ -278,6 +279,7 @@ pub struct Shell {
     keymap: keymap_view::KeymapPage,
     general: general_view::GeneralPage,
     git_page: git_settings_view::GitPage,
+    permissions_page: permissions_view::PermissionsPage,
 }
 
 impl Shell {
@@ -404,13 +406,15 @@ impl Shell {
             keymap: keymap_view::KeymapPage::default(),
             general: general_view::GeneralPage::default(),
             git_page: git_settings_view::GitPage::default(),
+            permissions_page: permissions_view::PermissionsPage::default(),
         };
-        cx.subscribe(&shell.git, |this, _, event: &TrustFolder, _| {
+        cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {
             // Saved in the user's data, never in the folder (FR-019).
             if let Err(e) = this.state.set_trusted(&event.0, true) {
                 this.notices
                     .push(format!("Could not save the trusted folder: {e}"));
             }
+            this.refresh_policies(cx);
         })
         .detach();
         cx.subscribe(&shell.git, |this, _, event: &git_panel::OpenDiff, cx| {
@@ -467,6 +471,7 @@ impl Shell {
         shell.init_keymap(window, cx);
         shell.init_general(window, cx);
         shell.init_git_page(window, cx);
+        shell.init_permissions_page(window, cx);
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
@@ -493,6 +498,8 @@ impl Shell {
         });
         self.git
             .update(cx, |git, cx| git.set_sources(sources, window, cx));
+        // The folders or their trust changed: so did the sessions' policies.
+        self.refresh_policies(cx);
     }
 
     /// Starts the file watcher; its events arrive in [`Shell::on_fs_event`].
@@ -620,6 +627,9 @@ impl Render for Shell {
             }
             if self.settings_section == settings_view::SettingsSection::Git {
                 return self.git_saved_to();
+            }
+            if self.settings_section == settings_view::SettingsSection::Permissions {
+                return self.permissions_saved_to();
             }
             keymap_written
                 .or(self.settings.last_written())

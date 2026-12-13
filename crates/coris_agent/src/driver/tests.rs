@@ -466,6 +466,121 @@ fn needs_approval_enters_and_leaves_and_cancel_answers_cancelled() {
     assert!(h.entries(&id).contains(&Entry::Notice(Notice::Stopped)));
 }
 
+fn policy_with(dir: &Path, permissions: serde_json::Value) -> Policy {
+    use crate::permissions::{LayerSource, PermissionLayer, PermissionValues};
+    let (layer, _) = PermissionLayer::parse(&permissions);
+    Policy {
+        values: PermissionValues::combine(&[(LayerSource::User, layer)], None),
+        roots: vec![(dir.canonicalize().unwrap(), true)],
+        workdir: dir.canonicalize().unwrap(),
+        workdir_trusted: true,
+    }
+}
+
+/// A turn the policy answers: no NeedsApproval, the request recorded
+/// decided with its reason.
+fn decided_turn(h: &mut Harness, id: &SessionId) -> PermissionRequest {
+    h.seen.clear();
+    h.turn(id, "go");
+    assert!(
+        !h.seen.iter().any(|e| matches!(e,
+            AgentEvent::Session { session, event: SessionEvent::State(SessionState::NeedsApproval) }
+            if session == id)),
+        "the policy should answer without asking"
+    );
+    h.entries(id)
+        .into_iter()
+        .rev()
+        .find_map(|e| match e {
+            Entry::Permission(p) => Some(p),
+            _ => None,
+        })
+        .expect("a recorded request")
+}
+
+#[test]
+fn the_policy_answers_deny_and_allow_rules_before_any_card() {
+    let tmp = dir();
+    for (rule, kind) in [
+        ("deny", PermissionOptionKind::RejectOnce),
+        ("allow", PermissionOptionKind::AllowOnce),
+    ] {
+        let script = permission_script();
+        let mut h = Harness::new(script.clone());
+        h.ready();
+        let id = h.open(tmp.path());
+        h.process.set_policy(
+            &id,
+            policy_with(
+                tmp.path(),
+                serde_json::json!({ "rules": [{ "kind": rule, "pattern": "cargo *" }] }),
+            ),
+        );
+        let request = decided_turn(&mut h, &id);
+        assert!(script.calls().contains(&format!("permission:{kind:?}")));
+        assert!(matches!(request.state, PermissionState::Decided { kind: k, .. } if k == kind));
+        let reason = request.reason.expect("a reason");
+        assert!(reason.contains("`cargo *`"), "{reason}");
+        assert_eq!(h.mirrors[&id].pending_permissions(), 0);
+    }
+}
+
+#[test]
+fn a_new_policy_applies_to_the_next_request() {
+    let tmp = dir();
+    let script = permission_script();
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process
+        .set_policy(&id, policy_with(tmp.path(), serde_json::json!({})));
+    h.process.prompt(&id, "go".into());
+    let request = h.pending_request(&id);
+    assert_eq!(request.reason, None);
+    h.process.decide(&id, request.id, "allow".into());
+    h.until_state(&id, SessionState::Idle);
+    h.process.set_policy(
+        &id,
+        policy_with(tmp.path(), serde_json::json!({ "run_command": "deny" })),
+    );
+    let request = decided_turn(&mut h, &id);
+    assert_eq!(
+        request.reason.as_deref(),
+        Some("Refused: Run terminal commands is set to Deny")
+    );
+}
+
+#[test]
+fn an_allow_without_an_allow_once_option_still_asks() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![Step::AskPermission {
+            tool_call: "t1".into(),
+            title: "Run ls".into(),
+            kind: ToolKind::Run,
+            command: Some("ls".into()),
+            diff: None,
+            options: vec![(
+                "always".into(),
+                "Always".into(),
+                PermissionOptionKind::AllowAlways,
+            )],
+            branches: vec![],
+        }],
+    );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.set_policy(
+        &id,
+        policy_with(tmp.path(), serde_json::json!({ "mode": "auto" })),
+    );
+    h.process.prompt(&id, "go".into());
+    let request = h.pending_request(&id);
+    assert_eq!(request.state, PermissionState::Pending);
+}
+
 /// Answers each file request as the UI would, with an optional buffer.
 fn answer_files(h: &mut Harness, buffer: Option<&str>, written: bool) {
     loop {

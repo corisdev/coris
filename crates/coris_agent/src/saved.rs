@@ -112,10 +112,15 @@ mod tests {
             diffs: vec![],
             options: vec![],
             state: PermissionState::Pending,
+            reason: None,
         }));
         let saved = SavedSession::from_live(&info(), &c, &ReviewStore::default());
         let back = SavedSession::from_json(&saved.to_json()).unwrap();
         assert_eq!(back, saved);
+        // Sessions saved before `reason` existed still load.
+        let old = saved.to_json().replace(",\"reason\":null", "");
+        assert!(!old.contains("reason"));
+        assert_eq!(SavedSession::from_json(&old).unwrap(), saved);
         assert_eq!(back.info.state, SessionState::Done);
         assert!(!back.info.connected);
         assert_eq!(back.info.agent_session_id.as_deref(), Some("abc"));

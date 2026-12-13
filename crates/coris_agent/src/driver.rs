@@ -20,9 +20,10 @@ use futures::{FutureExt as _, StreamExt as _};
 
 use crate::acp::{self, AcpError, AgentInfo, AgentUpdate, Conn, FsError, Incoming, Opened, Reply};
 use crate::conversation::{
-    Change, Conversation, Entry, Notice, PermissionKind, PermissionRequest, PermissionState,
-    ToolCallFields, ToolStatus, Update,
+    Change, Conversation, Entry, Notice, PermissionKind, PermissionOptionKind, PermissionRequest,
+    PermissionState, ToolCallFields, ToolStatus, Update,
 };
+use crate::permissions::{self, Decision, Policy};
 use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
 use crate::review::ChangeSource;
 use crate::{
@@ -136,6 +137,10 @@ enum AgentCommand {
         session: SessionId,
         request: RequestId,
         option: String,
+    },
+    SetPolicy {
+        session: SessionId,
+        policy: Box<Policy>,
     },
     AnswerRead {
         request: RequestId,
@@ -369,6 +374,14 @@ impl AgentProcess {
             session: session.clone(),
             request,
             option,
+        });
+    }
+
+    /// What Coris answers on the session's behalf from now on (`015` R2).
+    pub fn set_policy(&self, session: &SessionId, policy: Policy) {
+        self.send(AgentCommand::SetPolicy {
+            session: session.clone(),
+            policy: Box::new(policy),
         });
     }
 
@@ -612,6 +625,8 @@ struct Session {
     /// Texts of the targets of running edit calls (R5).
     snapshots: HashMap<String, Vec<(PathBuf, Option<String>)>>,
     modes: SessionModes,
+    /// Decides requests before they reach the user (`015` R1).
+    policy: Policy,
 }
 
 struct PendingPermission {
@@ -848,6 +863,11 @@ impl Driver {
                 request,
                 option,
             } => self.decide(&session, request, option),
+            AgentCommand::SetPolicy { session, policy } => {
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.policy = *policy;
+                }
+            }
             AgentCommand::AnswerRead { request, text } => self.answer_read(request, text),
             AgentCommand::AnswerWrite { request, written } => self.answer_write(request, written),
             AgentCommand::SetMode { session, mode } => self.set_mode(session, mode),
@@ -964,6 +984,7 @@ impl Driver {
                 queued_config: Vec::new(),
                 snapshots: HashMap::new(),
                 modes: SessionModes::default(),
+                policy: Policy::default(),
             },
         );
         let (how, future) = match resume {
@@ -1706,6 +1727,66 @@ impl Driver {
             }
         }
         let request = self.request_id();
+        let entry = |state, reason| PermissionRequest {
+            id: request,
+            tool_call: tool_id.clone(),
+            title: call.as_ref().map(|c| c.title.clone()).unwrap_or_default(),
+            kind,
+            command: call.as_ref().and_then(|c| c.command.clone()),
+            diffs: call.as_ref().map(|c| c.diffs.clone()).unwrap_or_default(),
+            options: options.clone(),
+            state,
+            reason,
+        };
+        // The user's standing settings answer first (`015` R1).
+        if let Some(session) = self.sessions.get(&id) {
+            let paths = call
+                .as_ref()
+                .map(|c| {
+                    c.locations
+                        .iter()
+                        .chain(c.diffs.iter().map(|d| &d.path))
+                        .map(|p| permissions::resolve_path(&session.workdir, p))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let decision = session.policy.decide(&permissions::Call {
+                kind,
+                command: call.as_ref().and_then(|c| c.command.clone()),
+                paths,
+            });
+            let pick = |kinds: &[PermissionOptionKind]| {
+                kinds
+                    .iter()
+                    .find_map(|k| options.iter().find(|o| o.kind == *k))
+                    .map(|o| (o.id.clone(), o.kind))
+            };
+            let answer = match decision {
+                Decision::Allow { reason } => pick(&[PermissionOptionKind::AllowOnce])
+                    .map(|(option, kind)| (Some((option, kind)), reason)),
+                Decision::Deny { reason } => Some((
+                    pick(&[
+                        PermissionOptionKind::RejectOnce,
+                        PermissionOptionKind::RejectAlways,
+                    ]),
+                    reason,
+                )),
+                Decision::Ask => None,
+            };
+            if let Some((choice, reason)) = answer {
+                let state = match &choice {
+                    Some((option, kind)) => PermissionState::Decided {
+                        option: option.clone(),
+                        kind: *kind,
+                    },
+                    None => PermissionState::Cancelled,
+                };
+                reply(choice.map(|(option, _)| option));
+                self.apply(&id, Update::Permission(entry(state, Some(reason))));
+                self.refresh_state(&id);
+                return;
+            }
+        }
         let (cancelled, abort) = abortable(cancelled);
         self.pending.push(
             cancelled
@@ -1726,16 +1807,7 @@ impl Driver {
         );
         self.apply(
             &id,
-            Update::Permission(PermissionRequest {
-                id: request,
-                tool_call: tool_id,
-                title: call.as_ref().map(|c| c.title.clone()).unwrap_or_default(),
-                kind,
-                command: call.as_ref().and_then(|c| c.command.clone()),
-                diffs: call.map(|c| c.diffs).unwrap_or_default(),
-                options,
-                state: PermissionState::Pending,
-            }),
+            Update::Permission(entry(PermissionState::Pending, None)),
         );
         self.refresh_state(&id);
     }

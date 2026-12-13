@@ -1183,7 +1183,7 @@ impl Shell {
 }
 
 /// A section caption in the General style.
-fn caption(text: &'static str) -> gpui_kit::Div {
+pub(crate) fn caption(text: &'static str) -> gpui_kit::Div {
     div()
         .flex()
         .items_center()

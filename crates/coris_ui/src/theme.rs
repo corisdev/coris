@@ -578,3 +578,18 @@ pub const GIT_URL_LINE_HEIGHT: f32 = 19.;
 pub const GIT_ACTION_WIDTH: f32 = 24.;
 pub const GIT_ACTION_ICON: f32 = 14.;
 pub const GIT_BRANCHES_MENU_WIDTH: f32 = 200.;
+
+// Permissions page (`SettingsPermissions.dc.html`, `015-settings-permissions`).
+
+pub const PERM_RIGHT_COLUMN_WIDTH: f32 = 340.;
+pub const PERM_ACTION_ROW_HEIGHT: f32 = 42.;
+pub const PERM_TRUST_ROW_HEIGHT: f32 = 38.;
+pub const PERM_RULE_ROW_HEIGHT: f32 = 34.;
+pub const PERM_ADD_ROW_HEIGHT: f32 = 36.;
+pub const PERM_RULE_KIND_WIDTH: f32 = 42.;
+pub const PERM_TRUST_NAME_WIDTH: f32 = 60.;
+pub const PERM_TRUST_STATE_WIDTH: f32 = 62.;
+pub const PERM_PATTERN_HEIGHT: f32 = 24.;
+pub const PERM_PATTERN_RADIUS: f32 = 5.;
+pub const PERM_REMOVE_SIZE: f32 = 15.;
+pub const PERM_REMOVE_WIDTH: f32 = 18.;

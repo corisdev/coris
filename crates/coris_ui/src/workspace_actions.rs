@@ -244,6 +244,7 @@ impl Shell {
         self.sync_search(cx);
         self.sync_editor_settings(cx);
         self.graph_apply_settings(cx);
+        self.refresh_policies(cx);
         cx.notify();
     }
 

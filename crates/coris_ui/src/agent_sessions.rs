@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use coris_agent::permissions::Policy;
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Change, Command, CommandLookup, Conversation, Entry,
-    ListedSession, PermissionState, ProcessEvent, QuotaPool, Registry, RequestId, ReviewStore,
-    RunMode, SavedSession, SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir,
-    Spawn, builtin_agents, now_millis,
+    ListedSession, PermissionKind, PermissionOptionKind, PermissionState, ProcessEvent, QuotaPool,
+    Registry, RequestId, ReviewStore, RunMode, SavedSession, SessionEvent, SessionId, SessionInfo,
+    SessionState, SessionWorkdir, Spawn, builtin_agents, now_millis,
 };
 use coris_settings::AgentSettings;
 use futures::StreamExt as _;
@@ -48,6 +49,8 @@ pub enum AgentSessionsEvent {
     FileChanged(PathBuf),
     /// A permission request arrived for a session no pane shows (US3.6).
     PermissionElsewhere(SessionId),
+    /// The user answered "Allow always" to a command (`015` R9).
+    AllowedAlways { folder: PathBuf, command: String },
     /// A session's state changed, each change on its own, for the system
     /// notifications (`014` R9).
     StateChanged {
@@ -149,6 +152,34 @@ impl SessionView {
     }
 
     /// Mirrors the driver's changes and keeps the list in step.
+    /// The commands of pending requests these changes answer "Allow
+    /// always" by the user (not by a policy).
+    fn allowed_always(&self, changes: &[(Change, Entry)]) -> Vec<String> {
+        changes
+            .iter()
+            .filter_map(|(change, entry)| match (change, entry) {
+                (Change::Changed(i), Entry::Permission(p))
+                    if p.kind == PermissionKind::Command
+                        && p.reason.is_none()
+                        && matches!(
+                            p.state,
+                            PermissionState::Decided {
+                                kind: PermissionOptionKind::AllowAlways,
+                                ..
+                            }
+                        )
+                        && matches!(
+                            self.conversation.entries().get(self.base.saturating_add(*i)),
+                            Some(Entry::Permission(old)) if old.state == PermissionState::Pending
+                        ) =>
+                {
+                    p.command.clone()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn mirror(&mut self, changes: Vec<(Change, Entry)>) -> bool {
         let before = self.conversation.entries().len();
         let mut changed = Vec::new();
@@ -220,6 +251,9 @@ pub struct AgentSessions {
     /// The last quota snapshot of each agent and when it came, in Unix
     /// milliseconds (FR-022). Kept while Coris runs.
     quota: BTreeMap<String, (Vec<QuotaPool>, u64)>,
+    /// What each workspace folder's sessions are decided with (`015` R2);
+    /// a folder missing here asks for everything.
+    policies: BTreeMap<PathBuf, Policy>,
 }
 
 impl EventEmitter<AgentSessionsEvent> for AgentSessions {}
@@ -247,6 +281,7 @@ impl AgentSessions {
             removed: Vec::new(),
             listed: BTreeMap::new(),
             quota: BTreeMap::new(),
+            policies: BTreeMap::new(),
         };
         this.rebuild_registry();
         this
@@ -285,6 +320,28 @@ impl AgentSessions {
 
     pub fn sessions(&self) -> &[SessionView] {
         &self.sessions
+    }
+
+    /// Replaces the folders' policies and sends them to every session, so
+    /// the next request of a running session follows (US4.7).
+    pub fn set_policies(&mut self, policies: BTreeMap<PathBuf, Policy>) {
+        self.policies = policies;
+        for session in &self.sessions {
+            self.send_policy(&session.info);
+        }
+    }
+
+    fn send_policy(&self, info: &SessionInfo) {
+        if info.run_mode != RunMode::Chat {
+            return;
+        }
+        let Some((process, _)) = self.processes.get(&info.agent_id) else {
+            return;
+        };
+        let mut policy = self.policies.get(&info.folder).cloned().unwrap_or_default();
+        let dir = info.workdir.dir();
+        policy.workdir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        process.set_policy(&info.id, policy);
     }
 
     pub fn session(&self, id: &SessionId) -> Option<&SessionView> {
@@ -416,6 +473,9 @@ impl AgentSessions {
         if start.run_mode == RunMode::Chat {
             let process = &self.processes[&entry.definition.id].0;
             process.open(id.clone(), start.workdir.dir().to_path_buf(), None);
+            if let Some(session) = self.session(&id) {
+                self.send_policy(&session.info);
+            }
             let task = start.task.trim();
             if !task.is_empty() {
                 process.prompt(&id, task.to_owned());
@@ -574,8 +634,15 @@ impl AgentSessions {
             }
             SessionEvent::Connected(connected) => session.info.connected = connected,
             SessionEvent::Conversation(changes) => {
+                let always = session.allowed_always(&changes);
                 if session.mirror(changes) && !selected {
                     cx.emit(AgentSessionsEvent::PermissionElsewhere(id.clone()));
+                }
+                for command in always {
+                    cx.emit(AgentSessionsEvent::AllowedAlways {
+                        folder: session.info.folder.clone(),
+                        command,
+                    });
                 }
             }
             SessionEvent::Modes(modes) => session.info.modes = modes,
@@ -730,6 +797,9 @@ impl AgentSessions {
             self.processes[&agent]
                 .0
                 .open_after(id.clone(), dir, resume, turn, replay);
+            if let Some(session) = self.session(id) {
+                self.send_policy(&session.info);
+            }
             cx.notify();
         }
         Ok(())
@@ -1517,6 +1587,9 @@ impl crate::Shell {
             AgentSessionsEvent::PermissionElsewhere(id) => {
                 self.show_permission_elsewhere(id.clone(), window, cx)
             }
+            AgentSessionsEvent::AllowedAlways { folder, command } => {
+                self.add_always_rules(folder, command, window, cx)
+            }
         }
     }
 
@@ -1827,6 +1900,7 @@ impl crate::Shell {
                         shell
                             .update(cx, |this, cx| {
                                 let _ = this.state.set_trusted(&retry.folder, true);
+                                this.sync_git(window, cx);
                                 dialog.update(cx, |d, _| d.busy = true).ok();
                                 this.start_session_request(retry, dialog, window, cx)
                             })
@@ -2245,6 +2319,15 @@ pub(crate) mod window_tests {
                 a.starter = Starter::Fake(Rc::new(move |_| script.clone()));
             })
         });
+        // The folder is the user's own: requests ask rather than being
+        // refused as a restricted folder's (`015` R8).
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                let root = s.workspace.projects[0].root.clone();
+                s.state.set_trusted(&root, true).unwrap();
+                s.refresh_policies(cx);
+            })
+        });
         o
     }
 
@@ -2495,6 +2578,80 @@ pub(crate) mod window_tests {
         );
         assert!(present(cx, o.window, &format!("permission-outcome-{ask}")));
         assert_eq!(cx.update(|cx| agents_entity.read(cx).approval_count()), 0);
+    }
+
+    fn decided(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        id: &SessionId,
+    ) -> coris_agent::PermissionRequest {
+        entries(cx, o, id)
+            .into_iter()
+            .find_map(|e| match e {
+                Entry::Permission(p) => Some(p),
+                _ => None,
+            })
+            .expect("a recorded request")
+    }
+
+    #[gpui_kit::test]
+    fn a_deny_rule_answers_without_a_card(cx: &mut TestAppContext) {
+        let script = asking();
+        let log = script.clone();
+        let rules = r#""permissions": { "rules": [{ "kind": "deny", "pattern": "cargo *" }] }"#;
+        let o = open_with(cx, script, rules, |_| {});
+        let id = start(cx, &o, "go");
+        wait_idle(cx, &o, &id);
+        assert!(log.calls().iter().any(|c| c == "permission:RejectOnce"));
+        let request = decided(cx, &o, &id);
+        assert_eq!(request.reason.as_deref(), Some("Refused by rule `cargo *`"));
+        let ask = index_of(cx, &o, &id, |e| matches!(e, Entry::Permission(_)));
+        assert!(present(cx, o.window, &format!("permission-outcome-{ask}")));
+        assert!(!present(cx, o.window, &format!("permission-{ask}-1")));
+        let agents_entity = agents(cx, &o);
+        assert_eq!(cx.update(|cx| agents_entity.read(cx).approval_count()), 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_restricted_folder_refuses_commands(cx: &mut TestAppContext) {
+        let script = asking();
+        let log = script.clone();
+        let o = open_with(cx, script, r#""permissions": { "mode": "auto" }"#, |_| {});
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                let root = s.workspace.projects[0].root.clone();
+                s.state.set_trusted(&root, false).unwrap();
+                s.refresh_policies(cx);
+            })
+        });
+        let id = start(cx, &o, "go");
+        wait_idle(cx, &o, &id);
+        assert!(log.calls().iter().any(|c| c == "permission:RejectOnce"));
+        let reason = decided(cx, &o, &id).reason.unwrap();
+        assert!(
+            reason.ends_with("is restricted. Trust it in Settings › Permissions"),
+            "{reason}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn allow_always_on_a_card_adds_a_rule(cx: &mut TestAppContext) {
+        let script = asking();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        wait_until(cx, "the request", |cx| {
+            entries(cx, &o, &id)
+                .iter()
+                .any(|e| matches!(e, Entry::Permission(_)))
+        });
+        let ask = index_of(cx, &o, &id, |e| matches!(e, Entry::Permission(_)));
+        // The second option is "Always allow cargo test".
+        click(cx, o.window, &format!("permission-{ask}-1"));
+        cx.run_until_parked();
+        let user = o.dir.path().join("user").join("settings.json");
+        let text = std::fs::read_to_string(user).unwrap();
+        assert!(text.contains("\"pattern\": \"cargo test *\""), "{text}");
+        assert!(text.contains("\"folder\""), "{text}");
     }
 
     #[gpui_kit::test]

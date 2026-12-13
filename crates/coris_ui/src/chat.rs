@@ -1898,7 +1898,8 @@ fn permission_element(
                     .child(format!(
                         "{} \u{b7} {}",
                         request.title,
-                        outcome(&request.state)
+                        // Answered from the settings: say why (`015` R11).
+                        request.reason.as_deref().unwrap_or(outcome(&request.state))
                     ))
                     .test_support(),
             )
@@ -1966,6 +1967,8 @@ fn permission_element(
     let title = match request.kind {
         PermissionKind::Command => format!("{} wants to run a command", item.agent),
         PermissionKind::Edit if file.is_some() => format!("{} wants to edit a file", item.agent),
+        PermissionKind::Read => format!("{} wants to read a file", item.agent),
+        PermissionKind::Fetch => format!("{} wants to use the network", item.agent),
         _ => request.title.clone(),
     };
     let detail = request.command.clone().or(file);

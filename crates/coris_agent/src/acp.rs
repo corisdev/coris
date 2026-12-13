@@ -910,6 +910,8 @@ fn permission_kind(r: &RequestPermissionRequest) -> PermissionKind {
         Some(AcpToolKind::Execute) => PermissionKind::Command,
         Some(AcpToolKind::Edit | AcpToolKind::Delete | AcpToolKind::Move) => PermissionKind::Edit,
         _ if has_diff => PermissionKind::Edit,
+        Some(AcpToolKind::Read | AcpToolKind::Search) => PermissionKind::Read,
+        Some(AcpToolKind::Fetch) => PermissionKind::Fetch,
         _ => PermissionKind::Other,
     }
 }

@@ -273,8 +273,11 @@ pub struct ToolCallFields {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PermissionKind {
-    Command,
+    Read,
     Edit,
+    Command,
+    /// Fetching from the network.
+    Fetch,
     Other,
 }
 
@@ -323,6 +326,10 @@ pub struct PermissionRequest {
     pub diffs: Vec<ProposedDiff>,
     pub options: Vec<PermissionOption>,
     pub state: PermissionState,
+    /// Why Coris answered it from the user's settings, without asking
+    /// (`015` R11); `None` for a request the user answers.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// A login method the agent offers (R9).
@@ -972,6 +979,7 @@ mod tests {
                 label: "Allow".into(),
             }],
             state: PermissionState::Pending,
+            reason: None,
         }
     }
 

@@ -182,6 +182,16 @@ fn has_path(table: &Table, path: &str) -> bool {
     }
 }
 
+fn get_path<'a>(table: &'a Table, path: &str) -> Option<&'a Value> {
+    match path.split_once('.') {
+        None => table.get(path),
+        Some((head, rest)) => match table.get(head) {
+            Some(Value::Object(inner)) => get_path(inner, rest),
+            _ => None,
+        },
+    }
+}
+
 fn remove_path(table: &mut Table, path: &str) {
     match path.split_once('.') {
         None => {
@@ -299,6 +309,17 @@ impl SettingsStore {
             .rev()
             .find(|layer| has_path(&layer.table, key))
             .map(|layer| layer.scope)
+    }
+
+    /// The value at the dotted `key` in the one layer at `scope`, without
+    /// merging; `None` when that layer or key is missing.
+    pub fn layer_value(&self, scope: Scope<'_>, key: &str) -> Option<&Value> {
+        let layer = match scope {
+            Scope::User => Some(&self.user),
+            Scope::Workspace => self.workspace.as_ref(),
+            Scope::Project(root) => self.projects.get(root),
+        }?;
+        get_path(&layer.table, key)
     }
 
     /// The file of the layer at `scope`; `None` for a workspace without a
@@ -439,6 +460,24 @@ mod tests {
         assert_eq!(s.resolve_at(Scope::Workspace), s.resolve(None));
         assert!(!s.resolve_at(Scope::Project(&root)).files.hide_ignored);
         assert_eq!(s.resolve_at(Scope::Project(&root)), s.resolve(Some(&root)));
+    }
+
+    #[test]
+    fn layer_value_reads_one_layer_without_merging() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, root) = three(dir.path(), None, None, Some(true));
+        let key = "files.hide_ignored";
+        assert_eq!(s.layer_value(Scope::User, key), None);
+        assert_eq!(s.layer_value(Scope::Workspace, key), None);
+        assert_eq!(
+            s.layer_value(Scope::Project(&root), key),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(s.layer_value(Scope::Project(&root), "files.nope"), None);
+        assert_eq!(
+            s.layer_value(Scope::Project(&dir.path().join("x")), key),
+            None
+        );
     }
 
     #[test]
