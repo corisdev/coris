@@ -37,7 +37,7 @@ use crate::diff_view::{DiffId, DiffKey};
 use crate::git_panel::{CommitOp, RepoId, StashOp};
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot, icon};
+use crate::widgets::{Fonts, chip, icon};
 use crate::{CenterTab, Shell};
 use crate::{icons, sidebar};
 use gpui_kit::ScrollHandle;
@@ -2228,12 +2228,6 @@ impl Shell {
                 .test_support();
             div().relative().flex_shrink_0().child(chip).children(below)
         };
-        let legend = |tint: u32, text: &'static str| {
-            chip()
-                .text_size(size(theme::TEXT_SM))
-                .child(dot(tint, theme::DOT_SIZE))
-                .child(text)
-        };
         div()
             .id("graph-toolbar")
             .h(size(theme::GRAPH_TOOLBAR_HEIGHT))
@@ -2318,9 +2312,6 @@ impl Shell {
                 cx,
             ))
             .child(div().flex_1())
-            .child(legend(theme::AGENT, "Agent"))
-            .child(legend(theme::PRIMARY, "You"))
-            .child(div().w(size(theme::SPACE_4)))
             .child(
                 strip_button("graph-find", Some(IconName::Search), find_open)
                     .tooltip(|window, cx| Tooltip::new("Find").build(window, cx))

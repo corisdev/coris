@@ -49,8 +49,8 @@ A developer opens the Git Graph tab and sees the commits of one repository as ro
 3. **Given** a commit row, **When** it renders, **Then** it is 30 high, with a 64-wide graph cell of lanes 18 apart and a commit dot of radius 4.5, then ref chips, the message (cut with an ellipsis), the author, the age in `muted` and the short id in the code font.
 4. **Given** lanes, **When** they render, **Then** the main branch lane uses `primary`, an agent branch lane uses `agent`, and further lanes use `success` and `purple`.
 5. **Given** ref chips, **When** they render, **Then** a branch chip takes its lane's color, HEAD uses `foreground-bright`, and a tag uses `warning`.
-6. **Given** a commit made by an agent, **When** the row renders, **Then** the author shows the agent's name in `agent`; the user's own commits show "You" in `foreground`.
-7. **Given** the toolbar at the right of the tab bar, **When** it renders, **Then** it shows a repository selector, a branch filter ("All branches"), and an Agent (`agent` dot) and You (`primary` dot) legend.
+6. **Given** a commit, **When** the row renders, **Then** the author shows the commit's author name; the user's own commits (by git identity) show "You" in `foreground`. Coris does not tell agent commits apart (user, 2026-12-13).
+7. **Given** the toolbar at the right of the tab bar, **When** it renders, **Then** it shows a repository selector, a branch filter ("All branches"), with no Agent / You legend (removed with agent attribution, user 2026-12-13).
 8. **Given** the status bar on this screen, **When** it renders, **Then** it shows the branch, ahead and behind counts, "N staged · M changed", the conflict count in `warning` when there is one, and on the right "X commits shown of Y".
 
 ---
@@ -160,7 +160,7 @@ Part B. The graph, diffs and conflicts come from the repository selected in the 
 - **FR-009**: Checkout, cherry-pick, revert and branch MUST run on the selected commit and report failures with the error dialog of `013-dialogs` without changing the repository; Checkout MUST confirm first while a session works in the folder.
 - **FR-010**: Stage hunk and Discard hunk MUST act on one hunk only.
 - **FR-011**: The 3-way view MUST be fed from the index's conflict stages; Mark resolved MUST write the result and stage it.
-- **FR-012**: Whether a commit is the agent's or the user's MUST be decided from Coris's session records and the user's git identity, not from the author name alone.
+- **FR-012**: Removed (user, 2026-12-13): Coris does not decide whether a commit is an agent's; commits show their author, and "You" for the user's git identity.
 
 ### Key Entities
 
@@ -177,9 +177,9 @@ The right sidebar (`004-git-panel`), contents of the repository and branch filte
 
 | Where | Design | Built | Why |
 |---|---|---|---|
-| Lane colors | Agent commits in the agent color, yours in the primary color | Lanes take colors by order (HEAD's chain 0, new lanes cycle agent, success, purple) | Agent attribution of commits arrives with M6 (FR-012). |
-| Checkout while an agent runs | A confirmation that names the running agent | Checkout asks only the trust check and, with local changes, shows git's refusal | There is no agent session to ask about before M6 (FR-012). |
-| Agent legend chip | Counts agent commits | A legend of the two dots, no counts | Same reason. |
+| Lane colors | Agent commits in the agent color, yours in the primary color | Lanes take colors by order (HEAD's chain 0, new lanes cycle agent, success, purple) | Coris does not attribute commits to agents (FR-012 removed). |
+| Checkout while an agent runs | A confirmation that names the running agent | Checkout asks only the trust check and, with local changes, shows git's refusal | There is no agent session to ask about before M6. |
+| Agent legend chip | Counts agent commits | Not drawn | Coris does not attribute commits to agents (FR-012 removed). |
 | Menus of the toolbar | Not drawn | Chips `graph-repo` and `graph-filter` open a menu at the top right of the tab, not under the chip | The design has no selector yet; the tab bar has no room under the chips. |
 | Status bar | Branch, ahead and behind of the shown repository | The same, from the git panel's refs; ahead and behind show only when the branch has an upstream | `coris_git` status carries no counts; the refs panel does. |
 | Diff pane of a commit (superseded) | Header "<short id> compared with its parent"; Split headers "Parent" and "Commit" | As designed; no hunk actions | A commit is read-only. |
