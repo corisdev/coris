@@ -699,17 +699,18 @@ impl Shell {
             div()
                 .id(mode_id)
                 .h(size(theme::DIFF_CHIP_HEIGHT))
-                .px(size(theme::SPACE_8))
+                .px(size(theme::SPACE_7))
                 .flex()
                 .items_center()
                 .rounded(size(theme::RADIUS_CHIP))
+                .bg(color(theme::ELEVATED))
                 .border_1()
                 .border_color(color(if active {
                     theme::PRIMARY
                 } else {
                     theme::BORDER_STRONG
                 }))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(size(theme::TEXT_XS))
                 .text_color(color(if active {
                     theme::FOREGROUND_BRIGHT
                 } else {
@@ -731,7 +732,8 @@ impl Shell {
             .px(size(theme::SPACE_14))
             .flex()
             .items_center()
-            .gap(size(theme::SPACE_10))
+            .gap(size(theme::SPACE_8))
+            .text_size(size(theme::TEXT_SM))
             .bg(color(theme::PANEL))
             .border_b_1()
             .border_color(color(theme::BORDER))
@@ -827,7 +829,7 @@ fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoEleme
             .flex_1()
             .min_w_0()
             .h(size(theme::SPLIT_HEADER_HEIGHT))
-            .px(size(theme::SPACE_14))
+            .px(size(theme::SPACE_12))
             .flex()
             .items_center()
             .gap(size(theme::SPACE_8))
@@ -927,7 +929,7 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
                     div()
                         .w(size(theme::LINE_NUMBER_WIDTH))
                         .flex_shrink_0()
-                        .pr(size(theme::SPACE_6))
+                        .mr(size(theme::SPACE_18))
                         .flex()
                         .justify_end()
                         .text_color(color(theme::LINE_NUMBER))
@@ -935,7 +937,7 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
                 )
                 .child(
                     div()
-                        .w(size(theme::SPACE_14))
+                        .w(size(theme::SPACE_16))
                         .flex_shrink_0()
                         .text_color(color(sign_color))
                         .child(sign),
@@ -999,7 +1001,7 @@ fn half(c: &RowContext, file: usize, line: Option<&coris_git::DiffLine>, left: b
             div()
                 .w(size(theme::LINE_NUMBER_WIDTH))
                 .flex_shrink_0()
-                .pr(size(theme::SPACE_6))
+                .mr(size(theme::SPACE_18))
                 .flex()
                 .justify_end()
                 .text_color(color(theme::LINE_NUMBER))
@@ -1007,7 +1009,7 @@ fn half(c: &RowContext, file: usize, line: Option<&coris_git::DiffLine>, left: b
         )
         .child(
             div()
-                .w(size(theme::SPACE_14))
+                .w(size(theme::SPACE_16))
                 .flex_shrink_0()
                 .text_color(color(sign_color))
                 .child(sign),
@@ -1365,6 +1367,25 @@ mod tests {
         click(cx, o.window, "close-diff-1");
         assert!(!present(cx, o.window, "center-tab-diff-1"));
         assert!(present(cx, o.window, "diff-view"));
+    }
+
+    #[gpui_kit::test]
+    fn open_file_on_a_change_opens_the_file_in_the_editor(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "open-proj-list.txt");
+        let paths: Vec<_> = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .docs()
+                .iter()
+                .map(|d| d.path.clone())
+                .collect()
+        });
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].ends_with("list.txt"), "{paths:?}");
+        assert!(!present(cx, o.window, "diff-view"));
     }
 
     #[gpui_kit::test]
