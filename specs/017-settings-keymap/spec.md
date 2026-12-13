@@ -4,11 +4,11 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Implemented (Parts A and B together, research R1; the visual walk at 1440×900 matched with the `keymap` shot)
 
-**Input**: The Keymap page of Settings: bindings grouped by area with When and Source columns, search by name or by keys, filters for changed bindings and conflicts, recording a new binding, a conflict warning, reset, the base keymap and the `keymap.toml` file. Depends on `007-settings` (the Settings tab and navigation); the bindings it lists are used by `008-command-palette`, `010-search`, `011-split-view`, `012-main-window-controls` and others.
+**Input**: The Keymap page of Settings: bindings grouped by area with When and Source columns, search by name or by keys, filters for changed bindings and conflicts, recording a new binding, a conflict warning, reset, the base keymap and the `keymap.json` file. Depends on `007-settings` (the Settings tab and navigation); the bindings it lists are used by `008-command-palette`, `010-search`, `011-split-view`, `012-main-window-controls` and others.
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`
+**Design reference**: `corisdev/coris-design` @ `c6021cd`; `screens/SettingsKeymap.dc.html` changes only the shared chrome at `ec65498`
 
 **Screens**: `screens/SettingsKeymap.dc.html`
 
@@ -17,7 +17,17 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 ## Two parts
 
 - **Part A, interface with sample data**: User Stories 1 and 2. The table, its groups and rows, the filter control (`filter` in the design's `this.state`), the recording row, the conflict warning and the footer, on the sample bindings of `crates/coris_ui/src/sample.rs`. Recording, Reset and "+ Add" change the sample list; nothing is written and no real binding changes.
-- **Part B, real data**: User Story 3. The keymap itself, its base keymaps and `~/.config/coris/keymap.toml`, is the "keymap" work of M7 in `docs/ARCHITECTURE.md`; reading and writing the file sits with the other user settings of `coris_settings` (M1); the actions and their contexts come from `coris_ui`. Opening `keymap.toml` in a tab needs the editor (M2).
+- **Part B, real data**: User Story 3. The keymap itself, its base keymaps and `~/.config/coris/keymap.json`, is the "keymap" work of M7 in `docs/ARCHITECTURE.md`; reading and writing the file sits with the other user settings of `coris_settings` (M1); the actions and their contexts come from `coris_ui`. Opening `keymap.json` in a tab needs the editor (M2).
+
+## Clarifications
+
+### Session 2026-12-13
+
+- Q: Should the user's keymap file be `keymap.toml`, as drawn, or `keymap.json`, the format of `settings.json`? → A: `~/.config/coris/keymap.json`; the button reads "Open keymap.json" (a deviation from the design).
+- Q: Which base keymaps does Coris ship besides "VS Code"? → A: none; "VS Code" is the only base keymap, and its chip opens no menu until the design draws one.
+- Q: When two bindings on the same keys are equally specific, which runs? → A: a User binding wins over a Default one; between two User bindings the later one in `keymap.json` wins; the pair still counts as a conflict.
+- Q: Should the Default bindings be what Coris binds today or the design's list (FR-008), including actions that do not exist? → A: what Coris binds today, plus three small new actions from the design: Toggle sessions sidebar (Ctrl B), Toggle right sidebar (Ctrl Alt B) and Go to file (Ctrl P, the palette with files); approve and deny stay on the mouse and New session gets no keys (⌘N is Reject hunk, `027`); the differences are listed under Deviations.
+- Q: Which actions does the table list? → A: every command a user can run, Save, Close tab, the terminal's and F4 included, in the design's four groups plus EDITOR and TERMINAL; navigation keys inside menus and popups (the composer's up, down, enter, tab, escape) are not listed and cannot be changed.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -32,10 +42,10 @@ A developer looks up which keys run an action, or which action a key combination
 **Acceptance Scenarios**:
 
 1. **Given** the Settings tab, **When** the user selects Keymap in the navigation, **Then** the content area shows "Editing" with only the User chip and "These settings belong to you and apply in every workspace.", the heading "Keymap" with "Click a binding to record a new one. Keys are shown for Linux; on macOS Ctrl is ⌘ and Alt is ⌥.", a toolbar, the table and a footer line.
-2. **Given** the toolbar, **When** it renders, **Then** it has a search field 300 wide and 28 high on `sunken` with a `border` outline and a radius of 6 ("Search actions or press keys" in `subtle` with a search icon), an All / Changed · N / Conflicts · N segmented control, and on the right "Base keymap" in `muted` with a dropdown chip ("VS Code ▾") and an "Open keymap.toml" button.
+2. **Given** the toolbar, **When** it renders, **Then** it has a search field 300 wide and 28 high on `sunken` with a `border` outline and a radius of 6 ("Search actions or press keys" in `subtle` with a search icon), an All / Changed · N / Conflicts · N segmented control, and on the right "Base keymap" in `muted` with a dropdown chip ("VS Code ▾") and an "Open keymap.json" button.
 3. **Given** the table, **When** it renders, **Then** it is a card on `panel` with a `border-strong` outline and a radius of 8: a 30-high header at 12 in `muted` with Action (270), Keybinding (the rest), When (190), Source (70) and an unnamed column (52); group rows 26 high on `background` with the group in capitals at 11, weight 600, `muted`; and action rows 30 high plus a `border` line.
 4. **Given** an action row, **When** it renders, **Then** the action's name is in `foreground-bright`, cut with an ellipsis; each key is a key cap 20 high (at least 20 wide, radius 4, `elevated`, `border-strong` outline with a 2 px bottom edge, code font at 11, `foreground-bright`), 4 apart; a chord shows "then" in `muted` at 11 between its parts; the When context is in the code font in `muted`; the Source reads "Default" in `muted`, "User" in `primary` or "Not set" in `subtle`.
-5. **Given** the groups, **When** the table renders, **Then** actions are grouped as GENERAL, SESSIONS AND AGENTS, FILES AND SEARCH and GIT.
+5. **Given** the groups, **When** the table renders, **Then** actions are grouped as GENERAL, SESSIONS AND AGENTS, FILES AND SEARCH, GIT, EDITOR and TERMINAL; navigation keys inside menus and popups are not listed.
 6. **Given** text in the search field, **When** the user types, **Then** only actions whose name contains the text remain; **When** the user presses a key combination in the field, **Then** only actions bound to those keys remain.
 7. **Given** the filter, **When** the user picks Changed, **Then** only bindings that differ from the base keymap remain; Conflicts keeps only conflicting bindings; All shows every action. The counts in the labels follow the keymap.
 8. **Given** the footer, **When** it renders, **Then** it reads "<N> actions · <N> changed from the base keymap · <N> conflict(s). A conflict is two actions on the same keys in overlapping contexts; the more specific "When" wins." in `muted` at 12.
@@ -62,20 +72,20 @@ The developer changes the keys of an action, sees at once if they clash with ano
 
 ### User Story 3 - The keymap is real (Priority: P2)
 
-Part B. The table lists Coris's actual actions and bindings, changes are saved to `keymap.toml`, and the window obeys them at once.
+Part B. The table lists Coris's actual actions and bindings, changes are saved to `keymap.json`, and the window obeys them at once.
 
 **Why this priority**: Needs the keymap work of M7.
 
-**Independent Test**: Record Ctrl Shift P for "Open command palette"; `~/.config/coris/keymap.toml` holds it, the status bar names that file, and Ctrl Shift P opens the palette without a restart; Reset removes it from the file.
+**Independent Test**: Record Ctrl Shift P for "Open command palette"; `~/.config/coris/keymap.json` holds it, the status bar names that file, and Ctrl Shift P opens the palette without a restart; Reset removes it from the file.
 
 **Acceptance Scenarios**:
 
-1. **Given** the table, **When** it renders, **Then** it lists every action Coris offers, with its binding, context and source resolved from the base keymap and `keymap.toml`.
-2. **Given** a recorded, added or reset binding, **When** it changes, **Then** only the user's differences from the base keymap are written to `~/.config/coris/keymap.toml`, the status bar reads "Saved to ~/.config/coris/keymap.toml", and the binding works at once.
-3. **Given** the base keymap chip, **When** the user picks another base keymap, **Then** every Default binding follows it and User bindings stay. [NEEDS CLARIFICATION: which base keymaps does Coris ship besides "VS Code"? The menu is not drawn, and each base keymap is a full set of bindings to define and maintain.]
-4. **Given** "Open keymap.toml", **When** pressed, **Then** the file opens in an editor tab, and changes saved there show in the table.
-5. **Given** two bindings on the same keys whose contexts overlap, **When** the keys are pressed, **Then** the binding with the more specific When context runs. [NEEDS CLARIFICATION: when two conflicting bindings are equally specific (for example both have no When), which one runs: the user's, the later one in the file, or neither until the conflict is resolved?]
-6. **Given** a `keymap.toml` that names an unknown action or unreadable keys, **When** it is read, **Then** that entry is skipped, the others apply, and the page shows which entry was skipped.
+1. **Given** the table, **When** it renders, **Then** it lists every command a user can run (not the navigation keys of menus and popups), with its binding, context and source resolved from the base keymap and `keymap.json`.
+2. **Given** a recorded, added or reset binding, **When** it changes, **Then** only the user's differences from the base keymap are written to `~/.config/coris/keymap.json`, the status bar reads "Saved to ~/.config/coris/keymap.json", and the binding works at once.
+3. **Given** the base keymap chip, **When** it renders, **Then** it reads "VS Code", the only base keymap Coris ships, and pressing it opens nothing (the menu waits for the design).
+4. **Given** "Open keymap.json", **When** pressed, **Then** the file opens in an editor tab, and changes saved there show in the table.
+5. **Given** two bindings on the same keys whose contexts overlap, **When** the keys are pressed, **Then** the binding with the more specific When context runs; when both are equally specific, a User binding wins over a Default one, and between two User bindings the later one in `keymap.json` wins. Either way the pair is listed under Conflicts.
+6. **Given** a `keymap.json` that names an unknown action or unreadable keys, **When** it is read, **Then** that entry is skipped, the others apply, and the page shows which entry was skipped.
 
 ### Edge Cases
 
@@ -96,20 +106,21 @@ Part B. The table lists Coris's actual actions and bindings, changes are saved t
 - **FR-003**: Recording MUST capture one combination or a two-step chord, and Escape MUST cancel it.
 - **FR-004**: Conflicts MUST be marked on the row with the other action's name; changed bindings MUST offer Reset.
 - **FR-005**: Keys MUST be shown with Linux names (Ctrl, Alt) on Linux and with ⌘ and ⌥ on macOS.
-- **FR-006**: The base keymap chip renders; its menu is not drawn and opens nothing in this feature (see Waiting for design).
+- **FR-006**: The base keymap chip renders "VS Code", the only base keymap; its menu is not drawn and opens nothing in this feature (see Waiting for design).
 - **FR-007**: Colors, sizes and fonts MUST come from `crates/coris_ui/src/theme.rs`; sample content from `crates/coris_ui/src/sample.rs`.
 
 **Part B, real data** (depends on the keymap, M7; `coris_settings`, M1; the editor, M2, for opening the file)
 
-- **FR-008**: The default bindings MUST be those the design shows with the source "Default": Ctrl K open command palette, Ctrl , open settings, Ctrl B toggle sessions sidebar, Ctrl Alt B toggle right sidebar, Ctrl N new session, Ctrl Enter approve and Ctrl Backspace deny a permission request (request focused), Ctrl \ split right, Ctrl P go to file, Ctrl Shift F find in workspace, Ctrl Shift G open Git Graph, Ctrl Enter commit staged changes (commit message focused); "Toggle language servers for folder" has no default binding.
-- **FR-009**: `keymap.toml` MUST hold only the user's differences from the base keymap, and changes MUST apply without a restart.
+- **FR-008**: The default bindings MUST be the ones Coris binds today (among them Ctrl K open command palette, Ctrl Shift P show all commands, Ctrl , open settings, Ctrl \ split right, Ctrl Shift F find in workspace, Ctrl Shift G show Git Graph, Ctrl Enter commit staged changes with the commit message focused), plus three new actions: Toggle sessions sidebar on Ctrl B, Toggle right sidebar on Ctrl Alt B and Go to file on Ctrl P (the command palette, listing files). New session, approve and deny have no default keys. On Linux each new Ctrl binding also reaches programs in the terminal, as `020-terminal` requires.
+- **FR-009**: `keymap.json` MUST hold only the user's differences from the base keymap, and changes MUST apply without a restart.
 - **FR-010**: The keymap MUST be user only; no workspace or folder layer changes bindings.
+- **FR-011**: Of two bindings on the same keys, the one with the more specific When context MUST run; when equally specific, User beats Default and a later User entry beats an earlier one. Both stay marked as a conflict.
 
 ### Key Entities
 
-- **Action**: name, group, the contexts it runs in.
+- **Action**: name, group (one of the six), the contexts it runs in; only commands a user runs, not menu navigation.
 - **Binding**: keys (one combination or a two-step chord), When context, source (Default, User, Not set).
-- **Base keymap**: a named full set of default bindings.
+- **Base keymap**: a named full set of default bindings; only "VS Code" exists.
 - **Conflict**: two bindings on the same keys in overlapping contexts.
 
 ## Waiting for design
@@ -117,7 +128,7 @@ Part B. The table lists Coris's actual actions and bindings, changes are saved t
 | Element | Where | Spec once drawn |
 |---|---|---|
 | Base keymap menu | toolbar | this spec |
-| How a skipped `keymap.toml` entry is shown | page | this spec |
+| How a skipped `keymap.json` entry is shown | page | this spec |
 
 ## Out of scope
 
@@ -125,10 +136,19 @@ Recording chords of more than two steps; macros or bindings that run several act
 
 ## Deviations from the design
 
-To be filled in during implementation.
+Filled in from the code, the window tests and the `keymap` shot.
 
 | Where | Design | Built | Why |
 |---|---|---|---|
+| Groups | GENERAL, SESSIONS AND AGENTS, FILES AND SEARCH, GIT | also EDITOR and TERMINAL | Save, Close tab and the terminal's commands are bound today and fit none of the four (clarification 2026-12-13) |
+| Default bindings | Ctrl N new session; Ctrl Enter / Ctrl Backspace approve and deny a request | no keys for these | ⌘N is Reject hunk (`027`); approve and deny stay on the mouse (clarification 2026-12-13) |
+| Part A sample data | sample bindings in `sample.rs` | the real keymap; tests write a `keymap.json` for the changed and conflicting states | both parts were built together (research R1) |
+| When column | phrases such as "session running" | a phrase per key context ("composer focused", "terminal focused", …), empty for the window-wide context | When comes from the real binding's context (contracts/ui.md) |
+| Skipped entries | not drawn | one `muted` line per entry under the toolbar, "Skipped entry N: <reason>" | US3.6; the design waits on it (Waiting for design) |
+| Key caps on macOS | Ctrl, Alt | ⌘ ⌥ ⌃ ⇧, in GPUI's modifier order | FR-005 |
+| Group headings | letter-spacing 0.06em | none | GPUI has no letter-spacing (as in `008`) |
+| Status bar | "Saved to ~/.config/boron/keymap.toml" | "Saved to ~/.config/coris/keymap.json" | the old name in the design; the JSON file of Q1 |
+| Toolbar, file button and status line | `keymap.toml` | `keymap.json` | settings files are JSON (`007` clarification); one parser and one error report |
 
 ## Success Criteria *(mandatory)*
 
@@ -137,7 +157,7 @@ To be filled in during implementation.
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
 - **SC-002**: At 1440×900 the header is 30 high, groups 26, rows 31 with their line, key caps 20 and the search field 300×28, matching `SettingsKeymap.dc.html` within 1 px.
 - **SC-003**: Window tests show search by name, search by keys, each filter, recording with Escape, a conflict warning and Reset on the sample data.
-- **SC-004** (Part B): A recorded binding works within one second without a restart, and Reset leaves no entry for it in `keymap.toml`.
+- **SC-004** (Part B): A recorded binding works within one second without a restart, and Reset leaves no entry for it in `keymap.json`.
 
 ## Assumptions
 
