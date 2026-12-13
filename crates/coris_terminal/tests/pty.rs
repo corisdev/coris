@@ -401,6 +401,17 @@ fn scrollback_keeps_ten_thousand_lines_and_selection_copies_text() {
 }
 
 #[test]
+fn last_lines_reach_back_into_the_history_and_drop_trailing_blanks() {
+    let t = sh("seq 1 200; sleep 5");
+    wait_for(&t, "end of output", |s| s.text().contains("200"));
+    let lines = t.last_lines(100);
+    assert_eq!(lines.len(), 100);
+    assert_eq!(lines.last().map(String::as_str), Some("200"));
+    assert_eq!(lines.first().map(String::as_str), Some("101"));
+    assert!(t.last_lines(3).iter().all(|l| !l.is_empty()));
+}
+
+#[test]
 fn a_wrapped_line_is_copied_as_one_line_without_trailing_blanks() {
     let t = sh("printf '%0100d' 0; sleep 5");
     wait_for(&t, "100 digits", |s| s.row_text(1).len() == 20);
