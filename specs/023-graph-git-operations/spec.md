@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: What `005-git-graph` drew but could not run: the commit menu entries Add Tag, Merge into current branch, Reset current branch to this Commit, and the toolbar buttons Fetch and Find. Depends on `005-git-graph` (the table, the details row and the commit menu) and `021-source-control-review` (the trust check, the confirm and error dialogs of the git panel).
 

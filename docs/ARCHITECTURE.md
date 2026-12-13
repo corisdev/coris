@@ -216,7 +216,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
-| M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; 3-way merge split off) | smooth on a repository of 100,000 commits |
+| M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; tag, merge, reset, fetch and find from the graph, `023-graph-git-operations`; stashes and tags, `024-graph-stashes-tags`; interactive rebase, `025-interactive-rebase`; 3-way merge split off) | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; two sessions side by side in a split, `011-split-view`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
 | M7 | Command palette, keymap, themes, packaging for macOS and Linux (command palette **done**, `008-command-palette`; symbols wait for `019-lsp`) | installable builds |
 

@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Implemented (the visual check against the design and the quickstart walk are still to do, T028 and T029)
 
 **Input**: Build the main window to the layout of the design's `Main` screen, with placeholder data. Depends on `002-rebrand-coris`.
 

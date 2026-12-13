@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Superseded by `027-agent-sessions`, which built the whole dialog with real data and answered its open questions (see `027` spec, Dependencies)
 
 **Input**: The dialog that starts an agent session: agent, folder, chat or terminal, new worktree or in place, branch, task description. Depends on `003-main-shell`.
 
@@ -38,8 +38,8 @@ A developer opens the dialog, picks an agent and a folder, describes the task an
 5. **Given** the TASK field, **When** it renders, **Then** it is three lines high on `sunken` with the placeholder "Describe the task. Type @ to mention a file."
 6. **Given** a filled dialog, **When** the user presses Start session (`agent` background), **Then** the dialog closes and the new session is selected in the sessions sidebar under its folder.
 7. **Given** the dialog, **When** the user presses Cancel, the close button or Escape, **Then** the dialog closes and nothing is started.
-8. **Given** an agent that is not installed, **When** the user selects it, **Then** [NEEDS CLARIFICATION: can a session be started with an agent marked "Not installed"? If not, is its card disabled, or is Start session disabled with a reason?]
-9. **Given** an empty task, **When** the user presses Start session, **Then** [NEEDS CLARIFICATION: is a task required, or does an empty task start a session that waits for the first message?]
+8. **Given** an agent that is not installed, **When** the user selects it, **Then** it cannot be selected: its card is dimmed and names the missing command (answered in `027-agent-sessions`, User Story 2 scenario 3).
+9. **Given** an empty task, **When** the user presses Start session, **Then** the session starts and waits for the first message from the composer (answered in `027-agent-sessions`, User Story 2 scenario 6).
 
 ---
 

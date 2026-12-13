@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: The product is named Coris. The repository still uses the working name "ADE" in crate names, the binary, file names and text.
 

@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: The design moved stashes and tags into the Git Graph and removed the Repositories panel (Branches, Remotes, Stashes, Tags) from the Source Control view. Depends on `005-git-graph`.
 

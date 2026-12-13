@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: The Settings tab: section navigation and the agents table, with settings files stored as JSON. Depends on `003-main-shell`; builds on the settings layers of `001-app-shell`. The language servers section and the scope chips were moved out on 2026-12-13 (see Clarifications).
 
