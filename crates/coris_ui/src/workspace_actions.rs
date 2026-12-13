@@ -243,6 +243,7 @@ impl Shell {
             .update(cx, |files, cx| files.apply_settings(settings, cx));
         self.sync_search(cx);
         self.sync_editor_settings(cx);
+        self.graph_apply_settings(cx);
         cx.notify();
     }
 

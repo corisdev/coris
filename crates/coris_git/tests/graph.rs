@@ -14,7 +14,7 @@ use coris_git::{
 
 fn opts(filter: Option<&str>, remotes: bool) -> GraphOptions {
     GraphOptions {
-        filter: filter.map(str::to_owned),
+        filter: filter.map(str::to_owned).into_iter().collect(),
         remotes,
         ..GraphOptions::default()
     }
@@ -583,7 +583,7 @@ fn a_branch_filter_leaves_out_stashes_on_other_branches() {
     let rows = walk_with(
         &f,
         GraphOptions {
-            filter: Some("side".into()),
+            filter: vec!["side".into()],
             ..GraphOptions::default()
         },
     );
@@ -591,7 +591,7 @@ fn a_branch_filter_leaves_out_stashes_on_other_branches() {
     let rows = walk_with(
         &f,
         GraphOptions {
-            filter: Some("main".into()),
+            filter: vec!["main".into()],
             ..GraphOptions::default()
         },
     );
@@ -649,4 +649,90 @@ fn position_matches_the_row_index_across_pages() {
         assert_eq!(walker.position(&row.commit.id), Some(i));
     }
     assert_eq!(walker.position(&CommitId("0".repeat(40))), None);
+}
+
+// ---- 026: walk options from the Git settings ----
+
+fn walk(f: &Fixture, options: GraphOptions) -> Vec<GraphRow> {
+    let mut walker = f.repo.graph(&options).unwrap();
+    walker.next_page(1000).unwrap()
+}
+
+#[test]
+fn a_filter_of_two_branches_walks_both_and_nothing_else() {
+    let f = forked();
+    f.git(&["switch", "-q", "-c", "other", "v1.0.0"]);
+    f.write("o.txt", "other\n");
+    f.commit_all("other work");
+    f.git(&["switch", "-q", "-c", "lone", "v1.0.0"]);
+    f.write("l.txt", "lone\n");
+    f.commit_all("lone work");
+    let rows = walk(
+        &f,
+        GraphOptions {
+            filter: vec!["main".into(), "other".into()],
+            ..GraphOptions::default()
+        },
+    );
+    let names = summaries(&rows);
+    assert!(names.contains(&"merge topic"));
+    assert!(names.contains(&"other work"));
+    assert!(!names.contains(&"lone work"));
+}
+
+#[test]
+fn head_as_a_filter_walks_a_detached_head() {
+    let f = forked();
+    f.git(&["switch", "-q", "--detach", "main~1"]);
+    let rows = walk(
+        &f,
+        GraphOptions {
+            filter: vec!["HEAD".into()],
+            ..GraphOptions::default()
+        },
+    );
+    assert_eq!(summaries(&rows), ["main work", "base"]);
+}
+
+#[test]
+fn reflog_adds_a_reset_away_commit_only_without_a_filter() {
+    let f = forked();
+    f.write("g.txt", "gone\n");
+    f.commit_all("gone");
+    f.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let plain = walk(&f, GraphOptions::default());
+    assert!(!summaries(&plain).contains(&"gone"));
+    let with = walk(
+        &f,
+        GraphOptions {
+            reflog: true,
+            ..GraphOptions::default()
+        },
+    );
+    assert!(summaries(&with).contains(&"gone"));
+    let filtered = walk(
+        &f,
+        GraphOptions {
+            reflog: true,
+            filter: vec!["main".into()],
+            ..GraphOptions::default()
+        },
+    );
+    assert!(!summaries(&filtered).contains(&"gone"));
+}
+
+#[test]
+fn first_parent_hides_what_a_merge_brought_in() {
+    let f = forked();
+    f.git(&["branch", "-q", "-D", "topic"]);
+    let rows = walk(
+        &f,
+        GraphOptions {
+            first_parent: true,
+            ..GraphOptions::default()
+        },
+    );
+    assert_eq!(summaries(&rows), ["merge topic", "main work", "base"]);
+    assert!(rows.iter().all(|r| r.commit.parents.len() <= 1));
+    assert!(summaries(&walk(&f, GraphOptions::default())).contains(&"topic work"));
 }

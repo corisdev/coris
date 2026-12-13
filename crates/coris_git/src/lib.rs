@@ -14,6 +14,7 @@ mod graph;
 mod lanes;
 mod rebase;
 mod refs;
+mod remote;
 mod repo;
 mod rules;
 mod status;
@@ -31,6 +32,7 @@ pub use rebase::{
     Group as RebaseGroup, PlannedCommit, RebaseAction, RebaseOutcome, RebasePlan, RebaseProgress,
     RebaseTodo, StopReason, StoppedCommit, TodoEntry, TodoProblem,
 };
+pub use remote::mask_url;
 pub use repo::GitRepository;
 pub use rules::{commit_action, group, rows, status_letter};
 pub use tree::{TreeEntry, layout as tree_layout};
@@ -560,6 +562,109 @@ pub trait Repository: Send + Sync {
     /// from `branch`'s. A fresh branch still at `into`'s tip is not merged;
     /// a name that does not resolve gives `false` (`014` R10).
     fn is_merged(&self, branch: &str, into: &str) -> Result<bool, GitError>;
+    /// `user.name` and `user.email` as Git would use them, and whether the
+    /// repository sets them itself (`026`).
+    fn identity(&self) -> Result<Identity, GitError> {
+        Err(GitError::Unsupported)
+    }
+    /// `git config user.<field> <value>`, or `git config --unset-all` for
+    /// `None`; unsetting a value the repository does not set is a no-op.
+    fn set_identity(&self, field: IdentityField, value: Option<&str>) -> Result<(), GitError> {
+        let _ = (field, value);
+        Err(GitError::Unsupported)
+    }
+    /// The remotes, in Git's order (`026`).
+    fn remotes(&self) -> Result<Vec<RemoteInfo>, GitError> {
+        Err(GitError::Unsupported)
+    }
+    /// `git remote add`, then the push URL when one is given.
+    fn add_remote(&self, remote: &RemoteEdit) -> Result<(), GitError> {
+        let _ = remote;
+        Err(GitError::Unsupported)
+    }
+    /// Renames remote `old` and sets its URLs, each only when it changed.
+    fn edit_remote(&self, old: &str, remote: &RemoteEdit) -> Result<(), GitError> {
+        let _ = (old, remote);
+        Err(GitError::Unsupported)
+    }
+    /// `git remote remove`: the remote and its remote-tracking branches.
+    fn remove_remote(&self, name: &str) -> Result<(), GitError> {
+        let _ = name;
+        Err(GitError::Unsupported)
+    }
+    /// `git fetch <name>`.
+    fn fetch_remote(&self, name: &str) -> Result<(), GitError> {
+        let _ = name;
+        Err(GitError::Unsupported)
+    }
+    /// `git remote prune <name>`: drops remote-tracking branches deleted on
+    /// the remote.
+    fn prune_remote(&self, name: &str) -> Result<(), GitError> {
+        let _ = name;
+        Err(GitError::Unsupported)
+    }
+}
+
+/// `user.name` or `user.email` (`026`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdentityField {
+    Name,
+    Email,
+}
+
+impl IdentityField {
+    /// The config key.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Name => "user.name",
+            Self::Email => "user.email",
+        }
+    }
+}
+
+/// One identity value as Git would use it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdentityValue {
+    /// `None` when no config file sets it.
+    pub value: Option<String>,
+    /// Set by the repository's own config rather than a global one.
+    pub local: bool,
+}
+
+/// Who commits in a repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub name: IdentityValue,
+    pub email: IdentityValue,
+}
+
+impl Identity {
+    pub fn get(&self, field: IdentityField) -> &IdentityValue {
+        match field {
+            IdentityField::Name => &self.name,
+            IdentityField::Email => &self.email,
+        }
+    }
+}
+
+/// One remote of a repository (`026`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteInfo {
+    pub name: String,
+    pub fetch_url: String,
+    /// `None`: pushes go to the fetch URL.
+    pub push_url: Option<String>,
+    /// The remote the current branch tracks, else `origin`.
+    pub default: bool,
+}
+
+/// What Add remote and Edit remote write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteEdit {
+    pub name: String,
+    pub fetch_url: String,
+    /// `None`: pushes go to the fetch URL.
+    pub push_url: Option<String>,
 }
 
 /// One working tree of a repository.
@@ -623,23 +728,32 @@ impl CommitInfo {
 /// What [`Repository::graph`] walks and labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphOptions {
-    /// The branch the walk is limited to; `None` walks every branch.
-    pub filter: Option<String>,
+    /// The branches the walk is limited to (local, remote, or `HEAD`); empty
+    /// walks every branch.
+    pub filter: Vec<String>,
     /// Remote branches take part in the walk and show as labels.
     pub remotes: bool,
     /// Stashes show as rows that branch off their base.
     pub stashes: bool,
     /// Tags show as labels.
     pub tags: bool,
+    /// Commits only HEAD's reflog reaches are walked too (`026`); only
+    /// without a filter.
+    pub reflog: bool,
+    /// Only first parents are followed, and each row keeps its first parent
+    /// (`026`).
+    pub first_parent: bool,
 }
 
 impl Default for GraphOptions {
     fn default() -> Self {
         Self {
-            filter: None,
+            filter: Vec::new(),
             remotes: true,
             stashes: true,
             tags: true,
+            reflog: false,
+            first_parent: false,
         }
     }
 }

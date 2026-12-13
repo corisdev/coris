@@ -23,6 +23,7 @@ mod editor;
 mod files;
 mod general_view;
 mod git_panel;
+mod git_settings_view;
 mod graph_view;
 mod history;
 mod icons;
@@ -276,6 +277,7 @@ pub struct Shell {
     /// The Keymap page and `keymap.json` (`017`).
     keymap: keymap_view::KeymapPage,
     general: general_view::GeneralPage,
+    git_page: git_settings_view::GitPage,
 }
 
 impl Shell {
@@ -401,6 +403,7 @@ impl Shell {
             right_hidden: false,
             keymap: keymap_view::KeymapPage::default(),
             general: general_view::GeneralPage::default(),
+            git_page: git_settings_view::GitPage::default(),
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, _| {
             // Saved in the user's data, never in the folder (FR-019).
@@ -414,9 +417,11 @@ impl Shell {
             this.open_diff(event.clone(), cx)
         })
         .detach();
-        cx.subscribe(
+        cx.subscribe_in(
             &shell.git,
-            |this, _, event: &git_panel::StatusChanged, cx| {
+            window,
+            |this, _, event: &git_panel::StatusChanged, window, cx| {
+                this.git_page_status_changed(event.0, window, cx);
                 this.diffs_status_changed(event.0, cx);
                 this.graph_status_changed(event.0, cx);
                 this.rebase_status_changed(event.0, cx);
@@ -461,6 +466,7 @@ impl Shell {
         shell.focus.focus(window, cx);
         shell.init_keymap(window, cx);
         shell.init_general(window, cx);
+        shell.init_git_page(window, cx);
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
@@ -611,6 +617,9 @@ impl Render for Shell {
                     .settings
                     .file(self.general.scope_for_settings())
                     .map(settings_view::short_path);
+            }
+            if self.settings_section == settings_view::SettingsSection::Git {
+                return self.git_saved_to();
             }
             keymap_written
                 .or(self.settings.last_written())

@@ -126,6 +126,9 @@ a key out of one file the same way `write` sets it. Settings › General
 (`014`) draws them as a dot, "From User" / "From Workspace" and Reset.
 Sections `startup`, `terminal`, `agents`, `notifications` and `updates` are
 user only: other layers' values are ignored and cannot be written.
+Settings › Git (`026`) uses the same scopes and rows for `git.graph.*`
+(initial branches, stashes, tags, reflog-only commits, first parent only),
+which the Git Graph reads from the folder that holds the repository.
 
 ### Keymap
 
@@ -168,8 +171,13 @@ create (a refused switch offers Stash & Switch, Migrate Changes, Force Switch);
 fetch, pull, push; stash, with an optional message asked in the picker's
 field as VS Code's quick input does.
 The Changes tab has no Repositories section (`024`): branches switch in the
-branch picker, stashes and tags live in the Git Graph, and remotes move to
-Settings → Git (`026`).
+branch picker, stashes and tags live in the Git Graph, and remotes are
+managed in Settings → Git (`026`). There, per repository, `coris_git` reads
+`user.name`, `user.email` (and whether the repository sets them) and the
+remotes with `git2`, and writes them with `git config` and `git remote`;
+fetch and prune run per remote. These writes go through the git panel, so the
+trust check and error dialog are those of every other write. A password in a
+remote URL is masked on screen.
 
 ### Commit graph
 
@@ -188,6 +196,9 @@ The toolbar's Repo, Branches, Stashes and Tags lists filter as you type and
 jump to an entry's commit, loading pages or widening to Show All when needed;
 the stash menu applies, pops, drops (after a confirmation) and creates a
 branch from a stash (`024`).
+The walk takes a list of branches (empty: all), HEAD's reflog and a
+first-parent mode from the folder's `git.graph` settings; the toolbar's gear
+opens Settings › Git at that folder (`026`).
 The commit menu also opens an Interactive Rebase tab: the commits after the
 chosen one, oldest first, each set to pick, reword, edit, squash, fixup or
 drop, reordered by keyboard or drag. git runs the rebase without an editor:
@@ -248,7 +259,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 | | Scope | Done when |
 |---|---|---|
 | M0 | Workspace of crates with their boundaries, empty window, CI, docs | **done** |
-| M1 | Multi-folder workspace, Files tab, layered settings, saved layout (Settings › General with its scopes **done**, `014-settings-general`) | a folder opens and its tree can be browsed (**done**) |
+| M1 | Multi-folder workspace, Files tab, layered settings, saved layout (Settings › General with its scopes **done**, `014-settings-general`; Settings › Git **done**, `026-settings-git`) | a folder opens and its tree can be browsed (**done**) |
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |

@@ -16,6 +16,7 @@ use coris_git::{
     GraphWalker, Head, RefEntry, RefKind, RefLabelKind, Repository, ResetMode, STASH_COLOR,
     SegmentKind, StashMark, StashRef, TreeEntry,
 };
+use coris_settings::{GraphBranches, GraphSettings};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -115,6 +116,39 @@ struct ListRow {
 /// What a click on a toolbar list row runs.
 type ListPick = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
+/// The branches "Initial branches" names (`026` R3): none for every branch,
+/// the current branch (`HEAD` when detached), and the default branch when it
+/// is another one.
+fn initial_filter(
+    branches: GraphBranches,
+    head: Option<&Head>,
+    default: Option<String>,
+) -> Vec<String> {
+    let current = match head {
+        _ if branches == GraphBranches::All => return Vec::new(),
+        Some(Head::Branch { name, .. }) => name.clone(),
+        Some(Head::Detached { .. }) => "HEAD".to_owned(),
+        None => return Vec::new(),
+    };
+    let mut filter = vec![current];
+    if branches == GraphBranches::CurrentAndMain
+        && let Some(default) = default
+        && !filter.contains(&default)
+    {
+        filter.push(default);
+    }
+    filter
+}
+
+/// The Branches chip: "Show All", or the branches drawn.
+fn filter_label(filter: &[String]) -> String {
+    if filter.is_empty() {
+        "Show All".to_owned()
+    } else {
+        filter.join(", ")
+    }
+}
+
 /// Whether a row of a toolbar list passes its filter: a blank query, or
 /// the query found in `name + " " + text`, case aside (research R4).
 pub fn list_matches(name: &str, text: &str, query: &str) -> bool {
@@ -174,6 +208,8 @@ struct FirstPage {
     merged: HashSet<String>,
     stashes: Vec<RefEntry>,
     tags: Vec<RefEntry>,
+    /// The filter the walk used.
+    filter: Vec<String>,
 }
 
 type First = Result<FirstPage, GitError>;
@@ -182,8 +218,11 @@ type First = Result<FirstPage, GitError>;
 pub struct Graph {
     /// The repository shown: an index of the git panel's blocks.
     pub repo: Option<RepoId>,
-    /// The branch the walk is limited to; `None` shows every branch.
-    pub filter: Option<String>,
+    /// The branches the walk is limited to; empty shows every branch.
+    pub filter: Vec<String>,
+    /// "Initial branches" (`026`), turned into the filter by the next read
+    /// once HEAD is known.
+    initial: Option<GraphBranches>,
     /// Whether remote branches take part in the walk and show as labels.
     pub remotes: bool,
     /// The files of the details row as a tree of folders, else as a list.
@@ -214,10 +253,12 @@ pub struct Graph {
     /// The Stashes and Tags lists of the toolbar, read with the walk.
     pub stashes: Vec<RefEntry>,
     pub tags: Vec<RefEntry>,
-    /// Stash rows and tag labels ("Show stashes", "Show tags" of
-    /// `026-settings-git`; on until that page exists).
+    /// The switches of Settings → Git (`026`): stash rows, tag labels,
+    /// reflog-only commits, first parent only.
     pub show_stashes: bool,
     pub show_tags: bool,
+    pub reflog: bool,
+    pub first_parent: bool,
     /// The filter field of the open toolbar list.
     pub menu_filter: Option<Entity<InputState>>,
     _menu_filter_changes: Option<Subscription>,
@@ -230,10 +271,35 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// Takes the switches of Settings → Git; true when one changed.
+    fn take_switches(&mut self, settings: &GraphSettings) -> bool {
+        let next = (
+            settings.show_stashes,
+            settings.show_tags,
+            settings.include_reflog_commits,
+            settings.first_parent_only,
+        );
+        let changed = next
+            != (
+                self.show_stashes,
+                self.show_tags,
+                self.reflog,
+                self.first_parent,
+            );
+        (
+            self.show_stashes,
+            self.show_tags,
+            self.reflog,
+            self.first_parent,
+        ) = next;
+        changed
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             repo: None,
-            filter: None,
+            filter: Vec::new(),
+            initial: None,
             remotes: true,
             tree: true,
             folded: HashSet::new(),
@@ -254,6 +320,8 @@ impl Graph {
             tags: Vec::new(),
             show_stashes: true,
             show_tags: true,
+            reflog: false,
+            first_parent: false,
             menu_filter: None,
             _menu_filter_changes: None,
             pending_reveal: None,
@@ -264,17 +332,20 @@ impl Graph {
         }
     }
 
-    /// Shows `repo` and reads its first page.
+    /// Shows `repo` and reads its first page, limited to `filter`, or, when
+    /// `initial` is given, to the branches it names.
     pub fn open(
         &mut self,
         repo: RepoId,
         source: Arc<dyn Repository>,
-        filter: Option<String>,
+        filter: Vec<String>,
+        initial: Option<GraphBranches>,
         cx: &mut Context<Self>,
     ) {
         self.repo = Some(repo);
         self.source = Some(source);
         self.filter = filter;
+        self.initial = initial;
         self.close_menu(cx);
         self.reload(cx);
     }
@@ -289,13 +360,24 @@ impl Graph {
         self.loading = true;
         self.error = None;
         let generation = self.generation;
-        let options = GraphOptions {
+        let mut options = GraphOptions {
             filter: self.filter.clone(),
             remotes: self.remotes,
             stashes: self.show_stashes,
             tags: self.show_tags,
+            reflog: self.reflog,
+            first_parent: self.first_parent,
         };
+        let initial = self.initial.take();
         let task = cx.background_executor().spawn(async move {
+            if let Some(branches) = initial {
+                let head = source.status().ok().map(|s| s.head);
+                let default = match branches {
+                    GraphBranches::CurrentAndMain => source.default_branch().ok().flatten(),
+                    _ => None,
+                };
+                options.filter = initial_filter(branches, head.as_ref(), default);
+            }
             let mut walker = source.graph(&options)?;
             let rows = walker.next_page(PAGE)?;
             let branches = source
@@ -322,6 +404,7 @@ impl Graph {
                 merged,
                 stashes: source.refs(RefKind::Stash).unwrap_or_default(),
                 tags: source.refs(RefKind::Tag).unwrap_or_default(),
+                filter: options.filter,
             })
         });
         cx.notify();
@@ -346,7 +429,9 @@ impl Graph {
                 merged,
                 stashes,
                 tags,
+                filter,
             }) => {
+                self.filter = filter;
                 self.total = walker.total();
                 self.rows = rows;
                 self.list.reset(self.rows.len());
@@ -1441,16 +1526,61 @@ impl Shell {
         self.graph_open_repo(repo, None, cx);
     }
 
-    /// Reads the graph of `repo`, limited to `filter`.
-    fn graph_open_repo(&mut self, repo: RepoId, filter: Option<String>, cx: &mut Context<Self>) {
+    /// Reads the graph of `repo`, limited to `filter`; `None` takes the
+    /// "Initial branches" setting of its folder (`026`).
+    pub(crate) fn graph_open_repo(
+        &mut self,
+        repo: RepoId,
+        filter: Option<Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(source) = self.git.read(cx).repos.get(repo).map(|b| b.repo.clone()) else {
+            return;
+        };
+        let Some(settings) = self.graph_settings(repo, cx) else {
             return;
         };
         if self.graph.read(cx).repo != Some(repo) {
             self.graph_select(None, cx);
         }
-        self.graph
-            .update(cx, |graph, cx| graph.open(repo, source, filter, cx));
+        let initial = filter.is_none().then_some(settings.branches);
+        self.graph.update(cx, |graph, cx| {
+            graph.take_switches(&settings);
+            graph.open(repo, source, filter.unwrap_or_default(), initial, cx)
+        });
+    }
+
+    /// The gear: Settings › Git at the folder of the repository shown.
+    fn graph_open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self
+            .graph
+            .read(cx)
+            .repo
+            .and_then(|repo| self.git.read(cx).repos.get(repo))
+            .map(|block| block.folder.clone());
+        self.open_git_settings(folder, window, cx);
+    }
+
+    /// The Git settings of the folder that holds repository `repo`.
+    fn graph_settings(&self, repo: RepoId, cx: &App) -> Option<GraphSettings> {
+        let folder = self.git.read(cx).repos.get(repo)?.folder.clone();
+        Some(self.settings.resolve(Some(&folder)).git.graph)
+    }
+
+    /// The settings changed: the graph follows its folder's switches,
+    /// reading again when one changed (`026` R5). The filter stays.
+    pub(crate) fn graph_apply_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        let Some(settings) = self.graph_settings(repo, cx) else {
+            return;
+        };
+        self.graph.update(cx, |graph, cx| {
+            if graph.take_switches(&settings) {
+                graph.reload(cx);
+            }
+        });
     }
 
     /// A status read of `repo` finished: the graph follows.
@@ -1548,7 +1678,7 @@ impl Shell {
             let Some(reveal) = graph.pending_reveal.clone() else {
                 return;
             };
-            (reveal, graph.loading, graph.filter.is_some())
+            (reveal, graph.loading, !graph.filter.is_empty())
         };
         if loading {
             return;
@@ -1574,7 +1704,7 @@ impl Shell {
                         pending.retried = true;
                     }
                 });
-                self.graph_set_filter(None, cx);
+                self.graph_set_filter(Vec::new(), cx);
             }
             None => {
                 self.graph
@@ -2126,7 +2256,7 @@ impl Shell {
             .child(toolbar_chip(
                 "graph-filter",
                 None,
-                filter.unwrap_or_else(|| "Show All".to_owned()),
+                filter_label(&filter),
                 None,
                 GraphMenu::Filter,
                 cx,
@@ -2229,6 +2359,14 @@ impl Shell {
                     }))
                     .test_support(),
             )
+            .child(
+                strip_button("graph-settings", Some(IconName::Settings), false)
+                    .tooltip(|window, cx| Tooltip::new("Repository settings").build(window, cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.graph_open_settings(window, cx)
+                    }))
+                    .test_support(),
+            )
             .into_any_element()
     }
 
@@ -2263,13 +2401,13 @@ impl Shell {
             GraphMenu::Filter => {
                 rows.push(ListRow {
                     id: "graph-filter-all".into(),
-                    check: filter.is_none(),
+                    check: filter.is_empty(),
                     icon: Codicon::GitBranch,
                     tint: theme::FOREGROUND_BRIGHT,
                     name: "Show All".into(),
                     text: String::new(),
                     when: String::new(),
-                    pick: Rc::new(|this, _, cx| this.graph_set_filter(None, cx)),
+                    pick: Rc::new(|this, _, cx| this.graph_set_filter(Vec::new(), cx)),
                 });
                 for branch in &graph.branches {
                     let text = if branch.current {
@@ -2284,14 +2422,14 @@ impl Shell {
                     let pick = branch.name.clone();
                     rows.push(ListRow {
                         id: format!("graph-filter-{}", branch.name),
-                        check: filter.as_deref() == Some(branch.name.as_str()),
+                        check: filter.contains(&branch.name),
                         icon: Codicon::GitBranch,
                         tint: theme::FOREGROUND_BRIGHT,
                         name: branch.name.clone(),
                         text: text.into(),
                         when: age(branch.time),
                         pick: Rc::new(move |this, _, cx| {
-                            this.graph_set_filter(Some(pick.clone()), cx)
+                            this.graph_set_filter(vec![pick.clone()], cx)
                         }),
                     });
                 }
@@ -2582,11 +2720,11 @@ impl Shell {
             .into_any_element()
     }
 
-    fn graph_set_filter(&mut self, filter: Option<String>, cx: &mut Context<Self>) {
+    fn graph_set_filter(&mut self, filter: Vec<String>, cx: &mut Context<Self>) {
         let Some(repo) = self.graph.read(cx).repo else {
             return;
         };
-        self.graph_open_repo(repo, filter, cx);
+        self.graph_open_repo(repo, Some(filter), cx);
     }
 
     fn graph_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -3000,7 +3138,10 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{Pixels, TestAppContext, px};
 
-    use super::short_age;
+    use coris_git::Head;
+    use coris_settings::GraphBranches;
+
+    use super::{filter_label, initial_filter, short_age};
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present, with};
     use crate::theme;
@@ -3983,13 +4124,10 @@ mod tests {
         // A tag the branch filter hides: back to Show All.
         click(cx, o.window, "graph-filter");
         click(cx, o.window, "graph-filter-side");
-        assert_eq!(
-            graph_state(cx, &o, |g| g.filter.clone()).as_deref(),
-            Some("side")
-        );
+        assert_eq!(graph_state(cx, &o, |g| g.filter.clone()), ["side"]);
         click(cx, o.window, "graph-tags");
         click(cx, o.window, "graph-tag-v1");
-        assert_eq!(graph_state(cx, &o, |g| g.filter.clone()), None);
+        assert!(graph_state(cx, &o, |g| g.filter.is_empty()));
         assert_eq!(selected(cx).unwrap().0, rev(&dir, "v1"));
     }
 
@@ -4107,5 +4245,103 @@ mod tests {
         assert_eq!(git(&dir, &["branch", "--show-current"]), "from-stash");
         assert_eq!(stash_count(&dir), 0);
         assert!(!rows(cx, &o).iter().any(|(s, _)| s == STASH));
+    }
+
+    // ---- 026: Git settings ----
+
+    #[gpui_kit::test]
+    fn initial_branches_pick_the_filter_when_the_graph_opens(cx: &mut TestAppContext) {
+        let o = open_graph(cx, |proj| {
+            two_branches(proj);
+            write(
+                proj,
+                ".coris/settings.json",
+                r#"{ "git": { "graph": { "branches": "current" } } }"#,
+            );
+        });
+        assert_eq!(graph_state(cx, &o, |g| g.filter.clone()), ["main"]);
+        assert_eq!(label(cx, o.window, "graph-filter"), "main");
+        let names: Vec<String> = rows(cx, &o).into_iter().map(|(s, _)| s).collect();
+        assert!(!names.contains(&"topic work".to_owned()));
+
+        let o = open_graph(cx, |proj| {
+            two_branches(proj);
+            git(proj, &["switch", "-q", "topic"]);
+            write(
+                proj,
+                ".coris/settings.json",
+                r#"{ "git": { "graph": { "branches": "current_and_main" } } }"#,
+            );
+        });
+        assert_eq!(label(cx, o.window, "graph-filter"), "topic, main");
+        // A pick in the toolbar replaces it, and is not written back.
+        click(cx, o.window, "graph-filter");
+        click(cx, o.window, "graph-filter-all");
+        cx.run_until_parked();
+        assert!(graph_state(cx, &o, |g| g.filter.is_empty()));
+        assert!(
+            std::fs::read_to_string(o.proj().join(".coris/settings.json"))
+                .unwrap()
+                .contains("current_and_main")
+        );
+    }
+
+    #[test]
+    fn initial_filter_names_the_current_and_default_branches() {
+        let branch = Head::Branch {
+            name: "topic".into(),
+            upstream: None,
+        };
+        let detached = Head::Detached {
+            short_id: "abc1234".into(),
+        };
+        let main = || Some("main".to_owned());
+        assert!(initial_filter(GraphBranches::All, Some(&branch), main()).is_empty());
+        assert_eq!(
+            initial_filter(GraphBranches::Current, Some(&branch), main()),
+            ["topic"]
+        );
+        assert_eq!(
+            initial_filter(GraphBranches::Current, Some(&detached), main()),
+            ["HEAD"]
+        );
+        assert_eq!(
+            initial_filter(GraphBranches::CurrentAndMain, Some(&branch), main()),
+            ["topic", "main"]
+        );
+        let on_main = Head::Branch {
+            name: "main".into(),
+            upstream: None,
+        };
+        assert_eq!(
+            initial_filter(GraphBranches::CurrentAndMain, Some(&on_main), main()),
+            ["main"]
+        );
+        assert_eq!(
+            initial_filter(GraphBranches::CurrentAndMain, Some(&branch), None),
+            ["topic"]
+        );
+        assert_eq!(filter_label(&[]), "Show All");
+        assert_eq!(filter_label(&["a".into(), "b".into()]), "a, b");
+    }
+
+    #[gpui_kit::test]
+    fn the_gear_opens_git_settings_at_the_folder(cx: &mut TestAppContext) {
+        let o = open_graph(cx, forked);
+        click(cx, o.window, "graph-settings");
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "git-page"));
+        let (section, scope) = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            (shell.settings_section, shell.general.scope.clone())
+        });
+        assert_eq!(section, crate::settings_view::SettingsSection::Git);
+        assert_eq!(scope, crate::general_view::GeneralScope::Folder(o.proj()));
+        assert!(present(cx, o.window, "git-open-graph"));
+        click(cx, o.window, "git-open-graph");
+        cx.run_until_parked();
+        let center = cx.update(|cx| o.shell.read(cx).center);
+        assert_eq!(center, crate::CenterTab::Graph);
+        assert!(present(cx, o.window, "graph-settings"));
     }
 }
