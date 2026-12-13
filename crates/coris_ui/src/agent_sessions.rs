@@ -3741,13 +3741,14 @@ pub(crate) mod window_tests {
             .on_prompt("say", vec![Step::say("s", &["Typing"]), Step::WaitCancel])
             .on_prompt("ask", vec![Step::ask_command("t2", "ls"), Step::WaitCancel]);
         let o = open_with(cx, script, "", |_| {});
-        // A running tool call: the line says what runs, with the clock
-        // right after it; Stop ends the turn.
+        // A running tool call: a verb, not the call its group line already
+        // names, with the clock right after it; Stop ends the turn.
         let id = start(cx, &o, "run");
         wait_until(cx, "the verb", |cx| present(cx, o.window, "status-verb"));
-        assert_eq!(
-            label(cx, o.window, "status-verb"),
-            "Running cargo test\u{2026}"
+        let verb = label(cx, o.window, "status-verb");
+        assert!(
+            verb.ends_with('\u{2026}') && !verb.contains("cargo"),
+            "{verb}"
         );
         assert!(label(cx, o.window, "status-elapsed").ends_with('s'));
         assert!(!present(cx, o.window, "status-stop"));
