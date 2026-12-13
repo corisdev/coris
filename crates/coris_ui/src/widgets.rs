@@ -57,6 +57,40 @@ pub fn chip() -> Div {
         .whitespace_nowrap()
 }
 
+/// A key cap of the quick pick (`.kbd`): one key of a binding.
+pub fn key_cap(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .min_w(size(theme::KEY_CAP_MIN_WIDTH))
+        .h(size(theme::KEYCAP_HEIGHT))
+        .px(size(theme::SPACE_4))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(size(theme::RADIUS_CHIP))
+        .bg(color(theme::ELEVATED))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .font_family(Fonts::mono(cx))
+        .text_size(size(theme::TEXT_KEY_CAP))
+        .text_color(color(theme::FOREGROUND))
+        .child(text.into())
+}
+
+/// The key caps of a binding as `palette::binding_label` writes it: one cap
+/// per word, 4 apart ("Ctrl Shift P" is three).
+pub fn key_caps(label: &str, cx: &App) -> Div {
+    let mut row = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(size(theme::SPACE_4));
+    for key in label.split_whitespace() {
+        row = row.child(key_cap(key.to_owned(), cx));
+    }
+    row
+}
+
 /// A filled circle, for agent activity and language server state.
 pub fn dot(token: u32, diameter: f32) -> Div {
     div()

@@ -1,5 +1,7 @@
-//! The command palette (`specs/008-command-palette`): one field to jump to a
-//! session, file or symbol, or run a command.
+//! The quick pick (`specs/008-command-palette`): one field to jump to a
+//! session, file or symbol, run a command, or open a recent folder. It opens
+//! under the title bar's command center in one of three modes: Files
+//! (Ctrl P), Commands (`>`, Ctrl Shift P) and Recent (Ctrl R).
 //!
 //! Matching, ranking and the recent list live in `coris_workspace::palette`;
 //! the file walk in `coris_project::files`. This module turns the shell's
@@ -11,15 +13,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use coris_agent::{SessionId, SessionState};
+use coris_agent::SessionId;
+use coris_workspace::WorkspaceKey;
+use coris_workspace::nav::Place;
 use coris_workspace::palette::{
-    Candidate, Group, ItemKey, PALETTE_RECENT_LIMIT, Query, Ranked, Scope, binding_label, rank,
-    recent_order,
+    Candidate, Group, ItemKey, Mode, PALETTE_RECENT_LIMIT, Query, Ranked, Scope, binding_label,
+    command_order, rank, recent_order, score_text,
 };
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
@@ -30,117 +35,325 @@ use gpui_kit::{
 
 use crate::git_panel::unique_names;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip};
-use crate::{Shell, editing, graph_view, searching, settings_view, split, terminals};
+use crate::widgets::{Fonts, icon, key_caps};
+use crate::{CenterTab, Shell, editing, graph_view, searching, settings_view, split, terminals};
 
-actions!(palette, [TogglePalette, OpenCommands, GoToFile]);
+actions!(
+    palette,
+    [
+        TogglePalette,
+        OpenCommands,
+        GoToFile,
+        OpenRecent,
+        GoToSymbolInEditor,
+        GoBack,
+        GoForward
+    ]
+);
 
-/// ⌘K on macOS, Ctrl K elsewhere (research R8).
-pub const TOGGLE_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-k"
-} else {
-    "ctrl-k"
-};
-
-/// ⌘⇧P on macOS, Ctrl Shift P elsewhere: the palette on `>`, as in VS Code.
-pub const COMMANDS_KEY: &str = if cfg!(target_os = "macos") {
-    "cmd-shift-p"
-} else {
-    "ctrl-shift-p"
-};
-
-/// ⌘P on macOS, Ctrl P elsewhere: the palette listing files only (`017`).
+/// ⌘P on macOS, Ctrl P elsewhere: Files mode.
 pub const FILES_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-p"
 } else {
     "ctrl-p"
 };
 
-/// With no key context, so both keys work from the editor and the composer.
+/// ⌘⇧P on macOS, Ctrl Shift P elsewhere: Commands mode, as in VS Code.
+pub const COMMANDS_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-p"
+} else {
+    "ctrl-shift-p"
+};
+
+/// ⌃R on every platform (the design): Recent mode.
+pub const RECENT_KEY: &str = "ctrl-r";
+
+/// ⌘⇧O on macOS, Ctrl Shift O elsewhere: the symbols of the active editor.
+pub const SYMBOL_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-o"
+} else {
+    "ctrl-shift-o"
+};
+
+/// Alt ← on Linux. On macOS ⌥← moves by word in every text field, so Go
+/// Back is ⌃- as in VS Code (research R18).
+pub const BACK_KEY: &str = if cfg!(target_os = "macos") {
+    "ctrl--"
+} else {
+    "alt-left"
+};
+
+/// Alt → on Linux, ⌃⇧- on macOS.
+pub const FORWARD_KEY: &str = if cfg!(target_os = "macos") {
+    "ctrl-shift--"
+} else {
+    "alt-right"
+};
+
+/// With no key context, so the keys work from the editor and the composer.
 /// A focused terminal keeps them on Linux (`terminals::KEYS_FOR_PROGRAMS`).
+/// `TogglePalette` has no key: Ctrl K is free for chords (FR-010).
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new(TOGGLE_KEY, TogglePalette, None),
-        KeyBinding::new(COMMANDS_KEY, OpenCommands, None),
         KeyBinding::new(FILES_KEY, GoToFile, None),
+        KeyBinding::new(COMMANDS_KEY, OpenCommands, None),
+        KeyBinding::new(RECENT_KEY, OpenRecent, None),
+        KeyBinding::new(SYMBOL_KEY, GoToSymbolInEditor, None),
+        KeyBinding::new(BACK_KEY, GoBack, None),
+        KeyBinding::new(FORWARD_KEY, GoForward, None),
     ]);
 }
 
-/// A command the palette can run (research R7).
+/// A command the palette can run (research R15). Every command is listed;
+/// one that cannot run now says why when chosen (US5.2).
 struct PaletteCommand {
     id: &'static str,
-    area: &'static str,
+    /// The row reads "<category>: <name>".
+    category: &'static str,
     name: &'static str,
     /// The action whose key binding the row shows, if it has one.
     action: Option<fn() -> Box<dyn Action>>,
-    available: fn(&Shell, &App) -> bool,
+    /// Why the command cannot run now, if it cannot.
+    available: fn(&Shell, &App) -> Result<(), &'static str>,
     run: fn(&mut Shell, &mut Window, &mut Context<Shell>),
 }
 
-fn always(_: &Shell, _: &App) -> bool {
-    true
+impl PaletteCommand {
+    fn title(&self) -> String {
+        format!("{}: {}", self.category, self.name)
+    }
 }
 
-fn has_folder(shell: &Shell, _: &App) -> bool {
-    !shell.workspace.projects.is_empty()
+fn always(_: &Shell, _: &App) -> Result<(), &'static str> {
+    Ok(())
+}
+
+fn has_folder(shell: &Shell, _: &App) -> Result<(), &'static str> {
+    if shell.workspace.projects.is_empty() {
+        Err("no folder is open")
+    } else {
+        Ok(())
+    }
 }
 
 const COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         id: "agent.new_session",
-        area: "Agent",
-        name: "New session",
+        category: "Agent",
+        name: "New Session",
         action: Some(|| Box::new(crate::agent_sessions::NewSession)),
         available: always,
         run: |shell, window, cx| shell.open_new_session(window, cx),
     },
     PaletteCommand {
         id: "app.open_settings",
-        area: "App",
-        name: "Open settings",
+        category: "Preferences",
+        name: "Open Settings",
         action: Some(|| Box::new(settings_view::OpenSettings)),
         available: always,
         run: |shell, _, cx| shell.open_settings(cx),
     },
     PaletteCommand {
         id: "app.open_folder",
-        area: "App",
-        name: "Open folder\u{2026}",
+        category: "File",
+        name: "Open Folder\u{2026}",
         action: None,
         available: always,
         run: |shell, window, cx| shell.open_folder_dialog(window, cx),
     },
     PaletteCommand {
+        id: "file.open_workspace",
+        category: "File",
+        name: "Open Workspace from File\u{2026}",
+        action: None,
+        available: always,
+        run: |shell, window, cx| shell.open_workspace_dialog(window, cx),
+    },
+    PaletteCommand {
+        id: "file.open_recent",
+        category: "File",
+        name: "Open Recent\u{2026}",
+        action: Some(|| Box::new(OpenRecent)),
+        available: always,
+        run: |shell, window, cx| shell.open_palette_recent(window, cx),
+    },
+    PaletteCommand {
+        id: "workspace.add_folder",
+        category: "Workspaces",
+        name: "Add Folder to Workspace\u{2026}",
+        action: None,
+        available: has_folder,
+        run: |shell, window, cx| shell.pick_folder_to_add(window, cx),
+    },
+    PaletteCommand {
         id: "git.show_graph",
-        area: "Git",
-        name: "Show Git Graph",
+        category: "Git Graph",
+        name: "Show Graph",
         action: Some(|| Box::new(graph_view::ShowGraph)),
-        available: |shell, cx| !shell.git.read(cx).repos.is_empty(),
+        available: |shell, cx| {
+            if shell.git.read(cx).repos.is_empty() {
+                Err("no folder is a git repository")
+            } else {
+                Ok(())
+            }
+        },
         run: |shell, window, cx| shell.show_graph(window, cx),
     },
     PaletteCommand {
         id: "search.find_in_workspace",
-        area: "Search",
-        name: "Find in workspace",
+        category: "Search",
+        name: "Find in Files",
         action: Some(|| Box::new(searching::FindInWorkspace)),
         available: has_folder,
         run: |shell, window, cx| shell.find_in_workspace(&searching::FindInWorkspace, window, cx),
     },
     PaletteCommand {
         id: "terminal.new_terminal",
-        area: "Terminal",
-        name: "New terminal",
+        category: "Terminal",
+        name: "New Terminal",
         action: Some(|| Box::new(terminals::NewTerminal)),
         available: has_folder,
         run: |shell, window, cx| shell.new_terminal(window, cx),
     },
     PaletteCommand {
         id: "view.split_right",
-        area: "View",
-        name: "Split right",
+        category: "View",
+        name: "Split Right",
         action: Some(|| Box::new(split::SplitRight)),
-        available: |shell, _| shell.split.is_none(),
+        available: |shell, _| {
+            if shell.split.is_some() {
+                Err("the editor is already split")
+            } else {
+                Ok(())
+            }
+        },
         run: |shell, _, cx| shell.split_right(cx),
+    },
+    PaletteCommand {
+        id: "go.file",
+        category: "Go",
+        name: "Go to File\u{2026}",
+        action: Some(|| Box::new(GoToFile)),
+        available: always,
+        run: |shell, window, cx| shell.open_palette_files(window, cx),
+    },
+    PaletteCommand {
+        id: "go.session",
+        category: "Go",
+        name: "Go to Session\u{2026}",
+        action: None,
+        available: always,
+        run: |shell, window, cx| shell.open_quick_pick(Mode::Files, "#", window, cx),
+    },
+    PaletteCommand {
+        id: "go.symbol_in_editor",
+        category: "Go",
+        name: "Go to Symbol in Editor\u{2026}",
+        action: Some(|| Box::new(GoToSymbolInEditor)),
+        available: |shell, _| {
+            if shell.active_doc().is_none() {
+                Err("no editor tab is active")
+            } else {
+                Ok(())
+            }
+        },
+        run: |shell, window, cx| shell.open_palette_symbols(window, cx),
+    },
+    PaletteCommand {
+        id: "go.back",
+        category: "Go",
+        name: "Back",
+        action: Some(|| Box::new(GoBack)),
+        available: |shell, _| {
+            if shell.nav.can_back() {
+                Ok(())
+            } else {
+                Err("there is no place to go back to")
+            }
+        },
+        run: |shell, window, cx| shell.go_back(window, cx),
+    },
+    PaletteCommand {
+        id: "go.forward",
+        category: "Go",
+        name: "Forward",
+        action: Some(|| Box::new(GoForward)),
+        available: |shell, _| {
+            if shell.nav.can_forward() {
+                Ok(())
+            } else {
+                Err("there is no place to go forward to")
+            }
+        },
+        run: |shell, window, cx| shell.go_forward(window, cx),
+    },
+];
+
+/// How many recent folders and workspaces Recent mode lists.
+const RECENT_WORKSPACES: usize = 20;
+
+/// What picking a mode row does (US4.5).
+#[derive(Clone, Copy)]
+enum ModeTarget {
+    /// Already there.
+    Stay,
+    /// Types this prefix.
+    Prefix(&'static str),
+    Recent,
+}
+
+/// A row of the mode list that opens the Files quick pick.
+struct ModeRow {
+    name: &'static str,
+    /// The prefix written after the name, if any.
+    hint: &'static str,
+    /// The action whose key binding the row shows, if it has one.
+    action: Option<fn() -> Box<dyn Action>>,
+    target: ModeTarget,
+}
+
+const MODE_ROWS: &[ModeRow] = &[
+    ModeRow {
+        name: "Go to File",
+        hint: "",
+        action: Some(|| Box::new(GoToFile)),
+        target: ModeTarget::Stay,
+    },
+    ModeRow {
+        name: "Show and Run Commands",
+        hint: ">",
+        action: Some(|| Box::new(OpenCommands)),
+        target: ModeTarget::Prefix(">"),
+    },
+    ModeRow {
+        name: "Search for Text",
+        hint: "%",
+        action: None,
+        target: ModeTarget::Prefix("%"),
+    },
+    ModeRow {
+        name: "Go to Session",
+        hint: "#",
+        action: None,
+        target: ModeTarget::Prefix("#"),
+    },
+    ModeRow {
+        name: "Go to Symbol in Editor",
+        hint: "@",
+        action: Some(|| Box::new(GoToSymbolInEditor)),
+        target: ModeTarget::Prefix("@"),
+    },
+    ModeRow {
+        name: "Open Recent",
+        hint: "",
+        action: Some(|| Box::new(OpenRecent)),
+        target: ModeTarget::Recent,
+    },
+    ModeRow {
+        name: "More",
+        hint: "?",
+        action: None,
+        target: ModeTarget::Prefix("?"),
     },
 ];
 
@@ -158,12 +371,46 @@ pub struct PaletteSymbol {
     pub line: u32,
 }
 
-/// What a result row shows (US1.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowIcon {
+    None,
+    Session,
+    File,
+}
+
+/// What a result row shows.
 #[derive(Debug, Clone)]
 struct Row {
-    kind: SharedString,
+    icon: RowIcon,
     name: SharedString,
     detail: SharedString,
+    /// A key binding as `binding_label` writes it, drawn as key caps.
+    keys: SharedString,
+}
+
+/// One line of the list, and what the highlight is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Highlight {
+    /// A mode row, by its index in `MODE_ROWS`.
+    Mode(usize),
+    Item(ItemKey),
+    /// A recent folder or workspace, in Recent mode.
+    Recent(WorkspaceKey),
+    /// The `%` row: search the text in files.
+    Text,
+}
+
+/// A recently opened folder or workspace, as Recent mode lists it (US6).
+#[derive(Debug, Clone)]
+struct RecentRow {
+    key: WorkspaceKey,
+    /// The workspace file, or the folder.
+    path: PathBuf,
+    /// The name, with " (Workspace)" after a workspace's.
+    name: SharedString,
+    /// The directory it lies in, with the home directory written `~`.
+    parent: SharedString,
+    workspace: bool,
 }
 
 /// One folder's files: what is shown, and the new walk's files while an
@@ -180,32 +427,47 @@ struct FolderFiles {
 pub enum PaletteEvent {
     Close,
     Choose(ItemKey),
+    /// `%` and Enter: search this text in the files.
+    SearchText(String),
+    /// A recent folder or workspace was chosen.
+    OpenRecent {
+        path: PathBuf,
+        new_window: bool,
+    },
+    /// × on a recent row: forget it.
+    Remove(WorkspaceKey),
 }
 
 pub struct Palette {
     pub(crate) query: Entity<InputState>,
     seen: Option<String>,
+    /// Recent mode: the input filters recent folders and workspaces and has
+    /// no prefixes. Otherwise the input's first character picks the scope.
+    recent_mode: bool,
+    /// The mode the placeholder was last written for.
+    placeholder_for: Option<Mode>,
     sessions: Arc<Vec<Candidate>>,
     commands: Arc<Vec<Candidate>>,
     symbols: Arc<Vec<Candidate>>,
     /// Rows of sessions, commands and symbols; file rows are made from
     /// their key.
     rows: HashMap<ItemKey, Row>,
+    /// The key binding of each of `MODE_ROWS`, as `binding_label` writes it.
+    mode_keys: Vec<SharedString>,
     files: Vec<FolderFiles>,
     recents: Vec<ItemKey>,
+    recent_workspaces: Vec<RecentRow>,
     results: Vec<Ranked>,
-    highlighted: Option<ItemKey>,
+    highlighted: Option<Highlight>,
     /// Results of an older ranking than this are dropped (FR-006).
     generation: u64,
     ranking: bool,
     /// The query or the files changed while a ranking ran.
     dirty: bool,
     scroll: ScrollHandle,
-    /// Where focus goes back on close (US1.6).
+    /// Where focus goes back on close.
     pub(crate) restore: Option<FocusHandle>,
     cancel: Arc<AtomicBool>,
-    /// Go to file: a query with no prefix searches files only.
-    pub(crate) only_files: bool,
     _subscription: Subscription,
 }
 
@@ -221,8 +483,22 @@ struct Sources {
     sessions: Vec<(Candidate, Row)>,
     commands: Vec<(Candidate, Row)>,
     symbols: Vec<(Candidate, Row)>,
+    mode_keys: Vec<SharedString>,
     files: Vec<FolderFiles>,
     recents: Vec<ItemKey>,
+    recent_workspaces: Vec<RecentRow>,
+}
+
+/// The placeholder of the input in `mode` (design `de6c5d2`).
+fn placeholder(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Files => "Search files and sessions by name",
+        Mode::Commands => "Type the name of a command",
+        Mode::Recent if cfg!(target_os = "macos") => {
+            "Select to open (hold \u{2318} to open in a new window)"
+        }
+        Mode::Recent => "Select to open (hold Ctrl to open in a new window)",
+    }
 }
 
 impl Palette {
@@ -233,12 +509,14 @@ impl Palette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let subscription = cx.subscribe_in(&query, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.refresh(cx);
-            }
-        });
+        let query = cx.new(|cx| InputState::new(window, cx));
+        let subscription =
+            cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.sync_placeholder(window, cx);
+                    this.refresh(cx);
+                }
+            });
         let initial = initial.to_owned();
         query.update(cx, |query, cx| {
             query.set_value(initial, window, cx);
@@ -262,12 +540,16 @@ impl Palette {
         let mut palette = Self {
             query,
             seen: None,
+            recent_mode: false,
+            placeholder_for: None,
             sessions,
             commands,
             symbols,
             rows,
+            mode_keys: sources.mode_keys,
             files: sources.files,
             recents: sources.recents,
+            recent_workspaces: sources.recent_workspaces,
             results: Vec::new(),
             highlighted: None,
             generation: 0,
@@ -276,9 +558,9 @@ impl Palette {
             scroll: ScrollHandle::new(),
             restore,
             cancel: Arc::new(AtomicBool::new(false)),
-            only_files: false,
             _subscription: subscription,
         };
+        palette.sync_placeholder(window, cx);
         palette.refresh(cx);
         palette
     }
@@ -287,12 +569,54 @@ impl Palette {
         self.query.read(cx).value().to_string()
     }
 
+    fn query_of(&self, cx: &App) -> Query {
+        let mode = if self.recent_mode {
+            Mode::Recent
+        } else {
+            Mode::Files
+        };
+        Query::parse(mode, &self.text(cx))
+    }
+
+    /// The mode the input is in now: `>` is Commands mode.
+    pub(crate) fn mode(&self, cx: &App) -> Mode {
+        match self.query_of(cx).scope {
+            Scope::Recent => Mode::Recent,
+            Scope::Commands => Mode::Commands,
+            _ => Mode::Files,
+        }
+    }
+
+    fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.mode(cx);
+        if self.placeholder_for == Some(mode) {
+            return;
+        }
+        self.placeholder_for = Some(mode);
+        self.query.update(cx, |query, cx| {
+            query.set_placeholder(placeholder(mode), window, cx)
+        });
+    }
+
+    /// Replaces the input's text, in Files mode (or Commands, with `>`).
     pub(crate) fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.recent_mode = false;
+        self.write_input(text, window, cx);
+    }
+
+    /// Switches to Recent mode with an empty input.
+    pub(crate) fn show_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recent_mode = true;
+        self.write_input("", window, cx);
+    }
+
+    fn write_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_owned();
         self.query.update(cx, |query, cx| {
             query.set_value(text, window, cx);
             query.focus(window, cx);
         });
+        self.sync_placeholder(window, cx);
         self.refresh(cx);
     }
 
@@ -306,26 +630,110 @@ impl Palette {
         }
     }
 
-    /// `text` as a query; with no prefix, Go to file keeps files only.
-    fn query_of(&self, text: &str) -> Query {
-        let mut query = Query::parse(text);
-        if self.only_files && query.scope == Scope::All {
-            query.scope = Scope::Files;
+    /// The mode rows shown now: all of them on an empty Files input, those
+    /// matching the text after `?`.
+    fn visible_modes(&self, query: &Query) -> Vec<usize> {
+        match query.scope {
+            Scope::Files if query.text.is_empty() => (0..MODE_ROWS.len()).collect(),
+            Scope::Help => (0..MODE_ROWS.len())
+                .filter(|&i| score_text(&query.text, MODE_ROWS[i].name).is_some())
+                .collect(),
+            _ => Vec::new(),
         }
-        query
+    }
+
+    /// The lines of the list, in order: mode rows, then items, or the `%`
+    /// row.
+    fn entries(&self, cx: &App) -> Vec<Highlight> {
+        let query = self.query_of(cx);
+        let mut out: Vec<Highlight> = self
+            .visible_modes(&query)
+            .into_iter()
+            .map(Highlight::Mode)
+            .collect();
+        if query.scope == Scope::Text {
+            if !query.text.is_empty() {
+                out.push(Highlight::Text);
+            }
+        } else if query.scope == Scope::Recent {
+            out.extend(
+                self.recent_rows(&query)
+                    .into_iter()
+                    .map(|r| Highlight::Recent(r.key.clone())),
+            );
+        } else {
+            out.extend(self.results.iter().map(|r| Highlight::Item(r.key.clone())));
+        }
+        out
+    }
+
+    /// The recent folders and workspaces matching the text of `query`,
+    /// best first; all of them, newest first, for an empty text.
+    fn recent_rows(&self, query: &Query) -> Vec<&RecentRow> {
+        let mut scored: Vec<(i32, &RecentRow)> = self
+            .recent_workspaces
+            .iter()
+            .filter_map(|row| {
+                score_text(&query.text, &format!("{} {}", row.name, row.parent))
+                    .map(|score| (score, row))
+            })
+            .collect();
+        if !query.text.is_empty() {
+            scored.sort_by(|(a, _), (b, _)| b.cmp(a));
+        }
+        scored.into_iter().map(|(_, row)| row).collect()
+    }
+
+    /// `key` was forgotten: its row goes, and the highlight takes the next
+    /// row's place (FR-013).
+    pub(crate) fn remove_recent(&mut self, key: &WorkspaceKey, cx: &mut Context<Self>) {
+        let before = self.entries(cx);
+        let was = Highlight::Recent(key.clone());
+        let at = before.iter().position(|e| e == &was);
+        self.recent_workspaces.retain(|row| &row.key != key);
+        let after = self.entries(cx);
+        if self.highlighted.as_ref() == Some(&was) {
+            self.highlighted = at
+                .and_then(|at| after.get(at.min(after.len().saturating_sub(1))))
+                .cloned();
+        }
+        self.scroll_to_highlight(&after);
+        cx.notify();
     }
 
     /// Recomputes the results for the current query: the recents at once,
     /// a ranking on a worker thread otherwise.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        self.seen = Some(text.clone());
-        let query = self.query_of(&text);
-        if query.text.is_empty() && query.scope != Scope::Commands {
-            self.generation += 1;
-            let results = recent_order(query.scope, &self.recents, |k| self.available(k));
-            self.set_results(results, cx);
-            return;
+        self.seen = Some(text);
+        let query = self.query_of(cx);
+        match query.scope {
+            Scope::Text | Scope::Help | Scope::Recent => {
+                self.generation += 1;
+                self.set_results(Vec::new(), cx);
+                return;
+            }
+            Scope::Files if query.text.is_empty() => {
+                self.generation += 1;
+                let results = recent_order(query.scope, &self.recents, |k| self.available(k));
+                self.set_results(results, cx);
+                return;
+            }
+            Scope::Commands if query.text.is_empty() => {
+                self.generation += 1;
+                let all: Vec<ItemKey> = self.commands.iter().map(|c| c.key.clone()).collect();
+                let results = command_order(&self.recents, &all)
+                    .into_iter()
+                    .map(|key| Ranked {
+                        group: Group::Commands,
+                        key,
+                        score: 0,
+                    })
+                    .collect();
+                self.set_results(results, cx);
+                return;
+            }
+            _ => {}
         }
         if self.ranking {
             self.dirty = true;
@@ -363,66 +771,109 @@ impl Palette {
         .detach();
     }
 
-    /// Shows `results`, keeping the highlight on its item when it is still
-    /// listed, else on the first row (FR-006).
+    /// Shows `results`, keeping the highlight on its line when it is still
+    /// listed, else on the first line (FR-006).
     fn set_results(&mut self, results: Vec<Ranked>, cx: &mut Context<Self>) {
+        self.results = results;
+        let entries = self.entries(cx);
         let kept = self
             .highlighted
             .as_ref()
-            .is_some_and(|key| results.iter().any(|r| &r.key == key));
+            .is_some_and(|line| entries.contains(line));
         if !kept {
-            self.highlighted = results.first().map(|r| r.key.clone());
+            self.highlighted = entries.first().cloned();
         }
-        self.results = results;
-        self.scroll_to_highlight();
+        self.scroll_to_highlight(&entries);
         cx.notify();
     }
 
-    fn highlighted_index(&self) -> Option<usize> {
-        let key = self.highlighted.as_ref()?;
-        self.results.iter().position(|r| &r.key == key)
-    }
-
-    /// The highlighted row's index among the list's children, which
-    /// include one heading per group.
-    fn scroll_to_highlight(&self) {
-        let Some(at) = self.highlighted_index() else {
+    /// The highlighted line's index among the list's children, which
+    /// include a separator after the mode rows when items follow them.
+    fn scroll_to_highlight(&self, entries: &[Highlight]) {
+        let Some(at) = self
+            .highlighted
+            .as_ref()
+            .and_then(|h| entries.iter().position(|e| e == h))
+        else {
             return;
         };
-        let headings = 1 + self.results[..at]
-            .windows(2)
-            .filter(|w| w[0].group != w[1].group)
+        let modes = entries
+            .iter()
+            .take_while(|e| matches!(e, Highlight::Mode(_)))
             .count();
-        self.scroll.scroll_to_item(at + headings);
+        let separator = usize::from(modes > 0 && modes < entries.len() && at >= modes);
+        self.scroll.scroll_to_item(at + separator);
     }
 
     fn move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(at) = self.highlighted_index() else {
+        let entries = self.entries(cx);
+        if entries.is_empty() {
             return;
+        }
+        let at = self
+            .highlighted
+            .as_ref()
+            .and_then(|h| entries.iter().position(|e| e == h));
+        let next = match (at, down) {
+            (None, _) => 0,
+            (Some(at), true) => (at + 1).min(entries.len() - 1),
+            (Some(at), false) => at.saturating_sub(1),
         };
-        let next = if down {
-            (at + 1).min(self.results.len() - 1)
-        } else {
-            at.saturating_sub(1)
-        };
-        self.highlighted = Some(self.results[next].key.clone());
-        self.scroll_to_highlight();
+        self.highlighted = Some(entries[next].clone());
+        self.scroll_to_highlight(&entries);
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "up" => self.move_highlight(false, cx),
             "down" => self.move_highlight(true, cx),
             "enter" => {
-                if let Some(key) = self.highlighted.clone() {
-                    cx.emit(PaletteEvent::Choose(key));
+                if let Some(line) = self.highlighted.clone() {
+                    // Ctrl+Enter (⌘↩) opens a recent folder in a new window.
+                    let new_window = event.keystroke.modifiers.secondary(cx);
+                    self.choose(line, new_window, window, cx);
                 }
             }
             "escape" => cx.emit(PaletteEvent::Close),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn choose(
+        &mut self,
+        line: Highlight,
+        new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match line {
+            Highlight::Mode(i) => self.choose_mode(i, window, cx),
+            Highlight::Item(key) => cx.emit(PaletteEvent::Choose(key)),
+            Highlight::Recent(key) => {
+                if let Some(row) = self.recent_workspaces.iter().find(|r| r.key == key) {
+                    cx.emit(PaletteEvent::OpenRecent {
+                        path: row.path.clone(),
+                        new_window,
+                    });
+                }
+            }
+            Highlight::Text => {
+                let text = self.query_of(cx).text;
+                cx.emit(PaletteEvent::SearchText(text));
+            }
+        }
+    }
+
+    /// Picking a mode row: the input takes its prefix (US4.5).
+    fn choose_mode(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.highlighted = None;
+        match MODE_ROWS[i].target {
+            ModeTarget::Stay => self.set_query("", window, cx),
+            ModeTarget::Prefix(prefix) => self.set_query(prefix, window, cx),
+            ModeTarget::Recent => self.show_recent(window, cx),
+        }
     }
 
     /// A batch of `root`'s files from the walk.
@@ -456,104 +907,321 @@ impl Palette {
         Some(chunks)
     }
 
-    fn row(&self, key: &ItemKey) -> Option<Row> {
+    fn row(&self, key: &ItemKey) -> Row {
         match key {
             ItemKey::File { folder, path } => {
-                let name = self.files.iter().find(|f| &f.root == folder)?.name.clone();
-                let file = path.file_name()?.to_string_lossy().into_owned();
+                let folder_name = self
+                    .files
+                    .iter()
+                    .find(|f| &f.root == folder)
+                    .map(|f| f.name.to_string())
+                    .unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let detail = match path.parent() {
                     Some(parent) if !parent.as_os_str().is_empty() => {
-                        format!("{}{}", parent.display(), std::path::MAIN_SEPARATOR)
+                        format!("{folder_name} \u{b7} {}", parent.display())
                     }
-                    _ => String::new(),
+                    _ => folder_name,
                 };
-                Some(Row {
-                    kind: name,
-                    name: file.into(),
+                Row {
+                    icon: RowIcon::File,
+                    name: name.into(),
                     detail: detail.into(),
-                })
+                    keys: "".into(),
+                }
             }
-            _ => self.rows.get(key).cloned(),
+            _ => self.rows.get(key).cloned().unwrap_or(Row {
+                icon: RowIcon::None,
+                name: "".into(),
+                detail: "".into(),
+                keys: "".into(),
+            }),
         }
     }
 
-    fn row_element(&self, at: usize, key: &ItemKey, cx: &mut Context<Self>) -> AnyElement {
-        let row = self.row(key).unwrap_or(Row {
-            kind: "".into(),
-            name: "".into(),
-            detail: "".into(),
-        });
-        let highlighted = self.highlighted.as_ref() == Some(key);
-        let chosen = key.clone();
+    /// The tag of the first item row (design: "recently opened").
+    fn tag(&self, item: usize, query: &Query) -> &'static str {
+        match (item, query.scope) {
+            (0, Scope::Files) if query.text.is_empty() => "recently opened",
+            (0, Scope::Commands)
+                if query.text.is_empty()
+                    && self
+                        .results
+                        .first()
+                        .is_some_and(|r| self.recents.contains(&r.key)) =>
+            {
+                "recently used"
+            }
+            _ => "",
+        }
+    }
+
+    /// The common frame of a line: 24 high, 6 in from the panel's edge.
+    fn line(id: ElementId, highlighted: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
         div()
-            .id(ElementId::Name(format!("palette-row-{at}").into()))
-            .h(size(theme::PALETTE_ROW_HEIGHT))
+            .id(id)
+            .h(size(theme::QUICK_PICK_ROW_HEIGHT))
+            .mx(size(theme::SPACE_6))
+            .px(size(theme::SPACE_10))
             .flex_shrink_0()
-            .px(size(theme::SPACE_14))
             .flex()
             .items_center()
-            .gap(size(theme::SPACE_10))
+            .gap(size(theme::SPACE_8))
+            .rounded(size(theme::RADIUS_CHIP))
             .cursor_pointer()
+            .whitespace_nowrap()
+            .text_size(size(theme::TEXT_BASE))
             .text_color(color(theme::FOREGROUND))
             .when(highlighted, |this| this.bg(color(theme::SELECTED)))
-            .aria_label(row.name.clone())
+            .when(!highlighted, |this| {
+                this.hover(|style| style.bg(color(theme::ELEVATED)))
+            })
+    }
+
+    fn mode_element(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let row = &MODE_ROWS[i];
+        let highlighted = self.highlighted == Some(Highlight::Mode(i));
+        let keys = self.mode_keys.get(i).cloned().unwrap_or_default();
+        Self::line(
+            ElementId::Name(format!("quick-pick-mode-{i}").into()),
+            highlighted,
+        )
+        .aria_label(row.name)
+        .child(
+            div()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(row.name),
+        )
+        .child(
+            div()
+                .font_family(Fonts::mono(cx))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(row.hint),
+        )
+        .child(div().flex_1())
+        .child(key_caps(&keys, cx))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.choose(Highlight::Mode(i), false, window, cx)
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
+    fn item_element(
+        &self,
+        at: usize,
+        key: &ItemKey,
+        tag: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = self.row(key);
+        let highlighted = self.highlighted == Some(Highlight::Item(key.clone()));
+        let chosen = key.clone();
+        Self::line(
+            ElementId::Name(format!("quick-pick-row-{at}").into()),
+            highlighted,
+        )
+        .aria_label(row.name.clone())
+        .child(
+            div()
+                .w(size(theme::QUICK_PICK_ICON_SLOT))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .child(match row.icon {
+                    RowIcon::None => div().into_any_element(),
+                    RowIcon::Session => {
+                        crate::widgets::dot(theme::AGENT, theme::DOT_SIZE).into_any_element()
+                    }
+                    RowIcon::File => icon(
+                        gpui_kit::assets::IconName::File,
+                        theme::SEARCH_ICON_SIZE,
+                        theme::MUTED,
+                    )
+                    .into_any_element(),
+                }),
+        )
+        .child(
+            div()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(row.name),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("quick-pick-detail-{at}").into()))
+                .min_w_0()
+                .truncate()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .aria_label(row.detail.clone())
+                .child(row.detail)
+                .test_support(),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .id(ElementId::Name(format!("quick-pick-tag-{at}").into()))
+                .flex_shrink_0()
+                .text_size(size(theme::TEXT_BRANCH))
+                .text_color(color(theme::MUTED))
+                .aria_label(tag)
+                .child(tag)
+                .test_support(),
+        )
+        .child(key_caps(&row.keys, cx))
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+            cx.emit(PaletteEvent::Choose(chosen.clone()))
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
+    fn recent_element(
+        &self,
+        at: usize,
+        row: &RecentRow,
+        tag: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let highlighted = self.highlighted == Some(Highlight::Recent(row.key.clone()));
+        let group = format!("quick-pick-recent-{at}");
+        let (open, forget) = (row.key.clone(), row.key.clone());
+        Self::line(
+            ElementId::Name(format!("quick-pick-row-{at}").into()),
+            highlighted,
+        )
+        .group(group.clone())
+        .aria_label(row.name.clone())
+        .child(
+            div()
+                .w(size(theme::QUICK_PICK_ICON_SLOT))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .child(icon(
+                    if row.workspace {
+                        gpui_kit::assets::IconName::Frame
+                    } else {
+                        gpui_kit::assets::IconName::Folder
+                    },
+                    theme::SEARCH_ICON_SIZE,
+                    theme::MUTED,
+                )),
+        )
+        .child(
+            div()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(row.name.clone()),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("quick-pick-detail-{at}").into()))
+                .min_w_0()
+                .truncate()
+                .font_family(Fonts::mono(cx))
+                .text_size(size(theme::TEXT_BRANCH))
+                .text_color(color(theme::MUTED))
+                .aria_label(row.parent.clone())
+                .child(row.parent.clone())
+                .test_support(),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .id(ElementId::Name(format!("quick-pick-tag-{at}").into()))
+                .flex_shrink_0()
+                .text_size(size(theme::TEXT_BRANCH))
+                .text_color(color(theme::MUTED))
+                .aria_label(tag)
+                .child(tag)
+                .test_support(),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("quick-pick-remove-{at}").into()))
+                .size(size(theme::QUICK_PICK_ICON_SLOT))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_CHIP))
+                .opacity(if highlighted { 1. } else { 0. })
+                .group_hover(group, |style| style.opacity(1.))
+                .hover(|style| style.bg(color(theme::SELECTED)))
+                .aria_label("Remove from Recently Opened")
+                .tooltip(|window, cx| Tooltip::new("Remove from Recently Opened").build(window, cx))
+                .child(icon(
+                    gpui_kit::assets::IconName::Close,
+                    theme::SEARCH_ICON_SIZE,
+                    theme::FOREGROUND_BRIGHT,
+                ))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaletteEvent::Remove(forget.clone()));
+                }))
+                .test_support(),
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let new_window = event.modifiers().secondary(cx);
+            this.choose(Highlight::Recent(open.clone()), new_window, window, cx)
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
+    fn text_element(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let highlighted = self.highlighted == Some(Highlight::Text);
+        let label = format!("Search for \u{2018}{text}\u{2019} in files");
+        Self::line("quick-pick-text".into(), highlighted)
+            .aria_label(label.clone())
             .child(
                 div()
-                    .id(ElementId::Name(format!("palette-kind-{at}").into()))
-                    .w(size(theme::PALETTE_KIND_WIDTH))
-                    .flex_shrink_0()
-                    .truncate()
-                    .text_size(size(theme::TEXT_XS))
-                    .text_color(color(theme::MUTED))
-                    .aria_label(row.kind.clone())
-                    .child(row.kind)
-                    .test_support(),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
                     .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(row.name),
+                    .child(label),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id(ElementId::Name(format!("palette-detail-{at}").into()))
-                    .flex_shrink_0()
-                    .font_family(Fonts::mono(cx))
-                    .text_size(size(theme::TEXT_SM))
-                    .text_color(color(theme::MUTED))
-                    .aria_label(row.detail.clone())
-                    .child(row.detail)
-                    .test_support(),
-            )
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                cx.emit(PaletteEvent::Choose(chosen.clone()))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.choose(Highlight::Text, false, window, cx)
             }))
             .test_support()
             .into_any_element()
     }
-}
 
-fn heading(group: Group) -> impl IntoElement {
-    let (id, text) = match group {
-        Group::Sessions => ("palette-heading-sessions", "SESSIONS"),
-        Group::Files => ("palette-heading-files", "FILES"),
-        Group::Symbols => ("palette-heading-symbols", "SYMBOLS"),
-        Group::Commands => ("palette-heading-commands", "COMMANDS"),
-    };
-    div()
-        .id(id)
-        .flex_shrink_0()
-        .pt(size(theme::SPACE_10))
-        .px(size(theme::SPACE_14))
-        .pb(size(theme::SPACE_4))
-        .text_size(size(theme::TEXT_XS))
-        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-        .text_color(color(theme::MUTED))
-        .child(text)
-        .test_support()
+    /// One of the footer's buttons: its key, and what it opens.
+    fn footer_button(
+        &self,
+        id: &'static str,
+        binding: &str,
+        label: &'static str,
+        active: bool,
+        cx: &mut Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .h(size(theme::QUICK_PICK_FOOTER_BUTTON_HEIGHT))
+            .px(size(theme::SPACE_6))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_4))
+            .rounded(size(theme::RADIUS_CHIP))
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .text_color(color(if active {
+                theme::FOREGROUND_BRIGHT
+            } else {
+                theme::MUTED
+            }))
+            .hover(|style| style.bg(color(theme::ELEVATED)))
+            .child(key_caps(&binding_label(binding), cx))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| open(this, window, cx)))
+            .test_support()
+            .into_any_element()
+    }
 }
 
 impl Render for Palette {
@@ -562,36 +1230,70 @@ impl Render for Palette {
         if self.seen.as_deref() != Some(self.text(cx).as_str()) {
             self.refresh(cx);
         }
-        let query = self.query_of(&self.text(cx));
-        let searching = !query.text.is_empty() || query.scope == Scope::Commands;
-        let results = self.results.clone();
+        let query = self.query_of(cx);
+        let entries = self.entries(cx);
+        let mode = self.mode(cx);
+        let modes = entries
+            .iter()
+            .take_while(|e| matches!(e, Highlight::Mode(_)))
+            .count();
         let mut list = div()
-            .id("palette-list")
+            .id("quick-pick-list")
             .flex()
             .flex_col()
-            .max_h(size(theme::PALETTE_LIST_MAX_HEIGHT))
+            .pb(size(theme::SPACE_4))
+            .max_h(size(theme::QUICK_PICK_LIST_MAX_HEIGHT))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        let mut group = None;
-        for (at, ranked) in results.iter().enumerate() {
-            if group != Some(ranked.group) {
-                group = Some(ranked.group);
-                list = list.child(heading(ranked.group));
+        for (at, entry) in entries.iter().enumerate() {
+            if at == modes && modes > 0 {
+                list = list.child(
+                    div()
+                        .my(size(theme::QUICK_PICK_SEPARATOR_MARGIN))
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(color(theme::BORDER_STRONG)),
+                );
             }
-            list = list.child(self.row_element(at, &ranked.key, cx));
+            list = list.child(match entry {
+                Highlight::Mode(i) => self.mode_element(*i, cx),
+                Highlight::Item(key) => {
+                    let item = at - modes;
+                    self.item_element(item, key, self.tag(item, &query), cx)
+                }
+                Highlight::Recent(key) => {
+                    let item = at - modes;
+                    let tag = if item == 0 && query.text.is_empty() {
+                        "folders & workspaces"
+                    } else {
+                        ""
+                    };
+                    match self.recent_workspaces.iter().find(|r| &r.key == key) {
+                        Some(row) => self.recent_element(item, &row.clone(), tag, cx),
+                        None => div().into_any_element(),
+                    }
+                }
+                Highlight::Text => self.text_element(&query.text, cx),
+            });
         }
-        let footer_item = |text: &'static str| div().child(text);
+        let searching = !query.text.is_empty()
+            || matches!(
+                query.scope,
+                Scope::Commands | Scope::Sessions | Scope::Symbols
+            );
+        let empty = entries.is_empty() && searching && query.scope != Scope::Text;
         div()
-            .id("palette")
-            // Clicks in the palette must not reach the backdrop under it.
+            .id("quick-pick")
+            // Clicks in the panel must not reach the layer under it.
             .occlude()
-            .w(size(theme::PALETTE_WIDTH))
+            .w(size(theme::QUICK_PICK_WIDTH))
             .flex()
             .flex_col()
             .bg(color(theme::PANEL))
             .border_1()
             .border_color(color(theme::BORDER_STRONG))
-            .rounded(size(theme::RADIUS_POPOVER))
+            .rounded(size(theme::RADIUS_CARD))
+            .shadow_lg()
             .overflow_hidden()
             .text_size(size(theme::TEXT_BASE))
             .capture_key_down(
@@ -601,62 +1303,89 @@ impl Render for Palette {
             )
             .child(
                 div()
-                    .id("palette-input")
-                    .h(size(theme::PALETTE_INPUT_HEIGHT))
                     .flex_shrink_0()
-                    .px(size(theme::SPACE_14))
-                    .flex()
-                    .items_center()
-                    .gap(size(theme::SPACE_10))
-                    .border_b_1()
-                    .border_color(color(theme::BORDER))
+                    .pt(size(theme::SPACE_6))
+                    .px(size(theme::SPACE_6))
+                    .pb(size(theme::SPACE_5))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.query)
-                                .appearance(false)
-                                .px_0()
-                                .text_size(size(theme::TEXT_INPUT)),
-                        ),
-                    )
-                    .child(
-                        chip()
-                            .id("palette-esc")
-                            .font_family(Fonts::mono(cx))
-                            .child("Esc")
+                        div()
+                            .id("quick-pick-input")
+                            .h(size(theme::QUICK_PICK_INPUT_HEIGHT))
+                            .px(size(theme::SPACE_8))
+                            .flex()
+                            .items_center()
+                            .gap(size(theme::SPACE_4))
+                            .rounded(size(theme::RADIUS_ICON_BUTTON))
+                            .bg(color(theme::SUNKEN))
+                            .border_1()
+                            .border_color(color(theme::PRIMARY))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.query)
+                                        .appearance(false)
+                                        .px_0()
+                                        .text_size(size(theme::TEXT_BASE)),
+                                ),
+                            )
                             .test_support(),
-                    )
-                    .test_support(),
+                    ),
             )
-            .when(!results.is_empty(), |this| this.child(list.test_support()))
-            .when(results.is_empty() && searching, |this| {
+            .when(!entries.is_empty(), |this| this.child(list.test_support()))
+            .when(empty, |this| {
                 this.child(
                     div()
-                        .id("palette-empty")
-                        .h(size(theme::PALETTE_ROW_HEIGHT))
+                        .id("quick-pick-empty")
                         .px(size(theme::SPACE_14))
-                        .flex()
-                        .items_center()
+                        .py(size(theme::SPACE_6))
+                        .pb(size(theme::SPACE_8))
                         .text_color(color(theme::MUTED))
-                        .child("Nothing matches")
+                        .child("No matching results")
                         .test_support(),
                 )
             })
             .child(
                 div()
-                    .id("palette-footer")
+                    .flex_shrink_0()
                     .flex()
-                    .gap(size(theme::SPACE_16))
-                    .py(size(theme::SPACE_8))
-                    .px(size(theme::SPACE_14))
+                    .items_center()
+                    .gap(size(theme::SPACE_4))
+                    .px(size(theme::SPACE_8))
+                    .py(size(theme::SPACE_5))
                     .border_t_1()
                     .border_color(color(theme::BORDER))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(size(theme::TEXT_BRANCH))
                     .text_color(color(theme::MUTED))
-                    .child(footer_item("\u{2191}\u{2193} move"))
-                    .child(footer_item("Enter open"))
-                    .child(footer_item("> commands only"))
-                    .child(footer_item("@ symbols only"))
-                    .test_support(),
+                    .child(self.footer_button(
+                        "quick-pick-footer-files",
+                        FILES_KEY,
+                        "files",
+                        mode == Mode::Files,
+                        cx,
+                        |this, window, cx| this.set_query("", window, cx),
+                    ))
+                    .child(self.footer_button(
+                        "quick-pick-footer-commands",
+                        COMMANDS_KEY,
+                        "commands",
+                        mode == Mode::Commands,
+                        cx,
+                        |this, window, cx| this.set_query(">", window, cx),
+                    ))
+                    .child(self.footer_button(
+                        "quick-pick-footer-recent",
+                        RECENT_KEY,
+                        "recent folders and workspaces",
+                        mode == Mode::Recent,
+                        cx,
+                        |this, window, cx| this.show_recent(window, cx),
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("quick-pick-esc")
+                            .child(crate::widgets::key_cap("Esc", cx))
+                            .test_support(),
+                    ),
             )
             .test_support()
     }
@@ -677,15 +1406,20 @@ fn file_candidate(root: &Path, path: PathBuf) -> Candidate {
     }
 }
 
-fn state_word(state: &SessionState) -> &'static str {
-    match state {
-        SessionState::Starting => "starting",
-        SessionState::Idle => "idle",
-        SessionState::Running => "running",
-        SessionState::NeedsApproval => "needs approval",
-        SessionState::Done => "done",
-        SessionState::Failed { .. } => "failed",
-    }
+/// The key binding of `action` in the shell's context, as `binding_label`
+/// writes it; empty when it has none.
+fn binding_of(
+    window: &Window,
+    action: Option<fn() -> Box<dyn Action>>,
+    context: &Option<KeyContext>,
+) -> String {
+    action
+        .zip(context.clone())
+        .and_then(|(action, context)| {
+            window.highest_precedence_binding_for_action_in_context(&*action(), context)
+        })
+        .map(|binding| binding_label(&keystrokes_text(&binding)))
+        .unwrap_or_default()
 }
 
 /// `binding`'s keys as `cmd-shift-p`, the form `binding_label` reads.
@@ -716,33 +1450,51 @@ fn keystrokes_text(binding: &KeyBinding) -> String {
 }
 
 impl Shell {
-    /// Ctrl K and the title bar's field: opens the palette, or closes it.
+    /// The command center's box: opens Files mode, or closes the quick pick.
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             self.close_palette(window, cx);
         } else {
-            self.open_palette("", window, cx);
+            self.open_quick_pick(Mode::Files, "", window, cx);
         }
     }
 
-    /// Ctrl Shift P: the palette on `>`, open or not.
+    /// Ctrl Shift P: Commands mode, on `>`, open or not.
     pub(crate) fn open_palette_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.palette.clone() {
-            Some(palette) => palette.update(cx, |p, cx| p.set_query(">", window, cx)),
-            None => self.open_palette(">", window, cx),
-        }
+        self.open_quick_pick(Mode::Commands, ">", window, cx);
     }
 
-    /// Ctrl P: the palette listing files only (`017`).
+    /// Ctrl P: Files mode.
     pub(crate) fn open_palette_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
+        self.open_quick_pick(Mode::Files, "", window, cx);
+    }
+
+    /// Ctrl R: Recent mode.
+    pub(crate) fn open_palette_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_quick_pick(Mode::Recent, "", window, cx);
+    }
+
+    /// Ctrl Shift O: Files mode on `@`, the symbols of the active editor.
+    pub(crate) fn open_palette_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_quick_pick(Mode::Files, "@", window, cx);
+    }
+
+    /// Opens the quick pick in `mode` with `input` typed, or switches the
+    /// open one to it.
+    fn open_quick_pick(
+        &mut self,
+        mode: Mode,
+        input: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette.is_none() {
+            self.open_palette(input, window, cx);
         }
-        self.open_palette("", window, cx);
-        if let Some(palette) = &self.palette {
-            palette.update(cx, |p, cx| {
-                p.only_files = true;
-                p.refresh(cx);
+        if let Some(palette) = self.palette.clone() {
+            palette.update(cx, |p, cx| match mode {
+                Mode::Recent => p.show_recent(window, cx),
+                _ => p.set_query(input, window, cx),
             });
         }
     }
@@ -789,44 +1541,50 @@ impl Shell {
                         name_start: 0,
                     },
                     Row {
-                        kind: folder_name(&info.folder),
+                        icon: RowIcon::Session,
                         name: info.title.clone().into(),
-                        detail: format!("{} · {}", info.agent_name, state_word(&info.state)).into(),
+                        detail: format!(
+                            "session \u{b7} {} \u{b7} {}",
+                            folder_name(&info.folder),
+                            info.agent_name
+                        )
+                        .into(),
+                        keys: "".into(),
                     },
                 )
             })
             .collect();
         let shell_context = KeyContext::parse(editing::CONTEXT).ok();
+        let mode_keys = MODE_ROWS
+            .iter()
+            .map(|row| binding_of(window, row.action, &shell_context).into())
+            .collect();
         let commands = COMMANDS
             .iter()
-            .filter(|c| (c.available)(self, cx))
             .map(|c| {
-                let binding = c
-                    .action
-                    .zip(shell_context.clone())
-                    .and_then(|(action, context)| {
-                        window.highest_precedence_binding_for_action_in_context(&*action(), context)
-                    });
                 (
                     Candidate {
                         key: ItemKey::Command(c.id.into()),
-                        text: c.name.into(),
+                        text: c.title(),
                         name_start: 0,
                     },
                     Row {
-                        kind: c.area.into(),
-                        name: c.name.into(),
-                        detail: binding
-                            .map(|b| binding_label(&keystrokes_text(&b)))
-                            .unwrap_or_default()
-                            .into(),
+                        icon: RowIcon::None,
+                        name: c.title().into(),
+                        detail: "".into(),
+                        keys: binding_of(window, c.action, &shell_context).into(),
                     },
                 )
             })
             .collect();
+        // `@` lists the symbols of the file in the active editor tab.
+        let active_file = self
+            .active_doc()
+            .and_then(|id| self.editors.read(cx).doc(id).map(|doc| doc.path.clone()));
         let symbols = self
             .palette_symbols
             .iter()
+            .filter(|s| active_file.as_ref() == Some(&s.path))
             .map(|s| {
                 let file = s
                     .path
@@ -844,9 +1602,10 @@ impl Shell {
                         name_start: 0,
                     },
                     Row {
-                        kind: s.kind.clone().into(),
+                        icon: RowIcon::None,
                         name: s.name.clone().into(),
-                        detail: format!("{file}:{}", s.line).into(),
+                        detail: format!("{} \u{b7} {file}:{}", s.kind, s.line).into(),
+                        keys: "".into(),
                     },
                 )
             })
@@ -871,12 +1630,37 @@ impl Shell {
             Some(key) => self.state.palette_recents(&key).unwrap_or_default(),
             None => self.palette_recent.clone(),
         };
+        let open = self.workspace.key();
+        let recent_workspaces = self
+            .state
+            .recent(RECENT_WORKSPACES)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| Some(&entry.key) != open.as_ref())
+            .map(|entry| {
+                let parent = entry.path.parent().map(settings_view::short_path);
+                RecentRow {
+                    workspace: entry.is_workspace_file(),
+                    name: if entry.is_workspace_file() {
+                        format!("{} (Workspace)", entry.name)
+                    } else {
+                        entry.name.clone()
+                    }
+                    .into(),
+                    parent: parent.unwrap_or_default().into(),
+                    key: entry.key,
+                    path: entry.path,
+                }
+            })
+            .collect();
         Sources {
             sessions,
             commands,
             symbols,
+            mode_keys,
             files,
             recents,
+            recent_workspaces,
         }
     }
 
@@ -890,6 +1674,11 @@ impl Shell {
             |this, _, event: &PaletteEvent, window, cx| match event {
                 PaletteEvent::Close => this.close_palette(window, cx),
                 PaletteEvent::Choose(key) => this.choose_palette_item(key.clone(), window, cx),
+                PaletteEvent::SearchText(text) => this.search_text(text, window, cx),
+                PaletteEvent::OpenRecent { path, new_window } => {
+                    this.open_recent(path.clone(), *new_window, window, cx)
+                }
+                PaletteEvent::Remove(key) => this.forget_recent_workspace(key, cx),
             },
         )
         .detach();
@@ -964,6 +1753,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A command that cannot run says why and leaves the quick pick open
+        // (US5.2).
+        if let ItemKey::Command(id) = &key
+            && let Some(command) = COMMANDS.iter().find(|c| c.id == *id)
+            && let Err(reason) = (command.available)(self, cx)
+        {
+            let message = format!("{} is not available: {reason}", command.title());
+            window.push_notification(Notification::warning(message), cx);
+            return;
+        }
         // The item takes the focus it needs; the shell holds it meanwhile,
         // as the place focus was may not be shown any more (Settings).
         self.palette = None;
@@ -986,6 +1785,7 @@ impl Shell {
             ItemKey::Session(id) => self.select_session(&SessionId(id), window, cx),
             ItemKey::File { folder, path } => self.open_file(folder.join(path), window, cx),
             ItemKey::Symbol { path, line, .. } => {
+                self.nav_sync(cx);
                 let opened = self
                     .editors
                     .update(cx, |editors, cx| editors.open(&path, window, cx));
@@ -995,6 +1795,7 @@ impl Shell {
                             editors.set_pending_line(id, line.saturating_sub(1))
                         });
                         self.select_doc(id, window, cx);
+                        self.record_place(cx);
                     }
                     Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
                 }
@@ -1007,20 +1808,19 @@ impl Shell {
         }
     }
 
+    /// The quick pick over the window: a transparent layer that closes it
+    /// on a click outside, and the panel under the title bar's box.
     pub(crate) fn palette_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = self.palette.clone()?;
-        let mut dim = color(theme::BACKDROP);
-        dim.a = theme::BACKDROP_ALPHA;
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .child(
                     div()
-                        .id("palette-backdrop")
+                        .id("quick-pick-dismiss")
                         .absolute()
                         .inset_0()
-                        .bg(dim)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.close_palette(window, cx)
                         }))
@@ -1029,7 +1829,7 @@ impl Shell {
                 .child(
                     div()
                         .absolute()
-                        .top(size(theme::PALETTE_TOP))
+                        .top(size(theme::QUICK_PICK_TOP))
                         .left_0()
                         .right_0()
                         .flex()
@@ -1039,6 +1839,146 @@ impl Shell {
                 .into_any_element(),
         )
     }
+
+    /// The caret line of the file being shown goes to its place, so Back
+    /// returns to where the caret was (research R17). Call it before a jump
+    /// inside the file moves the caret.
+    pub(crate) fn nav_sync(&mut self, cx: &App) {
+        if let CenterTab::File(id) = self.center {
+            let editors = self.editors.read(cx);
+            let (Some(doc), Some(Place::File { path, .. })) = (editors.doc(id), self.nav.current())
+            else {
+                return;
+            };
+            if &doc.path == path {
+                let line = editors.cursor_line(id, cx);
+                self.nav.set_line(line);
+            }
+        }
+    }
+
+    /// The window now shows the active editor tab, or the selected session's
+    /// chat: that is a place. Showing a place again is not (R17).
+    pub(crate) fn record_place(&mut self, cx: &App) {
+        if self.nav_replaying {
+            return;
+        }
+        let place = match self.center {
+            CenterTab::File(id) => {
+                let editors = self.editors.read(cx);
+                editors.doc(id).map(|doc| Place::File {
+                    path: doc.path.clone(),
+                    line: editors.cursor_line(id, cx),
+                })
+            }
+            CenterTab::Chat => self
+                .agents
+                .read(cx)
+                .selected_id()
+                .map(|id| Place::Session(id.0.clone())),
+            _ => None,
+        };
+        if let Some(place) = place {
+            self.nav.visit(place);
+        }
+    }
+
+    /// Whether a place can be shown now: its file exists, its session is
+    /// open.
+    fn place_is_live(&self, place: &Place, cx: &App) -> bool {
+        match place {
+            Place::File { path, .. } => path.is_file(),
+            Place::Session(id) => self
+                .agents
+                .read(cx)
+                .session(&SessionId(id.clone()))
+                .is_some_and(|s| !s.info.closed),
+        }
+    }
+
+    /// Alt ← and the Back button.
+    pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav_sync(cx);
+        let mut history = std::mem::take(&mut self.nav);
+        let place = history.back(|p| self.place_is_live(p, cx));
+        self.nav = history;
+        self.show_place(place, window, cx);
+    }
+
+    /// Alt → and the Forward button.
+    pub(crate) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav_sync(cx);
+        let mut history = std::mem::take(&mut self.nav);
+        let place = history.forward(|p| self.place_is_live(p, cx));
+        self.nav = history;
+        self.show_place(place, window, cx);
+    }
+
+    fn show_place(&mut self, place: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = place else { return };
+        self.nav_replaying = true;
+        match place {
+            Place::File { path, line } => {
+                match self
+                    .editors
+                    .update(cx, |editors, cx| editors.open(&path, window, cx))
+                {
+                    Ok(id) => {
+                        self.editors
+                            .update(cx, |editors, _| editors.set_pending_line(id, line));
+                        self.select_doc(id, window, cx);
+                    }
+                    Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+                }
+            }
+            Place::Session(id) => self.select_session(&SessionId(id), window, cx),
+        }
+        self.nav_replaying = false;
+        cx.notify();
+    }
+
+    /// A recent folder or workspace was chosen: it replaces this window's
+    /// workspace after the unsaved tabs are settled, or opens in a window of
+    /// its own (US6.3). Nothing in it is run (FR-014).
+    fn open_recent(
+        &mut self,
+        path: PathBuf,
+        new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+        if new_window {
+            crate::open_main_window(crate::startup::Boot::open(Some(path)), cx);
+        } else {
+            self.open_path_or_notify(&path, window, cx);
+        }
+    }
+
+    /// × on a recent row: it leaves the list; nothing on disk is touched
+    /// (FR-013).
+    fn forget_recent_workspace(&mut self, key: &WorkspaceKey, cx: &mut Context<Self>) {
+        if let Err(e) = self.state.forget_recent(key) {
+            self.notices
+                .push(format!("Could not forget the recent entry: {e}"));
+        }
+        if let Some(palette) = self.palette.clone() {
+            palette.update(cx, |p, cx| p.remove_recent(key, cx));
+        }
+    }
+
+    /// `%` and Enter: shows the Search view with the text searched.
+    fn search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.focus.focus(window, cx);
+        self.find_in_workspace(&searching::FindInWorkspace, window, cx);
+        let text = text.to_owned();
+        self.search
+            .update(cx, |search, cx| search.set_query(&text, window, cx));
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
@@ -1046,17 +1986,17 @@ mod tests {
     use std::path::Path;
 
     use coris_agent::testing::Script;
-    use coris_workspace::Workspace;
+    use coris_workspace::{RecentWorkspace, Workspace, WorkspaceKey};
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
 
     use super::*;
-    use crate::CenterTab;
     use crate::agent_sessions::window_tests::{open_with, repo, selected, start, wait_until};
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present, with};
     use crate::startup::Boot;
     use crate::tests::open_boot;
+    use crate::{CenterTab, RightTab};
 
     fn press(cx: &mut TestAppContext, o: &Opened, key: &str) {
         let key = key.to_owned();
@@ -1070,7 +2010,7 @@ mod tests {
                 .read(cx)
                 .palette
                 .clone()
-                .expect("the palette is open")
+                .expect("the quick pick is open")
         })
     }
 
@@ -1088,21 +2028,30 @@ mod tests {
         cx.update(|cx| palette.read(cx).text(cx))
     }
 
-    /// The rows' names, top to bottom.
+    /// The item rows' names, top to bottom.
     fn rows(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
         let mut names = Vec::new();
-        while present(cx, o.window, &format!("palette-row-{}", names.len())) {
-            let id = format!("palette-row-{}", names.len());
+        while present(cx, o.window, &format!("quick-pick-row-{}", names.len())) {
+            let id = format!("quick-pick-row-{}", names.len());
             names.push(label(cx, o.window, &id));
         }
         names
     }
 
-    fn headings(cx: &mut TestAppContext, o: &Opened) -> Vec<&'static str> {
-        ["sessions", "files", "symbols", "commands"]
-            .into_iter()
-            .filter(|g| present(cx, o.window, &format!("palette-heading-{g}")))
-            .collect()
+    /// The mode rows' names, top to bottom.
+    fn modes(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+        let mut names = Vec::new();
+        for i in 0..MODE_ROWS.len() {
+            let id = format!("quick-pick-mode-{i}");
+            if present(cx, o.window, &id) {
+                names.push(label(cx, o.window, &id));
+            }
+        }
+        names
+    }
+
+    fn highlighted(cx: &mut TestAppContext, o: &Opened) -> Option<Highlight> {
+        palette(cx, o).read_with(cx, |p, _| p.highlighted.clone())
     }
 
     fn center(cx: &mut TestAppContext, o: &Opened) -> CenterTab {
@@ -1160,17 +2109,32 @@ mod tests {
         })
     }
 
+    fn nav(cx: &mut TestAppContext, o: &Opened) -> (bool, bool) {
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            (shell.nav.can_back(), shell.nav.can_forward())
+        })
+    }
+
+    /// The caret of the file shown, as the status bar reads it.
+    fn caret(cx: &mut TestAppContext, o: &Opened) -> Option<(u32, u32)> {
+        cx.update(|cx| o.shell.read(cx).cursor_position(cx))
+    }
+
     fn project(proj: &Path) {
         write(proj, "src/refund.rs", "fn refund() {}\n");
         write(proj, "src/other.rs", "");
         let body: String = (1..=20).map(|i| format!("// line {i}\n")).collect();
         write(proj, "orders.rs", &body);
         write(proj, "models.rs", &body);
+        let long: String = (1..=80).map(|i| format!("// line {i}\n")).collect();
+        write(proj, "long.rs", &long);
         write(proj, ".gitignore", "target/\n");
         write(proj, "target/refund_build.rs", "");
     }
 
-    /// Gives the shell the design's sample symbols, in `proj`.
+    /// Gives the shell the design's sample symbols, in `proj`, and one far
+    /// down `long.rs`.
     fn with_symbols(cx: &mut TestAppContext, o: &Opened) {
         let proj = o.proj();
         cx.update(|cx| {
@@ -1183,6 +2147,12 @@ mod tests {
                         path: proj.join(s.file),
                         line: s.line,
                     })
+                    .chain([PaletteSymbol {
+                        kind: "fn".into(),
+                        name: "far_away".into(),
+                        path: proj.join("long.rs"),
+                        line: 50,
+                    }])
                     .collect();
             })
         });
@@ -1195,110 +2165,207 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn ctrl_k_opens_the_palette_and_escape_gives_focus_back(cx: &mut TestAppContext) {
+    fn ctrl_p_opens_the_quick_pick_and_escape_gives_focus_back(cx: &mut TestAppContext) {
         let o = open(cx);
         open_file(cx, &o, o.proj().join("orders.rs"));
         assert!(editor_focused(cx, &o));
-        press(cx, &o, TOGGLE_KEY);
-        assert!(present(cx, o.window, "palette"));
+        press(cx, &o, FILES_KEY);
+        assert!(present(cx, o.window, "quick-pick"));
         assert!(input_focused(cx, &o));
         let (panel, input) = with(cx, o.window, |w, _| {
-            (w.find("palette").bounds(), w.find("palette-input").bounds())
+            (
+                w.find("quick-pick").bounds(),
+                w.find("quick-pick-input").bounds(),
+            )
         });
-        assert_eq!(panel.size.width, gpui_kit::px(theme::PALETTE_WIDTH));
-        assert_eq!(panel.origin.y, gpui_kit::px(theme::PALETTE_TOP));
+        assert_eq!(panel.size.width, gpui_kit::px(theme::QUICK_PICK_WIDTH));
+        assert_eq!(panel.origin.y, gpui_kit::px(theme::QUICK_PICK_TOP));
         let centre = (gpui_kit::px(theme::WINDOW_WIDTH) - panel.size.width) / 2.;
         assert!((panel.origin.x - centre).abs() <= gpui_kit::px(1.));
-        assert_eq!(input.size.height, gpui_kit::px(theme::PALETTE_INPUT_HEIGHT));
-        assert!(present(cx, o.window, "palette-esc"));
-        assert!(present(cx, o.window, "palette-footer"));
+        assert_eq!(
+            input.size.height,
+            gpui_kit::px(theme::QUICK_PICK_INPUT_HEIGHT)
+        );
+        assert!(present(cx, o.window, "quick-pick-esc"));
+        assert!(present(cx, o.window, "quick-pick-footer-files"));
 
         press(cx, &o, "escape");
-        assert!(!present(cx, o.window, "palette"));
+        assert!(!present(cx, o.window, "quick-pick"));
         assert!(editor_focused(cx, &o), "focus is back in the editor");
-
-        press(cx, &o, TOGGLE_KEY);
-        press(cx, &o, TOGGLE_KEY);
-        assert!(!present(cx, o.window, "palette"), "Ctrl K again closes");
     }
 
     #[gpui_kit::test]
-    fn the_command_field_opens_it_and_the_backdrop_closes_it(cx: &mut TestAppContext) {
+    fn ctrl_k_opens_nothing(cx: &mut TestAppContext) {
         let o = open(cx);
-        click(cx, o.window, "command-field");
-        assert!(present(cx, o.window, "palette"));
-        click(cx, o.window, "palette-backdrop");
-        assert!(!present(cx, o.window, "palette"));
+        let key = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
+        press(cx, &o, key);
+        assert!(!present(cx, o.window, "quick-pick"));
     }
 
     #[gpui_kit::test]
-    fn typing_filters_into_ordered_groups_and_enter_opens_the_file(cx: &mut TestAppContext) {
+    fn the_command_center_names_the_workspace_and_opens_the_quick_pick(cx: &mut TestAppContext) {
         let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
+        assert_eq!(label(cx, o.window, "command-center-box"), "proj");
+        assert!(present(cx, o.window, "nav-back"));
+        assert!(present(cx, o.window, "nav-forward"));
+        assert_eq!(nav(cx, &o), (false, false));
+        let (back, forward, command_box) = with(cx, o.window, |w, _| {
+            (
+                w.find("nav-back").bounds(),
+                w.find("nav-forward").bounds(),
+                w.find("command-center-box").bounds(),
+            )
+        });
+        for button in [back, forward] {
+            assert_eq!(button.size.width, gpui_kit::px(theme::NAV_BUTTON_SIZE));
+            assert_eq!(button.size.height, gpui_kit::px(theme::NAV_BUTTON_SIZE));
+        }
+        assert_eq!(
+            command_box.size.width,
+            gpui_kit::px(theme::COMMAND_FIELD_WIDTH)
+        );
+        assert_eq!(command_box.size.height, gpui_kit::px(theme::FIELD_HEIGHT));
+
+        click(cx, o.window, "command-center-box");
+        assert!(present(cx, o.window, "quick-pick"));
+        click(cx, o.window, "quick-pick-dismiss");
+        assert!(!present(cx, o.window, "quick-pick"));
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_workspace_reads_with_its_kind_and_no_folder_says_so(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let boot = Boot::for_test(Workspace::default(), &dir.path().join("user"));
+        let (window, shell) = open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
+        let o = Opened { window, shell, dir };
+        assert_eq!(
+            label(cx, o.window, "command-center-box"),
+            "No workspace open"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("shop");
+        write(&folder, "a.rs", "");
+        let mut workspace = Workspace::single(folder);
+        let file = dir.path().join("platform.coris-workspace");
+        workspace.save_as(&file).unwrap();
+        let boot = Boot::for_test(
+            Workspace::open_file(&file).unwrap(),
+            &dir.path().join("user"),
+        );
+        let (window, shell) = open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
+        let o = Opened { window, shell, dir };
+        assert_eq!(
+            label(cx, o.window, "command-center-box"),
+            "platform (Workspace)"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_input_lists_the_modes_then_the_recent_items(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, FILES_KEY);
+        assert_eq!(
+            modes(cx, &o),
+            [
+                "Go to File",
+                "Show and Run Commands",
+                "Search for Text",
+                "Go to Session",
+                "Go to Symbol in Editor",
+                "Open Recent",
+                "More",
+            ]
+        );
+        assert_eq!(rows(cx, &o), Vec::<String>::new());
+        assert_eq!(highlighted(cx, &o), Some(Highlight::Mode(0)));
+        let mode = with(cx, o.window, |w, _| w.find("quick-pick-mode-0").bounds());
+        assert_eq!(mode.size.height, gpui_kit::px(theme::QUICK_PICK_ROW_HEIGHT));
+
+        for name in ["other", "refund.rs"] {
+            type_query(cx, &o, name);
+            press(cx, &o, "enter");
+            press(cx, &o, FILES_KEY);
+        }
+        assert_eq!(rows(cx, &o), ["refund.rs", "other.rs"], "newest first");
+        assert_eq!(label(cx, o.window, "quick-pick-tag-0"), "recently opened");
+        assert_eq!(label(cx, o.window, "quick-pick-tag-1"), "");
+        assert_eq!(
+            label(cx, o.window, "quick-pick-detail-0"),
+            "proj \u{b7} src"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn typing_hides_the_modes_ranks_and_enter_opens_the_file(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "refund");
-        assert_eq!(headings(cx, &o), ["files", "symbols"]);
-        assert_eq!(rows(cx, &o), ["refund.rs", "refund_order", "RefundRequest"]);
-        let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(label(cx, o.window, "palette-kind-0"), "proj");
-        assert_eq!(label(cx, o.window, "palette-detail-0"), format!("src{sep}"));
-        assert_eq!(label(cx, o.window, "palette-detail-1"), "orders.rs:11");
-        let row = with(cx, o.window, |w, _| w.find("palette-row-0").bounds());
-        assert_eq!(row.size.height, gpui_kit::px(theme::PALETTE_ROW_HEIGHT));
+        assert_eq!(modes(cx, &o), Vec::<String>::new());
+        assert_eq!(
+            rows(cx, &o),
+            ["refund.rs"],
+            "symbols and commands are not in Files"
+        );
+        assert_eq!(
+            label(cx, o.window, "quick-pick-detail-0"),
+            "proj \u{b7} src"
+        );
+        assert_eq!(label(cx, o.window, "quick-pick-tag-0"), "");
+        let row = with(cx, o.window, |w, _| w.find("quick-pick-row-0").bounds());
+        assert_eq!(row.size.height, gpui_kit::px(theme::QUICK_PICK_ROW_HEIGHT));
 
-        press(cx, &o, "down");
-        press(cx, &o, "up");
         press(cx, &o, "enter");
-        assert!(!present(cx, o.window, "palette"));
+        assert!(!present(cx, o.window, "quick-pick"));
         assert_eq!(shown_file(cx, &o), o.proj().join("src/refund.rs"));
     }
 
     #[gpui_kit::test]
-    fn the_arrows_cross_groups_and_a_symbol_opens_at_its_line(cx: &mut TestAppContext) {
+    fn down_crosses_from_the_mode_rows_to_the_items(cx: &mut TestAppContext) {
         let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
-        type_query(cx, &o, "refund");
+        press(cx, &o, FILES_KEY);
+        type_query(cx, &o, "other");
+        press(cx, &o, "enter");
+        press(cx, &o, FILES_KEY);
+        for _ in 0..MODE_ROWS.len() {
+            press(cx, &o, "down");
+        }
+        let proj = o.proj();
+        let item = ItemKey::File {
+            folder: proj.clone(),
+            path: "src/other.rs".into(),
+        };
+        assert_eq!(highlighted(cx, &o), Some(Highlight::Item(item)));
+        press(cx, &o, "up");
+        assert_eq!(
+            highlighted(cx, &o),
+            Some(Highlight::Mode(MODE_ROWS.len() - 1))
+        );
         press(cx, &o, "down");
         press(cx, &o, "enter");
-        assert_eq!(shown_file(cx, &o), o.proj().join("orders.rs"));
-        let position = cx.update(|cx| o.shell.read(cx).cursor_position(cx));
-        assert_eq!(position, Some((11, 1)));
+        assert_eq!(shown_file(cx, &o), proj.join("src/other.rs"));
     }
 
     #[gpui_kit::test]
     fn a_click_on_a_row_opens_it(cx: &mut TestAppContext) {
         let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "other");
-        click(cx, o.window, "palette-row-0");
-        assert!(!present(cx, o.window, "palette"));
+        click(cx, o.window, "quick-pick-row-0");
+        assert!(!present(cx, o.window, "quick-pick"));
         assert_eq!(shown_file(cx, &o), o.proj().join("src/other.rs"));
-    }
-
-    #[gpui_kit::test]
-    fn an_empty_query_shows_the_recent_items_newest_first(cx: &mut TestAppContext) {
-        let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
-        assert_eq!(rows(cx, &o), Vec::<String>::new());
-        assert!(!present(cx, o.window, "palette-empty"));
-        for name in ["other", "refund.rs", "set"] {
-            if name == "set" {
-                type_query(cx, &o, ">set");
-            } else {
-                type_query(cx, &o, name);
-            }
-            press(cx, &o, "enter");
-            press(cx, &o, TOGGLE_KEY);
-        }
-        assert_eq!(headings(cx, &o), ["files", "commands"]);
-        assert_eq!(rows(cx, &o), ["refund.rs", "other.rs", "Open settings"]);
     }
 
     #[gpui_kit::test]
     fn nothing_matches_shows_one_line(cx: &mut TestAppContext) {
         let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "zzzqqq");
-        assert!(present(cx, o.window, "palette-empty"));
+        assert!(present(cx, o.window, "quick-pick-empty"));
         assert_eq!(rows(cx, &o), Vec::<String>::new());
     }
 
@@ -1309,7 +2376,7 @@ mod tests {
                 write(proj, &format!("many/item{i:02}.rs"), "");
             }
         });
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "item");
         assert_eq!(rows(cx, &o).len(), 40);
         for _ in 0..30 {
@@ -1317,8 +2384,8 @@ mod tests {
         }
         let (list, row) = with(cx, o.window, |w, _| {
             (
-                w.find("palette-list").bounds(),
-                w.find("palette-row-30").bounds(),
+                w.find("quick-pick-list").bounds(),
+                w.find("quick-pick-row-30").bounds(),
             )
         });
         assert!(row.origin.y >= list.origin.y, "{row:?} in {list:?}");
@@ -1329,76 +2396,600 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn enter_on_a_session_selects_it(cx: &mut TestAppContext) {
+    fn sessions_and_files_share_one_list_and_enter_selects_a_session(cx: &mut TestAppContext) {
         let o = open_with(cx, Script::new(), "", project);
         let id = start(cx, &o, "Add refund endpoint");
         let other = start(cx, &o, "Fix flaky cart test");
         assert_eq!(selected(cx, &o), other);
         open_file(cx, &o, o.proj().join("orders.rs"));
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
+        type_query(cx, &o, "refund");
+        let names = rows(cx, &o);
+        assert!(
+            names.contains(&"Add refund endpoint".to_owned()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"refund.rs".to_owned()), "{names:?}");
         type_query(cx, &o, "add ref");
-        assert_eq!(headings(cx, &o)[0], "sessions");
         assert_eq!(rows(cx, &o)[0], "Add refund endpoint");
-        assert!(label(cx, o.window, "palette-detail-0").starts_with("Fake"));
+        let detail = label(cx, o.window, "quick-pick-detail-0");
+        assert!(
+            detail.starts_with("session \u{b7} proj \u{b7} Fake"),
+            "{detail}"
+        );
         press(cx, &o, "enter");
         assert_eq!(selected(cx, &o), id);
         assert_eq!(center(cx, &o), CenterTab::Chat);
     }
 
     #[gpui_kit::test]
-    fn the_prefixes_keep_one_group(cx: &mut TestAppContext) {
+    fn picking_a_mode_row_types_its_prefix(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", project);
+        start(cx, &o, "Add refund endpoint");
+        start(cx, &o, "Fix flaky cart test");
+        press(cx, &o, FILES_KEY);
+        click(cx, o.window, "quick-pick-mode-3");
+        assert_eq!(query_text(cx, &o), "#");
+        assert_eq!(rows(cx, &o), ["Add refund endpoint", "Fix flaky cart test"]);
+        assert_eq!(modes(cx, &o), Vec::<String>::new());
+        assert!(input_focused(cx, &o));
+
+        type_query(cx, &o, "");
+        click(cx, o.window, "quick-pick-mode-1");
+        assert_eq!(query_text(cx, &o), ">");
+        type_query(cx, &o, "");
+        click(cx, o.window, "quick-pick-mode-0");
+        assert_eq!(query_text(cx, &o), "");
+        assert_eq!(modes(cx, &o).len(), MODE_ROWS.len());
+    }
+
+    #[gpui_kit::test]
+    fn the_symbol_prefix_lists_the_active_editors_symbols_only(cx: &mut TestAppContext) {
         let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
-        type_query(cx, &o, ">set");
-        assert_eq!(headings(cx, &o), ["commands"]);
-        assert_eq!(rows(cx, &o), ["Open settings"]);
+        open_file(cx, &o, o.proj().join("orders.rs"));
+        press(cx, &o, SYMBOL_KEY);
+        assert_eq!(query_text(cx, &o), "@");
+        assert_eq!(rows(cx, &o), ["refund_order"]);
         assert_eq!(
-            label(cx, o.window, "palette-detail-0"),
-            binding_label(settings_view::SETTINGS_KEY)
+            label(cx, o.window, "quick-pick-detail-0"),
+            "fn \u{b7} orders.rs:11"
         );
-        type_query(cx, &o, "@ref");
-        assert_eq!(headings(cx, &o), ["symbols"]);
-        type_query(cx, &o, ">set");
+        press(cx, &o, "enter");
+        assert_eq!(shown_file(cx, &o), o.proj().join("orders.rs"));
+        assert_eq!(caret(cx, &o), Some((11, 1)));
+
+        // With no editor tab there is nothing to list.
+        let o = open(cx);
+        press(cx, &o, SYMBOL_KEY);
+        assert_eq!(rows(cx, &o), Vec::<String>::new());
+        assert!(present(cx, o.window, "quick-pick-empty"));
+    }
+
+    #[gpui_kit::test]
+    fn the_text_prefix_hands_the_query_to_the_search_view(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, FILES_KEY);
+        type_query(cx, &o, "%");
+        assert!(!present(cx, o.window, "quick-pick-text"), "needs a text");
+        type_query(cx, &o, "%refund");
+        assert!(present(cx, o.window, "quick-pick-text"));
+        assert_eq!(
+            label(cx, o.window, "quick-pick-text"),
+            "Search for \u{2018}refund\u{2019} in files"
+        );
+        press(cx, &o, "enter");
+        assert!(!present(cx, o.window, "quick-pick"));
+        let (right, query) = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            (
+                shell.right,
+                shell.search.read(cx).input.read(cx).value().to_string(),
+            )
+        });
+        assert_eq!(right, RightTab::Search);
+        assert_eq!(query, "refund");
+    }
+
+    #[gpui_kit::test]
+    fn the_help_prefix_lists_the_modes_again(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, FILES_KEY);
+        type_query(cx, &o, "other");
+        assert_eq!(modes(cx, &o), Vec::<String>::new());
+        type_query(cx, &o, "?");
+        assert_eq!(modes(cx, &o).len(), MODE_ROWS.len());
+        type_query(cx, &o, "?sess");
+        assert_eq!(modes(cx, &o), ["Go to Session"]);
+    }
+
+    #[gpui_kit::test]
+    fn go_back_and_forward_walk_the_places_across_files(cx: &mut TestAppContext) {
+        let o = open(cx);
+        open_file(cx, &o, o.proj().join("orders.rs"));
+        open_file(cx, &o, o.proj().join("models.rs"));
+        assert_eq!(nav(cx, &o), (true, false));
+
+        press(cx, &o, BACK_KEY);
+        assert_eq!(shown_file(cx, &o), o.proj().join("orders.rs"));
+        assert_eq!(
+            nav(cx, &o),
+            (false, true),
+            "showing a place records nothing"
+        );
+        press(cx, &o, FORWARD_KEY);
+        assert_eq!(shown_file(cx, &o), o.proj().join("models.rs"));
+        click(cx, o.window, "nav-back");
+        assert_eq!(shown_file(cx, &o), o.proj().join("orders.rs"));
+        click(cx, o.window, "nav-forward");
+        assert_eq!(shown_file(cx, &o), o.proj().join("models.rs"));
+        click(cx, o.window, "nav-forward");
+        assert_eq!(
+            shown_file(cx, &o),
+            o.proj().join("models.rs"),
+            "nowhere ahead"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_far_jump_in_one_file_is_a_place_and_back_returns_to_the_caret(cx: &mut TestAppContext) {
+        let o = open(cx);
+        open_file(cx, &o, o.proj().join("long.rs"));
+        assert_eq!(nav(cx, &o), (false, false));
+        press(cx, &o, SYMBOL_KEY);
+        type_query(cx, &o, "@");
+        // `far_away` is on line 50 of 80; the caret was on line 1.
+        assert_eq!(rows(cx, &o), ["far_away"]);
+        press(cx, &o, "enter");
+        assert_eq!(caret(cx, &o), Some((50, 1)));
+        assert_eq!(nav(cx, &o), (true, false));
+
+        press(cx, &o, BACK_KEY);
+        assert_eq!(caret(cx, &o), Some((1, 1)));
+        press(cx, &o, FORWARD_KEY);
+        assert_eq!(caret(cx, &o), Some((50, 1)));
+    }
+
+    #[gpui_kit::test]
+    fn caret_moves_by_click_or_key_are_places_across_files(cx: &mut TestAppContext) {
+        let o = open(cx);
+        open_file(cx, &o, o.proj().join("long.rs"));
+        // The caret goes to line 40 (index 39), as a click would put it.
+        let state = cx.update(|cx| {
+            let editors = o.shell.read(cx).editors.read(cx);
+            let CenterTab::File(id) = o.shell.read(cx).center else {
+                panic!("no file is shown");
+            };
+            editors.doc(id).unwrap().state.clone()
+        });
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| {
+                s.set_cursor_position(gpui_kit::component::input::Position::new(39, 0), window, cx)
+            })
+        })
+        .unwrap();
+        press(cx, &o, "right");
+        open_file(cx, &o, o.proj().join("orders.rs"));
+
+        press(cx, &o, BACK_KEY);
+        assert_eq!(shown_file(cx, &o), o.proj().join("long.rs"));
+        assert_eq!(caret(cx, &o).map(|c| c.0), Some(40));
+        press(cx, &o, BACK_KEY);
+        assert_eq!(shown_file(cx, &o), o.proj().join("long.rs"));
+        assert_eq!(caret(cx, &o).map(|c| c.0), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn a_session_is_a_place_and_a_deleted_file_is_skipped(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", project);
+        let id = start(cx, &o, "Add refund endpoint");
+        open_file(cx, &o, o.proj().join("orders.rs"));
+        open_file(cx, &o, o.proj().join("models.rs"));
+        let shell = o.shell.clone();
+        let session = id.clone();
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |shell, cx| shell.select_session(&session, w, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(center(cx, &o), CenterTab::Chat);
+
+        // Showing the chat left no focused element; keys need one.
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            let handle = shell.read(cx).focus.clone();
+            handle.focus(w, cx)
+        });
+        press(cx, &o, BACK_KEY);
+        assert_eq!(shown_file(cx, &o), o.proj().join("models.rs"));
+        std::fs::remove_file(o.proj().join("models.rs")).unwrap();
+        press(cx, &o, BACK_KEY);
+        assert_eq!(
+            shown_file(cx, &o),
+            o.proj().join("orders.rs"),
+            "models.rs is gone"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_new_workspace_forgets_the_places(cx: &mut TestAppContext) {
+        let o = open(cx);
+        open_file(cx, &o, o.proj().join("orders.rs"));
+        open_file(cx, &o, o.proj().join("models.rs"));
+        assert_eq!(nav(cx, &o), (true, false));
+        let other = tempfile::tempdir().unwrap();
+        let shell = o.shell.clone();
+        let workspace = Workspace::single(other.path().to_path_buf());
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |shell, cx| shell.open_workspace(workspace, w, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(nav(cx, &o), (false, false));
+    }
+
+    /// Every command's row, in table order: "Category: Name".
+    fn command_rows() -> Vec<String> {
+        COMMANDS.iter().map(PaletteCommand::title).collect()
+    }
+
+    #[gpui_kit::test]
+    fn the_prefix_greater_than_lists_commands_and_runs_one(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, FILES_KEY);
+        type_query(cx, &o, ">open settings");
+        assert_eq!(modes(cx, &o), Vec::<String>::new());
+        assert_eq!(rows(cx, &o), ["Preferences: Open Settings"]);
         press(cx, &o, "enter");
         assert_eq!(center(cx, &o), CenterTab::Settings);
     }
 
     #[gpui_kit::test]
-    fn ctrl_shift_p_opens_on_the_commands(cx: &mut TestAppContext) {
+    fn ctrl_shift_p_opens_on_every_command_as_category_and_name(cx: &mut TestAppContext) {
         let o = open(cx);
         press(cx, &o, COMMANDS_KEY);
-        assert!(present(cx, o.window, "palette"));
+        assert!(present(cx, o.window, "quick-pick"));
         assert_eq!(query_text(cx, &o), ">");
-        assert_eq!(headings(cx, &o), ["commands"]);
+        assert_eq!(rows(cx, &o), command_rows());
+        assert_eq!(rows(cx, &o)[0], "Agent: New Session");
+        assert_eq!(label(cx, o.window, "quick-pick-tag-0"), "", "none used yet");
+        assert!(input_focused(cx, &o));
+        // The footer's Commands button is the active one.
         assert_eq!(
-            rows(cx, &o),
-            [
-                "New session",
-                "Open settings",
-                "Open folder\u{2026}",
-                "Find in workspace",
-                "New terminal",
-                "Split right",
-            ],
-            "no Show Git Graph without a repository"
+            palette(cx, &o).read_with(cx, |p, cx| p.mode(cx)),
+            Mode::Commands
         );
+
         type_query(cx, &o, "abc");
         press(cx, &o, COMMANDS_KEY);
-        assert!(present(cx, o.window, "palette"));
+        assert!(present(cx, o.window, "quick-pick"));
         assert_eq!(query_text(cx, &o), ">");
     }
 
     #[gpui_kit::test]
-    fn show_git_graph_is_listed_in_a_repository(cx: &mut TestAppContext) {
+    fn a_command_shows_its_binding_and_the_last_used_comes_first(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, COMMANDS_KEY);
+        let keys = palette(cx, &o).read_with(cx, |p, _| {
+            p.rows[&ItemKey::Command("app.open_settings".into())]
+                .keys
+                .clone()
+        });
+        assert_eq!(keys.as_ref(), binding_label(settings_view::SETTINGS_KEY));
+
+        type_query(cx, &o, ">split");
+        press(cx, &o, "enter");
+        assert!(cx.update(|cx| o.shell.read(cx).split.is_some()));
+        press(cx, &o, COMMANDS_KEY);
+        assert_eq!(rows(cx, &o)[0], "View: Split Right", "used last, so first");
+        assert_eq!(label(cx, o.window, "quick-pick-tag-0"), "recently used");
+        assert_eq!(label(cx, o.window, "quick-pick-tag-1"), "");
+        assert_eq!(rows(cx, &o)[1], "Agent: New Session", "then the table");
+    }
+
+    #[gpui_kit::test]
+    fn a_command_that_cannot_run_says_so_and_leaves_the_quick_pick_open(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, COMMANDS_KEY);
+        type_query(cx, &o, ">split");
+        press(cx, &o, "enter");
+        assert!(cx.update(|cx| o.shell.read(cx).split.is_some()));
+        press(cx, &o, COMMANDS_KEY);
+        type_query(cx, &o, ">split");
+        press(cx, &o, "enter");
+        assert!(present(cx, o.window, "quick-pick"), "still open");
+        assert!(cx.update(|cx| o.shell.read(cx).split.is_some()));
+        // Nothing was recorded for it: Back has no place either.
+        type_query(cx, &o, ">go: back");
+        assert_eq!(rows(cx, &o), ["Go: Back"]);
+        press(cx, &o, "enter");
+        assert!(present(cx, o.window, "quick-pick"));
+        assert_eq!(nav(cx, &o), (false, false));
+    }
+
+    #[gpui_kit::test]
+    fn backspace_on_the_prefix_returns_to_files_mode(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, COMMANDS_KEY);
+        assert_eq!(modes(cx, &o), Vec::<String>::new());
+        press(cx, &o, "backspace");
+        assert_eq!(query_text(cx, &o), "");
+        assert_eq!(modes(cx, &o).len(), MODE_ROWS.len());
+        assert_eq!(
+            palette(cx, &o).read_with(cx, |p, cx| p.mode(cx)),
+            Mode::Files
+        );
+        // Typing the prefix goes to Commands mode again.
+        type_query(cx, &o, ">");
+        assert_eq!(
+            palette(cx, &o).read_with(cx, |p, cx| p.mode(cx)),
+            Mode::Commands
+        );
+    }
+
+    #[gpui_kit::test]
+    fn show_graph_is_listed_in_a_repository_and_unavailable_without_one(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, COMMANDS_KEY);
+        type_query(cx, &o, ">graph");
+        assert_eq!(rows(cx, &o), ["Git Graph: Show Graph"]);
+        press(cx, &o, "enter");
+        assert!(present(cx, o.window, "quick-pick"), "no repository here");
+        assert_ne!(center(cx, &o), CenterTab::Graph);
+
         let o = open_proj(cx, repo);
         wait_until(cx, "the git panel to find the repository", |cx| {
             cx.update(|cx| !o.shell.read(cx).git.read(cx).repos.is_empty())
         });
         press(cx, &o, COMMANDS_KEY);
         type_query(cx, &o, ">graph");
-        assert_eq!(rows(cx, &o), ["Show Git Graph"]);
+        assert_eq!(rows(cx, &o), ["Git Graph: Show Graph"]);
         press(cx, &o, "enter");
         assert_eq!(center(cx, &o), CenterTab::Graph);
+    }
+
+    #[gpui_kit::test]
+    fn go_commands_open_the_other_modes_and_walk_the_history(cx: &mut TestAppContext) {
+        let o = open(cx);
+        open_file(cx, &o, o.proj().join("orders.rs"));
+        open_file(cx, &o, o.proj().join("models.rs"));
+        press(cx, &o, COMMANDS_KEY);
+        type_query(cx, &o, ">go: back");
+        press(cx, &o, "enter");
+        assert!(!present(cx, o.window, "quick-pick"));
+        assert_eq!(shown_file(cx, &o), o.proj().join("orders.rs"));
+
+        press(cx, &o, COMMANDS_KEY);
+        type_query(cx, &o, ">go to session");
+        press(cx, &o, "enter");
+        assert_eq!(query_text(cx, &o), "#");
+    }
+
+    /// Puts folders and a workspace file in the recent list, `alpha` oldest.
+    /// Returns their paths in that order.
+    fn seed_recent(cx: &mut TestAppContext, o: &Opened) -> [PathBuf; 3] {
+        let code = o.dir.path().join("code");
+        let alpha = code.join("alpha");
+        let beta = code.join("beta");
+        let shop = code.join("shop.coris-workspace");
+        write(&alpha, "a.rs", "");
+        write(&beta, "b.rs", "");
+        std::fs::write(&shop, r#"{ "folders": [ { "path": "alpha" } ] }"#).unwrap();
+        let entry = |name: &str, path: &PathBuf, key: WorkspaceKey, at: i64| RecentWorkspace {
+            key,
+            path: path.clone(),
+            name: name.into(),
+            folder_count: 1,
+            opened_at: at,
+        };
+        let entries = [
+            entry("alpha", &alpha, WorkspaceKey::folder(&alpha), 1),
+            entry("shop", &shop, WorkspaceKey::file(&shop), 2),
+            entry("beta", &beta, WorkspaceKey::folder(&beta), 3),
+        ];
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            for e in &entries {
+                shell.state.touch_recent(e).unwrap();
+            }
+        });
+        [alpha, shop, beta]
+    }
+
+    fn recent_names(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+        cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .state
+                .recent(20)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect()
+        })
+    }
+
+    /// Types into the input without leaving the mode.
+    fn type_in_mode(cx: &mut TestAppContext, o: &Opened, text: &str) {
+        let palette = palette(cx, o);
+        let text = text.to_owned();
+        with(cx, o.window, move |w, cx| {
+            palette.update(cx, |p, cx| p.write_input(&text, w, cx))
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_r_lists_recent_folders_and_workspaces_without_the_open_one(cx: &mut TestAppContext) {
+        let o = open(cx);
+        seed_recent(cx, &o);
+        // The open workspace is in the list too, and is left out.
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            crate::startup::touch_recent(&shell.state, &shell.workspace).unwrap();
+        });
+        press(cx, &o, RECENT_KEY);
+        assert!(present(cx, o.window, "quick-pick"));
+        assert_eq!(modes(cx, &o), Vec::<String>::new());
+        assert_eq!(
+            rows(cx, &o),
+            ["proj", "beta", "shop (Workspace)", "alpha"][1..]
+        );
+        assert_eq!(
+            label(cx, o.window, "quick-pick-tag-0"),
+            "folders & workspaces"
+        );
+        assert_eq!(label(cx, o.window, "quick-pick-tag-1"), "");
+        assert_eq!(
+            label(cx, o.window, "quick-pick-detail-0"),
+            o.dir.path().join("code").display().to_string()
+        );
+        assert_eq!(
+            palette(cx, &o).read_with(cx, |p, cx| p.mode(cx)),
+            Mode::Recent
+        );
+        assert!(input_focused(cx, &o));
+    }
+
+    #[gpui_kit::test]
+    fn recent_mode_opens_from_the_mode_row_the_footer_and_the_command(cx: &mut TestAppContext) {
+        let o = open(cx);
+        seed_recent(cx, &o);
+        press(cx, &o, FILES_KEY);
+        click(cx, o.window, "quick-pick-mode-5");
+        assert_eq!(rows(cx, &o).len(), 3);
+        click(cx, o.window, "quick-pick-footer-files");
+        assert_eq!(modes(cx, &o).len(), MODE_ROWS.len());
+        click(cx, o.window, "quick-pick-footer-recent");
+        assert_eq!(rows(cx, &o).len(), 3);
+        press(cx, &o, "escape");
+
+        press(cx, &o, COMMANDS_KEY);
+        type_query(cx, &o, ">open recent");
+        press(cx, &o, "enter");
+        assert_eq!(rows(cx, &o).len(), 3);
+    }
+
+    #[gpui_kit::test]
+    fn typing_filters_recent_entries_by_name_and_path(cx: &mut TestAppContext) {
+        let o = open(cx);
+        seed_recent(cx, &o);
+        press(cx, &o, RECENT_KEY);
+        type_in_mode(cx, &o, "sho");
+        assert_eq!(rows(cx, &o), ["shop (Workspace)"]);
+        assert_eq!(
+            label(cx, o.window, "quick-pick-tag-0"),
+            "",
+            "only when unfiltered"
+        );
+        // The path counts: all three live under `code`.
+        type_in_mode(cx, &o, "code");
+        assert_eq!(rows(cx, &o).len(), 3);
+        type_in_mode(cx, &o, "zzzqqq");
+        assert!(present(cx, o.window, "quick-pick-empty"));
+        // A prefix is plain text here.
+        type_in_mode(cx, &o, ">beta");
+        assert_eq!(rows(cx, &o), Vec::<String>::new());
+    }
+
+    #[gpui_kit::test]
+    fn the_cross_forgets_an_entry_and_touches_nothing_on_disk(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let [alpha, _, beta] = seed_recent(cx, &o);
+        press(cx, &o, RECENT_KEY);
+        assert_eq!(rows(cx, &o)[0], "beta");
+        click(cx, o.window, "quick-pick-remove-0");
+        assert!(present(cx, o.window, "quick-pick"), "stays open");
+        assert_eq!(rows(cx, &o), ["shop (Workspace)", "alpha"]);
+        assert!(!recent_names(cx, &o).contains(&"beta".to_owned()));
+        assert!(beta.join("b.rs").is_file(), "nothing on disk was touched");
+        assert!(alpha.is_dir());
+        assert_eq!(
+            highlighted(cx, &o),
+            palette(cx, &o).read_with(cx, |p, cx| p.entries(cx).first().cloned()),
+            "the highlight is on a row that is left"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_recent_folder_replaces_the_workspace(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let [alpha, ..] = seed_recent(cx, &o);
+        open_file(cx, &o, o.proj().join("orders.rs"));
+        press(cx, &o, RECENT_KEY);
+        type_in_mode(cx, &o, "alpha");
+        press(cx, &o, "enter");
+        assert!(!present(cx, o.window, "quick-pick"));
+        let root = cx.update(|cx| o.shell.read(cx).workspace.projects[0].root.clone());
+        assert_eq!(
+            std::fs::canonicalize(root).unwrap(),
+            std::fs::canonicalize(alpha).unwrap()
+        );
+        assert_eq!(nav(cx, &o), (false, false), "the places are forgotten");
+        assert_eq!(recent_names(cx, &o)[0], "alpha", "and it is the newest now");
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_recent_folder_asks_about_unsaved_tabs_first(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let [alpha, ..] = seed_recent(cx, &o);
+        open_file(cx, &o, o.proj().join("orders.rs"));
+        let CenterTab::File(id) = center(cx, &o) else {
+            panic!("no file is shown");
+        };
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| s.insert("// unsaved\n", window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        press(cx, &o, RECENT_KEY);
+        type_in_mode(cx, &o, "alpha");
+        press(cx, &o, "enter");
+        assert!(present(cx, o.window, "dialog-discard"), "asks first");
+        assert_eq!(cx.update(|cx| o.shell.read(cx).workspace.name()), "proj");
+        click(cx, o.window, "dialog-discard");
+        let root = cx.update(|cx| o.shell.read(cx).workspace.projects[0].root.clone());
+        assert_eq!(
+            std::fs::canonicalize(root).unwrap(),
+            std::fs::canonicalize(alpha).unwrap()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_recent_row_opens_it(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let [alpha, ..] = seed_recent(cx, &o);
+        press(cx, &o, RECENT_KEY);
+        type_in_mode(cx, &o, "alpha");
+        click(cx, o.window, "quick-pick-row-0");
+        let root = cx.update(|cx| o.shell.read(cx).workspace.projects[0].root.clone());
+        assert_eq!(
+            std::fs::canonicalize(root).unwrap(),
+            std::fs::canonicalize(alpha).unwrap()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_recent_path_that_is_gone_warns_and_stays_listed(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let [alpha, ..] = seed_recent(cx, &o);
+        std::fs::remove_dir_all(&alpha).unwrap();
+        press(cx, &o, RECENT_KEY);
+        type_in_mode(cx, &o, "alpha");
+        press(cx, &o, "enter");
+        let name = cx.update(|cx| o.shell.read(cx).workspace.name());
+        assert_eq!(name, "proj", "the workspace did not change");
+        assert!(recent_names(cx, &o).contains(&"alpha".to_owned()));
+        press(cx, &o, RECENT_KEY);
+        assert!(rows(cx, &o).contains(&"alpha".to_owned()));
     }
 
     /// `api` and `web`, both with `src/lib.rs`; `web` alone has `checkout.rs`.
@@ -1419,38 +3010,47 @@ mod tests {
     #[gpui_kit::test]
     fn files_come_from_every_folder_and_tell_their_folder(cx: &mut TestAppContext) {
         let o = open_two(cx);
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "checkout");
         assert_eq!(rows(cx, &o), ["checkout.rs"]);
-        assert_eq!(label(cx, o.window, "palette-kind-0"), "web");
+        assert_eq!(label(cx, o.window, "quick-pick-detail-0"), "web \u{b7} src");
         press(cx, &o, "enter");
         let web = std::fs::canonicalize(o.dir.path().join("web")).unwrap();
         assert_eq!(shown_file(cx, &o), web.join("src/checkout.rs"));
 
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "lib.rs");
         assert_eq!(rows(cx, &o), ["lib.rs", "lib.rs"]);
-        let mut kinds = vec![
-            label(cx, o.window, "palette-kind-0"),
-            label(cx, o.window, "palette-kind-1"),
+        let mut details = vec![
+            label(cx, o.window, "quick-pick-detail-0"),
+            label(cx, o.window, "quick-pick-detail-1"),
         ];
-        kinds.sort();
-        assert_eq!(kinds, ["api", "web"]);
+        details.sort();
+        assert_eq!(details, ["api \u{b7} src", "web \u{b7} src"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_file_at_the_folders_root_shows_only_the_folder(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, FILES_KEY);
+        type_query(cx, &o, "orders");
+        assert_eq!(rows(cx, &o), ["orders.rs"]);
+        assert_eq!(label(cx, o.window, "quick-pick-detail-0"), "proj");
     }
 
     #[gpui_kit::test]
     fn ignored_files_are_not_listed(cx: &mut TestAppContext) {
         let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "refund_build");
         assert_eq!(rows(cx, &o), Vec::<String>::new());
-        assert!(present(cx, o.window, "palette-empty"));
+        assert!(present(cx, o.window, "quick-pick-empty"));
     }
 
     #[gpui_kit::test]
     fn a_late_batch_keeps_the_highlight_on_its_item(cx: &mut TestAppContext) {
         let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "rs");
         press(cx, &o, "down");
         let palette = palette(cx, &o);
@@ -1478,12 +3078,12 @@ mod tests {
     #[gpui_kit::test]
     fn the_next_open_reuses_the_last_walk(cx: &mut TestAppContext) {
         let o = open(cx);
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         press(cx, &o, "escape");
         let cached = cx.update(|cx| o.shell.read(cx).file_index.len());
         assert_eq!(cached, 1);
         write(&o.proj(), "src/added.rs", "");
-        press(cx, &o, TOGGLE_KEY);
+        press(cx, &o, FILES_KEY);
         type_query(cx, &o, "added");
         assert_eq!(rows(cx, &o), ["added.rs"], "the new walk replaced the list");
     }

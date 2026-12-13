@@ -59,6 +59,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.nav_sync(cx);
         let opened = self
             .editors
             .update(cx, |editors, cx| editors.open(&found.path, window, cx));
@@ -73,6 +74,7 @@ impl Shell {
         self.editors.update(cx, |editors, cx| {
             editors.show_match(id, &found.matcher, found.line, found.column, window, cx)
         });
+        self.record_place(cx);
     }
 
     pub(crate) fn find_in_workspace(

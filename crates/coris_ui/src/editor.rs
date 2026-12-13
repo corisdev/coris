@@ -867,6 +867,10 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 .min_h_0()
                 .font_family(mono)
                 .text_size(size(theme::TEXT_BASE))
+                // A click or a caret key far from the last place is a new
+                // place for Go Back (`008`, R17).
+                .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
+                .on_key_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 .child(Editor::new(&view.state).h(relative(1.))),
         )
         .test_support()

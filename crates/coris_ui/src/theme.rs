@@ -531,18 +531,27 @@ pub fn terminal_palette() -> coris_terminal::Palette {
     }
 }
 
-/// Command palette (`008`, `CommandPalette.dc.html`): 640 wide, 96 from the
-/// top of the window, a 48-high input and 34-high rows.
-pub const PALETTE_WIDTH: f32 = 640.;
-pub const PALETTE_TOP: f32 = 96.;
-pub const PALETTE_INPUT_HEIGHT: f32 = 48.;
-pub const PALETTE_ROW_HEIGHT: f32 = 34.;
-pub const PALETTE_KIND_WIDTH: f32 = 64.;
-/// Not in the design: the tallest the result list grows before it scrolls.
-pub const PALETTE_LIST_MAX_HEIGHT: f32 = 420.;
-/// The dimming behind the palette: black at 50%.
-pub const BACKDROP: u32 = 0x000000;
-pub const BACKDROP_ALPHA: f32 = 0.5;
+/// Command center and quick pick (`008`, `de6c5d2`, `CommandPalette.dc.html`):
+/// the buttons beside the box, and a 600-wide panel 4 from the top of the
+/// window with a 28-high input and 24-high rows.
+pub const NAV_BUTTON_SIZE: f32 = 26.;
+pub const NAV_ICON_SIZE: f32 = 16.;
+pub const SEARCH_ICON_SIZE: f32 = 13.;
+/// A Back or Forward button with nowhere to go.
+pub const NAV_DISABLED_OPACITY: f32 = 0.6;
+pub const QUICK_PICK_WIDTH: f32 = 600.;
+pub const QUICK_PICK_TOP: f32 = 4.;
+pub const QUICK_PICK_INPUT_HEIGHT: f32 = 28.;
+pub const QUICK_PICK_ROW_HEIGHT: f32 = 24.;
+/// The icon slot at the start of a row.
+pub const QUICK_PICK_ICON_SLOT: f32 = 16.;
+pub const QUICK_PICK_LIST_MAX_HEIGHT: f32 = 640.;
+/// Above and below the rule under the mode rows.
+pub const QUICK_PICK_SEPARATOR_MARGIN: f32 = 3.;
+pub const QUICK_PICK_FOOTER_BUTTON_HEIGHT: f32 = 22.;
+/// The key caps of a key binding (`.kbd`): mono at 10.5, at least 14 wide.
+pub const TEXT_KEY_CAP: f32 = 10.5;
+pub const KEY_CAP_MIN_WIDTH: f32 = 14.;
 
 // Keymap page (`SettingsKeymap.dc.html`, `017-settings-keymap`).
 

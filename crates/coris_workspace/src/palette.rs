@@ -12,30 +12,46 @@ pub const GROUP_LIMIT: usize = 50;
 /// The most recently opened items kept per workspace.
 pub const PALETTE_RECENT_LIMIT: usize = 10;
 
-/// Which groups a query may show.
+/// Which quick pick the user opened: Ctrl P, Ctrl Shift P or Ctrl R.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Files,
+    Commands,
+    Recent,
+}
+
+/// What a query searches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    All,
-    /// The query starts with `>`.
-    Commands,
-    /// The query starts with `@`.
-    Symbols,
-    /// Go to file: no prefix leads here.
+    /// No prefix: sessions and files together.
     Files,
+    /// `>`.
+    Commands,
+    /// `#`.
+    Sessions,
+    /// `@`: the symbols of the active editor.
+    Symbols,
+    /// `%`: hands the text to the Search view.
+    Text,
+    /// `?`: lists the modes.
+    Help,
+    /// Recent mode: folders and workspaces, which are not palette items.
+    Recent,
 }
 
 impl Scope {
     pub fn allows(self, group: Group) -> bool {
         match self {
-            Scope::All => true,
+            Scope::Files => matches!(group, Group::Sessions | Group::Files),
             Scope::Commands => group == Group::Commands,
+            Scope::Sessions => group == Group::Sessions,
             Scope::Symbols => group == Group::Symbols,
-            Scope::Files => group == Group::Files,
+            Scope::Text | Scope::Help | Scope::Recent => false,
         }
     }
 }
 
-/// A group of results, declared in display order.
+/// A group of results, declared in display order (it breaks ties).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
     Sessions,
@@ -54,14 +70,22 @@ pub struct Query {
 }
 
 impl Query {
-    pub fn parse(input: &str) -> Self {
+    /// In [`Mode::Files`] the first character picks the scope; in
+    /// [`Mode::Commands`] a leading `>` is dropped; in [`Mode::Recent`] the
+    /// whole input is the text.
+    pub fn parse(mode: Mode, input: &str) -> Self {
         let input = input.trim_start();
-        let (scope, rest) = if let Some(rest) = input.strip_prefix('>') {
-            (Scope::Commands, rest)
-        } else if let Some(rest) = input.strip_prefix('@') {
-            (Scope::Symbols, rest)
-        } else {
-            (Scope::All, input)
+        let (scope, rest) = match mode {
+            Mode::Recent => (Scope::Recent, input),
+            Mode::Commands => (Scope::Commands, input.strip_prefix('>').unwrap_or(input)),
+            Mode::Files => match input.chars().next() {
+                Some('>') => (Scope::Commands, &input[1..]),
+                Some('%') => (Scope::Text, &input[1..]),
+                Some('#') => (Scope::Sessions, &input[1..]),
+                Some('@') => (Scope::Symbols, &input[1..]),
+                Some('?') => (Scope::Help, &input[1..]),
+                _ => (Scope::Files, input),
+            },
         };
         Self {
             scope,
@@ -245,11 +269,25 @@ pub fn score(query: &str, candidate: &Candidate) -> Option<i32> {
     Some(total - gaps)
 }
 
+/// How well `query` matches plain `text`, as [`score`] does a candidate.
+pub fn score_text(query: &str, text: &str) -> Option<i32> {
+    score(
+        query,
+        &Candidate {
+            key: ItemKey::Command(String::new()),
+            text: text.to_owned(),
+            name_start: 0,
+        },
+    )
+}
+
 /// The results of `query` over `sources`: the groups the scope allows, each
 /// with its best [`GROUP_LIMIT`], best first, ties going to the shorter
-/// then the alphabetically first text; the groups in display order. Sources
-/// of the same group (files arrive in batches) are ranked together. An
-/// empty query keeps the sources' own order.
+/// then the alphabetically first text. Sources of the same group (files
+/// arrive in batches) are ranked together. An empty query keeps the sources'
+/// own order. Groups come in display order, except that sessions and files
+/// typed for without a prefix are merged by score, a session first on equal
+/// scores (R14).
 pub fn rank(query: &Query, sources: &[(Group, &[Candidate])]) -> Vec<Ranked> {
     let mut groups: Vec<Group> = sources
         .iter()
@@ -258,7 +296,8 @@ pub fn rank(query: &Query, sources: &[(Group, &[Candidate])]) -> Vec<Ranked> {
         .collect();
     groups.sort();
     groups.dedup();
-    let mut out = Vec::new();
+    let merge = query.scope == Scope::Files && !query.text.is_empty();
+    let mut kept: Vec<(Group, i32, &Candidate)> = Vec::new();
     for group in groups {
         let mut scored: Vec<(i32, &Candidate)> = sources
             .iter()
@@ -273,23 +312,38 @@ pub fn rank(query: &Query, sources: &[(Group, &[Candidate])]) -> Vec<Ranked> {
                     .then_with(|| a.text.cmp(&b.text))
             });
         }
-        out.extend(scored.into_iter().take(GROUP_LIMIT).map(|(s, c)| Ranked {
+        kept.extend(
+            scored
+                .into_iter()
+                .take(GROUP_LIMIT)
+                .map(|(s, c)| (group, s, c)),
+        );
+    }
+    if merge {
+        kept.sort_by(|(ga, sa, a), (gb, sb, b)| {
+            sb.cmp(sa)
+                .then(ga.cmp(gb))
+                .then(a.text.len().cmp(&b.text.len()))
+                .then_with(|| a.text.cmp(&b.text))
+        });
+    }
+    kept.into_iter()
+        .map(|(group, score, c)| Ranked {
             group,
             key: c.key.clone(),
-            score: s,
-        }));
-    }
-    out
+            score,
+        })
+        .collect()
 }
 
-/// What an empty query shows: the recent items (newest first) that the
-/// scope allows and that still exist, grouped in display order.
+/// What an empty query shows: the recent items (newest first, kinds mixed)
+/// that the scope allows and that still exist.
 pub fn recent_order(
     scope: Scope,
     recents: &[ItemKey],
     available: impl Fn(&ItemKey) -> bool,
 ) -> Vec<Ranked> {
-    let mut out: Vec<Ranked> = recents
+    recents
         .iter()
         .filter(|key| scope.allows(key.group()) && available(key))
         .map(|key| Ranked {
@@ -297,8 +351,23 @@ pub fn recent_order(
             key: key.clone(),
             score: 0,
         })
-        .collect();
-    out.sort_by_key(|r| r.group); // stable: newest first within a group
+        .collect()
+}
+
+/// The commands of an empty `>` query: the recently used ones that are still
+/// in `all` (newest first), then the rest in `all`'s order.
+pub fn command_order(recents: &[ItemKey], all: &[ItemKey]) -> Vec<ItemKey> {
+    let mut out: Vec<ItemKey> = Vec::with_capacity(all.len());
+    for key in recents {
+        if matches!(key, ItemKey::Command(_)) && all.contains(key) && !out.contains(key) {
+            out.push(key.clone());
+        }
+    }
+    for key in all {
+        if !out.contains(key) {
+            out.push(key.clone());
+        }
+    }
     out
 }
 
@@ -372,6 +441,18 @@ mod tests {
         }
     }
 
+    fn cand_in(group: Group, text: &str) -> Candidate {
+        let key = match group {
+            Group::Sessions => ItemKey::Session(text.into()),
+            _ => ItemKey::Command(text.into()),
+        };
+        Candidate {
+            key,
+            text: text.into(),
+            name_start: 0,
+        }
+    }
+
     fn file(path: &str) -> Candidate {
         Candidate {
             key: ItemKey::File {
@@ -383,8 +464,12 @@ mod tests {
         }
     }
 
+    fn q(input: &str) -> Query {
+        Query::parse(Mode::Files, input)
+    }
+
     #[test]
-    fn the_files_scope_keeps_only_files() {
+    fn the_files_scope_keeps_sessions_and_files() {
         let groups = [
             Group::Sessions,
             Group::Files,
@@ -395,21 +480,34 @@ mod tests {
             .into_iter()
             .filter(|g| Scope::Files.allows(*g))
             .collect();
-        assert_eq!(allowed, [Group::Files]);
+        assert_eq!(allowed, [Group::Sessions, Group::Files]);
+        assert!(groups.into_iter().all(|g| !Scope::Text.allows(g)));
     }
 
     #[test]
-    fn queries_parse_their_prefix() {
-        let q = Query::parse("refund");
-        assert_eq!((q.scope, q.text.as_str()), (Scope::All, "refund"));
-        let q = Query::parse(">  ref ");
-        assert_eq!((q.scope, q.text.as_str()), (Scope::Commands, "ref"));
-        let q = Query::parse("@ref");
-        assert_eq!((q.scope, q.text.as_str()), (Scope::Symbols, "ref"));
-        let q = Query::parse("  ");
-        assert_eq!((q.scope, q.text.as_str()), (Scope::All, ""));
-        let q = Query::parse(">");
-        assert_eq!((q.scope, q.text.as_str()), (Scope::Commands, ""));
+    fn queries_parse_their_prefix_in_files_mode() {
+        let parsed = |input: &str| {
+            let query = q(input);
+            (query.scope, query.text)
+        };
+        assert_eq!(parsed("refund"), (Scope::Files, "refund".into()));
+        assert_eq!(parsed(">  ref "), (Scope::Commands, "ref".into()));
+        assert_eq!(parsed("@ref"), (Scope::Symbols, "ref".into()));
+        assert_eq!(parsed("%x"), (Scope::Text, "x".into()));
+        assert_eq!(parsed("#x"), (Scope::Sessions, "x".into()));
+        assert_eq!(parsed("?"), (Scope::Help, "".into()));
+        assert_eq!(parsed("  "), (Scope::Files, "".into()));
+        assert_eq!(parsed(">"), (Scope::Commands, "".into()));
+    }
+
+    #[test]
+    fn the_other_modes_ignore_prefixes_or_strip_only_theirs() {
+        let query = Query::parse(Mode::Commands, ">set");
+        assert_eq!((query.scope, query.text.as_str()), (Scope::Commands, "set"));
+        let query = Query::parse(Mode::Commands, "set");
+        assert_eq!((query.scope, query.text.as_str()), (Scope::Commands, "set"));
+        let query = Query::parse(Mode::Recent, ">x");
+        assert_eq!((query.scope, query.text.as_str()), (Scope::Recent, ">x"));
     }
 
     #[test]
@@ -454,7 +552,7 @@ mod tests {
 
     #[test]
     fn matches_in_the_file_name_rank_first() {
-        let q = Query::parse("refund");
+        let q = q("refund");
         let files = [file("src/refunds_old/mod.rs"), file("tests/refund.rs")];
         let ranked = rank(&q, &[(Group::Files, &files)]);
         assert_eq!(ranked[0].key, files[1].key);
@@ -462,9 +560,9 @@ mod tests {
 
     #[test]
     fn ties_go_to_the_shorter_then_alphabetical() {
-        let q = Query::parse("ab");
+        let query = Query::parse(Mode::Commands, "ab");
         let c = [cand("abz"), cand("ab"), cand("aby")];
-        let ranked: Vec<_> = rank(&q, &[(Group::Commands, &c)])
+        let ranked: Vec<_> = rank(&query, &[(Group::Commands, &c)])
             .into_iter()
             .map(|r| r.key)
             .collect();
@@ -475,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_come_in_order_capped_and_scoped() {
+    fn groups_are_capped_and_scoped() {
         let many: Vec<_> = (0..80).map(|i| file(&format!("f{i}.rs"))).collect();
         let sessions = [cand("fix")];
         let commands = [cand("find")];
@@ -484,15 +582,13 @@ mod tests {
             (Group::Files, &many),
             (Group::Sessions, &sessions),
         ];
-        let ranked = rank(&Query::parse("f"), &sources);
-        assert_eq!(ranked.len(), 1 + GROUP_LIMIT + 1);
-        assert_eq!(ranked[0].group, Group::Sessions);
-        assert_eq!(ranked[1].group, Group::Files);
-        assert_eq!(ranked.last().unwrap().group, Group::Commands);
+        let ranked = rank(&q("f"), &sources);
+        assert_eq!(ranked.len(), 1 + GROUP_LIMIT);
+        assert!(ranked.iter().all(|r| r.group != Group::Commands));
 
-        let ranked = rank(&Query::parse(">f"), &sources);
+        let ranked = rank(&q(">f"), &sources);
         assert!(ranked.iter().all(|r| r.group == Group::Commands));
-        assert_eq!(rank(&Query::parse("@f"), &sources), []);
+        assert_eq!(rank(&q("@f"), &sources), []);
     }
 
     #[test]
@@ -500,7 +596,7 @@ mod tests {
         let first = [file("src/other.rs"), file("x/refund_old.rs")];
         let second = [file("tests/refund.rs")];
         let sources: [(Group, &[Candidate]); 2] = [(Group::Files, &first), (Group::Files, &second)];
-        let ranked = rank(&Query::parse("refund"), &sources);
+        let ranked = rank(&q("refund"), &sources);
         assert_eq!(ranked.len(), 2);
         assert_eq!(ranked[0].key, second[0].key);
     }
@@ -508,27 +604,82 @@ mod tests {
     #[test]
     fn an_empty_query_keeps_the_source_order() {
         let c = [cand("b"), cand("a")];
-        let ranked = rank(&Query::parse(">"), &[(Group::Commands, &c)]);
+        let ranked = rank(&q(">"), &[(Group::Commands, &c)]);
         assert_eq!(ranked[0].key, c[0].key);
         assert_eq!(ranked[1].key, c[1].key);
     }
 
     #[test]
-    fn recents_keep_their_order_within_groups_and_skip_the_missing() {
+    fn files_scope_merges_sessions_and_files_by_score() {
+        let sessions = [cand_in(Group::Sessions, "orders")];
+        let files = [file("src/orders.rs"), file("orders")];
+        let sources: [(Group, &[Candidate]); 2] =
+            [(Group::Files, &files), (Group::Sessions, &sessions)];
+        let ranked = rank(&q("ord"), &sources);
+        assert_eq!(ranked.len(), 3);
+        // A session and a file named alike tie on score: the session first.
+        assert_eq!(ranked[0].group, Group::Sessions);
+        assert_eq!(ranked[1].key, files[1].key);
+        assert_eq!(ranked[2].key, files[0].key);
+        // A file that scores higher than a session is listed above it.
+        let sessions = [cand_in(Group::Sessions, "reorder the dials")];
+        let ranked = rank(
+            &q("ord"),
+            &[(Group::Files, &files), (Group::Sessions, &sessions)],
+        );
+        assert_eq!(ranked[0].group, Group::Files);
+        assert_eq!(ranked[2].group, Group::Sessions);
+    }
+
+    #[test]
+    fn sessions_and_files_are_each_capped_before_merging() {
+        let many: Vec<_> = (0..80).map(|i| file(&format!("f{i}.rs"))).collect();
+        let sessions: Vec<_> = (0..80)
+            .map(|i| cand_in(Group::Sessions, &format!("f{i}")))
+            .collect();
+        let ranked = rank(
+            &q("f"),
+            &[(Group::Files, &many), (Group::Sessions, &sessions)],
+        );
+        assert_eq!(ranked.len(), 2 * GROUP_LIMIT);
+    }
+
+    #[test]
+    fn recents_keep_their_stored_order_across_kinds_and_skip_the_missing() {
         let recents = [
             ItemKey::Command("c1".into()),
             ItemKey::Session("gone".into()),
             ItemKey::Session("s1".into()),
+            ItemKey::File {
+                folder: "/w".into(),
+                path: "a.rs".into(),
+            },
             ItemKey::Command("c2".into()),
         ];
-        let order = recent_order(Scope::All, &recents, |k| k != &recents[1]);
+        let order = recent_order(Scope::Files, &recents, |k| k != &recents[1]);
         let keys: Vec<_> = order.iter().map(|r| r.key.clone()).collect();
-        assert_eq!(
-            keys,
-            [recents[2].clone(), recents[0].clone(), recents[3].clone()]
-        );
+        assert_eq!(keys, [recents[2].clone(), recents[3].clone()]);
         let order = recent_order(Scope::Commands, &recents, |_| true);
         assert_eq!(order.len(), 2);
+        assert!(recent_order(Scope::Help, &recents, |_| true).is_empty());
+    }
+
+    #[test]
+    fn commands_list_the_recent_ones_first_then_the_table() {
+        let c = |id: &str| ItemKey::Command(id.into());
+        let all = [c("a"), c("b"), c("c"), c("d")];
+        let recents = [
+            c("c"),
+            ItemKey::Session("s".into()),
+            c("gone"),
+            c("a"),
+            c("c"),
+        ];
+        assert_eq!(
+            command_order(&recents, &all),
+            [c("c"), c("a"), c("b"), c("d")]
+        );
+        assert_eq!(command_order(&[], &all), all);
     }
 
     #[test]
@@ -557,7 +708,7 @@ mod tests {
             .collect();
         for query in ["refund", "f12345", "c3/m7", "zzz"] {
             let start = std::time::Instant::now();
-            let ranked = rank(&Query::parse(query), &[(Group::Files, &files)]);
+            let ranked = rank(&q(query), &[(Group::Files, &files)]);
             let took = start.elapsed();
             eprintln!("{query}: {} results in {took:?}", ranked.len());
             assert!(took.as_millis() < 200, "{query} took {took:?}");

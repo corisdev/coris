@@ -147,6 +147,7 @@ impl Shell {
         self.editors.update(cx, |editors, cx| editors.close_all(cx));
         self.center = CenterTab::Chat;
         self.previous = CenterTab::Chat;
+        self.nav.clear();
         let old = std::mem::replace(&mut self.workspace, workspace);
         startup::adopt(&mut self.settings, &self.state, &old, &self.workspace);
         self.general.forget_missing(&self.workspace);
