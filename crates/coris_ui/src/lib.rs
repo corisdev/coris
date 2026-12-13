@@ -235,6 +235,8 @@ pub struct Shell {
     agents: Entity<agent_sessions::AgentSessions>,
     /// The session whose row menu is open.
     session_menu: Option<coris_agent::SessionId>,
+    /// Session groups folded in the sidebar, by `sessions::group_key`.
+    collapsed_sessions: BTreeSet<String>,
     /// The session history popover, while open (`027` US7).
     history: Option<history::History>,
     /// The agent whose usage popover is open (`ec65498`).
@@ -382,6 +384,7 @@ impl Shell {
             right: RightTab::Files,
             agents,
             session_menu: None,
+            collapsed_sessions: BTreeSet::new(),
             history: None,
             agent_usage: None,
             split: None,

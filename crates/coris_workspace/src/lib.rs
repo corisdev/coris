@@ -211,6 +211,8 @@ pub struct Layout {
     pub active_tab: Option<usize>,
     /// The split of the center column (`011-split-view`), when open.
     pub split: Option<SplitLayout>,
+    /// Session groups folded in the sidebar, by folder root; "" is "Other".
+    pub collapsed_sessions: Vec<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }

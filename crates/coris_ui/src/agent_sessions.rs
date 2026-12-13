@@ -5708,6 +5708,36 @@ pub(crate) mod window_tests {
     }
 
     #[gpui_kit::test]
+    fn a_folder_group_folds_to_its_selected_session_and_stays_folded(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let first = start(cx, &o, "");
+        wait_idle(cx, &o, &first);
+        let second = start(cx, &o, "");
+        wait_idle(cx, &o, &second);
+        let row = |id: &SessionId| format!("session-{}", id.0);
+        click(cx, o.window, "session-group-0");
+        assert!(
+            present(cx, o.window, &row(&second)),
+            "the selected one stays"
+        );
+        assert!(!present(cx, o.window, &row(&first)));
+        let shell = o.shell.clone();
+        let saved = cx.update(|cx| {
+            let s = shell.read(cx);
+            let key = s.workspace.key().expect("a folder workspace");
+            s.state
+                .load_layout(&key)
+                .unwrap()
+                .unwrap()
+                .collapsed_sessions
+        });
+        assert_eq!(saved.len(), 1, "the fold is saved with the layout");
+        click(cx, o.window, "session-group-0");
+        assert!(present(cx, o.window, &row(&first)));
+        assert!(present(cx, o.window, &row(&second)));
+    }
+
+    #[gpui_kit::test]
     fn up_recalls_sent_messages_into_an_empty_composer(cx: &mut TestAppContext) {
         let o = open_with(cx, streaming(), "", |_| {});
         let id = start(cx, &o, "hello");
