@@ -111,7 +111,13 @@ impl Default for GeneralPage {
             agent_menu: false,
             update: UpdateCheck::NotChecked,
             release_source: Arc::new(fetch_releases),
-            notifier: Rc::new(send_system_notification),
+            // Tests never reach the system: a window test's background
+            // window would post a real, empty banner for every turn.
+            notifier: if cfg!(test) {
+                Rc::new(|_| {})
+            } else {
+                Rc::new(send_system_notification)
+            },
             sweeping: false,
             subscriptions: Vec::new(),
         }
