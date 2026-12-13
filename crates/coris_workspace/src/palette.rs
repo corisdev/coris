@@ -20,6 +20,8 @@ pub enum Scope {
     Commands,
     /// The query starts with `@`.
     Symbols,
+    /// Go to file: no prefix leads here.
+    Files,
 }
 
 impl Scope {
@@ -28,6 +30,7 @@ impl Scope {
             Scope::All => true,
             Scope::Commands => group == Group::Commands,
             Scope::Symbols => group == Group::Symbols,
+            Scope::Files => group == Group::Files,
         }
     }
 }
@@ -378,6 +381,21 @@ mod tests {
             text: path.into(),
             name_start: path.rfind('/').map_or(0, |i| i + 1),
         }
+    }
+
+    #[test]
+    fn the_files_scope_keeps_only_files() {
+        let groups = [
+            Group::Sessions,
+            Group::Files,
+            Group::Symbols,
+            Group::Commands,
+        ];
+        let allowed: Vec<_> = groups
+            .into_iter()
+            .filter(|g| Scope::Files.allows(*g))
+            .collect();
+        assert_eq!(allowed, [Group::Files]);
     }
 
     #[test]

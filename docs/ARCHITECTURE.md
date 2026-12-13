@@ -28,7 +28,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 |---|---|---|
 | `coris` | Binary. Starts the app. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
-| `coris_settings` | Settings schema and the three layers: user, workspace, project. | no |
+| `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching and recents. | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
@@ -116,6 +116,22 @@ commas, as Zed and VS Code read theirs; a `null` value means not set. Writing a
 setting edits the file's syntax tree, so only that key changes and comments,
 key order and indentation stay; a file that does not parse, or a read-only one,
 is not written. The workspace file is plain JSON, rewritten by Coris.
+
+### Keymap
+
+The base keymap ("VS Code", the only one) is whatever the modules bind at
+start: `coris_ui::keymap_view::init` runs last and keeps a snapshot of the
+window's bindings. `~/.config/coris/keymap.json`, user only, holds the user's
+differences as a JSON list of `{ keys, action, when }`, one entry per action,
+`action` being the GPUI action name. Applying clears GPUI's bindings, adds the
+snapshot without the actions the user rebinds, then the user's entries in file
+order, so an equally specific user binding wins. It runs at start, after each
+change on the Keymap page, and when the file changes on disk. Reading,
+writing, resolving rows against the defaults, conflicts (same keys, context
+empty, `Shell` or equal), filters, search and key caps live in
+`coris_settings::keymap`; the catalogue of listed commands, recording (a key
+interceptor, one second for a chord's second step) and the page live in
+`coris_ui`.
 
 ### Language servers, per project
 
@@ -218,7 +234,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
 | M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; tag, merge, reset, fetch and find from the graph, `023-graph-git-operations`; stashes and tags, `024-graph-stashes-tags`; interactive rebase, `025-interactive-rebase`; 3-way merge split off) | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; two sessions side by side in a split, `011-split-view`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
-| M7 | Command palette, keymap, themes, packaging for macOS and Linux (command palette **done**, `008-command-palette`; symbols wait for `019-lsp`) | installable builds |
+| M7 | Command palette, keymap, themes, packaging for macOS and Linux (command palette **done**, `008-command-palette`; symbols wait for `019-lsp`; keymap **done**, `017-settings-keymap`) | installable builds |
 
 The terminal comes before ACP because it gives a working agent at the lowest
 cost. Each milestone is specified under `specs/` before it is built; M1 is

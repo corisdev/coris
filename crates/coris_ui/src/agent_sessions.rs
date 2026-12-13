@@ -2070,7 +2070,7 @@ impl crate::Shell {
     }
 }
 
-gpui_kit::actions!(agent, [KeepAgentHunk, RejectAgentHunk]);
+gpui_kit::actions!(agent, [KeepAgentHunk, RejectAgentHunk, NewSession]);
 
 /// Keep / Reject the agent's hunk at the editor's cursor (US3a.4).
 #[cfg(target_os = "macos")]

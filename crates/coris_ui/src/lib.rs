@@ -25,6 +25,7 @@ mod git_panel;
 mod graph_view;
 mod history;
 mod icons;
+mod keymap_view;
 mod new_session;
 mod palette;
 mod rebase_view;
@@ -109,6 +110,29 @@ pub enum RightTab {
     Search,
 }
 
+gpui_kit::actions!(shell, [ToggleSessionsSidebar, ToggleRightSidebar]);
+
+/// ⌘B / Ctrl B and ⌘⌥B / Ctrl Alt B hide and show the sidebars (`017`).
+const SESSIONS_SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-b"
+} else {
+    "ctrl-b"
+};
+const RIGHT_SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-alt-b"
+} else {
+    "ctrl-alt-b"
+};
+
+/// With no key context, so both work wherever focus is; a focused terminal
+/// keeps them on Linux (`terminals::KEYS_FOR_PROGRAMS`).
+pub(crate) fn init_shell_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui_kit::KeyBinding::new(SESSIONS_SIDEBAR_KEY, ToggleSessionsSidebar, None),
+        gpui_kit::KeyBinding::new(RIGHT_SIDEBAR_KEY, ToggleRightSidebar, None),
+    ]);
+}
+
 /// Starts the application and blocks until it quits. `path` is a folder or a
 /// workspace file to open.
 pub fn run(path: Option<PathBuf>) {
@@ -128,6 +152,8 @@ pub fn run(path: Option<PathBuf>) {
             split::init(cx);
             settings_view::init(cx);
             palette::init(cx);
+            init_shell_keys(cx);
+            keymap_view::init(cx);
             open_main_window(Boot::open(path), cx);
         });
 }
@@ -242,6 +268,12 @@ pub struct Shell {
     /// A commit message asked of a session: its id, the repository root and
     /// where the session's entries stood when the prompt went (`004` FR-014).
     asked_message: Option<(coris_agent::SessionId, PathBuf, usize)>,
+    /// Hidden by Toggle sessions sidebar, and by Toggle right sidebar
+    /// outside a split, for the window's life (`017` research R9).
+    sessions_hidden: bool,
+    right_hidden: bool,
+    /// The Keymap page and `keymap.json` (`017`).
+    keymap: keymap_view::KeymapPage,
 }
 
 impl Shell {
@@ -363,6 +395,9 @@ impl Shell {
             palette_recent: Vec::new(),
             palette_symbols: Vec::new(),
             asked_message: None,
+            sessions_hidden: false,
+            right_hidden: false,
+            keymap: keymap_view::KeymapPage::default(),
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, _| {
             // Saved in the user's data, never in the folder (FR-019).
@@ -419,6 +454,7 @@ impl Shell {
         )
         .detach();
         shell.focus.focus(window, cx);
+        shell.init_keymap(window, cx);
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
@@ -557,8 +593,16 @@ impl Render for Shell {
         let split_sidebar = self.split.as_ref().map(|s| s.sidebar);
         let in_settings = self.center == CenterTab::Settings;
         let settings_body = in_settings.then(|| self.settings_body(cx));
-        let settings_status =
-            in_settings.then(|| self.settings.last_written().map(settings_view::short_path));
+        let keymap_written = self
+            .keymap
+            .written
+            .as_deref()
+            .filter(|_| self.settings_section == settings_view::SettingsSection::Keymap);
+        let settings_status = in_settings.then(|| {
+            keymap_written
+                .or(self.settings.last_written())
+                .map(settings_view::short_path)
+        });
         let pane_branches = self.pane_branches(cx);
         div()
             .id("shell")
@@ -585,6 +629,21 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &palette::OpenCommands, window, cx| {
                 this.open_palette_commands(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &palette::GoToFile, window, cx| {
+                this.open_palette_files(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &agent_sessions::NewSession, window, cx| {
+                    this.open_new_session(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ToggleSessionsSidebar, _, cx| {
+                this.sessions_hidden = !this.sessions_hidden;
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleRightSidebar, _, cx| this.toggle_right_sidebar(cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &agent_sessions::KeepAgentHunk, _, cx| {
                     if !this.keep_agent_hunk(cx) {
@@ -641,7 +700,9 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(sessions::render(self, cx))
+                    .when(!self.sessions_hidden, |row| {
+                        row.child(sessions::render(self, cx))
+                    })
                     .child(chat::render(
                         self.center,
                         &tabs,
@@ -658,15 +719,18 @@ impl Render for Shell {
                         &self.agents,
                         cx,
                     ))
-                    .when(split_sidebar != Some(false) && !in_settings, |row| {
-                        row.child(right_sidebar::render(
-                            self.right,
-                            &self.git,
-                            &self.files,
-                            &self.search,
-                            cx,
-                        ))
-                    }),
+                    .when(
+                        split_sidebar.unwrap_or(!self.right_hidden) && !in_settings,
+                        |row| {
+                            row.child(right_sidebar::render(
+                                self.right,
+                                &self.git,
+                                &self.files,
+                                &self.search,
+                                cx,
+                            ))
+                        },
+                    ),
             )
             .child(status_bar::render(
                 self.cursor_position(cx),
@@ -731,6 +795,18 @@ impl Shell {
         (tabs, file)
     }
 
+    /// Hides or shows the right sidebar; in a split, the split's own
+    /// sidebar (`011`), which the layout saves.
+    fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
+        if let Some(split) = &mut self.split {
+            split.sidebar = !split.sidebar;
+            self.save_layout(cx);
+        } else {
+            self.right_hidden = !self.right_hidden;
+        }
+        cx.notify();
+    }
+
     /// The banner under the title bar, if one is due: a settings file that
     /// does not parse, else something that went wrong at start.
     fn banner(&self, cx: &App) -> Option<banner::Banner> {
@@ -786,6 +862,8 @@ pub(crate) mod tests {
             split::init(cx);
             settings_view::init(cx);
             palette::init(cx);
+            init_shell_keys(cx);
+            keymap_view::init(cx);
         });
     }
 
