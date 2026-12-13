@@ -58,6 +58,42 @@ pub(crate) fn read(
     convert(repo, root, &diff, found, path, side, None)
 }
 
+/// The working tree and the index against `rev`, every changed file, with
+/// untracked ones (what an agent's "changes" mention sends). Read with
+/// `git2`, like every other diff here.
+pub(crate) fn to_rev(
+    repo: &git2::Repository,
+    root: &Path,
+    rev: &str,
+) -> Result<Vec<FileDiff>, GitError> {
+    let tree = repo
+        .revparse_single(rev)
+        .and_then(|o| o.peel_to_tree())
+        .map_err(git_error)?;
+    let mut options = DiffOptions::new();
+    options
+        .context_lines(3)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true);
+    let mut diff = repo
+        .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
+        .map_err(git_error)?;
+    diff.find_similar(None).map_err(git_error)?;
+    (0..diff.deltas().len())
+        .map(|i| {
+            let delta = diff.get_delta(i).expect("index from the same diff");
+            let path = delta
+                .new_file()
+                .path()
+                .or_else(|| delta.old_file().path())
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+            convert(repo, root, &diff, i, &path, DiffSide::Proposed, None)
+        })
+        .collect()
+}
+
 /// The trees a commit diff compares: the first parent's (none for a root
 /// commit) and the commit's.
 /// The changes of one commit against its first parent (research R6).

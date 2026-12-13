@@ -352,3 +352,34 @@ fn a_wrong_side_or_index_is_refused_without_running_git() {
         Err(GitError::Command(_))
     ));
 }
+
+#[test]
+fn diff_to_head_lists_staged_unstaged_and_untracked_changes() {
+    let f = Fixture::new();
+    f.write("a.txt", "one\n");
+    f.write("b.txt", "keep\n");
+    f.commit_all("init");
+    f.write("a.txt", "one\ntwo\n");
+    f.git(&["add", "a.txt"]);
+    f.write("a.txt", "one\ntwo\nthree\n");
+    f.write("c.txt", "new\n");
+    let diffs = f.repo.diff_to("HEAD").unwrap();
+    let mut names: Vec<_> = diffs.iter().map(|d| d.path.display().to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "c.txt"]);
+    let a = diffs.iter().find(|d| d.path == Path::new("a.txt")).unwrap();
+    assert_eq!((a.added, a.removed), (2, 0));
+    let patch = coris_git::patch_text(&diffs, 10_000);
+    assert!(
+        patch.contains("+three") && patch.contains("+new"),
+        "{patch}"
+    );
+}
+
+#[test]
+fn diff_to_a_missing_revision_is_an_error() {
+    let f = Fixture::new();
+    f.write("a.txt", "one\n");
+    f.commit_all("init");
+    assert!(f.repo.diff_to("no-such-branch").is_err());
+}
