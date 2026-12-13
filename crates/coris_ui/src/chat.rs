@@ -444,6 +444,8 @@ struct Item {
     header: Option<TurnHeader>,
     /// Before a completed compaction: the context no longer holds it.
     dimmed: bool,
+    /// The turn's last reply: its time stays visible (US2.3).
+    last_reply: bool,
 }
 
 /// The line that opens a finished turn's steps (US2.4).
@@ -718,6 +720,7 @@ pub(crate) fn chat(
                     entries.get(ix + 1).is_some_and(on_timeline),
                 )
             });
+            let last_reply = is_last_reply(entries, ix);
             Some(Item {
                 entry,
                 expanded: s.expanded.contains(&ix),
@@ -731,6 +734,7 @@ pub(crate) fn chat(
                 waiting: s.info.state == SessionState::NeedsApproval,
                 copied: s.copied == Some(ix),
                 header,
+                last_reply,
                 dimmed: entries[ix + 1..].iter().any(|e| {
                     matches!(
                         e,
@@ -1659,6 +1663,10 @@ fn entry_element(
             div()
                 .id(eid("entry", ix))
                 .group(group)
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Right,
+                    selection_menu_on(sid, true, shell),
+                )
                 .text_size(size(theme::TEXT_MESSAGE))
                 .line_height(size(theme::LINE_HEIGHT_MESSAGE))
                 .child(TextView::markdown(eid("agent-text", ix), text.clone()).selectable(true))
@@ -2016,7 +2024,8 @@ fn selection_overlay(
 }
 
 /// The toolbar under a message or reply: its time, Copy, and Edit when the
-/// message can be forked. It shows on hover.
+/// message can be forked. It shows on hover; the time of a turn's last
+/// reply always shows (US2.3).
 fn toolbar(
     ix: usize,
     at: u64,
@@ -2041,51 +2050,76 @@ fn toolbar(
             .hover(|b| b.bg(color(theme::ELEVATED)))
             .child(icon(token, theme::ICON_SIZE_SMALL, theme::MUTED))
     };
+    // The time stays visible on a turn's last reply; the rest shows on hover.
+    let hidden =
+        |b: gpui_kit::Div, group: SharedString| b.opacity(0.).group_hover(group, |s| s.opacity(1.));
+    let buttons = hidden(
+        div().flex().items_center().gap(size(theme::SPACE_4)),
+        group.clone(),
+    );
     div()
         .id(eid("toolbar", ix))
         .flex()
         .items_center()
         .gap(size(theme::SPACE_4))
-        .opacity(0.)
-        .group_hover(group, |s| s.opacity(1.))
         .when(!time.is_empty(), |b| {
-            b.child(
+            let time_box = if item.last_reply {
                 div()
-                    .id(eid("message-time", ix))
-                    .aria_label(time.clone())
-                    .text_size(size(theme::TEXT_SM))
-                    .text_color(color(theme::SUBTLE))
-                    .child(time)
-                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                    .test_support(),
+            } else {
+                hidden(div(), group.clone())
+            };
+            b.child(
+                time_box.child(
+                    div()
+                        .id(eid("message-time", ix))
+                        .aria_label(time.clone())
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::SUBTLE))
+                        .child(time)
+                        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                        .test_support(),
+                ),
             )
         })
         .child(
-            button(
-                "copy-message",
-                if item.copied {
-                    IconName::Check
-                } else {
-                    IconName::Copy
-                },
-            )
-            .on_click(act(shell, move |this, _, cx| {
-                this.agents
-                    .update(cx, |a, cx| a.copy_entry(&copy_sid, ix, cx));
-            }))
-            .test_support(),
-        )
-        .when(edit, |b| {
-            b.child(
-                button("edit-message", IconName::Pencil)
-                    .on_click(act(shell, move |this, window, cx| {
-                        this.edit_message(&edit_sid, ix, window, cx);
+            buttons
+                .child(
+                    button(
+                        "copy-message",
+                        if item.copied {
+                            IconName::Check
+                        } else {
+                            IconName::Copy
+                        },
+                    )
+                    .on_click(act(shell, move |this, _, cx| {
+                        this.agents
+                            .update(cx, |a, cx| a.copy_entry(&copy_sid, ix, cx));
                     }))
                     .test_support(),
-            )
-        })
+                )
+                .when(edit, |b| {
+                    b.child(
+                        button("edit-message", IconName::Pencil)
+                            .on_click(act(shell, move |this, window, cx| {
+                                this.edit_message(&edit_sid, ix, window, cx);
+                            }))
+                            .test_support(),
+                    )
+                }),
+        )
         .test_support()
         .into_any_element()
+}
+
+/// Whether entry `ix` is a reply with no later reply before the next
+/// message: its time stays visible (US2.3).
+fn is_last_reply(entries: &[Entry], ix: usize) -> bool {
+    matches!(entries.get(ix), Some(Entry::Agent { .. }))
+        && !entries[ix + 1..]
+            .iter()
+            .take_while(|e| !matches!(e, Entry::User { .. }))
+            .any(|e| matches!(e, Entry::Agent { .. }))
 }
 
 /// When a turn ended, in the given zone: the time under the turn
@@ -3246,7 +3280,42 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_tokens, turn_time};
+    use coris_agent::{Entry, SendState, TurnRecord};
+
+    use super::{compact_tokens, is_last_reply, turn_time};
+
+    #[test]
+    fn only_the_last_reply_before_the_next_message_keeps_its_time() {
+        let agent = |text: &str| Entry::Agent {
+            text: text.into(),
+            message_id: None,
+            at: 0,
+        };
+        let user = || Entry::User {
+            message: "ask".into(),
+            state: SendState::Sent,
+            at: 0,
+            message_id: None,
+            fork_cursor: None,
+            steered: false,
+        };
+        let end = Entry::TurnEnd {
+            at: 1,
+            record: TurnRecord::default(),
+        };
+        let entries = [
+            user(),
+            agent("looking"),
+            agent("done"),
+            end,
+            user(),
+            agent("next"),
+        ];
+        let pinned: Vec<bool> = (0..entries.len())
+            .map(|ix| is_last_reply(&entries, ix))
+            .collect();
+        assert_eq!(pinned, [false, false, true, false, false, true]);
+    }
 
     #[test]
     fn a_turn_end_reads_as_a_time_and_its_tooltip_has_the_date_and_zone() {

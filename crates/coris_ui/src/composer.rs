@@ -730,7 +730,7 @@ pub fn render(
         .test_support()
 }
 
-/// Paste: images and copied files attach; anything with text stays text.
+/// Paste: images and copied files attach; anything else with text stays text.
 fn paste_handler(
     id: &SessionId,
     cx: &mut Context<Shell>,
@@ -739,13 +739,6 @@ fn paste_handler(
     use gpui_kit::ClipboardEntry;
     let (id, shell) = (id.clone(), cx.entity().downgrade());
     move |item, window, cx| {
-        if let Some(text) = item.text() {
-            // Text copied from an open editor's selection becomes a range chip.
-            let id = id.clone();
-            return shell
-                .update(cx, |this, cx| this.paste_as_range(&id, &text, window, cx))
-                .unwrap_or(false);
-        }
         let mut handled = false;
         for entry in item.entries() {
             match entry {
@@ -773,7 +766,17 @@ fn paste_handler(
                 _ => {}
             }
         }
-        handled
+        if handled {
+            return true;
+        }
+        // Text copied from an open editor's selection becomes a range chip.
+        // Checked after files and images: a file copied in Finder also
+        // carries its name as text.
+        item.text().is_some_and(|text| {
+            shell
+                .update(cx, |this, cx| this.paste_as_range(&id, &text, window, cx))
+                .unwrap_or(false)
+        })
     }
 }
 
