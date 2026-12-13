@@ -19,13 +19,13 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - A "Git" page in Settings, between Permissions and Appearance, with the scope chips of General.
 - **Graph** settings, layered User → Workspace → folder with the dot, "From User" and Reset pattern of General: initial branches, show stashes, show tags, include reflog-only commits, first parent only. The Git Graph reads them (`024-graph-stashes-tags` for stashes and tags).
 - Per repository only (dimmed with a lock and "Pick a folder to edit" at User and Workspace scope): **User details** (`user.name`, `user.email`, inherited from the global Git config or set for the repository, with Remove), **Remotes** (fetch and push URLs, fetch, prune, edit, delete, Add remote), **Issue linking** and **Pull request creation**.
-- User details and remotes are written to the repository's `.git/config`; the rest to `<folder>/.coris/settings.toml` (the design says `.boron`, a name left from before the rebrand; confirm the folder name).
+- User details and remotes are written to the repository's `.git/config`; the Graph keys to the existing settings layers, at a folder `<folder>/.coris/settings.json` (the design's `.boron/settings.toml` is a name and format left from before the rebrand; research R1).
 - "Saved as" shows where a value will be written.
 - The gear of the Git Graph toolbar opens this page at the folder being viewed.
 
 ## User Scenarios & Testing
 
-1. **Given** Settings, **When** it opens, **Then** the navigation lists General, Permissions, Git, Appearance, Keymap.
+1. **Given** Settings, **When** it opens, **Then** the navigation lists General, Agents, Permissions, Git, Appearance, Keymap.
 2. **Given** the folder scope, **When** the user changes "First parent only", **Then** the Git Graph reloads showing only first-parent history.
 3. **Given** User scope, **When** the page shows User details, **Then** the fields are dimmed with a lock and "Pick a folder to edit".
 4. **Given** the gear in the graph toolbar, **When** pressed, **Then** the Git page opens with that repository's folder scope.
