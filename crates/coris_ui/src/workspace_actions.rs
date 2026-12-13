@@ -215,6 +215,9 @@ impl Shell {
         for file in files {
             changed |= self.settings.reload(&file);
         }
+        if self.keymap_file().parent() == Some(dir.as_path()) {
+            self.reload_keymap(cx);
+        }
         // A `.coris` folder may have appeared.
         let appeared = self.sync_settings_watches();
         for dir in appeared {

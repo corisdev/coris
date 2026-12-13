@@ -98,6 +98,7 @@ impl Shell {
                 let entries = self.agents.read(cx).registry().entries().to_vec();
                 agents_section(&entries, cx).into_any_element()
             }
+            SettingsSection::Keymap => self.keymap_page(cx),
             other => placeholder(other).into_any_element(),
         };
         div()
@@ -179,7 +180,7 @@ fn nav(current: SettingsSection, cx: &mut Context<Shell>) -> impl IntoElement {
 }
 
 /// A section's heading and description line.
-fn section_head(title: &'static str, description: &'static str) -> impl IntoElement {
+pub(crate) fn section_head(title: &'static str, description: &'static str) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -484,13 +485,16 @@ mod tests {
             "settings-nav-general",
             "settings-nav-permissions",
             "settings-nav-appearance",
-            "settings-nav-keymap",
         ] {
             click(cx, o.window, id);
             assert!(label(cx, o.window, id).ends_with("(current)"));
             assert!(present(cx, o.window, "settings-placeholder"));
             assert!(!present(cx, o.window, "settings-agents"));
         }
+        // Keymap has its page (`017`).
+        click(cx, o.window, "settings-nav-keymap");
+        assert!(present(cx, o.window, "keymap-page"));
+        assert!(!present(cx, o.window, "settings-placeholder"));
         click(cx, o.window, "settings-nav-agents");
         assert!(present(cx, o.window, "settings-agents"));
         assert!(!present(cx, o.window, "settings-placeholder"));

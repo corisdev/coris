@@ -186,7 +186,7 @@ fn edit_json(
 }
 
 /// Writes through a temporary file in the same folder and renames it.
-fn write_atomic(path: &Path, text: &str) -> Result<(), SettingsError> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), SettingsError> {
     let io = |source| SettingsError::Io {
         path: path.to_path_buf(),
         source,

@@ -33,7 +33,7 @@ use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip};
 use crate::{Shell, editing, graph_view, searching, settings_view, split, terminals};
 
-actions!(palette, [TogglePalette, OpenCommands]);
+actions!(palette, [TogglePalette, OpenCommands, GoToFile]);
 
 /// ⌘K on macOS, Ctrl K elsewhere (research R8).
 pub const TOGGLE_KEY: &str = if cfg!(target_os = "macos") {
@@ -49,12 +49,20 @@ pub const COMMANDS_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-shift-p"
 };
 
+/// ⌘P on macOS, Ctrl P elsewhere: the palette listing files only (`017`).
+pub const FILES_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-p"
+} else {
+    "ctrl-p"
+};
+
 /// With no key context, so both keys work from the editor and the composer.
 /// A focused terminal keeps them on Linux (`terminals::KEYS_FOR_PROGRAMS`).
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(TOGGLE_KEY, TogglePalette, None),
         KeyBinding::new(COMMANDS_KEY, OpenCommands, None),
+        KeyBinding::new(FILES_KEY, GoToFile, None),
     ]);
 }
 
@@ -82,7 +90,7 @@ const COMMANDS: &[PaletteCommand] = &[
         id: "agent.new_session",
         area: "Agent",
         name: "New session",
-        action: None,
+        action: Some(|| Box::new(crate::agent_sessions::NewSession)),
         available: always,
         run: |shell, window, cx| shell.open_new_session(window, cx),
     },
@@ -196,6 +204,8 @@ pub struct Palette {
     /// Where focus goes back on close (US1.6).
     pub(crate) restore: Option<FocusHandle>,
     cancel: Arc<AtomicBool>,
+    /// Go to file: a query with no prefix searches files only.
+    pub(crate) only_files: bool,
     _subscription: Subscription,
 }
 
@@ -266,6 +276,7 @@ impl Palette {
             scroll: ScrollHandle::new(),
             restore,
             cancel: Arc::new(AtomicBool::new(false)),
+            only_files: false,
             _subscription: subscription,
         };
         palette.refresh(cx);
@@ -295,12 +306,21 @@ impl Palette {
         }
     }
 
+    /// `text` as a query; with no prefix, Go to file keeps files only.
+    fn query_of(&self, text: &str) -> Query {
+        let mut query = Query::parse(text);
+        if self.only_files && query.scope == Scope::All {
+            query.scope = Scope::Files;
+        }
+        query
+    }
+
     /// Recomputes the results for the current query: the recents at once,
     /// a ranking on a worker thread otherwise.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
         self.seen = Some(text.clone());
-        let query = Query::parse(&text);
+        let query = self.query_of(&text);
         if query.text.is_empty() && query.scope != Scope::Commands {
             self.generation += 1;
             let results = recent_order(query.scope, &self.recents, |k| self.available(k));
@@ -542,7 +562,7 @@ impl Render for Palette {
         if self.seen.as_deref() != Some(self.text(cx).as_str()) {
             self.refresh(cx);
         }
-        let query = Query::parse(&self.text(cx));
+        let query = self.query_of(&self.text(cx));
         let searching = !query.text.is_empty() || query.scope == Scope::Commands;
         let results = self.results.clone();
         let mut list = div()
@@ -710,6 +730,20 @@ impl Shell {
         match self.palette.clone() {
             Some(palette) => palette.update(cx, |p, cx| p.set_query(">", window, cx)),
             None => self.open_palette(">", window, cx),
+        }
+    }
+
+    /// Ctrl P: the palette listing files only (`017`).
+    pub(crate) fn open_palette_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
+        self.open_palette("", window, cx);
+        if let Some(palette) = &self.palette {
+            palette.update(cx, |p, cx| {
+                p.only_files = true;
+                p.refresh(cx);
+            });
         }
     }
 

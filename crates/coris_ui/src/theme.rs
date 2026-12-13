@@ -518,3 +518,22 @@ pub const PALETTE_LIST_MAX_HEIGHT: f32 = 420.;
 /// The dimming behind the palette: black at 50%.
 pub const BACKDROP: u32 = 0x000000;
 pub const BACKDROP_ALPHA: f32 = 0.5;
+
+// Keymap page (`SettingsKeymap.dc.html`, `017-settings-keymap`).
+
+/// Between the scope line, heading, toolbar, table and footer.
+pub const KEYMAP_GAP: f32 = 18.;
+pub const KEYMAP_SEARCH_WIDTH: f32 = 300.;
+pub const KEYMAP_SEARCH_ICON: f32 = 14.;
+pub const KEYMAP_SEGMENT_HEIGHT: f32 = 24.;
+pub const KEYMAP_HEADER_HEIGHT: f32 = 30.;
+pub const KEYMAP_GROUP_HEIGHT: f32 = 26.;
+/// Including the row's bottom line.
+pub const KEYMAP_ROW_HEIGHT: f32 = 31.;
+pub const KEYMAP_ACTION_WIDTH: f32 = 270.;
+pub const KEYMAP_WHEN_WIDTH: f32 = 190.;
+pub const KEYMAP_SOURCE_WIDTH: f32 = 70.;
+pub const KEYMAP_LAST_WIDTH: f32 = 52.;
+pub const KEYMAP_KEY_SIZE: f32 = 20.;
+pub const KEYMAP_RECORDING_HEIGHT: f32 = 24.;
+pub const KEYMAP_DOT: f32 = 7.;

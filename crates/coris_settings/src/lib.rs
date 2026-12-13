@@ -10,6 +10,7 @@
 //! reloads a layer when its file changes, and writes one key to one layer
 //! without touching the rest of the file.
 
+pub mod keymap;
 mod layers;
 mod write;
 

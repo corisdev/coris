@@ -308,6 +308,11 @@ impl SettingsStore {
         self.last_written.as_deref()
     }
 
+    /// The user `settings.json`; other user files sit next to it.
+    pub fn user_file(&self) -> &Path {
+        &self.user.path
+    }
+
     /// Every file a layer is read from, for the caller to watch.
     pub fn watched_files(&self) -> Vec<PathBuf> {
         self.layers().map(|l| l.path.clone()).collect()

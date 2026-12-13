@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|palette[=query]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|keymap|palette[=query]]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -47,6 +47,12 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         crate::composer::init(cx);
         searching::init(cx);
         terminals::init(cx);
+        crate::graph_view::init(cx);
+        crate::split::init(cx);
+        crate::settings_view::init(cx);
+        crate::palette::init(cx);
+        crate::init_shell_keys(cx);
+        crate::keymap_view::init(cx);
     });
     let workspace = open_path(&folder.canonicalize().expect("the folder exists")).expect("opens");
     let user_dir = std::env::temp_dir().join("coris-shot");
@@ -69,6 +75,22 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .expect("the shot's settings");
     } else {
         let _ = std::fs::remove_file(&settings);
+    }
+    // `keymap`: one changed binding that clashes, as the design shows (`017`).
+    let keymap = user_dir.join("keymap.json");
+    if view == "keymap" {
+        let sidebar = if cfg!(target_os = "macos") {
+            "cmd-b"
+        } else {
+            "ctrl-b"
+        };
+        std::fs::write(
+            &keymap,
+            format!(r#"[ {{ "keys": "{sidebar}", "action": "palette::OpenCommands" }} ]"#),
+        )
+        .expect("the shot's keymap");
+    } else {
+        let _ = std::fs::remove_file(&keymap);
     }
     let mut shell = None;
     let window = cx
@@ -97,6 +119,15 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     }
     if view == "settings" {
         cx.update(|cx| shell.update(cx, |shell, cx| shell.open_settings(cx)));
+    }
+    if view == "keymap" {
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_settings(cx);
+                shell.select_settings_section(crate::settings_view::SettingsSection::Keymap, cx);
+                shell.start_recording("composer::NextMode", cx);
+            })
+        });
     }
     // `palette=query` opens the command palette on that query (`008`).
     if view == "palette" {
