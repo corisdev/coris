@@ -958,6 +958,9 @@ impl AgentSessions {
             fork_cursor: None,
             steered: false,
         });
+        // Sending brings the transcript back to its end, even when the user
+        // had scrolled up, so the message is seen at once.
+        session.list.set_follow_mode(FollowMode::Tail);
         let agent = session.info.agent_id.clone();
         if retitled {
             self.dirty.insert(id.clone());
@@ -4701,6 +4704,8 @@ pub(crate) mod window_tests {
         with(cx, o.window, |w, _| {
             assert!(w.try_find("not-sent-0".to_owned()).is_some());
         });
+        // Its text can still be copied.
+        assert!(present(cx, o.window, "copy-message-0"));
         click(cx, o.window, "retry-send-0");
         wait_until(cx, "the second line", |_| {
             log.calls()
@@ -5085,34 +5090,61 @@ pub(crate) mod window_tests {
         assert!(present(cx, o.window, &format!("sent-quote-{user}-0")));
     }
 
-    #[gpui_kit::test]
-    fn right_clicking_a_selection_in_a_reply_offers_quote(cx: &mut TestAppContext) {
+    /// Double-clicks the word at `at` in `id` (selecting it), then
+    /// right-clicks it.
+    fn select_and_right_click(cx: &mut TestAppContext, o: &Opened, id: &str, at: (f32, f32)) {
         use gpui_kit::MouseButton;
         use gpui_kit::test::ClickOptions;
+        let at = gpui_kit::point(gpui_kit::px(at.0), gpui_kit::px(at.1));
+        for options in [
+            ClickOptions::new().with_offset(at).with_count(2),
+            ClickOptions::new()
+                .with_offset(at)
+                .with_button(MouseButton::Right),
+        ] {
+            let id = id.to_owned();
+            with(cx, o.window, |w, cx| w.click_with_options(id, options, cx));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn right_clicking_a_selection_in_a_reply_offers_quote(cx: &mut TestAppContext) {
         let o = open_with(cx, slow(), "", |_| {});
         let id = start(cx, &o, "");
         wait_idle(cx, &o, &id);
         send(cx, &o, &id, "first");
         turn_done(cx, &o, &id);
         let reply = index_of(cx, &o, &id, |e| matches!(e, Entry::Agent { .. }));
-        let entry = format!("entry-{reply}");
-        let on_text = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(8.));
-        // A double click selects the word; a right click on it opens the menu.
-        for options in [
-            ClickOptions::new().with_offset(on_text).with_count(2),
-            ClickOptions::new()
-                .with_offset(on_text)
-                .with_button(MouseButton::Right),
-        ] {
-            let entry = entry.clone();
-            with(cx, o.window, |w, cx| {
-                w.click_with_options(entry, options, cx)
-            });
-            cx.run_until_parked();
-        }
+        select_and_right_click(cx, &o, &format!("entry-{reply}"), (4., 8.));
         assert!(present(cx, o.window, "selection-quote"));
         click(cx, o.window, "selection-quote");
         assert!(present(cx, o.window, "draft-quote-0"));
+    }
+
+    #[gpui_kit::test]
+    fn a_selection_in_a_sent_message_can_be_copied(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
+        // The bubble sits on the right; its text ends 14 px from its edge.
+        let entry = format!("entry-{user}");
+        let width = with(cx, o.window, |w, _| {
+            f32::from(w.find(entry.clone()).bounds().size.width)
+        });
+        let on_text = (
+            width - crate::theme::SPACE_14 - 6.,
+            crate::theme::SPACE_10 + 6.,
+        );
+        select_and_right_click(cx, &o, &entry, on_text);
+        assert!(present(cx, o.window, "selection-copy"));
+        assert!(!present(cx, o.window, "selection-quote"));
+        click(cx, o.window, "selection-copy");
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("first"));
     }
 
     #[gpui_kit::test]
@@ -5730,6 +5762,63 @@ pub(crate) mod window_tests {
                 .iter()
                 .any(|c| c == "session/prompt:please /review")
         });
+    }
+
+    #[gpui_kit::test]
+    fn sending_follows_the_end_again_after_scrolling_up(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let agents_entity = agents(cx, &o);
+        let following = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                agents_entity
+                    .read(cx)
+                    .session(&id)
+                    .unwrap()
+                    .list
+                    .is_following_tail()
+            })
+        };
+        // As if the user scrolled up.
+        cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .list
+                .set_follow_mode(FollowMode::Normal)
+        });
+        assert!(!following(cx));
+        send(cx, &o, &id, "first");
+        assert!(following(cx));
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_command_that_is_the_whole_message_sends_it(cx: &mut TestAppContext) {
+        let script = mention_script();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "hi");
+        turn_done(cx, &o, &id);
+        wait_until(cx, "the commands", |cx| {
+            present(cx, o.window, "composer-commands")
+        });
+        let composer = composer_of(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        type_in(cx, &o, "/rev");
+        assert!(present(cx, o.window, "commands-menu"));
+        press_key(cx, &o, "enter");
+        wait_until(cx, "the prompt", |_| {
+            log.calls().iter().any(|c| c == "session/prompt:/review")
+        });
+        assert_eq!(composer_text(cx, &composer), "");
+        assert_eq!(
+            user_texts(cx, &o, &id).last().map(String::as_str),
+            Some("/review")
+        );
     }
 
     #[gpui_kit::test]

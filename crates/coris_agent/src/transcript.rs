@@ -6,14 +6,15 @@ use crate::{Entry, SavedSession, SessionId, SessionInfo, SessionUsage};
 
 /// Longer user messages than this many lines are collapsed (FR-007).
 pub const COLLAPSE_AFTER_LINES: usize = 6;
-/// Lines kept at the top of a collapsed message.
+/// Lines kept at the top of a collapsed message, and at most at its end.
 const HEAD_LINES: usize = 2;
 
-/// A long message folded to its first lines, a count and its last line.
+/// A long message folded to its first lines, a count and its last
+/// sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collapsed {
     pub head: String,
-    /// The lines between the head and the last line.
+    /// The lines between the head and the last sentence.
     pub hidden: usize,
     pub last: String,
 }
@@ -196,16 +197,78 @@ fn tool_outcome(status: ToolStatus) -> &'static str {
 }
 
 /// The folded form of a long message; none when it fits in 6 lines.
-pub fn collapse(text: &str) -> Option<Collapsed> {
-    let lines: Vec<&str> = text.lines().collect();
+/// Lines are counted as drawn: a line longer than `columns` characters
+/// wraps at spaces, so one long paragraph collapses too. The end kept is
+/// the last sentence, at most 2 lines of it.
+pub fn collapse(text: &str, columns: usize) -> Option<Collapsed> {
+    let lines: Vec<String> = text
+        .trim_end()
+        .lines()
+        .flat_map(|line| wrap(line, columns.max(1)))
+        .collect();
     if lines.len() <= COLLAPSE_AFTER_LINES {
         return None;
     }
+    let tail = wrap(last_sentence(text.trim_end()), columns.max(1));
+    let kept = tail.len().clamp(1, HEAD_LINES);
+    let mut last = tail[tail.len() - kept..].join(" ");
+    if kept < tail.len() {
+        last.insert(0, '\u{2026}');
+    }
     Some(Collapsed {
         head: lines[..HEAD_LINES].join("\n"),
-        hidden: lines.len() - HEAD_LINES - 1,
-        last: lines[lines.len() - 1].to_owned(),
+        hidden: lines.len() - HEAD_LINES - kept,
+        last,
     })
+}
+
+/// A line broken at spaces into pieces of at most `columns` characters; a
+/// word longer than that is cut.
+fn wrap(line: &str, columns: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for word in line.split(' ') {
+        let mut word = word;
+        loop {
+            let used = current.chars().count();
+            let gap = usize::from(used > 0);
+            let len = word.chars().count();
+            if used + gap + len <= columns {
+                if gap == 1 {
+                    current.push(' ');
+                }
+                current.push_str(word);
+                break;
+            }
+            if used > 0 {
+                out.push(std::mem::take(&mut current));
+                continue;
+            }
+            let cut = word
+                .char_indices()
+                .nth(columns)
+                .map_or(word.len(), |(i, _)| i);
+            out.push(word[..cut].to_owned());
+            word = &word[cut..];
+            if word.is_empty() {
+                break;
+            }
+        }
+    }
+    out.push(current);
+    out
+}
+
+/// The last sentence of the text's last line: what follows its last ". ",
+/// "! " or "? ", or the whole line.
+fn last_sentence(text: &str) -> &str {
+    let line = text.lines().last().unwrap_or_default().trim();
+    let body = line.trim_end_matches(['.', '!', '?']);
+    ['.', '!', '?']
+        .iter()
+        .filter_map(|end| body.rfind(&format!("{end} ")))
+        .max()
+        .map_or(line, |at| line[at + 2..].trim_start())
 }
 
 #[cfg(test)]
@@ -315,15 +378,51 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        assert_eq!(collapse(&lines(6)), None);
+        assert_eq!(collapse(&lines(6), 80), None);
         assert_eq!(
-            collapse(&lines(7)),
+            collapse(&lines(7), 80),
             Some(Collapsed {
                 head: "l1\nl2".into(),
                 hidden: 4,
                 last: "l7".into(),
             })
         );
+    }
+
+    #[test]
+    fn one_long_paragraph_collapses_by_the_lines_it_wraps_to() {
+        // 8 sentences of 19 characters, wrapped at 20 columns: 8 lines.
+        let text = (1..=8)
+            .map(|i| format!("Sentence number {i}."))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(collapse(&text, 200), None);
+        assert_eq!(
+            collapse(&text, 20),
+            Some(Collapsed {
+                head: "Sentence number 1.\nSentence number 2.".into(),
+                hidden: 5,
+                last: "Sentence number 8.".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_long_last_sentence_keeps_its_last_two_lines() {
+        let text = format!(
+            "{}the end is one sentence that runs on and on",
+            "x\n".repeat(6)
+        );
+        let folded = collapse(&text, 16).expect("collapses");
+        // "the end is one" / "sentence that" / "runs on and on".
+        assert_eq!(folded.last, "\u{2026}sentence that runs on and on");
+        assert_eq!(folded.hidden, 6 + 3 - 2 - 2);
+    }
+
+    #[test]
+    fn wrapping_cuts_a_word_longer_than_the_line() {
+        assert_eq!(wrap("abcdefgh ij", 3), ["abc", "def", "gh", "ij"]);
+        assert_eq!(wrap("", 3), [""]);
     }
 
     #[test]
