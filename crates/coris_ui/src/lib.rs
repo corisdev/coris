@@ -432,6 +432,14 @@ impl Shell {
         cx.subscribe_in(
             &shell.git,
             window,
+            |this, _, event: &git_panel::OpenFile, window, cx| {
+                this.open_file(event.0.clone(), window, cx)
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &shell.git,
+            window,
             |this, _, event: &git_panel::StatusChanged, window, cx| {
                 this.git_page_status_changed(event.0, window, cx);
                 this.diffs_status_changed(event.0, cx);

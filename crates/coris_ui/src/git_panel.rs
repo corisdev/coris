@@ -149,6 +149,8 @@ pub struct RepoBlock {
     pub busy: bool,
     /// The running call is a fetch: the graph's Fetch button shows it.
     pub fetching: bool,
+    /// The running call is a sync: its button spins.
+    pub syncing: bool,
     /// The last failure, shown in the error dialog.
     pub error: Option<GitError>,
 }
@@ -176,6 +178,10 @@ pub struct OpenDiff {
     pub path: Option<PathBuf>,
     pub side: DiffSide,
 }
+
+/// A change row's Open file was pressed: the file's absolute path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenFile(pub PathBuf);
 
 /// A block's status was read again, so open diffs of it can read again too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +225,7 @@ pub struct BranchOpFinished {
 impl EventEmitter<OpenMerge> for GitPanel {}
 impl EventEmitter<TrustFolder> for GitPanel {}
 impl EventEmitter<OpenDiff> for GitPanel {}
+impl EventEmitter<OpenFile> for GitPanel {}
 impl EventEmitter<StatusChanged> for GitPanel {}
 impl EventEmitter<OpenBranchPicker> for GitPanel {}
 impl EventEmitter<OpenGraph> for GitPanel {}
@@ -522,6 +529,7 @@ fn block(name: String, source: Source) -> RepoBlock {
         draft: None,
         busy: false,
         fetching: false,
+        syncing: false,
         error: None,
     }
 }
@@ -732,6 +740,7 @@ impl GitPanel {
         let block = &mut self.repos[ix];
         block.busy = true;
         block.fetching = op == Op::Fetch;
+        block.syncing = op == Op::Sync;
         block.stale = false;
         block.error = None;
         cx.notify();
@@ -778,6 +787,7 @@ impl GitPanel {
         let block = &mut self.repos[ix];
         block.busy = false;
         block.fetching = false;
+        block.syncing = false;
         // A failed call leaves the files as they were, but the status read
         // after it is still the truth.
         if let Ok(status) = outcome.status.clone() {
@@ -1539,6 +1549,23 @@ impl GitPanel {
         );
         let reason = sync_tooltip(status);
         let counts = sync_counts(block);
+        let syncing = block.syncing;
+        let glyph = codicon(Codicon::Sync, theme::BRANCH_ICON_SIZE, theme::MUTED);
+        let glyph = if syncing {
+            gpui_kit::AnimationExt::with_animation(
+                glyph,
+                "sync-spinner",
+                gpui_kit::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                |svg, delta| {
+                    svg.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::percentage(
+                        delta,
+                    )))
+                },
+            )
+            .into_any_element()
+        } else {
+            glyph.into_any_element()
+        };
         let sync = div()
             .id(id(format!("sync-{name}")))
             .h(size(theme::ICON_BUTTON_SIZE_SMALL))
@@ -1552,23 +1579,27 @@ impl GitPanel {
             .text_color(color(theme::MUTED))
             .role(Role::Button)
             .aria_label(match counts {
+                _ if syncing => "Synchronizing Changes\u{2026}".to_owned(),
                 Some((behind, ahead)) => {
                     format!("Synchronize Changes, {behind} behind, {ahead} ahead")
                 }
                 None => "Synchronize Changes".to_owned(),
             })
-            .child(codicon(
-                Codicon::Sync,
-                theme::BRANCH_ICON_SIZE,
-                theme::MUTED,
-            ))
+            .child(glyph)
             .when_some(counts, |this, (behind, ahead)| {
                 this.child(format!("{behind}\u{2193} {ahead}\u{2191}"))
             })
             .tooltip(move |window, cx| {
-                Tooltip::new(reason.unwrap_or("Synchronize Changes")).build(window, cx)
+                let label = if syncing {
+                    "Synchronizing Changes\u{2026}"
+                } else {
+                    reason.unwrap_or("Synchronize Changes")
+                };
+                Tooltip::new(label).build(window, cx)
             });
         let sync = match reason {
+            // Running: the spinner shows it; another click would be dropped.
+            None if syncing => sync.cursor_default(),
             None => sync
                 .cursor_pointer()
                 .hover(|style| style.bg(color(theme::BORDER_STRONG)))
@@ -1970,6 +2001,7 @@ impl GitPanel {
             .child(div().flex_1());
         // Open file, Discard (Changes only) and the row's action show while
         // the pointer is on the row; at rest only the status letter shows.
+        let open_path = self.repos[ix].root.join(&path);
         let mut actions = div()
             .flex()
             .flex_shrink_0()
@@ -1982,7 +2014,10 @@ impl GitPanel {
                     "Open file",
                     small_icon(Codicon::GoToFile, theme::MUTED),
                 )
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(OpenFile(open_path.clone()));
+                }))
                 .test_support(),
             );
         if group == Group::Unstaged {
@@ -2670,6 +2705,22 @@ pub(crate) mod tests {
         repo.set_failing(false);
         click(cx, window, "git-refresh");
         assert!(!present(cx, window, "dialog"));
+    }
+
+    #[gpui_kit::test]
+    fn sync_shows_it_is_running_until_it_ends(cx: &mut TestAppContext) {
+        let (window, _) = open_sample(cx);
+        // Clicked, not yet finished: the button says so.
+        with(cx, window, |w, cx| w.click("sync-api", cx));
+        assert_eq!(
+            label(cx, window, "sync-api"),
+            "Synchronizing Changes\u{2026}"
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            label(cx, window, "sync-api"),
+            "Synchronize Changes, 0 behind, 1 ahead"
+        );
     }
 
     #[gpui_kit::test]
