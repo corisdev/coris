@@ -287,6 +287,32 @@ const COMMANDS: &[PaletteCommand] = &[
         },
         run: |shell, window, cx| shell.go_forward(window, cx),
     },
+    PaletteCommand {
+        id: "view.toggle_word_wrap",
+        category: "View",
+        name: "Toggle Word Wrap",
+        action: Some(|| Box::new(crate::editing::ToggleWordWrap)),
+        available: always,
+        run: |shell, window, cx| shell.toggle_word_wrap(window, cx),
+    },
+    PaletteCommand {
+        id: "markdown.toggle_preview",
+        category: "Markdown",
+        name: "Toggle Preview",
+        action: Some(|| Box::new(crate::editing::ToggleMarkdownPreview)),
+        available: |shell, cx| {
+            let markdown = shell
+                .active_doc()
+                .and_then(|id| shell.editors.read(cx).doc(id))
+                .is_some_and(|d| crate::editor::is_markdown(&d.path));
+            if markdown {
+                Ok(())
+            } else {
+                Err("the active tab is not a Markdown file")
+            }
+        },
+        run: |shell, window, cx| shell.toggle_markdown_preview(window, cx),
+    },
 ];
 
 /// How many recent folders and workspaces Recent mode lists.

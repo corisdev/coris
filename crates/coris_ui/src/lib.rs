@@ -308,7 +308,8 @@ impl Shell {
                 FilesEvent::AddFolder => this.pick_folder_to_add(window, cx),
                 FilesEvent::SaveWorkspace => this.save_as_dialog(window, cx),
                 FilesEvent::Changed => this.save_layout(cx),
-                FilesEvent::Open(path) => this.open_file(path.clone(), window, cx),
+                // From the Explorer a Markdown file opens rendered.
+                FilesEvent::Open(path) => this.open_file_preview(path.clone(), window, cx),
             },
         )
         .detach();
@@ -433,7 +434,7 @@ impl Shell {
             &shell.git,
             window,
             |this, _, event: &git_panel::OpenFile, window, cx| {
-                this.open_file(event.0.clone(), window, cx)
+                this.open_file_preview(event.0.clone(), window, cx)
             },
         )
         .detach();
@@ -547,6 +548,8 @@ impl Shell {
     ) {
         self.reload_settings_in(&event, cx);
         self.sync_editor_settings(cx);
+        self.editors
+            .update(cx, |e, cx| e.apply_word_wrap(window, cx));
         let agents = self.settings.agents();
         self.agents.update(cx, |a, cx| {
             a.set_user_agents(agents);
@@ -659,6 +662,16 @@ impl Render for Shell {
             .id("shell")
             .key_context(editing::CONTEXT)
             .on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_active(cx)))
+            .on_action(
+                cx.listener(|this, _: &editing::ToggleWordWrap, window, cx| {
+                    this.toggle_word_wrap(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &editing::ToggleMarkdownPreview, window, cx| {
+                    this.toggle_markdown_preview(window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &terminals::ShowTerminal, window, cx| {
                     this.show_terminal(window, cx)
@@ -853,6 +866,8 @@ impl Shell {
                 id,
                 agent,
                 crumbs: editor::breadcrumb(&roots, &doc.path),
+                markdown: editor::is_markdown(&doc.path).then_some(doc.preview),
+                dir: doc.path.parent().map(Path::to_path_buf).unwrap_or_default(),
                 state: doc.state.clone(),
                 notice: doc.notice,
                 counter: editors.match_counter(id, cx),
