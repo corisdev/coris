@@ -47,6 +47,7 @@ mod split;
 mod startup;
 mod status_bar;
 mod syntax;
+mod tab_menu;
 mod terminal_view;
 mod terminals;
 mod theme;
@@ -235,6 +236,8 @@ pub struct Shell {
     agents: Entity<agent_sessions::AgentSessions>,
     /// The session whose row menu is open.
     session_menu: Option<coris_agent::SessionId>,
+    /// The file tab whose right-click menu is open, and where.
+    tab_menu: Option<(editor::DocId, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Session groups folded in the sidebar, by `sessions::group_key`.
     collapsed_sessions: BTreeSet<String>,
     /// The session history popover, while open (`027` US7).
@@ -385,6 +388,7 @@ impl Shell {
             agents,
             session_menu: None,
             collapsed_sessions: BTreeSet::new(),
+            tab_menu: None,
             history: None,
             agent_usage: None,
             split: None,
@@ -833,6 +837,7 @@ impl Render for Shell {
             .when(self.agent_usage.is_some(), |this| {
                 this.child(agent_usage::backdrop(cx))
             })
+            .children(self.tab_menu.map(|(id, at)| tab_menu::render(id, at, cx)))
             .children(self.picker_overlay(cx))
             .children(self.palette_overlay(cx))
     }

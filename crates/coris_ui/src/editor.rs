@@ -1627,6 +1627,71 @@ mod tests {
         assert!(!present(cx, o.window, "file-view"));
     }
 
+    fn tab_labels(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+        cx.update(|cx| {
+            let (tabs, _) = o.shell.read(cx).file_tabs(cx);
+            tabs.into_iter().map(|t| t.label.to_string()).collect()
+        })
+    }
+
+    fn tab_menu(cx: &mut TestAppContext, o: &Opened, tab: u64, item: &str) {
+        let tab = format!("center-tab-file-{tab}");
+        with(cx, o.window, |w, cx| w.right_click(tab, cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "tab-menu"));
+        click(cx, o.window, item);
+        assert!(
+            !present(cx, o.window, "tab-menu"),
+            "a choice closes the menu"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_menu_closes_tabs_as_vs_code_does(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        for rel in ["main.rs", "other.rs", "src/mod.rs", "web/mod.rs"] {
+            open(cx, &o, rel);
+        }
+        tab_menu(cx, &o, 2, "tab-menu-close-right");
+        assert_eq!(tab_labels(cx, &o), vec!["main.rs", "other.rs"]);
+        assert_eq!(
+            cx.update(|cx| o.shell.read(cx).center),
+            CenterTab::File(DocId(2)),
+            "the active tab closed: the one the menu was on shows"
+        );
+        tab_menu(cx, &o, 2, "tab-menu-close-others");
+        assert_eq!(tab_labels(cx, &o), vec!["other.rs"]);
+        open(cx, &o, "main.rs");
+        type_text(cx, &o, 2, "// unsaved\n");
+        tab_menu(cx, &o, 2, "tab-menu-close-saved");
+        assert_eq!(tab_labels(cx, &o), vec!["other.rs"], "an unsaved tab stays");
+        tab_menu(cx, &o, 2, "tab-menu-close-all");
+        // The unsaved one is asked about first, as closing it alone would.
+        assert_eq!(tab_count(cx, &o), 1);
+        click(cx, o.window, "dialog-discard");
+        assert_eq!(tab_count(cx, &o), 0);
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_menu_copies_paths_and_reveals_the_file(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "src/mod.rs");
+        tab_menu(cx, &o, 1, "tab-menu-copy-relative-path");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        let rel = Path::new("src").join("mod.rs");
+        assert_eq!(copied.as_deref(), Some(rel.to_str().unwrap()));
+        tab_menu(cx, &o, 1, "tab-menu-copy-path");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        assert!(Path::new(&copied).is_absolute() && copied.ends_with(rel.to_str().unwrap()));
+        tab_menu(cx, &o, 1, "tab-menu-reveal");
+        let selected = cx.update(|cx| {
+            let files = o.shell.read(cx).files.read(cx);
+            files.selected().map(|(_, rel)| rel.to_path_buf())
+        });
+        assert_eq!(selected, Some(rel));
+        assert!(present(cx, o.window, "files-row-proj-src/mod.rs"));
+    }
+
     #[gpui_kit::test]
     fn open_files_come_back_in_order_with_the_active_one(cx: &mut TestAppContext) {
         let o = open_proj(cx, sample);

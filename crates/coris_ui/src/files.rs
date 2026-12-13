@@ -26,8 +26,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    Role, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
-    div, uniform_list,
+    Role, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, UniformListScrollHandle, Window, div, uniform_list,
 };
 
 use crate::git_panel::{kind_color, unique_names};
@@ -136,6 +136,9 @@ pub struct FilesPanel {
     title: String,
     new_entry: Option<NewEntryField>,
     menu_open: bool,
+    scroll: UniformListScrollHandle,
+    /// The selection still to scroll into view once its directories are read.
+    revealing: bool,
 }
 
 impl FilesPanel {
@@ -154,6 +157,8 @@ impl FilesPanel {
             title: String::new(),
             new_entry: None,
             menu_open: false,
+            scroll: UniformListScrollHandle::new(),
+            revealing: false,
         };
         panel.sync(workspace, settings, cx);
         panel
@@ -410,6 +415,45 @@ impl FilesPanel {
         }
     }
 
+    /// Opens the directories down to `path`, selects it and scrolls to it
+    /// ("Reveal in Explorer"). False when no folder of the workspace holds it.
+    pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self
+            .projects
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| path.starts_with(&v.root))
+            .max_by_key(|(_, v)| v.root.components().count())
+            .map(|(ix, _)| ix)
+        else {
+            return false;
+        };
+        let rel = path
+            .strip_prefix(&self.projects[ix].root)
+            .unwrap_or(path)
+            .to_path_buf();
+        let mut dir = PathBuf::new();
+        let mut dirs = vec![dir.clone()];
+        if let Some(parent) = rel.parent() {
+            for part in parent.components() {
+                dir.push(part);
+                dirs.push(dir.clone());
+            }
+        }
+        for dir in dirs {
+            if self.projects[ix].tree.expand(&dir) {
+                self.read(ix, dir, cx);
+            }
+        }
+        self.sync_watches(ix);
+        self.selected = Some((self.projects[ix].id, rel));
+        self.revealing = true;
+        self.rebuild();
+        cx.emit(FilesEvent::Changed);
+        cx.notify();
+        true
+    }
+
     pub fn select(&mut self, ix: usize, rel: &Path, cx: &mut Context<Self>) {
         self.selected = Some((self.projects[ix].id, rel.to_path_buf()));
         cx.emit(FilesEvent::Changed);
@@ -532,6 +576,15 @@ impl FilesPanel {
             }
         }
         self.lines = lines;
+        if self.revealing
+            && let Some((id, rel)) = &self.selected
+            && let Some(at) = self.lines.iter().position(|line| {
+                matches!(line, Line::Row(ix, row) if self.projects[*ix].id == *id && row.path == *rel)
+            })
+        {
+            self.revealing = false;
+            self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+        }
     }
 
     /// Refresh Explorer: every open directory and the git letters are read again.
@@ -1054,6 +1107,7 @@ impl Render for FilesPanel {
                         range.map(|at| this.render_line(at, cx)).collect::<Vec<_>>()
                     }),
                 )
+                .track_scroll(&self.scroll)
                 .flex_1()
                 .min_h_0(),
             )
