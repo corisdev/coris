@@ -19,6 +19,7 @@ use coris_workspace::palette::binding_label;
 
 use crate::Shell;
 use crate::agent_sessions::AgentSessions;
+use crate::icons::{Codicon, codicon};
 use crate::palette::{BACK_KEY, FORWARD_KEY};
 use crate::theme::{self, color, size};
 use crate::widgets::{chip, dot, icon};
@@ -28,6 +29,7 @@ pub fn render(
     workspace: &Workspace,
     agents: &Entity<AgentSessions>,
     (can_back, can_forward): (bool, bool),
+    (sessions_shown, right_shown): (bool, bool),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let (running, approvals) = {
@@ -120,6 +122,36 @@ pub fn render(
                 )
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(size(theme::SPACE_2))
+                        .child(layout_button(
+                            "toggle-sessions-sidebar",
+                            if sessions_shown {
+                                Codicon::LayoutSidebarLeft
+                            } else {
+                                Codicon::LayoutSidebarLeftOff
+                            },
+                            "Toggle Sessions Sidebar",
+                            crate::SESSIONS_SIDEBAR_KEY,
+                            cx,
+                            |this, cx| this.toggle_sessions_sidebar(cx),
+                        ))
+                        .child(layout_button(
+                            "toggle-right-sidebar",
+                            if right_shown {
+                                Codicon::LayoutSidebarRight
+                            } else {
+                                Codicon::LayoutSidebarRightOff
+                            },
+                            "Toggle Right Sidebar",
+                            crate::RIGHT_SIDEBAR_KEY,
+                            cx,
+                            |this, cx| this.toggle_right_sidebar(cx),
+                        )),
+                )
+                .child(
+                    div()
                         .id("title-settings")
                         .flex()
                         .cursor_pointer()
@@ -133,6 +165,34 @@ pub fn render(
                         .test_support(),
                 ),
         )
+}
+
+/// A button that hides or shows a sidebar, drawn filled while it shows, as
+/// VS Code's layout controls are; for a sidebar dragged closed (`003` US6).
+fn layout_button(
+    id: &'static str,
+    glyph: Codicon,
+    label: &'static str,
+    key: &'static str,
+    cx: &mut Context<Shell>,
+    toggle: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+) -> AnyElement {
+    let tip = format!("{label} ({})", binding_label(key));
+    div()
+        .id(id)
+        .size(size(theme::NAV_BUTTON_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .aria_label(label)
+        .cursor_pointer()
+        .hover(|style| style.bg(color(theme::ELEVATED)))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| toggle(this, cx)))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(codicon(glyph, theme::NAV_ICON_SIZE, theme::MUTED))
+        .test_support()
+        .into_any_element()
 }
 
 /// A Go Back or Go Forward button: dimmed, and not acting, when there is no

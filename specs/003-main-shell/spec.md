@@ -119,6 +119,7 @@ The developer drags the border between the sessions sidebar and the center, or b
 3. **Given** a drag below a sidebar's minimum, **When** the pointer is released, **Then** that sidebar snaps closed; a double-click on a border resets its sidebar to the default width.
 4. **Given** new widths, **When** the workspace is opened again, **Then** they are as the user left them (saved per workspace).
 5. **Given** the split between terminal and chat, and between merge panes (`032-merge-editor`), **When** they are resized, **Then** they use the same handle.
+6. **Given** the title bar, **When** it renders, **Then** two buttons before the Settings gear hide and show the sessions sidebar and the right sidebar, as ⌘B / Ctrl B and ⌘⌥B / Ctrl Alt B do (`017`), drawn as VS Code's layout controls: the Codicon `layout-sidebar-left` / `-right` while the sidebar shows, its `-off` form while hidden, with the action and its key as tooltip. A sidebar dragged closed comes back from them. (Added at the user's request, 2026-12-13; not in the design.)
 
 ### Edge Cases
 
