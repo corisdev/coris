@@ -107,7 +107,7 @@ The developer sees the workspace's name and size, how many agents run and how ma
 
 **Acceptance Scenarios**:
 
-1. **Given** the title bar, **When** it renders, **Then** the workspace chip (26 high) shows the workspace name in `foreground-bright` and "workspace · N folders ▾" in `muted`.
+1. ~~**Given** the title bar, **When** it renders, **Then** the workspace chip (26 high) shows the workspace name in `foreground-bright` and "workspace · N folders ▾" in `muted`.~~ Removed by design `de6c5d2`: the workspace name is in the command center (`008-command-palette`, User Story 4) and the workspace actions in the File menu (`035-menu-bar`).
 2. **Given** sessions running and waiting, **When** the title bar renders, **Then** it shows "N agents running" with an `agent` dot and "N needs approval" with `approval-border` and `agent` text.
 3. **Given** the AGENTS block at the bottom of the sessions sidebar, **When** the user presses "+ Add", **Then** Settings opens at the Agents section.
 4. **Given** the Files tab, **When** the user presses "+ Add folder to workspace", **Then** the system folder dialog opens, and the chosen folder is added to the workspace as `001-app-shell` User Story 2 requires: it appears in the Files tab, the sessions sidebar and the Changes tab.
@@ -192,7 +192,6 @@ The design names these controls but does not draw what they open. They render wi
 
 | Control | Where | Spec it would extend |
 |---|---|---|
-| Workspace chip menu ("workspace · N folders ▾") | Title bar | this spec |
 | Model selector menu | Composer | this spec |
 | Commands button ("Commands") | Composer | this spec |
 | Dictate button ("Dictate") | Composer | this spec |

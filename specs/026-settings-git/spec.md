@@ -8,7 +8,7 @@
 
 **Input**: The new Settings page "Git" and the gear at the end of the Git Graph toolbar. Depends on `007-settings` and `005-git-graph`.
 
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`
+**Design reference**: `corisdev/coris-design` @ `b0b3d17` (synced 2026-12-13: its screens changed since `26e4c8c` only in the shared chrome — sessions sidebar `ec65498`/`4ec2942`/`f8046e5`, command center `de6c5d2`, Tasks and Timeline icons `51bedab`, menu labels `b0b3d17` — owned by `027`, `003`, `008`, `033`, `034`, `035`)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 

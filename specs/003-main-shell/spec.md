@@ -4,13 +4,15 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented (the visual check against the design and the quickstart walk are still to do, T028 and T029)
+**Status**: Implemented (the visual check against the design and the quickstart walk are still to do, T028 and T029); design `b0b3d17` specified, not built: User Stories 5 and 6, FR-009 to FR-011
 
 **Input**: Build the main window to the layout of the design's `Main` screen, with placeholder data. Depends on `002-rebrand-coris`.
 
 **Design reference**: `corisdev/coris-design` @ `0a29a70`
 
-**Screens**: `screens/Main.dc.html`, `screens/Tokens.dc.html`
+**Design sync pending**: `b0b3d17` (title bar after `de6c5d2` and `b0b3d17`, Tasks and Timeline icons `51bedab`, panel resizing `EditorDetails.dc.html` card 3 from `e26a2e6`); the Design reference moves there once User Stories 5 and 6 are built
+
+**Screens**: `screens/Main.dc.html`, `screens/Tokens.dc.html`; from `b0b3d17` also `screens/EditorDetails.dc.html` (card 3, resizing the panels)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -80,6 +82,44 @@ The right sidebar has three tabs. Files shows a tree, Changes shows the git pane
 2. **Given** the Files tab, **When** it renders, **Then** it shows the placeholder tree with folders before files.
 3. **Given** the Changes tab, **When** it renders, **Then** it shows the placeholder change list. The per-repository blocks and the Branches / Remotes / Stashes / Tags panel are a later feature.
 
+### User Story 5 - The title bar and the right icon bar of design `b0b3d17` (Priority: P2)
+
+*Not built yet. This story places the regions; what they do belongs to the specs named in each scenario.*
+
+The title bar drops the workspace chip and the "Jump to…" field: from left to right it holds the mark, the menu labels, the command center in the middle and the counters on the right. The right sidebar's icon bar gains Tasks and Timeline.
+
+**Why this priority**: Every screen of the design now has this frame; the specs that fill it need their slots.
+
+**Independent Test**: At 1440×900 on Linux, the title bar shows the mark, nine menu labels, the command center centred in the window, and the counters; at 1000 wide the labels fold into one ☰ button; the right icon bar has five icons in the design's order.
+
+**Acceptance Scenarios**:
+
+1. **Given** the title bar on Windows or Linux, **When** it renders, **Then** it shows the mark, then the labels File, Edit, Selection, View, Go, Session, Git, Terminal, Help (12.5 px, `foreground`, padding 4 × 7, radius 5), then the command center centred in the window, then the counters of `012-main-window-controls`; the menus themselves are `035-menu-bar`'s.
+2. **Given** a window narrower than 1100 px on Windows or Linux, **When** the title bar renders, **Then** the labels fold into one ☰ button (`035-menu-bar`).
+3. **Given** macOS, **When** the title bar renders, **Then** it has no menu labels (the menus are in the system menu bar) and keeps the system window buttons as today.
+4. **Given** the command center, **When** it renders, **Then** it is Go Back and Go Forward (26 × 26 icon buttons) and a 420-wide, 26-high box with a search icon and the name of the open folder or workspace ("<name> (Workspace)"), centred; its behavior is `008-command-palette`'s. The workspace chip and the "Ctrl K" hint are gone.
+5. **Given** the right sidebar's icon bar, **When** it renders, **Then** it holds Explorer, Search, Source Control, Tasks (play in a square) and Timeline (clock with an arrow), in that order; Tasks opens `033-tasks` and Timeline `034-timeline`.
+
+---
+
+### User Story 6 - Resize the three panels (Priority: P2)
+
+*`EditorDetails.dc.html` card 3. Not built yet.*
+
+The developer drags the border between the sessions sidebar and the center, or between the center and the right sidebar, to make room.
+
+**Why this priority**: A fixed 264 / 320 split does not fit every screen or task.
+
+**Independent Test**: Drag the right border to 400; reopen the workspace; the right sidebar is 400 wide. Drag it below 240; it closes. Double-click the border; it is 320 again.
+
+**Acceptance Scenarios**:
+
+1. **Given** either border, **When** the pointer rests on it for 150 ms, **Then** the 1 px line becomes a 3 px `primary` line and the cursor `col-resize`; the handle is 6 px wide around the line.
+2. **Given** a drag, **When** the border moves, **Then** a small label shows the width; the sessions sidebar stays within 200 – 420 (default 264), the right sidebar within 240 – 560 (default 320), and the center keeps at least 480.
+3. **Given** a drag below a sidebar's minimum, **When** the pointer is released, **Then** that sidebar snaps closed; a double-click on a border resets its sidebar to the default width.
+4. **Given** new widths, **When** the workspace is opened again, **Then** they are as the user left them (saved per workspace).
+5. **Given** the split between terminal and chat, and between merge panes (`032-merge-editor`), **When** they are resized, **Then** they use the same handle.
+
 ### Edge Cases
 
 - Below the design's minimum width (1180), the window MAY clip; no responsive layout is required.
@@ -98,10 +138,13 @@ The right sidebar has three tabs. Files shows a tree, Changes shows the git pane
 - **FR-006**: Tab selection in the center column and in the right sidebar MUST work. Every other control renders but has no effect.
 - **FR-007**: No agent, git, language server, terminal or file-system work is started by this feature.
 - **FR-008**: No new dependency is added. A design detail that the current component library cannot express is built as the nearest equivalent and recorded under "Deviations from the design".
+- **FR-009**: (design `b0b3d17`) The title bar MUST NOT show the workspace chip; the workspace name lives in the command center.
+- **FR-010**: (design `b0b3d17`) Panel widths MUST be saved per workspace with the workspace's state, not in a settings layer.
+- **FR-011**: (design `b0b3d17`) A sidebar closed by dragging MUST reopen at its last width from its toggle or its view's command.
 
 ### Out of scope
 
-Git panel details, Git Graph, Settings, New session dialog, Command palette, Welcome, Search results, Split view, resizable or collapsible panels, persisted layout.
+Git panel details, Git Graph, Settings, New session dialog, Command palette, Welcome, Search results, Split view. (Resizable panels and their saved widths were out of scope at `0a29a70`; design `b0b3d17` brings them in as User Story 6.)
 
 ### Deviations from the design
 
