@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|general[=user]|keymap|palette[=query]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|general[=user]|git[=user]|keymap|palette[=query]]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -126,7 +126,11 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 shell.open_settings(cx);
-                shell.select_settings_section(crate::settings_view::SettingsSection::General, cx);
+                shell.select_settings_section(
+                    crate::settings_view::SettingsSection::General,
+                    window,
+                    cx,
+                );
                 let folder = shell.workspace.projects.first().map(|p| p.root.clone());
                 if let (Some(root), false) = (folder, query == "user") {
                     shell.select_general_scope(
@@ -139,14 +143,31 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         })
         .expect("the window is open");
     }
+    // `git` shows the first folder's scope, `git=user` the locked
+    // per-repository groups (`026`).
+    if view == "git" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let folder = shell.workspace.projects.first().map(|p| p.root.clone());
+                let root = folder.filter(|_| query != "user");
+                shell.open_git_settings(root, window, cx);
+            })
+        })
+        .expect("the window is open");
+    }
     if view == "keymap" {
-        cx.update(|cx| {
+        cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 shell.open_settings(cx);
-                shell.select_settings_section(crate::settings_view::SettingsSection::Keymap, cx);
+                shell.select_settings_section(
+                    crate::settings_view::SettingsSection::Keymap,
+                    window,
+                    cx,
+                );
                 shell.start_recording("composer::NextMode", cx);
             })
-        });
+        })
+        .expect("the window is open");
     }
     // `palette=query` opens the command palette on that query (`008`).
     if view == "palette" {

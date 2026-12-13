@@ -1,6 +1,7 @@
 //! The Settings tab (`007-settings`): a navigation column and the page of the
-//! current section. Agents is built here; General (`general_view`) and
-//! Keymap (`keymap_view`) are pages of their own specs; the others read "Not
+//! current section. Agents is built here; General (`general_view`), Git
+//! (`git_settings_view`) and Keymap (`keymap_view`) are pages of their own
+//! specs; the others read "Not
 //! available yet" until theirs are built (research R5).
 
 use std::path::Path;
@@ -11,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, KeyBinding, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, actions, div,
+    TestSupportExt as _, Window, actions, div,
 };
 
 use crate::theme::{self, color, size};
@@ -40,15 +41,17 @@ pub enum SettingsSection {
     #[default]
     Agents,
     Permissions,
+    Git,
     Appearance,
     Keymap,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Agents,
         Self::Permissions,
+        Self::Git,
         Self::Appearance,
         Self::Keymap,
     ];
@@ -58,6 +61,7 @@ impl SettingsSection {
             Self::General => "General",
             Self::Agents => "Agents",
             Self::Permissions => "Permissions",
+            Self::Git => "Git",
             Self::Appearance => "Appearance",
             Self::Keymap => "Keymap",
         }
@@ -85,9 +89,13 @@ impl Shell {
     pub(crate) fn select_settings_section(
         &mut self,
         section: SettingsSection,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.settings_section = section;
+        if section == SettingsSection::Git {
+            self.read_git_page(window, cx);
+        }
         cx.notify();
     }
 
@@ -101,6 +109,7 @@ impl Shell {
             }
             SettingsSection::Keymap => self.keymap_page(cx),
             SettingsSection::General => self.general_page(cx),
+            SettingsSection::Git => self.git_page(cx),
             other => placeholder(other).into_any_element(),
         };
         div()
@@ -173,8 +182,8 @@ fn nav(current: SettingsSection, cx: &mut Context<Shell>) -> impl IntoElement {
                 .when(is_current, |row| row.bg(color(theme::SELECTED)))
                 .aria_label(label)
                 .child(section.label())
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.select_settings_section(section, cx)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select_settings_section(section, window, cx)
                 }))
                 .test_support()
         }))
@@ -494,6 +503,14 @@ mod tests {
             assert!(present(cx, o.window, "settings-placeholder"));
             assert!(!present(cx, o.window, "settings-agents"));
         }
+        // Git has its page (`026`), between Permissions and Appearance.
+        let y = |cx: &mut TestAppContext, id: &str| bounds(cx, o.window, id).origin.y;
+        let git = y(cx, "settings-nav-git");
+        assert!(y(cx, "settings-nav-permissions") < git);
+        assert!(git < y(cx, "settings-nav-appearance"));
+        click(cx, o.window, "settings-nav-git");
+        assert!(present(cx, o.window, "git-page"));
+        assert!(!present(cx, o.window, "settings-placeholder"));
         // Keymap has its page (`017`).
         click(cx, o.window, "settings-nav-keymap");
         assert!(present(cx, o.window, "keymap-page"));

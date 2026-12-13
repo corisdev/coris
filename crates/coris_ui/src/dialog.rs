@@ -12,7 +12,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use coris_git::{ResetMode, is_valid_tag_name};
+use coris_git::{RemoteEdit, ResetMode, is_valid_tag_name};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{AppContext as _, base::Disableable as _};
 
@@ -35,6 +35,8 @@ pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type TagAction = Rc<dyn Fn(String, Option<String>, &mut Window, &mut App)>;
 /// Reset's callback: the chosen mode.
 pub type ResetAction = Rc<dyn Fn(ResetMode, &mut Window, &mut App)>;
+/// Add remote and Edit remote's callback.
+pub type RemoteAction = Rc<dyn Fn(RemoteEdit, &mut Window, &mut App)>;
 /// A step that may refuse: `false` when it did nothing.
 type Attempt = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
@@ -663,6 +665,148 @@ pub fn add_tag(d: AddTag, window: &mut Window, cx: &mut App) {
         // Enter adds the tag when the name is valid. `submit` closes this
         // dialog itself, before the write may open the trust dialog, so the
         // answer here is always "keep": closing again would close that one.
+        .on_ok(move |_, window, cx| {
+            enter(window, cx);
+            false
+        })
+    });
+    name.update(cx, |name, cx| name.focus(window, cx));
+}
+
+/// Add remote (`current` is `None`) or Edit remote (`026` R8).
+pub struct RemoteForm {
+    pub current: Option<RemoteEdit>,
+    pub on_save: RemoteAction,
+}
+
+/// Name, Fetch URL and Push URL; the primary button stays disabled while the
+/// name or the fetch URL is blank. A blank push URL means "same as fetch".
+pub fn remote_form(d: RemoteForm, window: &mut Window, cx: &mut App) {
+    let RemoteForm { current, on_save } = d;
+    let field =
+        |placeholder: &'static str, value: Option<&str>, window: &mut Window, cx: &mut App| {
+            let value = value.unwrap_or_default().to_owned();
+            cx.new(|cx| {
+                let mut state = InputState::new(window, cx).placeholder(placeholder);
+                state.set_value(value, window, cx);
+                state
+            })
+        };
+    let name = field(
+        "Name",
+        current.as_ref().map(|c| c.name.as_str()),
+        window,
+        cx,
+    );
+    let fetch = field(
+        "Fetch URL",
+        current.as_ref().map(|c| c.fetch_url.as_str()),
+        window,
+        cx,
+    );
+    let push = field(
+        "Same as fetch URL",
+        current.as_ref().and_then(|c| c.push_url.as_deref()),
+        window,
+        cx,
+    );
+    let done = Rc::new(Cell::new(false));
+    let read = {
+        let (name, fetch, push) = (name.clone(), fetch.clone(), push.clone());
+        move |cx: &App| {
+            let text = |f: &gpui_kit::Entity<InputState>| f.read(cx).value().trim().to_owned();
+            let push = text(&push);
+            RemoteEdit {
+                name: text(&name),
+                fetch_url: text(&fetch),
+                push_url: (!push.is_empty()).then_some(push),
+            }
+        }
+    };
+    // Runs at most once: Enter in a field and the dialog's own Enter may
+    // both arrive.
+    let submit: Attempt = {
+        let read = read.clone();
+        Rc::new(move |window, cx| {
+            let edit = read(cx);
+            if done.get() || edit.name.is_empty() || edit.fetch_url.is_empty() {
+                return false;
+            }
+            done.set(true);
+            window.close_dialog(cx);
+            on_save(edit, window, cx);
+            true
+        })
+    };
+    let subscriptions: Vec<_> = [&name, &fetch, &push]
+        .into_iter()
+        .map(|state| {
+            let on_enter = submit.clone();
+            window.subscribe(
+                state,
+                cx,
+                move |_, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        on_enter(window, cx);
+                    }
+                    InputEvent::Change => window.refresh(),
+                    _ => {}
+                },
+            )
+        })
+        .collect();
+    let subscriptions = Rc::new(subscriptions);
+    let cancel_focus = cx.focus_handle();
+    let (title, confirm): (SharedString, SharedString) = match &current {
+        Some(c) => (format!("Edit remote {}", c.name).into(), "Save".into()),
+        None => ("Add remote".into(), "Add remote".into()),
+    };
+    let fields = (name.clone(), fetch, push);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let _keep = subscriptions.clone();
+        let edit = read(cx);
+        let valid = !edit.name.is_empty() && !edit.fetch_url.is_empty();
+        let labelled =
+            |label: &'static str, id: &'static str, state: &gpui_kit::Entity<InputState>| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(size(theme::SPACE_4))
+                    .child(
+                        div()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child(label),
+                    )
+                    .child(Input::new(state).id(id))
+            };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_8))
+            .child(labelled("Name", "dialog-remote-name", &fields.0))
+            .child(labelled("Fetch URL", "dialog-remote-fetch", &fields.1))
+            .child(labelled("Push URL", "dialog-remote-push", &fields.2));
+        let (click, enter) = (submit.clone(), submit.clone());
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            button("dialog-confirm", confirm.clone(), theme::PRIMARY)
+                .disabled(!valid)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    click(window, cx);
+                })
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Info,
+            title.clone(),
+            body.into_any_element(),
+            footer,
+        )
+        // `submit` closes this dialog before the write, which may open the
+        // trust dialog; closing again here would close that one.
         .on_ok(move |_, window, cx| {
             enter(window, cx);
             false

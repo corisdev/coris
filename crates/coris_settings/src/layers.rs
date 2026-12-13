@@ -817,4 +817,32 @@ mod tests {
         assert_eq!(sessions.branch_prefix, "me/");
         assert_eq!(sessions.run_in, crate::RunIn::Folder);
     }
+
+    #[test]
+    fn git_graph_keys_layer_and_an_unknown_branches_value_drops_its_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        user(
+            dir.path(),
+            r#"{ "git": { "graph": { "first_parent_only": false, "show_tags": false } } }"#,
+        );
+        let mut s = store(dir.path());
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "git": { "graph": { "first_parent_only": true } } }"#,
+        );
+        let web = project(
+            dir.path(),
+            "web",
+            r#"{ "git": { "graph": { "branches": "some", "show_tags": true } } }"#,
+        );
+        s.add_project(&api);
+        s.add_project(&web);
+        let graph = s.resolve(Some(&api)).git.graph;
+        assert!(graph.first_parent_only);
+        assert!(!graph.show_tags);
+        let graph = s.resolve(Some(&web)).git.graph;
+        assert_eq!(graph.branches, crate::GraphBranches::All);
+        assert!(!graph.show_tags);
+    }
 }

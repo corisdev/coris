@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use coris_git::{
     BranchChoice, ChangeKind, ChangeView, CommitId, DiffSide, FileChange, FileDiff, GitError,
-    Group, RebaseOutcome, RebasePlan, RebaseTodo, RefEntry, RefKind, RepoStatus, Repository,
-    ResetMode, Row, StashApplied, StashRef, StashScope, SwitchOutcome,
+    Group, IdentityField, RebaseOutcome, RebasePlan, RebaseTodo, RefEntry, RefKind, RemoteEdit,
+    RepoStatus, Repository, ResetMode, Row, StashApplied, StashRef, StashScope, SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -326,6 +326,19 @@ enum Op {
     },
     ContinueRebase,
     AbortRebase,
+    Config(ConfigOp),
+}
+
+/// What Settings → Git asks the panel to run (`026`): user details and
+/// remotes, with the trust check and error dialog of every other write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConfigOp {
+    SetIdentity(IdentityField, Option<String>),
+    AddRemote(RemoteEdit),
+    EditRemote(String, RemoteEdit),
+    RemoveRemote(String),
+    FetchRemote(String),
+    PruneRemote(String),
 }
 
 /// What the rebase screen asks the panel to run (`025-interactive-rebase`).
@@ -409,6 +422,14 @@ impl Op {
             Op::DiscardHunk(diff, hunk) => repo.discard_hunk(diff, *hunk),
             Op::CreateBranch { name, start } => repo.create_branch(name, start.as_deref()),
             Op::DropStash(stash) => repo.drop_stash(stash),
+            Op::Config(op) => match op {
+                ConfigOp::SetIdentity(field, value) => repo.set_identity(*field, value.as_deref()),
+                ConfigOp::AddRemote(remote) => repo.add_remote(remote),
+                ConfigOp::EditRemote(old, remote) => repo.edit_remote(old, remote),
+                ConfigOp::RemoveRemote(name) => repo.remove_remote(name),
+                ConfigOp::FetchRemote(name) => repo.fetch_remote(name),
+                ConfigOp::PruneRemote(name) => repo.prune_remote(name),
+            },
             Op::Switch(_)
             | Op::StashAndSwitch(_)
             | Op::MigrateAndSwitch(_)
@@ -452,6 +473,12 @@ impl Op {
                 | Op::Merge(_)
                 | Op::Reset(..)
                 | Op::Fetch
+                | Op::Config(
+                    ConfigOp::FetchRemote(_)
+                        | ConfigOp::PruneRemote(_)
+                        | ConfigOp::EditRemote(..)
+                        | ConfigOp::RemoveRemote(_)
+                )
                 | Op::ApplyStash(_)
                 | Op::PopStash(_)
                 | Op::DropStash(_)
@@ -924,6 +951,17 @@ impl GitPanel {
         self.run(ix, op, window, cx);
     }
 
+    /// A Settings → Git call for block `ix` (`026`).
+    pub(crate) fn run_config(
+        &mut self,
+        ix: usize,
+        op: ConfigOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(ix, Op::Config(op), window, cx);
+    }
+
     /// Fetch from the graph's toolbar: every remote of block `ix`.
     pub(crate) fn run_fetch(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.run(ix, Op::Fetch, window, cx);
@@ -1242,6 +1280,12 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::StartRebase { .. } => "Rebase did not start",
         Op::ContinueRebase => "Rebase did not continue",
         Op::AbortRebase => "Abort failed",
+        Op::Config(ConfigOp::SetIdentity(..)) => "Couldn\u{2019}t save the user details",
+        Op::Config(ConfigOp::AddRemote(_)) => "Couldn\u{2019}t add the remote",
+        Op::Config(ConfigOp::EditRemote(..)) => "Couldn\u{2019}t change the remote",
+        Op::Config(ConfigOp::RemoveRemote(_)) => "Couldn\u{2019}t delete the remote",
+        Op::Config(ConfigOp::FetchRemote(_)) => "Fetch failed",
+        Op::Config(ConfigOp::PruneRemote(_)) => "Prune failed",
         Op::Switch(_) | Op::StashAndSwitch(_) | Op::MigrateAndSwitch(_) | Op::ForceSwitch(_) => {
             "Couldn\u{2019}t switch branch"
         }

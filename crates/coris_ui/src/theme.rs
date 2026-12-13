@@ -563,3 +563,18 @@ pub const GENERAL_FIELD_WIDTH: f32 = 190.;
 pub const GENERAL_AGENT_MENU_WIDTH: f32 = 220.;
 /// A section a wider scope may not change.
 pub const GENERAL_LOCKED_OPACITY: f32 = 0.45;
+
+// Git page (`SettingsGit.dc.html`, `026-settings-git`).
+
+/// The right column (Remotes, Issue linking, Pull requests) to the left one.
+pub const GIT_RIGHT_COLUMN_FLEX: f32 = 1.35;
+pub const GIT_REMOTE_HEADER_HEIGHT: f32 = 28.;
+pub const GIT_REMOTE_ROW_HEIGHT: f32 = 52.;
+pub const GIT_REMOTE_FOOTER_HEIGHT: f32 = 40.;
+pub const GIT_REMOTE_NAME_WIDTH: f32 = 70.;
+/// The "fetch" and "push" labels before a URL.
+pub const GIT_REMOTE_URL_LABEL: f32 = 46.;
+pub const GIT_URL_LINE_HEIGHT: f32 = 19.;
+pub const GIT_ACTION_WIDTH: f32 = 24.;
+pub const GIT_ACTION_ICON: f32 = 14.;
+pub const GIT_BRANCHES_MENU_WIDTH: f32 = 200.;

@@ -43,7 +43,7 @@ pub enum GeneralScope {
 }
 
 impl GeneralScope {
-    fn scope(&self) -> Scope<'_> {
+    pub(crate) fn scope(&self) -> Scope<'_> {
         match self {
             Self::User => Scope::User,
             Self::Workspace => Scope::Workspace,
@@ -51,7 +51,7 @@ impl GeneralScope {
         }
     }
 
-    fn layer(&self) -> SettingsScope {
+    pub(crate) fn layer(&self) -> SettingsScope {
         match self {
             Self::User => SettingsScope::User,
             Self::Workspace => SettingsScope::Workspace,
@@ -198,7 +198,7 @@ fn save_keys() -> &'static str {
 }
 
 /// One row of a section.
-struct RowSpec {
+pub(crate) struct RowSpec {
     id: &'static str,
     name: &'static str,
     hint: String,
@@ -206,11 +206,14 @@ struct RowSpec {
     key: Option<&'static str>,
     control: AnyElement,
     /// Drawn instead of the plain hint (the update result with its link).
-    hint_element: Option<AnyElement>,
+    pub(crate) hint_element: Option<AnyElement>,
+    /// The dot and the origin text, for a row whose value is not a setting
+    /// (Git's user details, `026`).
+    pub(crate) marks: Option<(bool, Option<&'static str>)>,
 }
 
 impl RowSpec {
-    fn new(
+    pub(crate) fn new(
         id: &'static str,
         name: &'static str,
         hint: impl Into<String>,
@@ -224,6 +227,7 @@ impl RowSpec {
             key,
             control,
             hint_element: None,
+            marks: None,
         }
     }
 }
@@ -299,7 +303,9 @@ impl Shell {
     ) {
         self.general.scope = scope;
         self.general.agent_menu = false;
+        self.git_page.branches_menu = false;
         self.load_general_fields(window, cx);
+        self.read_git_page(window, cx);
         cx.notify();
     }
 
@@ -720,7 +726,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn folder_name(&self, root: &Path) -> String {
+    pub(crate) fn folder_name(&self, root: &Path) -> String {
         self.workspace
             .projects
             .iter()
@@ -729,7 +735,7 @@ impl Shell {
             .unwrap_or_else(|| root.display().to_string())
     }
 
-    fn scope_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn scope_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_file = self.settings.file(Scope::Workspace).is_some();
         let mut chips: Vec<(String, String, GeneralScope, bool)> = vec![
             (
@@ -802,7 +808,7 @@ impl Shell {
     }
 
     /// A caption and a card; a user-only section is locked at a wider scope.
-    fn general_section(
+    pub(crate) fn general_section(
         &self,
         id: &'static str,
         caption: &'static str,
@@ -868,7 +874,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn general_row(
+    pub(crate) fn general_row(
         &self,
         spec: RowSpec,
         first: bool,
@@ -886,6 +892,7 @@ impl Shell {
             Some(SettingsScope::Workspace) => "From Workspace",
             _ => "From User",
         });
+        let (here, from) = spec.marks.unwrap_or((here, from));
         let reset_key = origin.filter(|_| here).map(|(key, _)| key);
         let id = spec.id;
         let hint_label = spec.hint.clone();
@@ -1016,7 +1023,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn switch_row(
+    pub(crate) fn switch_row(
         &self,
         id: &'static str,
         name: &'static str,
@@ -1234,7 +1241,7 @@ impl Shell {
     }
 }
 
-fn column<const N: usize>(sections: [AnyElement; N]) -> impl IntoElement {
+pub(crate) fn column<const N: usize>(sections: [AnyElement; N]) -> impl IntoElement {
     div()
         .flex_1()
         .min_w_0()
@@ -1245,7 +1252,7 @@ fn column<const N: usize>(sections: [AnyElement; N]) -> impl IntoElement {
 }
 
 /// A chip with "▾", 26 high.
-fn dropdown_chip(id: &'static str, text: String) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(crate) fn dropdown_chip(id: &'static str, text: String) -> gpui_kit::Stateful<gpui_kit::Div> {
     chip()
         .id(id)
         .h(size(theme::FIELD_HEIGHT))
@@ -1259,7 +1266,11 @@ fn dropdown_chip(id: &'static str, text: String) -> gpui_kit::Stateful<gpui_kit:
 }
 
 /// A 190×26 text field in the code font.
-fn field(id: &'static str, state: Option<&Entity<InputState>>, cx: &Context<Shell>) -> AnyElement {
+pub(crate) fn field(
+    id: &'static str,
+    state: Option<&Entity<InputState>>,
+    cx: &Context<Shell>,
+) -> AnyElement {
     let mono = cx.global::<Fonts>().mono.clone();
     div()
         .id(id)

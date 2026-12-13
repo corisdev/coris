@@ -24,6 +24,7 @@ pub struct GraphWalker {
     stashes: HashMap<Oid, (StashMark, Oid)>,
     head: Option<Oid>,
     email: Option<String>,
+    first_parent: bool,
 }
 
 impl std::fmt::Debug for GraphWalker {
@@ -42,7 +43,7 @@ impl GraphWalker {
         root: &Path,
         options: &GraphOptions,
     ) -> Result<Self, GitError> {
-        let filter = options.filter.as_deref();
+        let filter = &options.filter;
         let remotes = options.remotes;
         // Stashes, newest first: (oid, mark, base).
         let mut stashed: Vec<(usize, Oid)> = Vec::new();
@@ -125,26 +126,41 @@ impl GraphWalker {
         let mut walk = repo.revwalk().map_err(git_error)?;
         walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
             .map_err(git_error)?;
-        match filter {
-            Some(name) => {
-                let found = repo
+        if options.first_parent {
+            walk.simplify_first_parent().map_err(git_error)?;
+        }
+        if filter.is_empty() {
+            if let Some(head) = head {
+                walk.push(head).map_err(git_error)?;
+            }
+            for tip in &tips {
+                walk.push(*tip).map_err(git_error)?;
+            }
+            // A stash made on a commit no branch reaches still shows.
+            for (_, _, base) in &stashed {
+                walk.push(*base).map_err(git_error)?;
+            }
+            if options.reflog
+                && let Ok(reflog) = repo.reflog("HEAD")
+            {
+                for entry in reflog.iter() {
+                    let oid = entry.id_new();
+                    if !oid.is_zero() && repo.find_commit(oid).is_ok() {
+                        walk.push(oid).map_err(git_error)?;
+                    }
+                }
+            }
+        } else {
+            for name in filter {
+                let tip = match repo
                     .find_branch(name, git2::BranchType::Local)
                     .or_else(|_| repo.find_branch(name, git2::BranchType::Remote))
-                    .map_err(git_error)?;
-                let tip = found.get().peel_to_commit().map_err(git_error)?;
-                walk.push(tip.id()).map_err(git_error)?;
-            }
-            None => {
-                if let Some(head) = head {
-                    walk.push(head).map_err(git_error)?;
-                }
-                for tip in &tips {
-                    walk.push(*tip).map_err(git_error)?;
-                }
-                // A stash made on a commit no branch reaches still shows.
-                for (_, _, base) in &stashed {
-                    walk.push(*base).map_err(git_error)?;
-                }
+                {
+                    Ok(found) => found.get().peel_to_commit().map_err(git_error)?.id(),
+                    Err(e) if name == "HEAD" => head.ok_or_else(|| git_error(e))?,
+                    Err(e) => return Err(git_error(e)),
+                };
+                walk.push(tip).map_err(git_error)?;
             }
         }
         let walked = walk.collect::<Result<Vec<_>, _>>().map_err(git_error)?;
@@ -181,6 +197,7 @@ impl GraphWalker {
             stashes,
             head,
             email,
+            first_parent: options.first_parent,
         })
     }
 
@@ -220,6 +237,7 @@ impl GraphWalker {
                 Some((_, base)) => vec![CommitId(base.to_string())],
                 None => commit
                     .parent_ids()
+                    .take(if self.first_parent { 1 } else { usize::MAX })
                     .map(|p| CommitId(p.to_string()))
                     .collect(),
             };

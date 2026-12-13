@@ -49,6 +49,51 @@ pub struct Settings {
     pub sessions: SessionSettings,
     pub notifications: NotificationSettings,
     pub updates: UpdateSettings,
+    pub git: GitSettings,
+}
+
+/// Which branches the Git Graph draws when it opens a repository (`026`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphBranches {
+    /// Every branch.
+    #[default]
+    All,
+    /// The current branch and the default branch.
+    CurrentAndMain,
+    /// The current branch, or HEAD when detached.
+    Current,
+}
+
+/// What the Git Graph shows (`026`), from every layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphSettings {
+    pub branches: GraphBranches,
+    pub show_stashes: bool,
+    pub show_tags: bool,
+    /// Commits only HEAD's reflog reaches.
+    pub include_reflog_commits: bool,
+    pub first_parent_only: bool,
+}
+
+impl Default for GraphSettings {
+    fn default() -> Self {
+        Self {
+            branches: GraphBranches::All,
+            show_stashes: true,
+            show_tags: true,
+            include_reflog_commits: false,
+            first_parent_only: false,
+        }
+    }
+}
+
+/// The Git page of Settings (`026`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitSettings {
+    pub graph: GraphSettings,
 }
 
 /// System notifications (`014`). User only.
@@ -294,6 +339,24 @@ mod tests {
         assert!(
             serde_json::from_str::<Settings>(r#"{"updates": {"channel": "nightly"}}"#).is_err()
         );
+    }
+
+    #[test]
+    fn the_git_graph_keys_have_defaults_and_parse() {
+        let graph = serde_json::from_str::<Settings>("{}").unwrap().git.graph;
+        assert_eq!(graph.branches, GraphBranches::All);
+        assert!(graph.show_stashes);
+        assert!(graph.show_tags);
+        assert!(!graph.include_reflog_commits);
+        assert!(!graph.first_parent_only);
+        for (text, value) in [
+            ("current_and_main", GraphBranches::CurrentAndMain),
+            ("current", GraphBranches::Current),
+        ] {
+            let json = format!(r#"{{"git": {{"graph": {{"branches": "{text}"}}}}}}"#);
+            let settings: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(settings.git.graph.branches, value);
+        }
     }
 
     #[test]

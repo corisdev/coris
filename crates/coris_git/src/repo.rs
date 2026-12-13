@@ -10,10 +10,22 @@ use std::process::{Command, Stdio};
 use crate::status::git_error;
 use crate::{
     BranchChoice, ChangeKind, CommitDiffs, CommitId, DiffSide, FileDiff, GitError, GraphOptions,
-    Group, Head, PlannedCommit, RebaseOutcome, RebasePlan, RebaseTodo, RefEntry, RefKind,
-    RepoStatus, Repository, ResetMode, StashApplied, StashRef, StashScope, StopReason,
-    SwitchOutcome, WorktreeInfo, branch, diff, rebase, refs, status, worktree,
+    Group, Head, Identity, IdentityField, PlannedCommit, RebaseOutcome, RebasePlan, RebaseTodo,
+    RefEntry, RefKind, RemoteEdit, RemoteInfo, RepoStatus, Repository, ResetMode, StashApplied,
+    StashRef, StashScope, StopReason, SwitchOutcome, WorktreeInfo, branch, diff, rebase, refs,
+    remote, status, worktree,
 };
+
+/// A remote name for commands that take no `--` before it: one that starts
+/// with `-` would be read as an option.
+fn remote_name(name: &str) -> Result<&str, GitError> {
+    if name.is_empty() || name.starts_with('-') {
+        return Err(GitError::Command(format!(
+            "'{name}' is not a valid remote name"
+        )));
+    }
+    Ok(name)
+}
 
 /// A repository on disk. Holds no open handle: every call opens it again, so
 /// one instance can be shared across threads (research R3).
@@ -994,6 +1006,79 @@ impl Repository for GitRepository {
             return Ok(false);
         };
         Ok(ours != theirs && repo.graph_descendant_of(theirs, ours).map_err(git_error)?)
+    }
+
+    fn identity(&self) -> Result<Identity, GitError> {
+        remote::identity(&self.repo()?)
+    }
+
+    fn set_identity(&self, field: IdentityField, value: Option<&str>) -> Result<(), GitError> {
+        let key = field.key();
+        match value {
+            Some(value) => self.run_git(&["config", "--local", key, value], None)?,
+            None if !self.identity()?.get(field).local => return Ok(()),
+            None => self.run_git(&["config", "--local", "--unset-all", key], None)?,
+        };
+        Ok(())
+    }
+
+    fn remotes(&self) -> Result<Vec<RemoteInfo>, GitError> {
+        remote::remotes(&self.repo()?)
+    }
+
+    fn add_remote(&self, remote: &RemoteEdit) -> Result<(), GitError> {
+        self.run_git(
+            &["remote", "add", "--", &remote.name, &remote.fetch_url],
+            None,
+        )?;
+        if let Some(push) = &remote.push_url {
+            self.run_git(
+                &["remote", "set-url", "--push", "--", &remote.name, push],
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn edit_remote(&self, old: &str, remote: &RemoteEdit) -> Result<(), GitError> {
+        let current = self
+            .remotes()?
+            .into_iter()
+            .find(|r| r.name == old)
+            .ok_or_else(|| GitError::Command(format!("No such remote '{old}'")))?;
+        let name = remote.name.as_str();
+        if name != old {
+            self.run_git(&["remote", "rename", "--", old, name], None)?;
+        }
+        if remote.fetch_url != current.fetch_url {
+            self.run_git(&["remote", "set-url", "--", name, &remote.fetch_url], None)?;
+        }
+        match (&remote.push_url, &current.push_url) {
+            (Some(push), was) if Some(push) != was.as_ref() => {
+                self.run_git(&["remote", "set-url", "--push", "--", name, push], None)?;
+            }
+            (None, Some(_)) => {
+                let key = format!("remote.{name}.pushurl");
+                self.run_git(&["config", "--local", "--unset-all", &key], None)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn remove_remote(&self, name: &str) -> Result<(), GitError> {
+        self.run_git(&["remote", "remove", "--", name], None)
+            .map(drop)
+    }
+
+    fn fetch_remote(&self, name: &str) -> Result<(), GitError> {
+        let name = remote_name(name)?;
+        self.run_git(&["fetch", "--quiet", name], None).map(drop)
+    }
+
+    fn prune_remote(&self, name: &str) -> Result<(), GitError> {
+        let name = remote_name(name)?;
+        self.run_git(&["remote", "prune", name], None).map(drop)
     }
 }
 

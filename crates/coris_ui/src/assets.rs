@@ -25,7 +25,11 @@ gpui_kit::assets::icon_assets!(
         RotateCcwClock,
         Gauge,
         GitBranch,
-        Lock
+        Lock,
+        CloudDownload,
+        Scissors,
+        Pencil,
+        Trash
     ]
 );
 
