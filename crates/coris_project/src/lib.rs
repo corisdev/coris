@@ -8,6 +8,7 @@
 
 mod create;
 pub mod doc;
+pub mod files;
 mod ignore_rules;
 mod read;
 pub mod search;

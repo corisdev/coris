@@ -29,8 +29,8 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project. | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state. | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents. | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching and recents. | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
@@ -78,6 +78,30 @@ in SQLite in the user data directory, not in the workspace file, so the file
 can be committed and shared. Trusted folders are kept there too and never in a
 settings layer, so a repository or a copied dotfile cannot declare a folder
 trusted.
+
+### Command palette
+
+Ctrl K (⌘K) opens one field over sessions, files, symbols and commands;
+Ctrl Shift P (⌘⇧P) opens it on `>`, commands only (`008-command-palette`).
+The logic is split by layer:
+
+- `coris_workspace::palette` parses the query (`>`, `@`), scores names with an
+  in-house subsequence matcher, ranks each group (best 50) and orders the
+  recent items. Items arrive as plain strings and paths (`ItemKey`,
+  `Candidate`), so the crate depends on no other core crate.
+- The state database keeps each workspace's ten most recent palette items
+  (`palette_recent`, schema 3); an empty query shows them.
+- `coris_project::files::list_files` walks a folder on worker threads with
+  the Search tab's ignore rules and hands paths over in batches.
+- `coris_ui::palette` builds the candidates from the shell (sessions, the
+  walked files, symbols, and a fixed table of commands whose bindings are
+  read from the window keymap), ranks on the background executor, keeps the
+  highlight on its item when results change, and acts on the chosen item.
+  The last finished walk of each folder is kept and shown at the next open
+  while a new walk runs.
+
+Symbols come only from running language servers; until `019-lsp` the group
+is empty. Opening the palette starts nothing.
 
 ### Settings
 
@@ -194,7 +218,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
 | M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; 3-way merge split off) | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; two sessions side by side in a split, `011-split-view`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
-| M7 | Command palette, keymap, themes, packaging for macOS and Linux | installable builds |
+| M7 | Command palette, keymap, themes, packaging for macOS and Linux (command palette **done**, `008-command-palette`; symbols wait for `019-lsp`) | installable builds |
 
 The terminal comes before ACP because it gives a working agent at the lowest
 cost. Each milestone is specified under `specs/` before it is built; M1 is

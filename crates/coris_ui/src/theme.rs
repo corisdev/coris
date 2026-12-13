@@ -505,3 +505,16 @@ pub fn terminal_palette() -> coris_terminal::Palette {
         selection: terminal_rgb(TERMINAL_SELECTION),
     }
 }
+
+/// Command palette (`008`, `CommandPalette.dc.html`): 640 wide, 96 from the
+/// top of the window, a 48-high input and 34-high rows.
+pub const PALETTE_WIDTH: f32 = 640.;
+pub const PALETTE_TOP: f32 = 96.;
+pub const PALETTE_INPUT_HEIGHT: f32 = 48.;
+pub const PALETTE_ROW_HEIGHT: f32 = 34.;
+pub const PALETTE_KIND_WIDTH: f32 = 64.;
+/// Not in the design: the tallest the result list grows before it scrolls.
+pub const PALETTE_LIST_MAX_HEIGHT: f32 = 420.;
+/// The dimming behind the palette: black at 50%.
+pub const BACKDROP: u32 = 0x000000;
+pub const BACKDROP_ALPHA: f32 = 0.5;

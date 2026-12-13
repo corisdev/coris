@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|history|agents|long]|new-session|settings|palette[=query]]
 //! ```
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
@@ -97,6 +97,23 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     }
     if view == "settings" {
         cx.update(|cx| shell.update(cx, |shell, cx| shell.open_settings(cx)));
+    }
+    // `palette=query` opens the command palette on that query (`008`).
+    if view == "palette" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.toggle_palette(window, cx);
+                if let Some(palette) = shell.palette.clone() {
+                    palette.update(cx, |p, cx| p.set_query(query, window, cx));
+                }
+            })
+        })
+        .expect("the window is open");
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
     }
     if view == "graph" {
         cx.update_window(window.into(), |_, window, cx| {

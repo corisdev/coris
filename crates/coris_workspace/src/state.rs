@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, params};
 
+use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
 use crate::{Layout, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -32,6 +33,13 @@ CREATE TABLE IF NOT EXISTS agent_session (
   position      INTEGER NOT NULL,
   json          TEXT NOT NULL,
   PRIMARY KEY (workspace_key, id)
+);
+-- Version 3: items opened through the command palette (008 research R6).
+CREATE TABLE IF NOT EXISTS palette_recent (
+  workspace_key TEXT NOT NULL,
+  key           TEXT NOT NULL,
+  opened_at     INTEGER NOT NULL,
+  PRIMARY KEY (workspace_key, key)
 );
 ";
 
@@ -252,6 +260,53 @@ impl StateStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Puts `item` at the top of the workspace's palette recents, which keep
+    /// the newest [`PALETTE_RECENT_LIMIT`]. A read-only store records
+    /// nothing.
+    pub fn touch_palette_recent(
+        &self,
+        key: &WorkspaceKey,
+        item: &ItemKey,
+    ) -> Result<(), StateError> {
+        let Some(text) = item.to_text() else {
+            return Ok(());
+        };
+        if self.read_only {
+            return Ok(());
+        }
+        let next: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(opened_at), 0) + 1 FROM palette_recent WHERE workspace_key = ?1",
+            params![key.as_str()],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO palette_recent (workspace_key, key, opened_at)
+             VALUES (?1, ?2, ?3)",
+            params![key.as_str(), text, next],
+        )?;
+        self.conn.execute(
+            "DELETE FROM palette_recent WHERE workspace_key = ?1 AND key NOT IN
+               (SELECT key FROM palette_recent WHERE workspace_key = ?1
+                ORDER BY opened_at DESC LIMIT ?2)",
+            params![key.as_str(), PALETTE_RECENT_LIMIT as i64],
+        )?;
+        Ok(())
+    }
+
+    /// The workspace's palette recents, newest first; entries that no longer
+    /// parse are skipped.
+    pub fn palette_recents(&self, key: &WorkspaceKey) -> Result<Vec<ItemKey>, StateError> {
+        let mut statement = self.conn.prepare(
+            "SELECT key FROM palette_recent WHERE workspace_key = ?1 ORDER BY opened_at DESC",
+        )?;
+        let rows = statement.query_map(params![key.as_str()], |r| r.get::<_, String>(0))?;
+        Ok(rows
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .filter_map(|text| ItemKey::from_text(text))
+            .collect())
+    }
+
     pub fn trusted_folders(&self) -> Result<Vec<PathBuf>, StateError> {
         let mut statement = self
             .conn
@@ -289,8 +344,14 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
-        for table in ["recent", "layout", "trusted_folder", "agent_session"] {
+        assert_eq!(version, 3);
+        for table in [
+            "recent",
+            "layout",
+            "trusted_folder",
+            "agent_session",
+            "palette_recent",
+        ] {
             store
                 .conn
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |_| Ok(()))
@@ -445,5 +506,63 @@ mod tests {
         store.set_trusted(&api, false).unwrap();
         assert!(!store.is_trusted(&sub).unwrap());
         assert!(store.trusted_folders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn palette_recents_move_to_the_top_and_keep_ten_per_workspace() {
+        let store = StateStore::in_memory();
+        let a = WorkspaceKey::folder(Path::new("/nowhere/a"));
+        let b = WorkspaceKey::folder(Path::new("/nowhere/b"));
+        let cmd = |i: usize| ItemKey::Command(format!("c{i}"));
+        for i in 0..12 {
+            store.touch_palette_recent(&a, &cmd(i)).unwrap();
+        }
+        store.touch_palette_recent(&a, &cmd(5)).unwrap();
+        let recents = store.palette_recents(&a).unwrap();
+        assert_eq!(recents.len(), PALETTE_RECENT_LIMIT);
+        assert_eq!(recents[0], cmd(5));
+        assert_eq!(recents[1], cmd(11));
+        assert!(!recents.contains(&cmd(0)));
+        assert_eq!(store.palette_recents(&b).unwrap(), []);
+    }
+
+    #[test]
+    fn palette_recents_skip_entries_that_do_not_parse() {
+        let store = StateStore::in_memory();
+        let a = WorkspaceKey::folder(Path::new("/nowhere/a"));
+        store
+            .conn
+            .execute(
+                "INSERT INTO palette_recent VALUES (?1, 'bogus', 5)",
+                params![a.as_str()],
+            )
+            .unwrap();
+        store
+            .touch_palette_recent(&a, &ItemKey::Session("s".into()))
+            .unwrap();
+        assert_eq!(
+            store.palette_recents(&a).unwrap(),
+            [ItemKey::Session("s".into())]
+        );
+    }
+
+    #[test]
+    fn a_version_2_database_gains_palette_recents() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE trusted_folder (path TEXT PRIMARY KEY);
+                 INSERT INTO trusted_folder VALUES ('/kept');
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
+        let key = WorkspaceKey::folder(Path::new("/nowhere/a"));
+        let item = ItemKey::Command("app.open_settings".into());
+        store.touch_palette_recent(&key, &item).unwrap();
+        assert_eq!(store.palette_recents(&key).unwrap(), [item]);
     }
 }
