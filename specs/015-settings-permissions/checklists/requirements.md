@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,6 +31,7 @@
 
 ## Notes
 
-- 3 [NEEDS CLARIFICATION] marker(s) left in the spec on purpose, to be answered with `/speckit-clarify` before `/speckit-plan`.
-- As in `003-main-shell`, the spec names project files (`theme.rs`, `sample.rs`), core crates and milestones from `docs/ARCHITECTURE.md` so the two parts and their dependencies are explicit; this is the project's convention, not a leak of implementation choices.
+- The 3 clarifications were answered on 2026-12-13 (see the spec's Clarifications section).
+- Updated 2026-12-13: the page is built in one pass on the real settings and trust (no sample state), settings are JSON (`permissions` key, `.coris/settings.json`), and the Coris mode vs the agent's own modes is recorded as an assumption.
+- As in `003-main-shell`, the spec names project files (`theme.rs`), core crates and milestones from `docs/ARCHITECTURE.md` so the two parts and their dependencies are explicit; this is the project's convention, not a leak of implementation choices.
 - Success criteria include the project's quality gates (fmt, clippy, test) as in `003-main-shell`.
