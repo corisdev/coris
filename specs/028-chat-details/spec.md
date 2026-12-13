@@ -80,6 +80,7 @@ Each message carries its time and a small toolbar to copy it, and the user can e
 6. **Given** Edit on one of the user's messages, **When** pressed, **Then** a new session is created by forking the conversation at the session cursor the agent announced just before that message, with the same agent, folder and working directory; it opens selected with that message's text (and its quotes, attachments and mentions) in its composer, not sent. The original session is unchanged.
 7. **Given** a user message with no cursor just before it that currently advertises fork (the agent cannot fork, or announces no session cursors, or not at that point), **When** the toolbar renders, **Then** Edit is not shown on that message; Coris never forks at the latest position in its place.
 8. **Given** a sent user message longer than 6 lines as drawn (a long line counts as the lines it wraps to), **When** it renders, **Then** it shows its first 2 lines at 55% opacity, "Show <N> more lines", and its last sentence (at most its last 2 lines) at full strength; a click anywhere on the bubble expands it, and "Show less" collapses it again. Agent messages are never collapsed.
+9. **Given** the composer is empty and no popup is open, **When** the user presses Up, **Then** the latest message they sent in this session (its text) is put back in the composer with the caret at its end; Up again goes one message further back, Down comes forward, and Down past the latest empties the composer. Once the recalled text is edited the arrows only move the caret; in a text of several lines they walk its lines first and change message only from its first (Up) or last (Down) line. Nothing is sent.
 
 ---
 
@@ -200,6 +201,7 @@ From a "⋯" menu at the end of the session header the developer renames the ses
 - **FR-005**: Every message MUST carry its time; every finished turn MUST show its step count and duration at its start and its footer at its end; model and cost MUST be shown only as the agent reports them (`027-agent-sessions` FR-021).
 - **FR-006**: Copy MUST put the message's Markdown on the clipboard. Edit MUST create a new session by forking the agent's conversation at the fork-capable session cursor the agent announced just before the message, and MUST NOT change the original session; it MUST be hidden on any message without such a cursor.
 - **FR-007**: User messages longer than 6 lines MUST be collapsed as described in User Story 2, scenario 8; agent messages MUST NOT be collapsed.
+- **FR-007a**: Up and Down in the composer MUST recall only the session's own sent messages as described in User Story 2, scenario 9, and MUST NOT send anything.
 
 **Quotes, attachments, mentions, skills**
 

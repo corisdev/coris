@@ -8,7 +8,7 @@ use coris_agent::{
     ToolStatus,
 };
 use coris_git::LineKind;
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{self, TextareaState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -867,6 +867,22 @@ pub(crate) fn chat(
             let id = info.id.clone();
             cx.listener(move |this, _: &composer::CloseCommands, _, cx| {
                 this.close_composer_menu(&id, cx);
+            })
+        })
+        .capture_action({
+            let (id, composer) = (info.id.clone(), composer.clone());
+            cx.listener(move |this, _: &input::MoveUp, window, cx| {
+                if this.recall_sent(&id, &composer, true, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+        })
+        .capture_action({
+            let (id, composer) = (info.id.clone(), composer.clone());
+            cx.listener(move |this, _: &input::MoveDown, window, cx| {
+                if this.recall_sent(&id, &composer, false, window, cx) {
+                    cx.stop_propagation();
+                }
             })
         })
         .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -3148,6 +3164,69 @@ impl Shell {
     /// Keys on the chat while the composer is empty (US3.8): a number picks
     /// that option of the oldest pending request, ⏎ the first allow, Esc
     /// the first reject; without a request Esc stops the turn (US5.1).
+    /// Up in an empty composer puts back the latest message sent; Up again
+    /// goes further back and Down comes forward, to an empty composer. Once
+    /// the text is edited the arrows move the caret again, and in a text of
+    /// several lines they walk its lines first.
+    fn recall_sent(
+        &mut self,
+        id: &SessionId,
+        composer: &Entity<TextareaState>,
+        older: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (value, caret) = {
+            let c = composer.read(cx);
+            (c.value().to_string(), c.cursor_position().line)
+        };
+        // In a text of several lines the arrows first walk its lines.
+        let last = value.matches('\n').count() as u32;
+        if (older && caret > 0) || (!older && caret < last) {
+            return false;
+        }
+        let agents = self.agents.read(cx);
+        let Some(session) = agents.session(id) else {
+            return false;
+        };
+        if session.menu.is_some() || session.mention.is_some() {
+            return false;
+        }
+        let browsing = session
+            .recalled
+            .filter(|n| session.conversation.sent_text(*n) == Some(value.as_str()));
+        let next = match (browsing, older) {
+            (None, true) if value.is_empty() => Some(0),
+            (Some(n), true) => Some(n + 1),
+            (Some(n), false) => n.checked_sub(1),
+            _ => return false,
+        };
+        let text = match next {
+            Some(n) => match session.conversation.sent_text(n) {
+                Some(text) => text.to_string(),
+                // Already at the oldest: keep it, swallow the key.
+                None => return browsing.is_some(),
+            },
+            None => String::new(),
+        };
+        self.agents.update(cx, |a, _| {
+            if let Some(s) = a.session_mut(id) {
+                s.recalled = next;
+            }
+        });
+        // The caret goes to the end, ready to add to the text.
+        let line = text.matches('\n').count() as u32;
+        let column = text
+            .rsplit('\n')
+            .next()
+            .map_or(0, |l| l.encode_utf16().count()) as u32;
+        composer.update(cx, |c, cx| {
+            c.set_value(text, window, cx);
+            c.set_cursor_position(input::Position::new(line, column), window, cx);
+        });
+        true
+    }
+
     pub(crate) fn chat_key(
         &mut self,
         id: &SessionId,

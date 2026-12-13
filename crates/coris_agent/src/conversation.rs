@@ -615,6 +615,22 @@ impl Conversation {
         &self.entries
     }
 
+    /// The text of a message the user sent, `back` messages from the newest
+    /// (0 is the latest), for recalling it into the composer with Up.
+    /// Messages with no text are skipped.
+    pub fn sent_text(&self, back: usize) -> Option<&str> {
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|e| match e {
+                Entry::User { message, .. } if !message.text.trim().is_empty() => {
+                    Some(message.text.as_str())
+                }
+                _ => None,
+            })
+            .nth(back)
+    }
+
     pub fn pending_permissions(&self) -> usize {
         self.entries
             .iter()
@@ -1208,6 +1224,35 @@ mod tests {
             text: text.into(),
             message_id: id.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn sent_text_counts_back_from_the_newest_message() {
+        let user = |text: &str| Entry::User {
+            message: OutgoingMessage {
+                text: text.into(),
+                ..Default::default()
+            },
+            state: SendState::sent(),
+            at: 0,
+            message_id: None,
+            fork_cursor: None,
+            steered: false,
+        };
+        let c = Conversation::from_entries(vec![
+            user("first"),
+            Entry::Agent {
+                text: "reply".into(),
+                message_id: None,
+                at: 0,
+            },
+            user(""),
+            user("second"),
+        ]);
+        assert_eq!(c.sent_text(0), Some("second"));
+        assert_eq!(c.sent_text(1), Some("first"));
+        assert_eq!(c.sent_text(2), None);
+        assert_eq!(Conversation::default().sent_text(0), None);
     }
 
     fn texts(c: &Conversation) -> Vec<String> {
