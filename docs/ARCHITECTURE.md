@@ -55,7 +55,8 @@ added by the milestone that first uses it.
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
-| Agents | `agent-client-protocol` 5.9 with `unstable_end_turn_token_usage` (the session's tokens in each prompt response, for the usage popover) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
+| Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, for the usage popover) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
+| Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session needs approval off screen or finishes in the background (`014`) | in use |
 | Update check | `semver` 1, only inside `coris_workspace::updates`: release order, pre-releases included; the request is the `curl` CLI, run only when the user presses "Check now", so no HTTP or TLS stack is built in | in use |
@@ -265,6 +266,20 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   has `sessions.remove_after_merge` on: a worktree whose branch is merged into
   its base (`coris_git::Repository::is_merged`, read through `git2`) and that
   has no changes is removed through the `git` CLI; the branch is kept.
+- **Chat details (`028`).** Coris keeps a per-session message queue
+  (`coris_agent::queue`): one message goes out per finished turn, and a
+  stop pauses it. Steering goes through the agent's `_session/steering`
+  request when it advertises it, and falls back to a prompt. Edit forks the
+  session at the cursor the agent announced before a message
+  (`session/fork`); Clear closes the agent session when offered and opens a
+  new one for the same Coris session, after saving a read-only
+  "(before clear)" copy. Compaction updates are mirrored with the context
+  used before and after. A prompt is built from parts (`compose_prompt`):
+  quotes, text, attachments and mentions, as embedded context or links
+  according to the agent's prompt capabilities. Mentions are read at Send
+  (`resolve_mention`); `coris_git::Repository::diff_to` gives the changes
+  and `coris_terminal::Terminal::last_lines` a terminal's output.
+  Transcript export (`transcript::to_markdown`) comes from Coris's own copy.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only.
 
