@@ -120,12 +120,12 @@ pub enum RightTab {
 gpui_kit::actions!(shell, [ToggleSessionsSidebar, ToggleRightSidebar]);
 
 /// ⌘B / Ctrl B and ⌘⌥B / Ctrl Alt B hide and show the sidebars (`017`).
-const SESSIONS_SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
+pub(crate) const SESSIONS_SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-b"
 } else {
     "ctrl-b"
 };
-const RIGHT_SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
+pub(crate) const RIGHT_SIDEBAR_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-alt-b"
 } else {
     "ctrl-alt-b"
@@ -732,8 +732,7 @@ impl Render for Shell {
                 }),
             )
             .on_action(cx.listener(|this, _: &ToggleSessionsSidebar, _, cx| {
-                this.sessions_hidden = !this.sessions_hidden;
-                cx.notify();
+                this.toggle_sessions_sidebar(cx)
             }))
             .on_action(
                 cx.listener(|this, _: &ToggleRightSidebar, _, cx| this.toggle_right_sidebar(cx)),
@@ -787,6 +786,12 @@ impl Render for Shell {
                 &self.workspace,
                 &self.agents,
                 (self.nav.can_back(), self.nav.can_forward()),
+                (
+                    !self.sessions_hidden,
+                    self.split
+                        .as_ref()
+                        .map_or(!self.right_hidden, |s| s.sidebar),
+                ),
                 cx,
             ))
             .children(self.banner(cx).as_ref().map(banner::render))
@@ -931,9 +936,14 @@ impl Shell {
         }
     }
 
+    pub(crate) fn toggle_sessions_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sessions_hidden = !self.sessions_hidden;
+        cx.notify();
+    }
+
     /// Hides or shows the right sidebar; in a split, the split's own
     /// sidebar (`011`), which the layout saves.
-    fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
         if let Some(split) = &mut self.split {
             split.sidebar = !split.sidebar;
             self.save_layout(cx);
@@ -1076,6 +1086,30 @@ pub(crate) mod tests {
             );
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_title_bar_buttons_hide_and_show_the_sidebars(cx: &mut TestAppContext) {
+        let (window, _) = open(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT);
+        let shown = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id).is_some()
+            })
+            .unwrap()
+        };
+        for (button, panel) in [
+            ("toggle-sessions-sidebar", "sessions"),
+            ("toggle-right-sidebar", "right-sidebar"),
+        ] {
+            assert!(shown(cx, panel));
+            cx.update_window(window.into(), |_, window, cx| window.click(button, cx))
+                .unwrap();
+            assert!(!shown(cx, panel), "{button} hides {panel}");
+            cx.update_window(window.into(), |_, window, cx| window.click(button, cx))
+                .unwrap();
+            assert!(shown(cx, panel), "{button} shows {panel} again");
+        }
     }
 
     #[gpui_kit::test]
