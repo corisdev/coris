@@ -59,6 +59,9 @@ pub enum AgentSessionsEvent {
         prev: SessionState,
         next: SessionState,
     },
+    /// An agent's process became ready: an open history asks it for its
+    /// sessions (FR-020).
+    ProcessReady,
 }
 
 /// How processes start: the real adapter, or the scripted fake in tests.
@@ -726,6 +729,7 @@ impl AgentSessions {
                     ProcessEvent::Starting => {}
                     ProcessEvent::Ready => {
                         self.still_starting.remove(agent);
+                        cx.emit(AgentSessionsEvent::ProcessReady);
                     }
                     ProcessEvent::StillStarting => {
                         self.still_starting.insert(agent.to_owned());
@@ -2187,6 +2191,17 @@ impl crate::Shell {
             }
             AgentSessionsEvent::AllowedAlways { folder, command } => {
                 self.add_always_rules(folder, command, window, cx)
+            }
+            AgentSessionsEvent::ProcessReady => {
+                if self.history.is_some() {
+                    let folders: Vec<PathBuf> = self
+                        .workspace
+                        .projects
+                        .iter()
+                        .map(|p| p.root.clone())
+                        .collect();
+                    self.agents.read(cx).request_listings(&folders);
+                }
             }
         }
     }
@@ -4113,6 +4128,34 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "history-row-2"));
         click(cx, o.window, "history-backdrop");
         assert!(!present(cx, o.window, "session-history-popover"));
+    }
+
+    #[gpui_kit::test]
+    fn an_open_history_lists_an_agent_that_becomes_ready(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let root = cx.update(|cx| o.shell.read(cx).workspace.projects[0].root.clone());
+        let mut script = Script::new();
+        script.listed = vec![(
+            "cli-1".into(),
+            root.clone(),
+            "Fix tax rounding".into(),
+            "2026-12-01T10:00:00Z".into(),
+        )];
+        let agents = agents(cx, &o);
+        cx.update(|cx| {
+            agents.update(cx, |a, _| {
+                a.starter = Starter::Fake(Rc::new(move |_| script.clone()));
+            })
+        });
+
+        click(cx, o.window, "session-history");
+        assert!(present(cx, o.window, "history-none"));
+        // The agent starts for another reason while the popover is open.
+        cx.update(|cx| agents.update(cx, |a, cx| a.ensure_process("fake", &root, cx).unwrap()));
+        wait_until(cx, "the agent's list", |cx| {
+            present(cx, o.window, "history-row-0")
+        });
+        assert!(present(cx, o.window, "session-history-popover"));
     }
 
     #[gpui_kit::test]

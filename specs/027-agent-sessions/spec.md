@@ -357,7 +357,7 @@ The developer marks a finished session as done; it leaves its folder group and w
 
 **History and usage**
 
-- **FR-020**: The history MUST list Coris's saved sessions without contacting an agent, and MAY add sessions an agent lists with `session/list` only from a process that is already running; opening the history MUST NOT start an adapter (constitution III).
+- **FR-020**: The history MUST list Coris's saved sessions without contacting an agent, and MAY add sessions an agent lists with `session/list` only from a process that is already running, asking again when a process becomes ready while the history is open; opening the history MUST NOT start an adapter (constitution III).
 - **FR-021**: Usage MUST be shown as the agent reports it (`usage_update` for the context window and cost, the prompt response's usage for tokens) and MUST NOT be estimated by Coris; what is not reported is not shown.
 - **FR-023**: A session's title MUST be the agent's title when it gives one, else the first line of the task or of the first message, else "New session"; Coris MUST NOT prompt the agent for a title (FR-018).
 - **FR-024**: The composer's commands MUST be the ones the agent offered for the session, shown as the agent describes them; Coris MUST NOT read the folder's skill files itself, and picking a command only edits the composer.
