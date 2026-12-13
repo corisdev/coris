@@ -484,9 +484,10 @@ pub trait Repository: Send + Sync {
     /// Commits the index. `Err(NothingToCommit)` when the index equals HEAD.
     fn commit(&self, message: &str) -> Result<CommitId, GitError>;
     fn refs(&self, kind: RefKind) -> Result<Vec<RefEntry>, GitError>;
-    /// Pull (always merging, never rebasing), then push the current branch to
-    /// its upstream. `Err(Conflict)` without pushing when the pull leaves
-    /// conflicts.
+    /// Pull, then push the current branch to its upstream. The pull rebases
+    /// when `branch.<name>.rebase` or else `pull.rebase` asks for it, and
+    /// merges otherwise. `Err(Conflict)` without pushing when the pull
+    /// leaves conflicts; a rebase stopped there stays in progress.
     fn sync(&self) -> Result<(), GitError>;
     /// One file's diff on one side.
     fn diff(&self, path: &Path, side: DiffSide) -> Result<FileDiff, GitError>;

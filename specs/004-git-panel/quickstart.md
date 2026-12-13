@@ -51,8 +51,8 @@ Expected: the current repository's branch and changes, grouped as the panel grou
 
 ## Known differences from the command line
 
-One: Sync always merges (`git pull --no-rebase`), even when `pull.rebase` is set. Otherwise
-stage, unstage, discard, commit and sync run the `git` CLI, so hooks, filters,
+None. Sync rebases when `branch.<name>.rebase` or `pull.rebase` asks for it and merges
+otherwise, as `git pull` does in a terminal (FR-017). Stage, unstage, discard, commit and sync run the `git` CLI, so hooks, filters,
 signing and credentials behave as in a terminal or VS Code (research R2). Until real repositories are wired into the
 window (`plan.md`, step 3), the hook tests in `crates/coris_git/tests/repository.rs` cover this.
 Afterwards, to check by hand: add a `.git/hooks/pre-commit` that prints a line and exits 1 in a
