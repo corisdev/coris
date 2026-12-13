@@ -62,6 +62,11 @@ pub fn render(
                 .child(
                     div().flex_1().min_w_0().flex().justify_center().child(
                         div()
+                            .id("command-field")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_palette(window, cx)
+                            }))
                             .w(size(theme::COMMAND_FIELD_WIDTH))
                             .h(size(theme::FIELD_HEIGHT))
                             .px(size(theme::SPACE_10))
@@ -80,7 +85,8 @@ pub fn render(
                                     .font_family(Fonts::mono(cx))
                                     .text_size(size(theme::TEXT_XS))
                                     .child("Ctrl K"),
-                            ),
+                            )
+                            .test_support(),
                     ),
                 )
                 .child(

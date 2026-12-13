@@ -26,6 +26,7 @@ mod graph_view;
 mod history;
 mod icons;
 mod new_session;
+mod palette;
 mod rebase_view;
 mod right_sidebar;
 mod sample;
@@ -126,6 +127,7 @@ pub fn run(path: Option<PathBuf>) {
             searching::init(cx);
             split::init(cx);
             settings_view::init(cx);
+            palette::init(cx);
             open_main_window(Boot::open(path), cx);
         });
 }
@@ -225,6 +227,18 @@ pub struct Shell {
     settings_watched: BTreeSet<PathBuf>,
     notices: Vec<String>,
     menu_open: bool,
+    /// Holds the keys when nothing inside has focus, so window-wide
+    /// bindings (Ctrl K, Ctrl ,) work from the start (`008`).
+    focus: gpui_kit::FocusHandle,
+    /// The command palette, while open (`008`).
+    palette: Option<Entity<palette::Palette>>,
+    /// Each folder's files from the palette's last finished walk, shown at
+    /// the next open while a new walk runs (`008` research R4).
+    file_index: Vec<(PathBuf, Vec<Arc<Vec<coris_workspace::palette::Candidate>>>)>,
+    /// Palette recents of a workspace with no key, for this window only.
+    palette_recent: Vec<coris_workspace::palette::ItemKey>,
+    /// The palette's SYMBOLS; filled by language servers from `019-lsp`.
+    palette_symbols: Vec<palette::PaletteSymbol>,
 }
 
 impl Shell {
@@ -340,6 +354,11 @@ impl Shell {
             settings_watched: BTreeSet::new(),
             notices: boot.notices,
             menu_open: false,
+            focus: cx.focus_handle(),
+            palette: None,
+            file_index: Vec::new(),
+            palette_recent: Vec::new(),
+            palette_symbols: Vec::new(),
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, _| {
             // Saved in the user's data, never in the folder (FR-019).
@@ -387,6 +406,7 @@ impl Shell {
             |this, _, event: &git_panel::BranchOpFinished, cx| this.branch_op_finished(event, cx),
         )
         .detach();
+        shell.focus.focus(window, cx);
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
@@ -547,6 +567,12 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &settings_view::OpenSettings, _, cx| this.open_settings(cx)),
             )
+            .on_action(cx.listener(|this, _: &palette::TogglePalette, window, cx| {
+                this.toggle_palette(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &palette::OpenCommands, window, cx| {
+                this.open_palette_commands(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &agent_sessions::KeepAgentHunk, _, cx| {
                     if !this.keep_agent_hunk(cx) {
@@ -588,6 +614,9 @@ impl Render for Shell {
             .text_color(color(theme::FOREGROUND))
             .font_family(fonts.ui)
             .text_size(size(theme::TEXT_BASE))
+            // An empty child holds the shell's focus, so a click elsewhere
+            // in the shell does not take it.
+            .child(div().track_focus(&self.focus))
             .child(title_bar::render(
                 &self.mark,
                 &self.workspace,
@@ -647,6 +676,7 @@ impl Render for Shell {
                 this.child(agent_usage::backdrop(cx))
             })
             .children(self.picker_overlay(cx))
+            .children(self.palette_overlay(cx))
     }
 }
 
@@ -743,6 +773,7 @@ pub(crate) mod tests {
             searching::init(cx);
             split::init(cx);
             settings_view::init(cx);
+            palette::init(cx);
         });
     }
 

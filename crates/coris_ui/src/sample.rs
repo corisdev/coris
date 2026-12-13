@@ -201,3 +201,31 @@ pub struct Problem {
 pub const AHEAD_BEHIND: (u32, u32) = (1, 0);
 pub const LSP_STATUS: &str = "rust-analyzer on for api";
 pub const AGENT_PROTOCOL: &str = "ACP";
+
+#[cfg(test)]
+/// A symbol for the command palette's SYMBOLS group (`008`), until language
+/// servers give real ones (`019-lsp`). `file` is relative to the first
+/// folder of the test workspace.
+pub struct SampleSymbol {
+    pub kind: &'static str,
+    pub name: &'static str,
+    pub file: &'static str,
+    pub line: u32,
+}
+
+#[cfg(test)]
+/// The design's `CommandPalette.dc.html` symbols.
+pub const SYMBOLS: &[SampleSymbol] = &[
+    SampleSymbol {
+        kind: "fn",
+        name: "refund_order",
+        file: "orders.rs",
+        line: 11,
+    },
+    SampleSymbol {
+        kind: "struct",
+        name: "RefundRequest",
+        file: "models.rs",
+        line: 10,
+    },
+];

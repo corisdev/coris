@@ -40,6 +40,8 @@ pub const KEYS_FOR_PROGRAMS: &[&str] = &[
     "ctrl-shift-f",
     "ctrl-shift-g",
     "ctrl-enter",
+    "ctrl-k",
+    "ctrl-shift-p",
 ];
 
 pub fn init(cx: &mut App) {
