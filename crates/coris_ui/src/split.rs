@@ -422,7 +422,7 @@ impl Shell {
                     None => note(side, "The session has ended."),
                 }
             }
-            _ => chat::chat(self.agents.clone(), id.as_ref(), true, cx),
+            _ => chat::chat(self.agents.clone(), id.as_ref(), chat::ChatKind::Pane, cx),
         };
         div()
             .id(gpui_kit::ElementId::Name(format!("pane-{side}").into()))

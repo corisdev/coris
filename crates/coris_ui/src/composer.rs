@@ -475,6 +475,7 @@ pub fn render(
     menu: Option<ComposerMenu>,
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
+    side: bool,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let id = info.id.clone();
@@ -706,6 +707,22 @@ pub fn render(
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(attach_control)
                         .children(commands_control)
+                        // A side chat reads only, in the session's agent and
+                        // model (`029` US1.3).
+                        .when(side, |b| {
+                            b.child(
+                                control()
+                                    .id("composer-read-only")
+                                    .bg(color(theme::ELEVATED))
+                                    .child(icon(
+                                        IconName::Lock,
+                                        theme::ICON_SIZE_SMALL,
+                                        theme::MUTED,
+                                    ))
+                                    .child("Read only")
+                                    .test_support(),
+                            )
+                        })
                         .child(
                             control()
                                 .id("composer-agent")
@@ -713,7 +730,7 @@ pub fn render(
                                 .child(dot(theme::AGENT, theme::DOT_SIZE))
                                 .child(info.agent_name.clone()),
                         )
-                        .children(model_control)
+                        .children(model_control.filter(|_| !side))
                         .child(div().flex_1())
                         .children(hint.map(|hint| {
                             div()
@@ -723,7 +740,7 @@ pub fn render(
                                 .child(hint)
                                 .test_support()
                         }))
-                        .children(mode_control)
+                        .children(mode_control.filter(|_| !side))
                         .child(send),
                 ),
         )
@@ -1223,9 +1240,7 @@ impl Shell {
         let Some(id) = self
             .agents
             .read(cx)
-            .sessions()
-            .iter()
-            .find(|s| s.composer == *composer)
+            .by_composer(composer)
             .map(|s| s.info.id.clone())
         else {
             return;

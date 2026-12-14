@@ -36,7 +36,7 @@ impl Side {
 pub(crate) struct PanelDrag(pub Side);
 
 /// The drag draws nothing under the pointer: the panel itself moves.
-struct NoGhost;
+pub(crate) struct NoGhost;
 
 impl Render for NoGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

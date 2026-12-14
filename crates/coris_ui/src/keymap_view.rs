@@ -119,6 +119,7 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("split::SplitRight", "Split right", General),
         entry("agent::NewSession", "New session", Sessions),
         entry("agent::StopTurn", "Stop turn", Sessions),
+        entry("menu::OpenSideChat", "Open side chat", Sessions),
         entry(
             "agent::NextWaitingSession",
             "Go to next waiting session",

@@ -394,6 +394,12 @@ pub const SELECTION_MENU_WIDTH: f32 = 140.;
 pub const TOOLBAR_BUTTON: f32 = 24.;
 pub const QUEUE_ROW_HEIGHT: f32 = 26.;
 pub const COMPOSER_MIN_ROWS: usize = 2;
+/// The side chat panel (`SideChat.dc.html` card 1): its width and the
+/// range its left border drags in, and its header's height.
+pub const SIDE_CHAT_WIDTH: f32 = 340.;
+pub const SIDE_CHAT_MIN_WIDTH: f32 = 280.;
+pub const SIDE_CHAT_MAX_WIDTH: f32 = 480.;
+pub const SIDE_CHAT_HEADER_HEIGHT: f32 = 36.;
 pub const COMPOSER_MAX_SHARE: f32 = 0.35;
 
 /// Composer popups (`Main.dc.html` @ `c31c1b2`): the model and mode menus,

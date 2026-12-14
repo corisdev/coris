@@ -314,6 +314,15 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   (`resolve_mention`); `coris_git::Repository::diff_to` gives the changes
   and `coris_terminal::Terminal::last_lines` a terminal's output.
   Transcript export (`transcript::to_markdown`) comes from Coris's own copy.
+- **Side chat (`029`).** A question beside a session forks it at the
+  latest position (`session/fork` without a cursor) and sets a mode that
+  reads or asks (`SessionModes::side_mode`); with no such mode the side
+  chat is not offered. The driver keeps the fork read only: Edit, Command
+  and Other permission requests and `fs/write_text_file` are refused
+  before the policy. The fork lives in `AgentSessions.side`, apart from the
+  list, alerts and saved sessions; closing it closes and deletes the agent
+  session (`session/close`, `session/delete` when offered). Keep moves it
+  into the list as an ordinary session and lifts the read-only rule.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only.
 
