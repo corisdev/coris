@@ -196,6 +196,7 @@ The other Settings pages (`007-settings`, `015-settings-permissions`, `016-setti
 | Notification rows | "Play a sound" is an Off ▾ chip | a switch, as before | the same choice with the page's existing control |
 | System notification | "Allow once" and "Open" everywhere | only on Linux | macOS reports no buttons through `notify-rust` (Clarifications 2026-12-14) |
 | UPDATES AND PRIVACY | "Install updates automatically" switch | not built; "Check now" only links to the release | no update mechanism; the app is not notarized (Clarification 2026-12-13) |
+| STARTUP | "Reopen last workspace" selected at first | "Welcome" is the default | Coris starts on the welcome screen unless the user picks otherwise (`009-welcome` Clarifications 2026-12-14) |
 | UPDATES AND PRIVACY | "Send anonymous usage data" and "Send crash reports" switches | not built | Coris sends neither; there is no service to receive them (Clarification 2026-12-13) |
 
 ## Success Criteria *(mandatory)*
@@ -210,6 +211,6 @@ The other Settings pages (`007-settings`, `015-settings-permissions`, `016-setti
 
 ## Assumptions
 
-- The design's initial values are the defaults: Reopen last workspace, Restore sessions on, Auto save Off, Hide ignored files on, Confirm unsaved tabs on, notifications when Coris is in the background for each event, sound off, New worktree, `~/.coris/worktrees`, `agent/`, Remove worktree after merge on, Stable.
+- The design's initial values are the defaults: Welcome (changed from Reopen last workspace by `009-welcome`), Restore sessions on, Auto save Off, Hide ignored files on, Confirm unsaved tabs on, notifications when Coris is in the background for each event, sound off, New worktree, `~/.coris/worktrees`, `agent/`, Remove worktree after merge on, Stable.
 - "Claude Code" as default agent, the folder names, "Coris 0.1.0 · checked 2 hours ago" and the paths in the design are sample data.
 - Ctrl S in the Auto save hint is shown for Linux; on macOS it is ⌘ S, as `017-settings-keymap` says.

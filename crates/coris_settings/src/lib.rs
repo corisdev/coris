@@ -260,9 +260,9 @@ impl Default for EditorSettings {
 #[serde(rename_all = "lowercase")]
 pub enum StartupOpen {
     /// The workspace that was open last.
-    #[default]
     Last,
-    /// The Welcome screen.
+    /// The Welcome screen (the default, `009`).
+    #[default]
     Welcome,
 }
 
@@ -277,7 +277,7 @@ pub struct StartupSettings {
 impl Default for StartupSettings {
     fn default() -> Self {
         Self {
-            open: StartupOpen::Last,
+            open: StartupOpen::Welcome,
             restore_sessions: true,
         }
     }
@@ -335,7 +335,7 @@ mod tests {
     fn files_and_startup_have_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.files.hide_ignored);
-        assert_eq!(settings.startup.open, StartupOpen::Last);
+        assert_eq!(settings.startup.open, StartupOpen::Welcome);
     }
 
     #[test]
