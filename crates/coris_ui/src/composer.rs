@@ -632,14 +632,24 @@ pub fn render(
     // typed stays in view while it filters.
     let commands_popup = commands_open.then(|| {
         let text = skill_text(input, cx);
-        deferred(
-            popup("commands-menu", theme::COMMANDS_MENU_WIDTH)
-                .left_0()
-                .bottom_full()
-                .mb(size(theme::COMPOSER_MENU_GAP))
-                .child(commands_menu(info, &text, pick, scroll, cx))
-                .test_support(),
-        )
+        let shell = cx.entity().downgrade();
+        let sid = id.clone();
+        commands_popup(commands_menu(
+            &listed_commands(info, &text),
+            pick,
+            scroll,
+            format!(
+                "Commands and skills from {}. This session only.",
+                info.agent_name
+            ),
+            std::rc::Rc::new(move |i, window, cx| {
+                shell
+                    .update(cx, |this, cx| {
+                        this.pick_command(&sid, Some(i), window, cx);
+                    })
+                    .ok();
+            }),
+        ))
     });
     let mention_popup = mention.filter(|_| mention_open).map(|m| {
         deferred(
@@ -1042,16 +1052,33 @@ fn mode_menu(info: &SessionInfo, cx: &mut Context<Shell>) -> gpui_kit::Div {
     body.child(menu_footer("This session only".into()))
 }
 
-/// The agent's commands and skills that match the slash being typed; the
-/// highlighted row is what ⏎ picks.
-fn commands_menu(
-    info: &SessionInfo,
-    text: &str,
+/// What a click on row `i` of the commands menu runs.
+pub(crate) type PickCommandFn =
+    std::rc::Rc<dyn Fn(usize, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
+/// The commands menu above a composer: `menu` in the popup, over the
+/// whole field so the text being typed stays in view.
+pub(crate) fn commands_popup(menu: gpui_kit::Div) -> impl IntoElement {
+    deferred(
+        popup("commands-menu", theme::COMMANDS_MENU_WIDTH)
+            .left_0()
+            .bottom_full()
+            .mb(size(theme::COMPOSER_MENU_GAP))
+            .child(menu)
+            .test_support(),
+    )
+}
+
+/// The agent's commands and skills that match the slash being typed
+/// (`listed`); the highlighted row is what ⏎ picks, a click picks its own
+/// with `on_pick`.
+pub(crate) fn commands_menu(
+    listed: &[&SlashCommand],
     pick: usize,
     scroll: &gpui_kit::ScrollHandle,
-    cx: &mut Context<Shell>,
+    footer: String,
+    on_pick: PickCommandFn,
 ) -> gpui_kit::Div {
-    let listed = listed_commands(info, text);
     let mut rows = div()
         .id("commands-list")
         .max_h(size(theme::COMMANDS_MENU_MAX_HEIGHT))
@@ -1069,7 +1096,7 @@ fn commands_menu(
         );
     }
     for (i, command) in listed.iter().enumerate() {
-        let sid = info.id.clone();
+        let on_pick = on_pick.clone();
         rows = rows.child(
             div()
                 .id(ElementId::Name(format!("command-{i}").into()))
@@ -1105,9 +1132,7 @@ fn commands_menu(
                             .child(command.description.clone()),
                     )
                 })
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.pick_command(&sid, Some(i), window, cx);
-                }))
+                .on_click(move |_: &ClickEvent, window, cx| on_pick(i, window, cx))
                 .test_support(),
         );
     }
@@ -1116,10 +1141,7 @@ fn commands_menu(
         .flex_col()
         .child(menu_heading("COMMANDS"))
         .child(rows)
-        .child(menu_footer(format!(
-            "Commands and skills from {}. This session only.",
-            info.agent_name
-        )))
+        .child(menu_footer(footer))
 }
 
 pub(crate) fn keycap(text: &'static str) -> gpui_kit::Div {

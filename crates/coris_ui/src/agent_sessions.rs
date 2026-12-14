@@ -4769,6 +4769,73 @@ pub(crate) mod window_tests {
         assert_eq!(text(cx), "");
     }
 
+    /// A new session's draft has no agent running yet: a slash lists what
+    /// the same agent last offered in the same folder.
+    #[gpui_kit::test]
+    fn a_slash_in_the_draft_lists_the_commands_last_offered_in_the_folder(cx: &mut TestAppContext) {
+        let script = Script::new()
+            .on_prompt(
+                "hi",
+                vec![Step::Commands(vec![
+                    ("review".into(), "Review the changes".into(), None),
+                    (
+                        "speckit-plan".into(),
+                        "Plan a feature".into(),
+                        Some("feature".into()),
+                    ),
+                ])],
+            )
+            .on_prompt("*", vec![Step::say("", &["ok"])]);
+        let o = open_with(cx, script, "", |_| {});
+        // Before any session offered commands, a slash opens nothing.
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        pick(cx, &o, "draft-where", "draft-where-folder");
+        type_task(cx, o.window, "/");
+        assert!(!present(cx, o.window, "commands-menu"));
+        let draft = cx.update(|cx| o.shell.read(cx).draft.clone().expect("a draft"));
+        with(cx, o.window, |w, cx| {
+            draft.update(cx, |d, cx| {
+                d.task.update(cx, |t, cx| t.set_value("", w, cx))
+            })
+        });
+        send_draft(cx, &o);
+        wait_until(cx, "the draft to become a session", |cx| {
+            !present(cx, o.window, "new-session-draft")
+        });
+        let first = selected(cx, &o);
+        wait_idle(cx, &o, &first);
+        send(cx, &o, &first, "hi");
+        wait_until(cx, "the commands", |cx| {
+            present(cx, o.window, "composer-commands")
+        });
+
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        pick(cx, &o, "draft-where", "draft-where-folder");
+        type_task(cx, o.window, "/");
+        assert!(present(cx, o.window, "commands-menu"));
+        assert!(present(cx, o.window, "command-1"));
+        type_text_and_press(cx, &o, "pl", "enter");
+        let draft = cx.update(|cx| o.shell.read(cx).draft.clone().expect("a draft"));
+        let task = |cx: &mut TestAppContext| {
+            cx.update(|cx| draft.read(cx).task.read(cx).value().to_string())
+        };
+        assert_eq!(task(cx), "/speckit-plan ");
+        assert!(!present(cx, o.window, "commands-menu"));
+        // Esc closes it and keeps the text.
+        type_text_and_press(cx, &o, "x /re", "escape");
+        assert!(!present(cx, o.window, "commands-menu"));
+        assert_eq!(task(cx), "/speckit-plan x /re");
+    }
+
+    fn type_text_and_press(cx: &mut TestAppContext, o: &Opened, text: &str, key: &str) {
+        type_task(cx, o.window, text);
+        let key = key.to_owned();
+        with(cx, o.window, |w, cx| w.press(&key, cx));
+        cx.run_until_parked();
+    }
+
     #[gpui_kit::test]
     fn the_sessions_header_counts_and_the_pill_cycles_through_waiting_sessions(
         cx: &mut TestAppContext,

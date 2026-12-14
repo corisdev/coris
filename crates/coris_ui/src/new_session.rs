@@ -8,7 +8,10 @@
 
 use std::path::PathBuf;
 
-use coris_agent::{Installed, RunMode, Via, expand_home, suggest_branch, worktree_dir};
+use coris_agent::{
+    Installed, RunMode, SlashCommand, TriggerKind, Via, expand_home, last_commands,
+    matching_commands, suggest_branch, trigger_at, worktree_dir,
+};
 use coris_git::{GitRepository, Repository as _, is_valid_branch_name};
 use coris_settings::{RunIn, SessionSettings};
 use gpui_kit::assets::IconName;
@@ -16,9 +19,14 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
     Window, div,
+};
+
+use crate::composer::{
+    CloseCommands, CommandDown, CommandUp, CompleteCommand, PickCommand, commands_menu,
+    commands_popup, skill_text,
 };
 
 use crate::Shell;
@@ -102,6 +110,11 @@ pub struct NewSession {
     /// The filter box of the Folder and Branch menus.
     filter: Entity<InputState>,
     pub task: Entity<TextareaState>,
+    /// The commands menu, opened by a slash in the task: its highlighted
+    /// row and its scroll.
+    pub commands_open: bool,
+    command_pick: usize,
+    command_scroll: ScrollHandle,
     pub error: Option<String>,
     /// An install running, and the last lines of a failed one.
     pub installing: Option<String>,
@@ -135,7 +148,10 @@ impl NewSession {
                 &task,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => this.suggest(window, cx),
+                    InputEvent::Change => {
+                        this.follow_slash(cx);
+                        this.suggest(window, cx)
+                    }
                     // The first message creates the session (US1b.10).
                     InputEvent::PressEnter { shift: false, .. }
                         if !this.task.read(cx).value().trim().is_empty() =>
@@ -191,6 +207,9 @@ impl NewSession {
             open: None,
             filter,
             task,
+            commands_open: false,
+            command_pick: 0,
+            command_scroll: ScrollHandle::new(),
             error: None,
             installing: None,
             install_error: None,
@@ -212,6 +231,95 @@ impl NewSession {
 
     fn current_folder(&self) -> Option<&FolderChoice> {
         self.folders.get(self.folder)
+    }
+
+    /// The commands and skills the chosen agent last offered in the chosen
+    /// folder: no agent runs before the first message, so these stand in
+    /// for the session's own (`027` FR-024).
+    fn commands(&self, cx: &App) -> Vec<SlashCommand> {
+        let (Some(card), Some(folder), Some(shell)) =
+            (self.card(), self.current_folder(), self.shell.upgrade())
+        else {
+            return Vec::new();
+        };
+        let agents = shell.read(cx).agents.read(cx);
+        last_commands(
+            agents.sessions().iter().map(|s| &s.info),
+            &card.id,
+            &folder.root,
+        )
+        .to_vec()
+    }
+
+    /// The commands the slash being typed matches, else all of them.
+    fn listed(&self, cx: &App) -> Vec<SlashCommand> {
+        let commands = self.commands(cx);
+        let text = skill_text(&self.task, cx);
+        match matching_commands(&commands, &text) {
+            Some(listed) => listed.into_iter().cloned().collect(),
+            None => commands,
+        }
+    }
+
+    /// A slash being typed opens the commands menu at its first row; other
+    /// text closes it.
+    fn follow_slash(&mut self, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let t = self.task.read(cx);
+            (t.value().to_string(), t.cursor())
+        };
+        let typing = trigger_at(&text, caret).is_some_and(|t| t.kind == TriggerKind::Skill)
+            && !self.commands(cx).is_empty();
+        if typing || self.commands_open {
+            self.commands_open = typing;
+            self.command_pick = 0;
+            self.command_scroll.scroll_to_item(0);
+            cx.notify();
+        }
+    }
+
+    fn move_command_pick(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.listed(cx).len();
+        if count == 0 {
+            return;
+        }
+        self.command_pick =
+            (self.command_pick as isize + delta).rem_euclid(count as isize) as usize;
+        self.command_scroll.scroll_to_item(self.command_pick);
+        cx.notify();
+    }
+
+    /// Puts the listed command at `ix` (the highlighted one when `None`) in
+    /// place of the slash word being typed, as the session composer does.
+    fn pick_command(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.commands_open = false;
+        cx.notify();
+        let Some(name) = self
+            .listed(cx)
+            .get(ix.unwrap_or(self.command_pick))
+            .map(|c| c.name.clone())
+        else {
+            return;
+        };
+        let (value, caret) = {
+            let t = self.task.read(cx);
+            (t.value().to_string(), t.cursor())
+        };
+        let range = trigger_at(&value, caret)
+            .filter(|t| t.kind == TriggerKind::Skill)
+            .map_or(0..0, |t| t.start..caret);
+        let token = gpui_kit::component::input::InlineToken::new(
+            format!("skill:{name}"),
+            format!("/{name}"),
+        );
+        self.task.update(cx, |t, cx| {
+            if t.replace_range_with_token(range, token, window, cx).is_ok() {
+                t.insert(" ", window, cx);
+            }
+            t.focus(window, cx);
+        });
+        // The insert reopens the menu on the slash; the pick closes it.
+        self.commands_open = false;
     }
 
     /// Chat needs an adapter and Terminal a CLI (US6.2).
@@ -1070,10 +1178,55 @@ impl Render for NewSession {
             .border_1()
             .border_color(color(theme::BORDER_STRONG))
             .bg(color(theme::PANEL))
+            .relative()
+            .when(self.commands_open, |this| {
+                let listed = self.listed(cx);
+                let refs: Vec<&SlashCommand> = listed.iter().collect();
+                let agent = card.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+                let draft = cx.entity().downgrade();
+                this.child(commands_popup(commands_menu(
+                    &refs,
+                    self.command_pick,
+                    &self.command_scroll,
+                    format!("Commands and skills {agent} offered in this folder last."),
+                    std::rc::Rc::new(move |i, window, cx| {
+                        draft
+                            .update(cx, |this, cx| this.pick_command(Some(i), window, cx))
+                            .ok();
+                    }),
+                )))
+            })
             .child(
                 div()
                     .id("task-field")
-                    .child(Textarea::new(&self.task).appearance(false))
+                    .when(self.commands_open, |this| this.key_context("Commands"))
+                    .on_action(
+                        cx.listener(|this, _: &CommandUp, _, cx| this.move_command_pick(-1, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &CommandDown, _, cx| this.move_command_pick(1, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &PickCommand, window, cx| {
+                        this.pick_command(None, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &CompleteCommand, window, cx| {
+                        this.pick_command(None, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &CloseCommands, _, cx| {
+                        this.commands_open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        Textarea::new(&self.task)
+                            .appearance(false)
+                            .token(|ctx, _, _| {
+                                crate::mention_menu::token_element(
+                                    ctx.token(),
+                                    ctx.is_selected(),
+                                    &Default::default(),
+                                )
+                            }),
+                    )
                     .test_support(),
             )
             .child(
