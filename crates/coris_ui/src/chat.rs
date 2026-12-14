@@ -534,6 +534,9 @@ struct Item {
     dimmed: bool,
     /// The turn's last reply: its time stays visible (US2.3).
     last_reply: bool,
+    /// In a side chat: answers offer Insert, the footer names no agent or
+    /// model, and messages cannot be edited (`029`).
+    side: bool,
 }
 
 /// The line that opens a finished turn's steps (US2.4).
@@ -609,12 +612,86 @@ fn link(id: ElementId, label: impl Into<SharedString>) -> Stateful<Div> {
 
 /// The chat of session `id`: its transcript, then its composer. In a pane of
 /// the split (`011`), the pane's header replaces the title row.
+/// Where a chat is drawn: the Chat tab, a pane of the session split, or a
+/// side chat's panel beside either (`029`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatKind {
+    Main,
+    Pane,
+    Side,
+}
+
+/// What a side chat's border drag carries.
+#[derive(Clone, Debug)]
+pub(crate) struct SideChatDrag;
+
+/// The chat of `id`, with its side chat's panel on its right when one is
+/// open (`029` US1.3).
 pub(crate) fn chat(
     agents: Entity<AgentSessions>,
     id: Option<&SessionId>,
-    in_pane: bool,
+    kind: ChatKind,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    let view = chat_view(agents.clone(), id, kind, cx);
+    let panel = id.filter(|_| kind != ChatKind::Side).and_then(|id| {
+        let side = agents.read(cx).side_chat(id)?;
+        Some((id.clone(), side.view.info.id.clone(), side.width))
+    });
+    let Some((main, side_id, width)) = panel else {
+        return view;
+    };
+    let side = chat_view(agents, Some(&side_id), ChatKind::Side, cx);
+    let drag_main = main.clone();
+    div()
+        .id("chat-with-side")
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .flex()
+        .on_drag_move(cx.listener(
+            move |this, event: &gpui_kit::DragMoveEvent<SideChatDrag>, _, cx| {
+                let wanted = f32::from(event.bounds.right() - event.event.position.x);
+                this.agents.update(cx, |a, cx| {
+                    a.resize_side_chat(&drag_main, wanted, cx);
+                });
+            },
+        ))
+        .child(view)
+        .child(
+            div()
+                .id("side-chat")
+                .relative()
+                .w(px(width))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .bg(color(theme::PANEL))
+                .border_l_1()
+                .border_color(color(theme::BORDER))
+                .child(
+                    gpui_kit::component::resizable::resize_handle::<
+                        SideChatDrag,
+                        crate::panels::NoGhost,
+                    >("side-chat-resize", gpui_kit::Axis::Horizontal)
+                    .inside(gpui_kit::component::resizable::HandleEdge::Leading)
+                    .on_drag(SideChatDrag, |_, _, _, cx| {
+                        gpui_kit::AppContext::new(cx, |_| crate::panels::NoGhost)
+                    }),
+                )
+                .child(side)
+                .test_support(),
+        )
+        .into_any_element()
+}
+
+fn chat_view(
+    agents: Entity<AgentSessions>,
+    id: Option<&SessionId>,
+    kind: ChatKind,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let side = kind == ChatKind::Side;
     let data = {
         let a = agents.read(cx);
         id.and_then(|id| a.session(id)).map(|s| {
@@ -694,6 +771,16 @@ pub(crate) fn chat(
         chips = chips.child(done_button(&info.id, cx));
     }
     chips = chips.child(usage_button(&info, menu, &mono, cx));
+    let (side_offered, side_open) = {
+        let a = agents.read(cx);
+        (
+            !side && a.offers_side_chat(&info.id),
+            a.side_chat(&info.id).is_some(),
+        )
+    };
+    if side_offered {
+        chips = chips.child(side_chat_button(&info.id, side_open, cx));
+    }
     let (renaming, can_clear) = {
         let a = agents.read(cx);
         (
@@ -832,6 +919,7 @@ pub(crate) fn chat(
                 copied: s.copied == Some(ix),
                 header,
                 last_reply,
+                side,
                 dimmed: entries[ix + 1..].iter().any(|e| {
                     matches!(
                         e,
@@ -897,7 +985,7 @@ pub(crate) fn chat(
     let key_composer = composer.clone();
     let drop_id = info.id.clone();
     div()
-        .id("chat-view")
+        .id(if side { "side-chat-view" } else { "chat-view" })
         .group("chat-drop")
         .on_drop(
             cx.listener(move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
@@ -908,6 +996,7 @@ pub(crate) fn chat(
         .relative()
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .flex()
         .flex_col()
         .items_center()
@@ -982,7 +1071,7 @@ pub(crate) fn chat(
                 cx.stop_propagation();
             }
         }))
-        .when(!in_pane, |this| {
+        .when(kind == ChatKind::Main, |this| {
             this.child(
                 div()
                     .w_full()
@@ -1006,6 +1095,7 @@ pub(crate) fn chat(
                     .child(chips),
             )
         })
+        .when(side, |this| this.child(side_header(&agents, &info, cx)))
         .child(
             div()
                 .id("chat-transcript")
@@ -1072,7 +1162,7 @@ pub(crate) fn chat(
                     .test_support(),
             )
         })
-        .children(selection.map(|menu| selection_overlay(&info.id, menu, cx)))
+        .children(selection.map(|menu| selection_overlay(&info.id, menu, side, side_offered, cx)))
         .when(info.read_only, |d| {
             d.child(
                 div()
@@ -1097,6 +1187,7 @@ pub(crate) fn chat(
                     menu,
                     (pick, &scroll),
                     (mention.as_ref(), &gone),
+                    side,
                     cx,
                 ))
                 .child(composer_cap(&agents, &info.id, &composer))
@@ -1122,6 +1213,153 @@ pub(crate) fn chat(
                 .test_support(),
         )
         .test_support()
+        .into_any_element()
+}
+
+/// The session header's side chat button, lit while the panel is open
+/// (`029` US1.2).
+fn side_chat_button(main: &SessionId, open: bool, cx: &mut Context<Shell>) -> AnyElement {
+    let main = main.clone();
+    div()
+        .id("side-chat-button")
+        .aria_label("Open Side Chat")
+        .size(size(theme::TOOLBAR_BUTTON))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .cursor_pointer()
+        .when(open, |b| b.bg(color(theme::ELEVATED)))
+        .hover(|b| b.bg(color(theme::ELEVATED)))
+        .child(icon(
+            IconName::MessagesSquare,
+            theme::ICON_SIZE_SMALL,
+            if open { theme::PURPLE } else { theme::MUTED },
+        ))
+        .tooltip(|window, cx| Tooltip::new("Open Side Chat").build(window, cx))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.open_side_chat(&main, None, window, cx);
+        }))
+        .test_support()
+        .into_any_element()
+}
+
+/// The side chat panel's header and first line (`029` US1.3): the purple
+/// line, "Side chat", Keep as a session and ×, then what the copy knows.
+fn side_header(
+    agents: &Entity<AgentSessions>,
+    info: &coris_agent::SessionInfo,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let (main, title, forked_at) = {
+        let a = agents.read(cx);
+        let main = a.main_of(&info.id);
+        let title = main
+            .as_ref()
+            .and_then(|m| a.session(m))
+            .map(|s| s.info.title.clone())
+            .unwrap_or_default();
+        let forked_at = main
+            .as_ref()
+            .and_then(|m| a.side_chat(m))
+            .and_then(|s| s.forked_at);
+        (main, title, forked_at)
+    };
+    let Some(main) = main else {
+        return div().into_any_element();
+    };
+    let up_to = forked_at.map_or_else(
+        || "now".to_owned(),
+        |at| turn_time(at, &jiff::tz::TimeZone::system()).0,
+    );
+    let button = |id: &'static str, label: &'static str, token: IconName| {
+        div()
+            .id(id)
+            .aria_label(label)
+            .size(size(theme::TOOLBAR_BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(size(theme::RADIUS_ICON_BUTTON))
+            .cursor_pointer()
+            .hover(|b| b.bg(color(theme::ELEVATED)))
+            .child(icon(token, theme::ICON_SIZE_SMALL, theme::MUTED))
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+    };
+    let (keep, close) = (main.clone(), main);
+    let intro = format!(
+        "Knows everything in \u{201c}{title}\u{201d} up to {up_to}. Nothing here goes back to it."
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .relative()
+                .h(size(theme::SIDE_CHAT_HEADER_HEIGHT))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .pl(size(theme::SPACE_12))
+                .pr(size(theme::SPACE_8))
+                .border_b_1()
+                .border_color(color(theme::BORDER))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(size(theme::INDICATOR_THICKNESS))
+                        .bg(color(theme::PURPLE)),
+                )
+                .child(icon(
+                    IconName::MessagesSquare,
+                    theme::ICON_SIZE_SMALL,
+                    theme::PURPLE,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child("Side chat"),
+                )
+                .child(
+                    button(
+                        "side-chat-keep",
+                        "Keep as a session",
+                        IconName::ArrowUpRight,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.agents.update(cx, |a, cx| a.keep_side_chat(&keep, cx));
+                        if this.agents.read(cx).side_chat(&keep).is_none() {
+                            this.focus_main_composer(&keep, window, cx);
+                        }
+                    }))
+                    .test_support(),
+                )
+                .child(
+                    button("side-chat-close", "Close and discard (Esc)", IconName::X)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.request_close_side_chat(&close, window, cx);
+                        }))
+                        .test_support(),
+                ),
+        )
+        .child(
+            div()
+                .id("side-chat-intro")
+                .px(size(theme::SPACE_12))
+                .pt(size(theme::SPACE_12))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .aria_label(intro.clone())
+                .child(intro)
+                .test_support(),
+        )
         .into_any_element()
 }
 
@@ -1864,7 +2102,7 @@ fn entry_element(
                 toolbar(
                     ix,
                     at,
-                    fork_cursor.is_some(),
+                    fork_cursor.is_some() && !item.side,
                     &item,
                     shell,
                     sid,
@@ -2108,8 +2346,12 @@ fn entry_element(
         } => compaction_element(ix, status, &summary, before, after, &item, shell, sid),
         Entry::TurnEnd { at, record } => {
             let (short, full) = turn_time(at, &jiff::tz::TimeZone::system());
-            let mut rest = vec![item.agent.clone()];
-            rest.extend(record.model.clone());
+            // A side chat's agent and model are the session's (`029` US1.7).
+            let mut rest = Vec::new();
+            if !item.side {
+                rest.push(item.agent.clone());
+                rest.extend(record.model.clone());
+            }
             rest.extend(
                 record
                     .cost
@@ -2298,6 +2540,8 @@ fn open_selection_menu(
 fn selection_overlay(
     sid: &SessionId,
     menu: crate::agent_sessions::SelectionMenu,
+    side: bool,
+    side_offered: bool,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let (close, quote, copy) = (sid.clone(), sid.clone(), sid.clone());
@@ -2315,7 +2559,41 @@ fn selection_overlay(
         .rounded(size(theme::RADIUS_CARD))
         .shadow_lg()
         .text_size(size(theme::TEXT_BASE));
-    if menu.quotable {
+    // An agent reply's selection can be asked about beside the session.
+    if menu.quotable && side_offered {
+        let (sid, text) = (sid.clone(), menu.text.clone());
+        frame = frame.child(
+            crate::graph_view::menu_item(
+                "selection-side-chat".into(),
+                "Ask in a Side Chat".into(),
+                false,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.agents
+                    .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
+                this.open_side_chat(&sid, Some(text.clone()), window, cx);
+            }))
+            .test_support(),
+        );
+    }
+    // In a side chat, Quote goes to the session's draft (`029` US2.3).
+    if menu.quotable && side {
+        let (sid, text) = (sid.clone(), menu.text.clone());
+        frame = frame.child(
+            crate::graph_view::menu_item(
+                "selection-insert".into(),
+                "Insert as quote".into(),
+                false,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.agents
+                    .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
+                this.insert_side_text(&sid, text.clone(), window, cx);
+            }))
+            .test_support(),
+        );
+    }
+    if menu.quotable && !side {
         frame = frame.child(
             crate::graph_view::menu_item("selection-quote".into(), "Quote".into(), false)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -2448,7 +2726,24 @@ fn toolbar(
                             }))
                             .test_support(),
                     )
-                }),
+                })
+                .when(
+                    item.side && matches!(item.entry, Entry::Agent { .. }),
+                    |b| {
+                        let sid = sid.clone();
+                        b.child(
+                            button("side-chat-insert", IconName::CornerDownLeft)
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Insert into the session's draft")
+                                        .build(window, cx)
+                                })
+                                .on_click(act(shell, move |this, window, cx| {
+                                    this.insert_side_answer(&sid, ix, window, cx);
+                                }))
+                                .test_support(),
+                        )
+                    },
+                ),
         )
         .test_support()
         .into_any_element()
@@ -3495,11 +3790,18 @@ impl Shell {
         id: &SessionId,
         composer: &Entity<TextareaState>,
         key: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         // An open popup takes Esc.
         if key == "escape" && self.close_composer_menu(id, cx) {
+            return true;
+        }
+        // Esc in a side chat closes it (`029` US3.1).
+        if key == "escape"
+            && let Some(main) = self.agents.read(cx).main_of(id)
+        {
+            self.request_close_side_chat(&main, window, cx);
             return true;
         }
         if !composer.read(cx).value().is_empty() {

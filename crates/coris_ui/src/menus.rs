@@ -153,13 +153,22 @@ pub(crate) const CLOSE_WINDOW_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-shift-w"
 };
 pub(crate) const QUIT_KEY: &str = "cmd-q";
+/// Session › Open Side Chat (`029` R9).
+pub(crate) const SIDE_CHAT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-;"
+} else {
+    "ctrl-shift-;"
+};
 
 const DOCUMENTATION_URL: &str = "https://github.com/corisdev/coris#readme";
 const ISSUE_URL: &str = "https://github.com/corisdev/coris/issues/new";
 const RECENT_IN_MENU: usize = 10;
 
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(CLOSE_WINDOW_KEY, CloseWindow, None)]);
+    cx.bind_keys([
+        KeyBinding::new(CLOSE_WINDOW_KEY, CloseWindow, None),
+        KeyBinding::new(SIDE_CHAT_KEY, OpenSideChat, None),
+    ]);
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new(QUIT_KEY, Quit, None)]);
     }
@@ -352,6 +361,9 @@ impl Shell {
         let selected = agents.selected();
         let turn = selected.is_some_and(|s| s.info.state.is_live_turn());
         let can_mark_done = selected.is_some_and(|s| !s.info.done);
+        let side_chat = agents
+            .selected_id()
+            .is_some_and(|id| agents.offers_side_chat(id));
         el.on_action(
             cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder_dialog(window, cx)),
         )
@@ -453,6 +465,13 @@ impl Shell {
                     }
                 }),
             )
+        })
+        .when(side_chat, |el| {
+            el.on_action(cx.listener(|this, _: &OpenSideChat, window, cx| {
+                if let Some(id) = this.agents.read(cx).selected_id().cloned() {
+                    this.open_side_chat(&id, None, window, cx);
+                }
+            }))
         })
         .when(can_mark_done, |el| {
             el.on_action(cx.listener(

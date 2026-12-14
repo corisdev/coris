@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-13
 
-**Status**: Draft
+**Status**: Implemented (the walk of `quickstart.md` with the real Claude Code adapter is still to do, T020)
 
 **Input**: All cards of `SideChat.dc.html` (the side chat beside the session, how it opens, its rules) and the design changelog entry "Side chat" of 2026-12-13: a panel in the Chat tab where the user asks the agent about the session on a fork of it, so the session itself gains nothing and keeps running. Depends on `027-agent-sessions` (sessions, transcript, composer, permission cards, history) and `028-chat-details` (the selection menu, quotes, the turn footer).
 
@@ -19,6 +19,12 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - `027-agent-sessions`: a side chat is an agent session of the same agent, sharing its process (FR-004), rendered with the same transcript, status line and permission cards. Its rules hold: no auto-approval (constitution III; refusing is allowed, approving is not), no tokens spent on Coris's behalf (FR-018), usage as reported (FR-021).
 - `028-chat-details`: "Ask in a Side Chat" is the first item of its selection menu (User Story 3); "Insert" uses its quotes; side chat answers carry its turn footer.
 - The protocol: built on ACP's session fork, which the Claude Code adapter (0.117.1) advertises together with `close` and `delete`. An agent that cannot fork gets no side chat at all; Coris does not imitate a fork (for example by replaying the transcript into a new session, which `027` FR-018 forbids).
+
+## Clarifications
+
+### Session 2026-12-14
+
+- Q: The main session runs in a mode that skips permission requests and the agent offers no read-only or asking mode for the fork. Hide the side chat, or offer it and rely on refusing the write and permission requests Coris sees? → A: Hide it: the header button, the selection menu item and the command are not shown for that session and Ctrl Shift ; does nothing, as for an agent without fork. Refusing only what Coris sees cannot stop tools the agent runs without asking (constitution III).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -79,7 +85,7 @@ Done asking, the developer closes the side chat and its copy is deleted; or the 
 ### Edge Cases
 
 - A tool call that edits a file or runs a command arrives in the side chat: the permission request is answered Deny by Coris and its card reads "Refused: the side chat is read only"; an `fs/write_text_file` request from the fork is refused. Read and search requests are shown as permission cards as usual.
-- The main session runs in a mode that skips permission requests: the fork is set to the agent's read-only mode when it offers one; if it offers no mode that asks before acting, the side chat is not offered for that session [NEEDS CLARIFICATION: is hiding the side chat right when the agent offers no read-only or asking mode, or should Coris rely on refusing write requests and denying permission requests it sees, accepting that an agent running its own tools without asking cannot be stopped?].
+- The main session runs in a mode that skips permission requests: the fork is set to the agent's read-only mode when it offers one; if it offers no mode that asks before acting, the side chat is not offered for that session (Clarifications 2026-12-14): an agent that runs its own tools without asking cannot be stopped by refusing what Coris sees.
 - The fork fails (agent refuses, process exits): the question stays "Not sent" with the reason and Retry (`028-chat-details` User Story 1, scenario 3); the panel stays open.
 - The main session is restored and not open with its agent: the first question opens it with the agent as `027-agent-sessions` User Story 5, scenario 8 does, then forks; a session the agent cannot load or resume cannot be forked, and the panel says so.
 - The agent lists sessions (`session/list`) while a fork exists: the fork is left out of the history until it is kept.
@@ -119,6 +125,9 @@ Done asking, the developer closes the side chat and its copy is deleted; or the 
 | Where | Design | Spec | Why |
 |---|---|---|---|
 | Answer footer (card 1) | Footer of the main chat | Agent and model left out of the footer | The side chat's agent and model are always the session's; the design's sample footer shows only time, cost and duration |
+| Entry points | Shown on every session whose agent can fork | Shown once the session has been opened in this run | Fork support and the modes are known only after the agent answers `session/new` or `session/load` |
+| Intro line (card 1) | "up to now" | "up to <time>" once the first question forks the session, "up to now" before | The fork is made at the first question, so that is the moment the side chat knows the session up to |
+| Kept session | Notes where it was kept from | Title "Side: <first line>" only | The title already ties it to its source; no other field is stored |
 
 ## Success Criteria *(mandatory)*
 

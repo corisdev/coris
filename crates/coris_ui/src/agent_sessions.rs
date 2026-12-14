@@ -31,6 +31,9 @@ use gpui_kit::{
     Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState, ScrollHandle, px,
 };
 
+mod side_chat;
+pub use side_chat::SideChat;
+
 /// What the window must do for the sessions: the agent's reads and writes go
 /// through the editor's buffers (R4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,6 +357,12 @@ pub struct AgentSessions {
     /// What each workspace folder's sessions are decided with (`015` R2);
     /// a folder missing here asks for everything.
     policies: BTreeMap<PathBuf, Policy>,
+    /// Open side chats by their main session (`029` R2): never in
+    /// `sessions`, so the sidebar, counts and saving do not see them.
+    side: HashMap<SessionId, SideChat>,
+    /// Agent session ids of side forks closed while Coris runs, left out of
+    /// the history (`029` R6).
+    hidden_forks: BTreeSet<String>,
 }
 
 impl EventEmitter<AgentSessionsEvent> for AgentSessions {}
@@ -384,6 +393,8 @@ impl AgentSessions {
             listed: BTreeMap::new(),
             quota: BTreeMap::new(),
             policies: BTreeMap::new(),
+            side: HashMap::new(),
+            hidden_forks: BTreeSet::new(),
         };
         this.rebuild_registry();
         this
@@ -446,12 +457,24 @@ impl AgentSessions {
         process.set_policy(&info.id, policy);
     }
 
+    /// A session of the list, or a side chat by its own id.
     pub fn session(&self, id: &SessionId) -> Option<&SessionView> {
-        self.sessions.iter().find(|s| s.info.id == *id)
+        self.sessions.iter().find(|s| s.info.id == *id).or_else(|| {
+            self.side
+                .values()
+                .map(|s| &s.view)
+                .find(|v| v.info.id == *id)
+        })
     }
 
     pub fn session_mut(&mut self, id: &SessionId) -> Option<&mut SessionView> {
-        self.sessions.iter_mut().find(|s| s.info.id == *id)
+        if let Some(at) = self.sessions.iter().position(|s| s.info.id == *id) {
+            return self.sessions.get_mut(at);
+        }
+        self.side
+            .values_mut()
+            .map(|s| &mut s.view)
+            .find(|v| v.info.id == *id)
     }
 
     pub fn selected_id(&self) -> Option<&SessionId> {
@@ -770,8 +793,23 @@ impl AgentSessions {
         event: SessionEvent,
         cx: &mut Context<Self>,
     ) {
-        let selected = self.selected.as_ref() == Some(id);
-        let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == *id) else {
+        if self.side_event(id, &event) {
+            return;
+        }
+        // A side chat stays out of alerts and saving (`029` R2).
+        let side = self.is_side(id);
+        let selected = side || self.selected.as_ref() == Some(id);
+        let Some(session) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.info.id == *id)
+            .or_else(|| {
+                self.side
+                    .values_mut()
+                    .map(|s| &mut s.view)
+                    .find(|v| v.info.id == *id)
+            })
+        else {
             return;
         };
         match event {
@@ -787,11 +825,13 @@ impl AgentSessions {
                     self.dirty.insert(id.clone());
                 }
                 let prev = std::mem::replace(&mut session.info.state, state.clone());
-                cx.emit(AgentSessionsEvent::StateChanged {
-                    id: id.clone(),
-                    prev,
-                    next: state,
-                });
+                if !side {
+                    cx.emit(AgentSessionsEvent::StateChanged {
+                        id: id.clone(),
+                        prev,
+                        next: state,
+                    });
+                }
             }
             SessionEvent::Connected(connected) => session.info.connected = connected,
             SessionEvent::Conversation(changes) => {
@@ -907,15 +947,20 @@ impl AgentSessions {
                     None => SessionState::Done,
                 };
                 let prev = std::mem::replace(&mut session.info.state, next.clone());
-                cx.emit(AgentSessionsEvent::StateChanged {
-                    id: id.clone(),
-                    prev,
-                    next,
-                });
+                if !side {
+                    cx.emit(AgentSessionsEvent::StateChanged {
+                        id: id.clone(),
+                        prev,
+                        next,
+                    });
+                }
                 session.running_since = None;
                 session.redraw_status();
                 self.dirty.insert(id.clone());
             }
+        }
+        if side {
+            self.dirty.remove(id);
         }
     }
 
@@ -941,6 +986,9 @@ impl AgentSessions {
         steer: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if self.send_first_side(id, message.clone(), cx)? {
+            return Ok(());
+        }
         let Some(session) = self.session_mut(id) else {
             return Err("no such session".into());
         };
@@ -1111,7 +1159,21 @@ impl AgentSessions {
         else {
             return;
         };
-        if session.info.state.is_live_turn() || self.reconnect(id, false, cx).is_err() {
+        if session.info.state.is_live_turn() {
+            return;
+        }
+        // A side chat whose fork failed forks again (`029` edge cases).
+        if self.is_side(id) && session.info.agent_session_id.is_none() {
+            if let Some(session) = self.session_mut(id) {
+                session.set_user_state(entry, SendState::Sending);
+            }
+            if let Some(main) = self.main_of(id) {
+                self.fork_side_again(&main, message);
+            }
+            cx.notify();
+            return;
+        }
+        if self.reconnect(id, false, cx).is_err() {
             return;
         }
         let session = self.session_mut(id).expect("checked by reconnect");
@@ -1286,6 +1348,7 @@ impl AgentSessions {
         let known: BTreeSet<(&str, &str)> = self
             .sessions
             .iter()
+            .chain(self.side.values().map(|s| &s.view))
             .filter_map(|s| {
                 Some((
                     s.info.agent_id.as_str(),
@@ -1298,7 +1361,10 @@ impl AgentSessions {
             .flat_map(|((agent, folder), sessions)| {
                 sessions
                     .iter()
-                    .filter(|l| !known.contains(&(agent.as_str(), l.agent_session_id.as_str())))
+                    .filter(|l| {
+                        !known.contains(&(agent.as_str(), l.agent_session_id.as_str()))
+                            && !self.hidden_forks.contains(&l.agent_session_id)
+                    })
                     .map(|l| (agent.clone(), folder.clone(), l.clone()))
             })
             .collect()
@@ -1452,6 +1518,7 @@ impl AgentSessions {
 
     /// End session: closes it on the agent's side; the row stays as Done.
     pub fn end(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.close_side_of(id, cx);
         if let Some(process) = self.process_of(id) {
             process.close(id);
         }
@@ -1565,6 +1632,12 @@ impl AgentSessions {
         let Some(session) = self.session(id) else {
             return;
         };
+        if !session.info.state.is_live_turn() {
+            self.close_side_of(id, cx);
+        }
+        let Some(session) = self.session(id) else {
+            return;
+        };
         if session.info.state.is_live_turn() {
             return;
         }
@@ -1584,6 +1657,7 @@ impl AgentSessions {
 
     /// Delete session (ended sessions): gone with its saved chat.
     pub fn delete(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.close_side_of(id, cx);
         self.sessions.retain(|s| s.info.id != *id);
         if self.selected.as_ref() == Some(id) {
             self.selected = self.last_open();
@@ -1619,6 +1693,14 @@ impl AgentSessions {
 
     /// Quit: every process gets the stop sequence.
     pub fn shutdown_all(&mut self) {
+        // Side chats are not kept: their forks are closed, best effort (`029` R10).
+        for side in std::mem::take(&mut self.side).into_values() {
+            if side.forked_at.is_some()
+                && let Some((process, _)) = self.processes.get(&side.view.info.agent_id)
+            {
+                process.close_side(&side.view.info.id);
+            }
+        }
         for (_, (process, _)) in self.processes.drain() {
             process.shutdown();
         }
@@ -2066,9 +2148,7 @@ impl crate::Shell {
         let found = self
             .agents
             .read(cx)
-            .sessions()
-            .iter()
-            .find(|s| s.composer == *composer)
+            .by_composer(composer)
             .map(|s| (s.info.id.clone(), s.quotes.clone(), s.attachments.clone()));
         let Some((id, quotes, mut attachments)) = found else {
             return;
@@ -3992,6 +4072,274 @@ pub(crate) mod window_tests {
         click(cx, o.window, "menu-end");
         assert_eq!(state(cx, &o, &id), SessionState::Done);
         assert!(present(cx, o.window, "composer-hint"));
+    }
+
+    /// A fake agent that forks, closes and deletes sessions (`029`).
+    fn side_script() -> Script {
+        let mut script = Script::new()
+            .on_prompt("wait", vec![Step::say("w", &["Waiting"]), Step::WaitCancel])
+            .on_prompt("hello", vec![Step::say("h", &["Hi"])])
+            .on_prompt("why", vec![Step::say("a", &["Because 402"])])
+            .caps(false, false, true, true, false);
+        script.delete = true;
+        script
+    }
+
+    fn side_id(cx: &mut TestAppContext, o: &Opened, main: &SessionId) -> SessionId {
+        let agents = agents(cx, o);
+        cx.update(|cx| {
+            agents
+                .read(cx)
+                .side_chat(main)
+                .expect("a side chat")
+                .view
+                .info
+                .id
+                .clone()
+        })
+    }
+
+    fn answered(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> bool {
+        entries(cx, o, id)
+            .iter()
+            .any(|e| matches!(e, Entry::Agent { text, .. } if text.contains("Because 402")))
+    }
+
+    /// A side chat forks at its first question, answers beside the running
+    /// session, and the session gains nothing (`029` US1).
+    #[gpui_kit::test]
+    fn a_side_chat_forks_at_its_first_question_and_leaves_the_session_alone(
+        cx: &mut TestAppContext,
+    ) {
+        let script = side_script();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let main = start(cx, &o, "wait");
+        wait_until(cx, "the turn", |cx| state(cx, &o, &main).is_live_turn());
+        assert!(!present(cx, o.window, "side-chat"));
+        click(cx, o.window, "side-chat-button");
+        assert!(present(cx, o.window, "side-chat"));
+        assert!(label(cx, o.window, "side-chat-intro").contains("up to now"));
+        assert!(
+            !log.calls().iter().any(|c| c.starts_with("session/fork")),
+            "no fork before the first question"
+        );
+        let side = side_id(cx, &o, &main);
+        send(cx, &o, &side, "why");
+        wait_until(cx, "the answer", |cx| answered(cx, &o, &side));
+        assert!(
+            log.calls()
+                .iter()
+                .any(|c| c.starts_with("session/fork:") && c.ends_with(':'))
+        );
+        assert!(!label(cx, o.window, "side-chat-intro").contains("up to now"));
+        assert!(state(cx, &o, &main).is_live_turn(), "the session runs on");
+        assert!(!entries(cx, &o, &main).iter().any(|e| matches!(
+            e,
+            Entry::User { message, .. } if message.text == "why"
+        )));
+        // The side chat is not a session of the sidebar.
+        assert!(!present(cx, o.window, &format!("session-{}", side.0)));
+    }
+
+    /// The selection menu and the command open it; a second Ask adds a
+    /// quote; the border drags between 280 and 480 (`029` US1).
+    #[gpui_kit::test]
+    fn the_side_chat_opens_from_a_selection_and_the_command_and_resizes(cx: &mut TestAppContext) {
+        let o = open_with(cx, side_script(), "", |_| {});
+        let main = start(cx, &o, "hello");
+        wait_idle(cx, &o, &main);
+        let agents_entity = agents(cx, &o);
+        let select = |cx: &mut TestAppContext, text: &str| {
+            let (agents, main, text) = (agents_entity.clone(), main.clone(), text.to_owned());
+            cx.update(|cx| {
+                agents.update(cx, |a, cx| {
+                    a.open_selection_menu(
+                        &main,
+                        SelectionMenu {
+                            text,
+                            at: gpui_kit::point(px(200.), px(200.)),
+                            quotable: true,
+                        },
+                        cx,
+                    )
+                })
+            });
+            cx.run_until_parked();
+        };
+        select(cx, "402 when the provider declines");
+        click(cx, o.window, "selection-side-chat");
+        assert!(present(cx, o.window, "side-chat"));
+        let quotes = |cx: &mut TestAppContext| {
+            let (agents, main) = (agents_entity.clone(), main.clone());
+            cx.update(|cx| {
+                agents
+                    .read(cx)
+                    .side_chat(&main)
+                    .map(|s| {
+                        s.view
+                            .quotes
+                            .iter()
+                            .map(|q| q.text.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        assert_eq!(quotes(cx), ["402 when the provider declines"]);
+        select(cx, "404 for an unknown order");
+        click(cx, o.window, "selection-side-chat");
+        assert_eq!(quotes(cx).len(), 2, "one side chat per session");
+
+        let width = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, cx| {
+                w.render_frame(cx);
+                f32::from(w.find("side-chat").bounds().size.width)
+            })
+        };
+        assert!((width(cx) - crate::theme::SIDE_CHAT_WIDTH).abs() < 1.);
+        let drag = |cx: &mut TestAppContext, dx: f32| {
+            with(cx, o.window, move |w, cx| {
+                w.render_frame(cx);
+                let from = w.find("side-chat-resize").bounds().center();
+                w.drag(from, gpui_kit::point(from.x + px(dx), from.y), cx);
+            });
+            cx.run_until_parked();
+        };
+        drag(cx, -400.);
+        assert!((width(cx) - crate::theme::SIDE_CHAT_MAX_WIDTH).abs() < 1.);
+        drag(cx, 400.);
+        assert!((width(cx) - crate::theme::SIDE_CHAT_MIN_WIDTH).abs() < 1.);
+
+        // Closed at once without answers; the command opens it again.
+        click(cx, o.window, "side-chat-close");
+        assert!(!present(cx, o.window, "side-chat"));
+        with(cx, o.window, |w, cx| {
+            w.dispatch_action(Box::new(crate::menus::OpenSideChat), cx)
+        });
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "side-chat"));
+        with(cx, o.window, |w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "side-chat"), "Esc closes it");
+        with(cx, o.window, |w, cx| {
+            w.press(crate::menus::SIDE_CHAT_KEY, cx)
+        });
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "side-chat"), "and so does the key");
+    }
+
+    /// Without fork, or with only modes that act without asking, there is
+    /// no side chat (`029` US1.9, Clarifications).
+    #[gpui_kit::test]
+    fn no_side_chat_without_fork_or_an_asking_mode(cx: &mut TestAppContext) {
+        let no_fork = Script::new().on_prompt("hello", vec![Step::say("h", &["Hi"])]);
+        let o = open_with(cx, no_fork, "", |_| {});
+        let main = start(cx, &o, "hello");
+        wait_idle(cx, &o, &main);
+        assert!(!present(cx, o.window, "side-chat-button"));
+        with(cx, o.window, |w, cx| {
+            w.press(crate::menus::SIDE_CHAT_KEY, cx)
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "side-chat"));
+
+        let mut only_bypass = side_script();
+        only_bypass.modes = vec![("bypassPermissions".into(), "Bypass Permissions".into())];
+        let o = open_with(cx, only_bypass, "", |_| {});
+        let main = start(cx, &o, "hello");
+        wait_idle(cx, &o, &main);
+        assert!(!present(cx, o.window, "side-chat-button"));
+    }
+
+    /// Insert puts an answer into the session's draft as a quote; nothing
+    /// is sent (`029` US2).
+    #[gpui_kit::test]
+    fn insert_puts_an_answer_into_the_session_draft(cx: &mut TestAppContext) {
+        let script = side_script();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let main = start(cx, &o, "hello");
+        wait_idle(cx, &o, &main);
+        click(cx, o.window, "side-chat-button");
+        let side = side_id(cx, &o, &main);
+        send(cx, &o, &side, "why");
+        wait_until(cx, "the answer", |cx| answered(cx, &o, &side));
+        wait_idle(cx, &o, &side);
+        let reply = index_of(cx, &o, &side, |e| matches!(e, Entry::Agent { .. }));
+        let prompts = log
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("session/prompt"))
+            .count();
+        click(cx, o.window, &format!("side-chat-insert-{reply}"));
+        let agents = agents(cx, &o);
+        let quotes = cx.update(|cx| {
+            agents
+                .read(cx)
+                .session(&main)
+                .unwrap()
+                .quotes
+                .iter()
+                .map(|q| q.text.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(quotes, ["Because 402"]);
+        assert_eq!(
+            log.calls()
+                .iter()
+                .filter(|c| c.starts_with("session/prompt"))
+                .count(),
+            prompts,
+            "nothing is sent"
+        );
+    }
+
+    /// Close asks once when there are answers and deletes the fork; Keep
+    /// makes it a session of the sidebar (`029` US3).
+    #[gpui_kit::test]
+    fn closing_asks_once_and_deletes_and_keep_makes_a_session(cx: &mut TestAppContext) {
+        let script = side_script();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let main = start(cx, &o, "hello");
+        wait_idle(cx, &o, &main);
+        click(cx, o.window, "side-chat-button");
+        let side = side_id(cx, &o, &main);
+        send(cx, &o, &side, "why");
+        wait_until(cx, "the answer", |cx| answered(cx, &o, &side));
+        wait_idle(cx, &o, &side);
+        click(cx, o.window, "side-chat-close");
+        assert!(present(cx, o.window, "dialog"), "asks first");
+        assert!(present(cx, o.window, "side-chat"));
+        click(cx, o.window, "dialog-confirm");
+        assert!(!present(cx, o.window, "side-chat"));
+        wait_until(cx, "the fork deleted", |_| {
+            log.calls().iter().any(|c| c.starts_with("session/delete:"))
+        });
+        assert!(log.calls().iter().any(|c| c.starts_with("session/close:")));
+
+        click(cx, o.window, "side-chat-button");
+        let kept = side_id(cx, &o, &main);
+        send(cx, &o, &kept, "why");
+        wait_until(cx, "the answer", |cx| answered(cx, &o, &kept));
+        wait_idle(cx, &o, &kept);
+        click(cx, o.window, "side-chat-keep");
+        assert!(!present(cx, o.window, "side-chat"));
+        assert!(present(cx, o.window, &format!("session-{}", kept.0)));
+        let agents = agents(cx, &o);
+        cx.update(|cx| {
+            let a = agents.read(cx);
+            assert_eq!(a.session(&kept).unwrap().info.title, "Side: why");
+            assert_eq!(a.selected_id(), Some(&main), "the session stays selected");
+        });
+
+        // Ending the session closes its side chat without asking.
+        click(cx, o.window, "side-chat-button");
+        assert!(present(cx, o.window, "side-chat"));
+        cx.update(|cx| agents.update(cx, |a, cx| a.end(&main, cx)));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "side-chat"));
     }
 
     /// Stop Turn in the menus acts only while a turn runs (035 US3).

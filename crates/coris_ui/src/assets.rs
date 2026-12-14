@@ -27,7 +27,10 @@ gpui_kit::assets::icon_assets!(
         Scissors,
         Pencil,
         Trash,
-        X
+        X,
+        MessagesSquare,
+        ArrowUpRight,
+        CornerDownLeft
     ]
 );
 

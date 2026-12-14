@@ -448,7 +448,12 @@ impl Shell {
                 return draft.into_any_element();
             }
             let selected = self.agents.read(cx).selected_id().cloned();
-            chat::chat(self.agents.clone(), selected.as_ref(), false, cx)
+            chat::chat(
+                self.agents.clone(),
+                selected.as_ref(),
+                chat::ChatKind::Main,
+                cx,
+            )
         })
     }
 }
