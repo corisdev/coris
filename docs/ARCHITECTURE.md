@@ -32,7 +32,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list for the update check (`updates`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
-| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
+| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
 | `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks. | no |
 
@@ -246,7 +246,31 @@ Coris writes the todo and the messages into the git directory and uses them as
 the sequence editor and `exec` amend lines. A stop shows the commit and why,
 with Continue and Abort, and a branch already on a remote is flagged for a
 force push with lease (`025`).
-The 3-way merge view is a separate spec.
+
+### Merge editor
+
+Built by [`specs/032-merge-editor`](../specs/032-merge-editor/spec.md). A file
+in Merge Changes opens in a center tab (`CenterTab::Merge`). `coris_git::merge`
+reads the file's index stages and what left it in conflict (merge, rebase,
+cherry-pick, revert, stash) with `git2`, and refuses binary, non-UTF-8 and
+delete/modify files. It computes the conflicts as git does (two line diffs,
+touching edits joined, git's zealous refinement and its 3-line joining), so the
+conflicts match git's marker blocks. `MergeDoc` holds the Result: a decision
+per conflict, typed edits, its own undo, the markers written by Save and the
+base text written by Complete Merge, the shared rows that keep the panes level,
+the runs Collapse Unchanged Regions folds, and the agent's prompt and reply.
+Reopening a saved file line-diffs it against git's working file, so earlier
+decisions come back as Manually Edited. History reads (a line's commit at a
+side, the side's previous revision, blame at a commit) use `git2`; Complete
+Merge stages through the git panel (`git add`), as every write.
+
+In `coris_ui`, each pane is the editor's text view, padded with spacer rows so
+a conflict takes the same rows everywhere; the panes share one scroll offset.
+The conflict boxes and their action rows are drawn over the spacer rows by an
+overlay that reads where the editor laid its rows out in the same frame.
+Resolve with the session's agent forks the session whose worktree or folder
+holds the file, read only and hidden (`029`'s side fork), sends one prompt and
+fills the Result from the reply; the fork is then closed and deleted.
 
 ### Agents
 
@@ -335,7 +359,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
-| M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; tag, merge, reset, fetch and find from the graph, `023-graph-git-operations`; stashes and tags, `024-graph-stashes-tags`; interactive rebase, `025-interactive-rebase`; 3-way merge split off) | smooth on a repository of 100,000 commits |
+| M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; tag, merge, reset, fetch and find from the graph, `023-graph-git-operations`; stashes and tags, `024-graph-stashes-tags`; interactive rebase, `025-interactive-rebase`; merge editor, `032-merge-editor`) | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; two sessions side by side in a split, `011-split-view`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
 | M7 | Command palette, keymap, themes, packaging for macOS and Linux (command palette **done**, `008-command-palette`; symbols wait for `019-lsp`; keymap **done**, `017-settings-keymap`) | installable builds |
 

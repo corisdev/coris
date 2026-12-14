@@ -65,6 +65,11 @@ pub enum AgentSessionsEvent {
     /// An agent's process became ready: an open history asks it for its
     /// sessions (FR-020).
     ProcessReady,
+    /// A merge resolver's answer, or why there is none (`032` US5).
+    Resolved {
+        tag: u64,
+        reply: Result<String, String>,
+    },
 }
 
 /// How processes start: the real adapter, or the scripted fake in tests.
@@ -363,6 +368,8 @@ pub struct AgentSessions {
     /// Agent session ids of side forks closed while Coris runs, left out of
     /// the history (`029` R6).
     hidden_forks: BTreeSet<String>,
+    /// Hidden read-only forks resolving a merge, by their own id (`032` R10).
+    resolvers: HashMap<SessionId, side_chat::Resolver>,
 }
 
 impl EventEmitter<AgentSessionsEvent> for AgentSessions {}
@@ -395,6 +402,7 @@ impl AgentSessions {
             policies: BTreeMap::new(),
             side: HashMap::new(),
             hidden_forks: BTreeSet::new(),
+            resolvers: HashMap::new(),
         };
         this.rebuild_registry();
         this
@@ -459,17 +467,24 @@ impl AgentSessions {
 
     /// A session of the list, or a side chat by its own id.
     pub fn session(&self, id: &SessionId) -> Option<&SessionView> {
-        self.sessions.iter().find(|s| s.info.id == *id).or_else(|| {
-            self.side
-                .values()
-                .map(|s| &s.view)
-                .find(|v| v.info.id == *id)
-        })
+        self.sessions
+            .iter()
+            .find(|s| s.info.id == *id)
+            .or_else(|| {
+                self.side
+                    .values()
+                    .map(|s| &s.view)
+                    .find(|v| v.info.id == *id)
+            })
+            .or_else(|| self.resolvers.get(id).map(|r| &r.view))
     }
 
     pub fn session_mut(&mut self, id: &SessionId) -> Option<&mut SessionView> {
         if let Some(at) = self.sessions.iter().position(|s| s.info.id == *id) {
             return self.sessions.get_mut(at);
+        }
+        if self.resolvers.contains_key(id) {
+            return self.resolvers.get_mut(id).map(|r| &mut r.view);
         }
         self.side
             .values_mut()
@@ -793,7 +808,7 @@ impl AgentSessions {
         event: SessionEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.side_event(id, &event) {
+        if self.side_event(id, &event) || self.resolver_event(id, &event, cx) {
             return;
         }
         // A side chat stays out of alerts and saving (`029` R2).
@@ -809,6 +824,7 @@ impl AgentSessions {
                     .map(|s| &mut s.view)
                     .find(|v| v.info.id == *id)
             })
+            .or_else(|| self.resolvers.get_mut(id).map(|r| &mut r.view))
         else {
             return;
         };
@@ -2301,6 +2317,9 @@ impl crate::Shell {
             }
             AgentSessionsEvent::AllowedAlways { folder, command } => {
                 self.add_always_rules(folder, command, window, cx)
+            }
+            AgentSessionsEvent::Resolved { tag, reply } => {
+                self.merge_resolved(*tag, reply, window, cx)
             }
             AgentSessionsEvent::ProcessReady => {
                 if self.history.is_some() {
@@ -4140,6 +4159,74 @@ pub(crate) mod window_tests {
         )));
         // The side chat is not a session of the sidebar.
         assert!(!present(cx, o.window, &format!("session-{}", side.0)));
+    }
+
+    /// Resolve with the session's agent: a hidden read-only fork answers,
+    /// its proposal fills the Result, nothing is written and the session
+    /// gains nothing; the fork is closed (`032` US5).
+    #[gpui_kit::test]
+    fn the_sessions_agent_resolves_a_merge_in_a_hidden_fork(cx: &mut TestAppContext) {
+        let reply = "Merged.\n```conflict 1\nfn b() { 23 }\n```\n";
+        let script = side_script().on_prompt("*", vec![Step::say("r", &[reply])]);
+        let log = script.clone();
+        let base = "fn a() {}\n\nfn b() { 1 }\n\nfn c() {}\n\nfn e() {}\n\nfn d() {}\n";
+        let o = open_with(cx, script, "", |proj| {
+            crate::merge_view::tests::stop_in_a_merge(
+                proj,
+                base,
+                &base
+                    .replace("{ 1 }", "{ 2 }")
+                    .replace("d() {}", "d() { refund() }"),
+                &base
+                    .replace("{ 1 }", "{ 3 }")
+                    .replace("d() {}", "d() { charge() }"),
+            )
+        });
+        let main = start(cx, &o, "hello");
+        wait_idle(cx, &o, &main);
+        let before = entries(cx, &o, &main).len();
+        let file = o.proj().join("src/mod.rs");
+        let on_disk = std::fs::read_to_string(&file).unwrap();
+        let shell = o.shell.clone();
+        gpui_kit::AppContext::update_window(cx, o.window.into(), |_, window, cx| {
+            shell.update(cx, |s, cx| {
+                s.open_merge(
+                    crate::git_panel::OpenMerge {
+                        repo: 0,
+                        path: "src/mod.rs".into(),
+                    },
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+        wait_until(cx, "the merge tab", |cx| {
+            present(cx, o.window, "merge-toolbar-agent")
+        });
+        click(cx, o.window, "merge-toolbar-agent");
+        wait_until(cx, "the proposal", |cx| {
+            label(cx, o.window, "merge-label-0") == "Manually Edited"
+        });
+        assert_eq!(label(cx, o.window, "merge-label-1"), "No Changes Accepted");
+        let result = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let crate::CenterTab::Merge(id) = shell.center else {
+                return String::new();
+            };
+            shell.merge(id).unwrap().read(cx).doc().result().to_owned()
+        });
+        assert!(result.contains("fn b() { 23 }"), "{result}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), on_disk);
+        assert_eq!(
+            entries(cx, &o, &main).len(),
+            before,
+            "the session gains nothing"
+        );
+        let calls = log.calls();
+        assert!(calls.iter().any(|c| c.starts_with("session/fork:")));
+        assert!(calls.iter().any(|c| c.starts_with("session/close:")));
+        assert!(!present(cx, o.window, "side-chat"));
     }
 
     /// The selection menu and the command open it; a second Ask adds a

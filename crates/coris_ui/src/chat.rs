@@ -39,6 +39,9 @@ pub struct GroupBar<'a> {
     pub focused: bool,
     pub tabs: &'a [TabInfo],
     pub diff_tabs: &'a [DiffTabInfo],
+    pub merge_tabs: &'a [crate::merge_view::MergeTabInfo],
+    /// The active merge tab's toolbar, in place of the split controls.
+    pub merge_toolbar: Option<AnyElement>,
     /// The Chat tab shows the new session draft.
     pub draft: bool,
     pub graph: bool,
@@ -103,6 +106,8 @@ fn tab_bar(
         focused,
         tabs,
         diff_tabs,
+        merge_tabs,
+        merge_toolbar,
         draft,
         graph,
         rebase,
@@ -125,6 +130,9 @@ fn tab_bar(
     }
     for tab in diff_tabs {
         files = files.child(diff_tab(tab, active, focused, cx));
+    }
+    for tab in merge_tabs {
+        files = files.child(merge_tab(tab, active, focused, cx));
     }
     // "Split right" acts on the group's active tab; on Chat it is the
     // session split of User Story 1.
@@ -243,55 +251,61 @@ fn tab_bar(
         })
         .child(files)
         .child(div().flex_1())
-        // The Settings tab has no split controls (`Settings.dc.html`).
-        .when(active != CenterTab::Settings, |bar| {
-            bar.child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(size(theme::SPACE_12))
-                    .px(size(theme::SPACE_14))
-                    .text_color(color(theme::MUTED))
-                    .map(|row| match split.filter(|_| main) {
-                        None => row.child(
-                            div()
-                                .id(ElementId::Name(split_id.into()))
-                                .cursor_pointer()
-                                .child("Split right")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.split_group_right(ix, window, cx)
-                                }))
-                                .test_support(),
-                        ),
-                        Some(sidebar) => row
-                            .child(
+        .children(merge_toolbar)
+        // The Settings and merge tabs have no split controls.
+        .when(
+            active != CenterTab::Settings && !matches!(active, CenterTab::Merge(_)),
+            |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(size(theme::SPACE_12))
+                        .px(size(theme::SPACE_14))
+                        .text_color(color(theme::MUTED))
+                        .map(|row| match split.filter(|_| main) {
+                            None => row.child(
                                 div()
-                                    .id("close-split")
+                                    .id(ElementId::Name(split_id.into()))
                                     .cursor_pointer()
-                                    .text_color(color(theme::PRIMARY))
-                                    .child("Close split")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.close_split(cx)
-                                    }))
+                                    .child("Split right")
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.split_group_right(ix, window, cx)
+                                        },
+                                    ))
                                     .test_support(),
-                            )
-                            .when(!sidebar, |row| {
-                                row.child(
+                            ),
+                            Some(sidebar) => row
+                                .child(
                                     div()
-                                        .id("show-sidebar")
+                                        .id("close-split")
                                         .cursor_pointer()
-                                        .child("Show sidebar")
+                                        .text_color(color(theme::PRIMARY))
+                                        .child("Close split")
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.show_split_sidebar(cx)
+                                            this.close_split(cx)
                                         }))
                                         .test_support(),
                                 )
-                            }),
-                    })
-                    .when(main && split.is_none(), |row| row.child("+")),
-            )
-        })
+                                .when(!sidebar, |row| {
+                                    row.child(
+                                        div()
+                                            .id("show-sidebar")
+                                            .cursor_pointer()
+                                            .child("Show sidebar")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.show_split_sidebar(cx)
+                                            }))
+                                            .test_support(),
+                                    )
+                                }),
+                        })
+                        .when(main && split.is_none(), |row| row.child("+")),
+                )
+            },
+        )
 }
 
 /// Lets a tab or a row carry its session to an edge of the center column.
@@ -458,6 +472,52 @@ fn diff_tab(
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.close_diff(id, cx)))
                 .test_support(),
         )
+}
+
+/// A merge editor tab (`032` US1.1): the merge icon, "Merging: <file>" in
+/// `danger`, a bold `!`, the unsaved dot and a close mark.
+fn merge_tab(
+    tab: &crate::merge_view::MergeTabInfo,
+    active: CenterTab,
+    focused: bool,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let id = tab.id;
+    let tab_id = CenterTab::Merge(id);
+    center_tab(tab_id, active, focused, cx)
+        .child(icon(
+            IconName::GitMerge,
+            theme::ICON_SIZE_SMALL - 1.,
+            theme::DANGER,
+        ))
+        .child(
+            div()
+                .text_color(color(theme::DANGER))
+                .child(format!("Merging: {}", tab.name)),
+        )
+        .child(
+            div()
+                .text_color(color(theme::DANGER))
+                .font_weight(gpui_kit::FontWeight::BOLD)
+                .child("!"),
+        )
+        .when(tab.dirty, |el| {
+            el.child(dot(theme::FOREGROUND, theme::DOT_SIZE_SMALL))
+        })
+        .child(
+            div()
+                .id(ElementId::Name(format!("close-merge-{}", id.0).into()))
+                .ml(size(theme::SPACE_4))
+                .text_color(color(theme::MUTED))
+                .cursor_pointer()
+                .child("\u{d7}")
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.request_close_merges(vec![id], window, cx);
+                }))
+                .test_support(),
+        )
+        .test_support()
 }
 
 /// A tab of the center column: bright with a top bar when active.

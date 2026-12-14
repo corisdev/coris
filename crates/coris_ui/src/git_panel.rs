@@ -944,6 +944,18 @@ impl GitPanel {
         self.run(ix, op, window, cx);
     }
 
+    /// Complete Merge (`032`): stages the written file, with the trust
+    /// check, busy state, error dialog and reload of every other write.
+    pub(crate) fn run_stage(
+        &mut self,
+        ix: usize,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(ix, Op::Stage(path), window, cx);
+    }
+
     /// Start, Continue or Abort from the rebase screen. The result comes
     /// back as [`RebaseFinished`].
     pub(crate) fn run_rebase(
@@ -2072,8 +2084,13 @@ impl GitPanel {
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.select(ix, path.clone(), group, cx);
-                // Merge rows only select; the 3-way view is `005`'s.
-                if let Some(side) = DiffSide::from_group(group) {
+                // A Merge Changes row opens the merge editor (`032` FR-001).
+                if group == Group::Merge {
+                    cx.emit(OpenMerge {
+                        repo: ix,
+                        path: path.clone(),
+                    });
+                } else if let Some(side) = DiffSide::from_group(group) {
                     cx.emit(OpenDiff {
                         repo: ix,
                         path: Some(path.clone()),
@@ -2477,13 +2494,14 @@ pub(crate) mod tests {
             .detach()
         });
         click(cx, window, "resolve-api-src/routes/mod.rs");
-        assert_eq!(
-            *events.borrow(),
-            vec![OpenMerge {
-                repo: 0,
-                path: "src/routes/mod.rs".into()
-            }]
-        );
+        let open = OpenMerge {
+            repo: 0,
+            path: "src/routes/mod.rs".into(),
+        };
+        assert_eq!(*events.borrow(), vec![open.clone()]);
+        // A click on the row opens it too (`032` FR-001).
+        click(cx, window, "file-api-merge-src/routes/mod.rs");
+        assert_eq!(*events.borrow(), vec![open.clone(), open]);
     }
 
     #[gpui_kit::test]
