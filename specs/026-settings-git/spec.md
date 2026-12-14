@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: The new Settings page "Git" and the gear at the end of the Git Graph toolbar. Depends on `007-settings` and `005-git-graph`.
 
