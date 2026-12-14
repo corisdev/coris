@@ -79,8 +79,33 @@ pub fn render(
                     changed,
                     cx,
                 ))
+                // Their views come with `033-tasks` and `034-timeline`.
+                .child(unbuilt_button("right-tab-Tasks", "Tasks", Codicon::RunAll))
+                .child(unbuilt_button(
+                    "right-tab-Timeline",
+                    "Timeline",
+                    Codicon::History,
+                ))
                 .test_support(),
         )
+        .test_support()
+}
+
+/// An icon of the bar whose view is not built yet: dimmed, and a click does
+/// nothing.
+fn unbuilt_button(id: &'static str, label: &'static str, icon: Codicon) -> impl IntoElement {
+    let tip = format!("{label} (not available yet)");
+    div()
+        .id(id)
+        .w(size(theme::SIDEBAR_ICON_BUTTON_WIDTH))
+        .h(size(theme::SIDEBAR_ICON_BAR_HEIGHT - 1.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .role(Role::Tab)
+        .aria_label(label)
+        .child(codicon(icon, theme::SIDEBAR_ICON_SIZE, theme::SUBTLE))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .test_support()
 }
 

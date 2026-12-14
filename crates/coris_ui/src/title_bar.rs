@@ -1,6 +1,7 @@
-//! Title bar: the workspace, the command center (Back, Forward and the box
+//! Title bar: the command center (Back, Forward and the box
 //! that opens the quick pick), the sidebar toggles and Settings. The mark
-//! and the session counters left it with design `dae88b2` (`003` FR-009).
+//! and the session counters left it with design `dae88b2`, the workspace
+//! chip once its items were in the menus (`003` FR-009, `035`).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
@@ -18,7 +19,7 @@ use crate::Shell;
 use crate::icons::{Codicon, codicon};
 use crate::palette::{BACK_KEY, FORWARD_KEY};
 use crate::theme::{self, color, size};
-use crate::widgets::{chip, icon};
+use crate::widgets::icon;
 
 pub fn render(
     workspace: &Workspace,
@@ -38,22 +39,6 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_12))
-                .child(
-                    chip()
-                        .h(size(theme::FIELD_HEIGHT))
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::FOREGROUND_BRIGHT))
-                        .id("workspace-chip")
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(cx)))
-                        .child(workspace.name())
-                        .child(
-                            div()
-                                .text_color(color(theme::MUTED))
-                                .child(chip_text(workspace)),
-                        )
-                        .test_support(),
-                )
                 .child(
                     div().flex_1().min_w_0().flex().justify_center().child(
                         div()
@@ -237,14 +222,5 @@ fn command_center_name(workspace: &Workspace) -> String {
         format!("{} (Workspace)", workspace.name())
     } else {
         workspace.name()
-    }
-}
-
-/// What follows the workspace's name in the chip.
-fn chip_text(workspace: &Workspace) -> String {
-    match workspace.projects.len() {
-        0 => "No folder open ▾".into(),
-        1 => "workspace · 1 folder ▾".into(),
-        n => format!("workspace · {n} folders ▾"),
     }
 }

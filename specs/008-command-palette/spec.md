@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented (symbols wait for `019-lsp`; FR-012, menu items as commands, waits for `035-menu-bar`)
+**Status**: Implemented (symbols wait for `019-lsp`; FR-012, menu items as commands, built by `035-menu-bar`)
 
 **Input**: One field to jump to a session, file or symbol, or run a command. Depends on `003-main-shell`.
 
@@ -204,7 +204,6 @@ Editing key bindings, recently used ordering beyond the empty-query list (Clarif
 | Group headings | Letter spacing 0.06em | No letter spacing | GPUI has no letter-spacing style. |
 | Go Back / Go Forward keys (macOS) | Alt ← / Alt → | ⌃- / ⌃⇧- (Linux keeps Alt ← / Alt →) | ⌥← and ⌥→ move by word in every text field on macOS. |
 | Files placeholder | "Search files by name (append : to go to line or @ to go to symbol)" | "Search files and sessions by name" | Going to a line and file-then-symbol queries are not in this spec. |
-| Title bar workspace chip | Removed | Kept until `035-menu-bar` gives its items a home | `001` Clarifications 2026-12-13. |
 
 ## Success Criteria *(mandatory)*
 
