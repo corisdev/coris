@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-13
 
-**Status**: Draft
+**Status**: Implemented (the walk of `quickstart.md` in the app, T025, is still to do)
 
 **Input**: The merge editor of `MergeEditor.dc.html`, after the VS Code merge editor: a center tab "Merging: <file> !" that opens on a conflicted file and shows Incoming (left) and Current (right) over the Result. Each conflict is resolved with Accept Incoming / Accept Current (Remove once accepted), Accept Combination when both sides only add lines, or Ignore; the Result names each decision and can be reset to base; "Complete Merge" writes the Result and stages the file. A toolbar adds conflict navigation, collapse of unchanged regions, revision navigation, file annotations, layouts and resolution by the session's agent. It replaces the 3-way view that `005-git-graph` User Story 4 split off into its own spec, and the simpler merge pane drawn inside `SourceControl` (opened by "Resolve"), which the design now marks as superseded. Depends on `004-git-panel` (Merge Changes and its Resolve action), `018-editor` (text view, tabs, Save changes) and `013-dialogs`.
 
@@ -13,6 +13,13 @@
 **Screens**: `screens/MergeEditor.dc.html`; `screens/SourceControl.dc.html` (the "Resolve" entry point; its simple merge pane is superseded)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
+
+## Clarifications
+
+### Session 2026-12-14
+
+- Q: A merge saved with conflicts but not completed is opened again: does the Result start from the saved file or from the index's three versions with no decisions? → A: From the saved file. Conflicts whose markers are still in the file are unhandled; conflicts whose markers are gone count as handled and are labelled "Manually Edited"; work done before the save, in Coris or in a terminal, is kept.
+- Q: "Resolve with the session's agent": which session, and what is sent? → A: The session whose worktree or folder holds the file, the most recently active one when several do; none, and the button is disabled. Coris forks that session read only, as the side chat of `029` does (same mode rule: no fork, or no mode that reads or asks, and the button is disabled), and sends each unhandled conflict with its base, current and incoming text and a few lines around it. The agent answers with the resolved text of each conflict; Coris puts it into the Result as "Manually Edited". The fork is closed and deleted afterwards; the session itself gains nothing.
 
 ## Relation to other specs
 
@@ -73,7 +80,7 @@ The developer stops halfway: they close the tab, or save to come back later, wit
 2. **Given** that dialog, **When** the user picks Don't Save, **Then** the tab closes and the file on disk is unchanged; Cancel or Esc keeps the tab as it was.
 3. **Given** that dialog, **When** the user picks "Save with Conflicts" or presses Cmd/Ctrl S in the tab, **Then** the Result is written to the file with every unhandled conflict written as standard conflict markers (`<<<<<<<`, `=======`, `>>>>>>>` labelled with the two branches), the file is not staged and stays in Merge Changes; with no conflicts left, "Save" writes the Result without markers and still does not stage.
 4. **Given** an unchanged merge tab, **When** the user closes it, **Then** it closes without asking.
-5. **Given** a saved but not completed merge, **When** the user opens it again, **Then** [NEEDS CLARIFICATION: does the Result start from the saved file (decisions made before the save shown as "Manually Edited") or from the index's three versions with no decisions, as VS Code does when it cannot recover them?]
+5. **Given** a saved but not completed merge, **When** the user opens it again, **Then** the Result starts from the saved file: conflicts whose markers are still there are unhandled (base text, "No Changes Accepted"), the others are labelled "Manually Edited" with the saved text, and the tab is not marked unsaved.
 
 ---
 
@@ -123,9 +130,10 @@ The file belongs to an agent's session; the developer asks that agent to resolve
 
 **Acceptance Scenarios**:
 
-1. **Given** a merge tab in a folder that has an agent session, **When** the user presses "Resolve with the session's agent", **Then** [NEEDS CLARIFICATION: which session (the one whose worktree holds the file, the active one, or a pick when several) and what is sent: only the conflict regions with their base, the three whole versions, or a prompt telling the agent to edit the file itself with its own tools?]
+1. **Given** a merge tab in a folder that has an agent session, **When** the user presses "Resolve with the session's agent", **Then** Coris forks the session whose worktree or folder holds the file (the most recently active one when several do) read only, as the side chat of `029`, and sends it each unhandled conflict with its base, current and incoming text and three lines around it; the button shows a spinner until the answer arrives, and the fork is closed and deleted afterwards.
 2. **Given** the agent proposes a result, **When** it arrives, **Then** each conflict it changed is labelled "Manually Edited" in the Result, the unsaved dot shows, and nothing is written or staged until the user saves or completes.
-3. **Given** a folder with no agent session, **When** the toolbar renders, **Then** the button is disabled with a tooltip saying why.
+3. **Given** a folder with no agent session, or a session whose agent cannot fork or has no mode that reads or asks, **When** the toolbar renders, **Then** the button is disabled with a tooltip saying why.
+4. **Given** the agent's answer misses a conflict or cannot be read, **When** it arrives, **Then** the conflicts it answered are filled, the others keep their state, and a notice says how many were left.
 
 ---
 
@@ -222,6 +230,11 @@ The developer changes how the panes are laid out, shows the base, and looks at t
 | `005-git-graph` User Story 4 | Mark resolved, Base and Ask agent to resolve buttons in the Result header | Complete Merge (floating), Reset to base, toolbar agent button | Superseded by `MergeEditor` |
 | Complete dialog | Two buttons (Cancel, Complete with Conflicts) | Same, Cancel the default | Completing with unhandled conflicts stages base text; it should not be the Enter default |
 | Pane borders | Not drawn as handles in `MergeEditor` | 6 px drag handles | Design changelog 2026-12-13 "Editor details": the same handles apply to the merge panes |
+| Action and label rows | 18 high | One code line high (20) | They are the editor's own blank rows, so every pane keeps the same rows |
+| Stash apply | "Applying stash@{0}" | "Applying the stash onto <current>" | After `git stash apply` git records no stash entry for the conflict, so its index is not known |
+| "N hidden lines" | A 20-high row of its own | Drawn after the last line shown before the fold | The editor's fold keeps its first line; a separate row would break the shared rows |
+| Column Layout | Borders as in Mixed | Equal columns, borders not draggable | Only Mixed Layout's two borders are designed as handles |
+| Open changes with the next revision | Active | Disabled, saying the side is its branch's newest commit | Each side is the tip of its branch: no later revision exists |
 
 ## Success Criteria *(mandatory)*
 
