@@ -636,9 +636,34 @@ impl Repository for GitRepository {
         crate::GraphWalker::open(&mut self.repo()?, &self.root, options)
     }
 
+    fn merge_file(&self, path: &Path) -> Result<crate::MergeFile, GitError> {
+        inside(path)?;
+        crate::merge::read(&self.repo()?, &self.root, path)
+    }
+
     fn blame(&self, path: &Path, buffer: Option<&str>) -> Result<crate::Blame, GitError> {
         inside(path)?;
         crate::blame::read(&self.repo()?, path, buffer)
+    }
+
+    fn blame_at(&self, path: &Path, at: &CommitId) -> Result<crate::Blame, GitError> {
+        inside(path)?;
+        crate::blame::read_at(&self.repo()?, path, at)
+    }
+
+    fn line_commit(
+        &self,
+        path: &Path,
+        at: &CommitId,
+        line: usize,
+    ) -> Result<Option<CommitId>, GitError> {
+        inside(path)?;
+        crate::blame::line_commit(&self.repo()?, path, at, line)
+    }
+
+    fn last_change(&self, path: &Path, from: &CommitId) -> Result<Option<CommitId>, GitError> {
+        inside(path)?;
+        crate::blame::last_change(&self.repo()?, path, from)
     }
 
     fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError> {

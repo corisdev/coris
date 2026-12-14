@@ -13,6 +13,7 @@ mod branch;
 mod diff;
 mod graph;
 mod lanes;
+mod merge;
 mod rebase;
 mod refs;
 mod remote;
@@ -30,6 +31,10 @@ pub use branch::{is_valid_branch_name, is_valid_tag_name};
 pub use diff::{diff_texts, hunk_patch, patch_text};
 pub use graph::GraphWalker;
 pub use lanes::{LaneRow, LaneState, STASH_COLOR};
+pub use merge::{
+    Chunk, ChunkKind, Conflict, ConflictKind, Decision, Layout as MergeLayout, MergeDoc, MergeFile,
+    MergeOperation, Padding, Pane, Side, Unit, chunks as merge_chunks,
+};
 pub use rebase::{
     Group as RebaseGroup, PlannedCommit, RebaseAction, RebaseOutcome, RebasePlan, RebaseProgress,
     RebaseTodo, StopReason, StoppedCommit, TodoEntry, TodoProblem,
@@ -448,6 +453,9 @@ pub enum GitError {
     /// The implementation does not offer this call (test doubles).
     #[error("not supported by this repository")]
     Unsupported,
+    /// A conflicted file the merge editor cannot show (`032`).
+    #[error("{}", .0.message())]
+    Unmergeable(ConflictKind),
     /// Blame of a file the last commit does not have.
     #[error("{} is not committed yet", .0.display())]
     NotCommitted(PathBuf),
@@ -573,6 +581,35 @@ pub trait Repository: Send + Sync {
     /// root); with `buffer`, of that unsaved text (`018` US8).
     fn blame(&self, path: &Path, buffer: Option<&str>) -> Result<Blame, GitError> {
         let _ = (path, buffer);
+        Err(GitError::Unsupported)
+    }
+    /// The blame of `path` as it is in commit `at`.
+    fn blame_at(&self, path: &Path, at: &CommitId) -> Result<Blame, GitError> {
+        let _ = (path, at);
+        Err(GitError::Unsupported)
+    }
+    /// The commit that last changed `line` (zero-based) of `path` as it is
+    /// in commit `at`.
+    fn line_commit(
+        &self,
+        path: &Path,
+        at: &CommitId,
+        line: usize,
+    ) -> Result<Option<CommitId>, GitError> {
+        let _ = (path, at, line);
+        Err(GitError::Unsupported)
+    }
+    /// The newest commit at or before `from`, on its first-parent line, that
+    /// changed `path`.
+    fn last_change(&self, path: &Path, from: &CommitId) -> Result<Option<CommitId>, GitError> {
+        let _ = (path, from);
+        Err(GitError::Unsupported)
+    }
+    /// The three versions of a conflicted file, its working text and what
+    /// left it in conflict (`032` R2). Refused for a file the merge editor
+    /// cannot show.
+    fn merge_file(&self, path: &Path) -> Result<MergeFile, GitError> {
+        let _ = path;
         Err(GitError::Unsupported)
     }
     /// `user.name` and `user.email` as Git would use them, and whether the
