@@ -6,7 +6,7 @@
 //! and forwards the user's actions.
 
 use coris_agent::{
-    Entry, OutgoingMessage, Quote, SendState, SessionEvent, SessionId, SessionState, SideMode,
+    Entry, OutgoingMessage, SendState, SessionEvent, SessionId, SessionState, SideMode,
 };
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{Context, Entity, FollowMode, Window};
@@ -80,7 +80,6 @@ impl AgentSessions {
     pub fn open_side_chat(
         &mut self,
         main: &SessionId,
-        quote: Option<String>,
         composer: impl FnOnce() -> Entity<TextareaState>,
         cx: &mut Context<Self>,
     ) -> Option<SessionId> {
@@ -112,11 +111,7 @@ impl AgentSessions {
                 },
             );
         }
-        let side = self.side.get_mut(main)?;
-        if let Some(text) = quote {
-            side.view.quotes.push(Quote { text });
-        }
-        let id = side.view.info.id.clone();
+        let id = self.side.get(main)?.view.info.id.clone();
         cx.notify();
         Some(id)
     }
@@ -232,25 +227,15 @@ impl AgentSessions {
 
     /// Insert: the side chat's answer at `ix` joins the main session's draft
     /// as a quote; nothing is sent (`029` US2, FR-002).
-    pub fn insert_side_answer(&mut self, main: &SessionId, ix: usize, cx: &mut Context<Self>) {
-        let Some(text) = self.side.get(main).and_then(|s| {
+    /// The side chat answer at `ix`, as markdown, for Insert (`029` US2.2).
+    pub fn side_answer_text(&self, main: &SessionId, ix: usize) -> Option<String> {
+        self.side.get(main).and_then(|s| {
             s.view
                 .conversation
                 .entries()
                 .get(ix)
                 .and_then(coris_agent::entry_markdown)
-        }) else {
-            return;
-        };
-        self.add_quote(main, text, cx);
-    }
-
-    /// Adds `text` as a quote to `main`'s draft.
-    pub fn add_quote(&mut self, main: &SessionId, text: String, cx: &mut Context<Self>) {
-        if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == *main) {
-            session.quotes.push(Quote { text });
-            cx.notify();
-        }
+        })
     }
 
     /// Closes `main`'s side chat: its fork is cancelled, closed and deleted
@@ -521,16 +506,13 @@ impl crate::Shell {
             None
         };
         let opened = self.agents.update(cx, |a, cx| {
-            a.open_side_chat(main, quote, || composer.expect("a new side chat"), cx)
+            a.open_side_chat(main, || composer.expect("a new side chat"), cx)
         });
-        if let Some(id) = opened
-            && let Some(input) = self
-                .agents
-                .read(cx)
-                .session(&id)
-                .map(|s| s.composer.clone())
-        {
-            input.update(cx, |c, cx| c.focus(window, cx));
+        if let Some(id) = opened {
+            match quote {
+                Some(text) => self.quote_into(&id, &text, window, cx),
+                None => self.focus_main_composer(&id, window, cx),
+            }
         }
         cx.notify();
     }
@@ -580,9 +562,9 @@ impl crate::Shell {
         let Some(main) = self.agents.read(cx).main_of(side) else {
             return;
         };
-        self.agents
-            .update(cx, |a, cx| a.insert_side_answer(&main, ix, cx));
-        self.focus_main_composer(&main, window, cx);
+        if let Some(text) = self.agents.read(cx).side_answer_text(&main, ix) {
+            self.quote_into(&main, &text, window, cx);
+        }
     }
 
     /// Insert as quote on a selection inside the side chat `side`.
@@ -596,8 +578,29 @@ impl crate::Shell {
         let Some(main) = self.agents.read(cx).main_of(side) else {
             return;
         };
-        self.agents.update(cx, |a, cx| a.add_quote(&main, text, cx));
-        self.focus_main_composer(&main, window, cx);
+        self.quote_into(&main, &text, window, cx);
+    }
+
+    /// Quote: `text` goes into the session's composer at the caret, as a
+    /// block quote the reply is typed under (`037`).
+    pub(crate) fn quote_into(
+        &mut self,
+        id: &SessionId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = self.agents.read(cx).session(id).map(|s| s.composer.clone()) else {
+            return;
+        };
+        input.update(cx, |c, cx| {
+            let value = c.value();
+            let at = c.cursor().min(value.len());
+            let quote = coris_agent::quote_insertion(text, &value[..at], &value[at..]);
+            c.insert(quote, window, cx);
+            c.focus(window, cx);
+        });
+        cx.notify();
     }
 
     pub(crate) fn focus_main_composer(

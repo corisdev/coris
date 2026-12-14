@@ -50,6 +50,57 @@ pub struct Settings {
     pub notifications: NotificationSettings,
     pub updates: UpdateSettings,
     pub git: GitSettings,
+    pub chat: ChatSettings,
+}
+
+/// A text size in pixels, for `editor.font_size`, `terminal.font_size` and
+/// `chat.font_size`. A number out of range is clamped to it and a fraction
+/// rounded, so a size typed by hand still applies; anything else is a
+/// wrongly typed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "f64")]
+pub struct FontSize(u16);
+
+impl FontSize {
+    pub const MIN: u16 = 8;
+    pub const MAX: u16 = 32;
+
+    /// `px` clamped to [`MIN`](Self::MIN)..=[`MAX`](Self::MAX).
+    pub const fn new(px: u16) -> Self {
+        Self(if px < Self::MIN {
+            Self::MIN
+        } else if px > Self::MAX {
+            Self::MAX
+        } else {
+            px
+        })
+    }
+
+    pub const fn px(self) -> u16 {
+        self.0
+    }
+}
+
+impl From<f64> for FontSize {
+    fn from(px: f64) -> Self {
+        Self::new(px.round().clamp(0., f64::from(u16::MAX)) as u16)
+    }
+}
+
+/// The chat transcript, from every layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatSettings {
+    /// Messages; the composer's text is one pixel larger.
+    pub font_size: FontSize,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            font_size: FontSize::new(14),
+        }
+    }
 }
 
 /// Which branches the Git Graph draws when it opens a repository (`026`).
@@ -242,6 +293,7 @@ pub struct EditorSettings {
     /// Markdown files opened from the Explorer or Changes, and restored
     /// with the workspace, show rendered.
     pub markdown_preview: bool,
+    pub font_size: FontSize,
 }
 
 impl Default for EditorSettings {
@@ -251,6 +303,7 @@ impl Default for EditorSettings {
             confirm_close_unsaved: true,
             word_wrap: false,
             markdown_preview: true,
+            font_size: FontSize::new(13),
         }
     }
 }
@@ -283,15 +336,26 @@ impl Default for StartupSettings {
     }
 }
 
-/// Which program a new terminal runs. User only: a repository must not choose
-/// a program Coris starts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Which program a new terminal runs, and its text size. User only: a
+/// repository must not choose a program Coris starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
     /// `None` runs the user's own shell.
     pub shell: Option<String>,
     /// Arguments for `shell`.
     pub args: Vec<String>,
+    pub font_size: FontSize,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            shell: None,
+            args: Vec::new(),
+            font_size: FontSize::new(13),
+        }
+    }
 }
 
 /// Language server settings for one project.
@@ -407,6 +471,37 @@ mod tests {
             let settings: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(settings.git.graph.branches, value);
         }
+    }
+
+    #[test]
+    fn font_sizes_default_to_the_design_and_parse() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.editor.font_size.px(), 13);
+        assert_eq!(settings.terminal.font_size.px(), 13);
+        assert_eq!(settings.chat.font_size.px(), 14);
+        let settings: Settings = serde_json::from_str(
+            r#"{ "editor": { "font_size": 16 }, "terminal": { "font_size": 12 }, "chat": { "font_size": 15.4 } }"#,
+        )
+        .unwrap();
+        assert_eq!(settings.editor.font_size.px(), 16);
+        assert_eq!(settings.terminal.font_size.px(), 12);
+        assert_eq!(settings.chat.font_size.px(), 15);
+        assert!(
+            serde_json::from_str::<Settings>(r#"{ "editor": { "font_size": "big" } }"#).is_err()
+        );
+    }
+
+    #[test]
+    fn a_font_size_out_of_range_is_clamped() {
+        let settings: Settings = serde_json::from_str(
+            r#"{ "editor": { "font_size": 2 }, "terminal": { "font_size": 400 }, "chat": { "font_size": -5 } }"#,
+        )
+        .unwrap();
+        assert_eq!(settings.editor.font_size.px(), FontSize::MIN);
+        assert_eq!(settings.terminal.font_size.px(), FontSize::MAX);
+        assert_eq!(settings.chat.font_size.px(), FontSize::MIN);
+        assert_eq!(FontSize::new(40), FontSize::new(FontSize::MAX));
+        assert_eq!(serde_json::to_value(FontSize::new(20)).unwrap(), 20);
     }
 
     #[test]

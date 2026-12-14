@@ -189,6 +189,8 @@ pub struct Editors {
     auto_save: AutoSave,
     /// `editor.word_wrap`; buffers take it when shown or toggled.
     word_wrap: bool,
+    /// `editor.font_size`, in pixels.
+    font_size: f32,
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
@@ -200,6 +202,7 @@ impl Editors {
             next: 1,
             auto_save: AutoSave::Off,
             word_wrap: false,
+            font_size: theme::TEXT_BASE,
         }
     }
 
@@ -244,6 +247,15 @@ impl Editors {
     /// `editor.word_wrap`, which diff tabs follow too.
     pub fn word_wrap(&self) -> bool {
         self.word_wrap
+    }
+
+    pub fn set_font_size(&mut self, px: f32) {
+        self.font_size = px;
+    }
+
+    /// `editor.font_size`, which every buffer is drawn at.
+    pub fn font_size(&self) -> f32 {
+        self.font_size
     }
 
     /// Brings every open buffer to the current wrap.
@@ -356,6 +368,22 @@ impl Editors {
             .filter(|d| d.key == key)
             .map(|d| d.id)
             .collect()
+    }
+
+    /// `from` was renamed to `to` on disk: the tabs of it, or of what it
+    /// held, now name the new path.
+    pub fn retarget(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        for doc in &mut self.docs {
+            if let Ok(rest) = doc.path.strip_prefix(from) {
+                doc.path = if rest.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(rest)
+                };
+                doc.key = canonical(&doc.path);
+            }
+        }
+        cx.notify();
     }
 
     fn add_doc(
@@ -944,6 +972,8 @@ pub struct FileView {
     pub blame: crate::blame_view::BlameView,
     /// Why the file has no blame, once it was tried.
     pub blame_reason: Option<String>,
+    /// `editor.font_size`, in pixels.
+    pub font_size: f32,
 }
 
 /// The id of a center tab's element.
@@ -1178,11 +1208,11 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                 ))
                             })
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .child(Editor::new(&view.state).h(relative(1.))),
+                                div().flex_1().min_w_0().h_full().child(
+                                    Editor::new(&view.state)
+                                        .h(relative(1.))
+                                        .text_size(size(view.font_size)),
+                                ),
                             )
                             .child(crate::blame_view::inline(
                                 &view.state,
@@ -1605,6 +1635,34 @@ mod tests {
         with(cx, o.window, |w, cx| w.press("alt-z", cx));
         cx.run_until_parked();
         assert_eq!(wraps(cx), (Some(false), false));
+    }
+
+    #[gpui_kit::test]
+    fn the_text_follows_editor_font_size(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        open(cx, &o, "main.rs");
+        let state = cx.update(|cx| {
+            editors(&o, cx)
+                .read(cx)
+                .doc(DocId(1))
+                .unwrap()
+                .state
+                .clone()
+        });
+        let line_height = |cx: &mut TestAppContext| {
+            with(cx, o.window, |_, _| {});
+            cx.update(|cx| state.read(cx).line_height().unwrap())
+        };
+        let before = line_height(cx);
+        act(cx, &o, |s, _, cx| {
+            s.settings
+                .write(coris_settings::Scope::User, "editor.font_size", 20.into())
+                .unwrap();
+            s.apply_settings_change(cx);
+        });
+        // Rows are one and a half times the size.
+        assert_eq!(line_height(cx), gpui_kit::px(30.));
+        assert!(before < gpui_kit::px(30.));
     }
 
     #[gpui_kit::test]

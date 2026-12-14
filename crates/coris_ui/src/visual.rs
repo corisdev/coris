@@ -503,21 +503,6 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             "more" => Some(crate::composer::ComposerMenu::Session),
             _ => None,
         };
-        // `chat=quote` puts two quotes above the draft.
-        if query == "quote" {
-            cx.update(|cx| {
-                agents.update(cx, |a, _| {
-                    if let Some(s) = a.session_mut(&id) {
-                        for text in [
-                            "402 when the payment provider declines",
-                            "and 404 for an unknown order",
-                        ] {
-                            s.quotes.push(coris_agent::Quote { text: text.into() });
-                        }
-                    }
-                })
-            });
-        }
         // `chat=queue` queues two messages and fills the context to 90%.
         if query == "queue" {
             cx.update(|cx| {

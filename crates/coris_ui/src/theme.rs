@@ -83,7 +83,8 @@ pub const CARD_ROW_HEIGHT: f32 = 32.;
 /// The default widths; a drag changes them (`coris_workspace::PanelRange`).
 pub const LEFT_SIDEBAR_WIDTH: f32 = coris_workspace::SESSIONS_PANEL.default;
 pub const RIGHT_SIDEBAR_WIDTH: f32 = coris_workspace::RIGHT_PANEL.default;
-pub const CHAT_MAX_WIDTH: f32 = 760.;
+/// The transcript and composer column, at most (`037`).
+pub const CHAT_MAX_WIDTH: f32 = 960.;
 /// The user's message bubble.
 pub const MESSAGE_MAX_WIDTH: f32 = 520.;
 /// The command field in the title bar.
@@ -393,6 +394,8 @@ pub const BADGE_INFO: u32 = 0x2d3b4d;
 /// The composer starts at 2 rows and grows with its text up to the whole
 /// rows that fit in this share of the chat's height, then scrolls inside.
 pub const SELECTION_MENU_WIDTH: f32 = 140.;
+/// The session row's right-click menu (`037`).
+pub const SESSION_MENU_WIDTH: f32 = 200.;
 pub const TOOLBAR_BUTTON: f32 = 24.;
 pub const QUEUE_ROW_HEIGHT: f32 = 26.;
 pub const COMPOSER_MIN_ROWS: usize = 2;
@@ -411,6 +414,8 @@ pub const MODE_MENU_WIDTH: f32 = 440.;
 /// The commands menu (no design screen yet): as wide as the mode menu,
 /// scrolling past about eight rows.
 pub const COMMANDS_MENU_WIDTH: f32 = 440.;
+/// The running sub-agents' popover, at most (`037`).
+pub const SUBAGENTS_MENU_MAX_HEIGHT: f32 = 420.;
 pub const COMMANDS_MENU_MAX_HEIGHT: f32 = 340.;
 pub const COMPOSER_MENU_GAP: f32 = 10.;
 pub const COMPOSER_MENU_ROW_HEIGHT: f32 = 30.;
@@ -620,6 +625,8 @@ pub const GENERAL_SEGMENT_HEIGHT: f32 = 24.;
 pub const GENERAL_SWITCH_WIDTH: f32 = 34.;
 pub const GENERAL_SWITCH_HEIGHT: f32 = 20.;
 pub const GENERAL_SWITCH_KNOB: f32 = 16.;
+/// The size between − and + (`SettingsAppearance.dc.html`).
+pub const GENERAL_FONT_SIZE_WIDTH: f32 = 34.;
 pub const GENERAL_FIELD_WIDTH: f32 = 190.;
 pub const GENERAL_AGENT_MENU_WIDTH: f32 = 220.;
 /// The menu of a notification row (`014` US5).

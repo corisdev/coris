@@ -301,6 +301,22 @@ pub struct ToolCall {
     /// Unix milliseconds.
     pub started_at: u64,
     pub ended_at: Option<u64>,
+    /// Set when the call runs a sub-agent (`037`).
+    #[serde(default)]
+    pub subagent: Option<Subagent>,
+    /// The sub-agent call this call was made by, if any (`037`).
+    #[serde(default)]
+    pub parent: Option<String>,
+}
+
+/// A sub-agent the agent started with a tool call (Claude Code's Agent or
+/// Task tool): its type and the prompt it was given (`037`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    /// Its type, as the agent names it (`general-purpose`, `Explore`, …);
+    /// empty when not given.
+    pub kind: String,
+    pub prompt: String,
 }
 
 /// The one line consecutive tool calls are drawn as (`Main.dc.html` @
@@ -372,6 +388,9 @@ pub struct ToolCallFields {
     pub command: Option<String>,
     pub output: Option<Vec<String>>,
     pub diffs: Option<Vec<ProposedDiff>>,
+    /// The call runs a sub-agent; an empty kind or prompt keeps the one known.
+    pub subagent: Option<Subagent>,
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1058,6 +1077,8 @@ impl Conversation {
                     removed: 0,
                     started_at: now,
                     ended_at: None,
+                    subagent: None,
+                    parent: None,
                 }));
                 let i = self.entries.len() - 1;
                 (i, Change::Appended(i))
@@ -1083,6 +1104,18 @@ impl Conversation {
         }
         if fields.command.is_some() {
             call.command = fields.command;
+        }
+        if let Some(new) = fields.subagent {
+            let known = call.subagent.get_or_insert_with(Subagent::default);
+            if !new.kind.is_empty() {
+                known.kind = new.kind;
+            }
+            if !new.prompt.is_empty() {
+                known.prompt = new.prompt;
+            }
+        }
+        if fields.parent.is_some() {
+            call.parent = fields.parent;
         }
         if let Some(output) = fields.output
             && !(upsert && output.is_empty())
@@ -1131,6 +1164,28 @@ impl Conversation {
             Entry::Tool(t) if t.id == id => Some(t),
             _ => None,
         })
+    }
+
+    /// The sub-agents still running, in the order they started (`037`).
+    pub fn running_subagents(&self) -> Vec<&ToolCall> {
+        self.entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool(t) if t.subagent.is_some() && !t.status.is_finished() => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The tool calls the sub-agent of call `parent` made, in order.
+    pub fn calls_of(&self, parent: &str) -> Vec<&ToolCall> {
+        self.entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool(t) if t.parent.as_deref() == Some(parent) => Some(t),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The permission request with this id.
@@ -1187,6 +1242,8 @@ mod group_tests {
             removed: 0,
             started_at: 0,
             ended_at: None,
+            subagent: None,
+            parent: None,
         }
     }
 
@@ -1566,6 +1623,8 @@ mod tests {
             command: None,
             output: Some(vec![]),
             diffs: Some(vec![]),
+            subagent: None,
+            parent: None,
         }
     }
 
@@ -1670,6 +1729,48 @@ mod tests {
         let t = c.tool_call("t1").unwrap();
         assert_eq!(t.output, ["line 1"]);
         assert_eq!(t.title, "Read a.rs (1 line)");
+    }
+
+    #[test]
+    fn running_sub_agents_and_the_calls_they_made_are_listed() {
+        let mut c = Conversation::default();
+        c.apply(Update::ToolCall(ToolCallFields {
+            id: "a".into(),
+            title: Some("Map the code".into()),
+            status: Some(ToolStatus::Running),
+            subagent: Some(Subagent {
+                kind: "Explore".into(),
+                prompt: "Find the parser".into(),
+            }),
+            ..Default::default()
+        }));
+        c.apply(Update::ToolCall(ToolCallFields {
+            parent: Some("a".into()),
+            status: Some(ToolStatus::Running),
+            ..tool("r")
+        }));
+        c.apply(Update::ToolCall(tool("other")));
+        // A later update without the input keeps what is known.
+        c.apply(Update::ToolCallUpdate(ToolCallFields {
+            id: "a".into(),
+            subagent: Some(Subagent::default()),
+            ..Default::default()
+        }));
+        let running = c.running_subagents();
+        assert_eq!(running.len(), 1);
+        let agent = running[0].subagent.as_ref().unwrap();
+        assert_eq!(
+            (agent.kind.as_str(), agent.prompt.as_str()),
+            ("Explore", "Find the parser")
+        );
+        let calls: Vec<_> = c.calls_of("a").iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(calls, ["r"]);
+        c.apply(Update::ToolCallUpdate(ToolCallFields {
+            id: "a".into(),
+            status: Some(ToolStatus::Completed),
+            ..Default::default()
+        }));
+        assert!(c.running_subagents().is_empty());
     }
 
     #[test]

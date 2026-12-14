@@ -825,6 +825,41 @@ mod tests {
     }
 
     #[test]
+    fn font_sizes_layer_and_the_terminal_one_is_user_only() {
+        let dir = tempfile::tempdir().unwrap();
+        user(
+            dir.path(),
+            r#"{ "editor": { "font_size": 15 }, "terminal": { "font_size": 16 }, "chat": { "font_size": 17 } }"#,
+        );
+        let mut s = store(dir.path());
+        s.set_workspace(
+            Some(dir.path().join("w.coris-workspace")),
+            table(serde_json::json!({ "chat": { "font_size": 18 } })),
+        );
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "editor": { "font_size": 20 }, "terminal": { "font_size": 30 } }"#,
+        );
+        s.add_project(&api);
+        let u = s.resolve_at(Scope::User);
+        assert_eq!(u.editor.font_size.px(), 15);
+        assert_eq!(u.chat.font_size.px(), 17);
+        let w = s.resolve(None);
+        assert_eq!(w.editor.font_size.px(), 15);
+        assert_eq!(w.chat.font_size.px(), 18);
+        let p = s.resolve(Some(&api));
+        assert_eq!(p.editor.font_size.px(), 20);
+        assert_eq!(p.chat.font_size.px(), 18);
+        // A folder cannot set the terminal's size.
+        assert_eq!(p.terminal.font_size.px(), 16);
+        assert_eq!(
+            s.origin(Scope::Project(&api), "terminal.font_size"),
+            Some(SettingsScope::User)
+        );
+    }
+
+    #[test]
     fn agents_come_from_the_user_layer_only() {
         let dir = tempfile::tempdir().unwrap();
         user(

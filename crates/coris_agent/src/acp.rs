@@ -35,8 +35,8 @@ use futures::{FutureExt as _, SinkExt as _};
 use crate::compose::{PromptCaps, PromptPart};
 use crate::conversation::{
     CompactionStatus, CursorAnchor, EntityRef, LoginMethod, PermissionKind, PermissionOption,
-    PermissionOptionKind, PlanItem, PlanStatus, ProposedDiff, ToolCallFields, ToolKind, ToolStatus,
-    Update,
+    PermissionOptionKind, PlanItem, PlanStatus, ProposedDiff, Subagent, ToolCallFields, ToolKind,
+    ToolStatus, Update,
 };
 use crate::process::Pipes;
 use crate::{
@@ -282,8 +282,11 @@ pub(crate) async fn connect<R>(
                         label: o.name.clone(),
                     })
                     .collect();
-                let fields =
-                    tool_fields(r.tool_call.tool_call_id.0.to_string(), r.tool_call.fields);
+                let fields = tool_fields(
+                    r.tool_call.tool_call_id.0.to_string(),
+                    r.tool_call.fields,
+                    r.tool_call.meta.as_ref(),
+                );
                 let reply: Reply<Option<String>> = Box::new(move |choice| {
                     let outcome = match choice {
                         Some(id) => {
@@ -973,6 +976,7 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
                     .content(t.content)
                     .locations(t.locations)
                     .raw_input(t.raw_input),
+                t.meta.as_ref(),
             );
             // A full tool call carries every field, even empty ones.
             fields.output.get_or_insert_with(Vec::new);
@@ -980,7 +984,7 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
             AgentUpdate::Conversation(Update::ToolCall(fields))
         }
         SessionUpdate::ToolCallUpdate(u) => AgentUpdate::Conversation(Update::ToolCallUpdate(
-            tool_fields(u.tool_call_id.0.to_string(), u.fields),
+            tool_fields(u.tool_call_id.0.to_string(), u.fields, u.meta.as_ref()),
         )),
         SessionUpdate::Plan(p) => AgentUpdate::Conversation(Update::Plan(plan_items(p.entries))),
         SessionUpdate::PlanUpdate(p) => match p.plan {
@@ -1095,10 +1099,41 @@ fn plan_items(entries: Vec<PlanEntry>) -> Vec<PlanItem> {
         .collect()
 }
 
+/// A tool call's `_meta.claudeCode` (Claude Code's adapter): the tool's name
+/// and, on a call a sub-agent made, the id of the sub-agent's call.
+fn claude_code_meta(
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> (Option<String>, Option<String>) {
+    let code = meta.and_then(|m| m.get("claudeCode"));
+    let field = |key: &str| {
+        code.and_then(|c| c.get(key))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+    };
+    (field("toolName"), field("parentToolUseId"))
+}
+
 fn tool_fields(
     id: String,
     f: agent_client_protocol::v1::schema::ToolCallUpdateFields,
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> ToolCallFields {
+    let (tool_name, parent) = claude_code_meta(meta);
+    // Claude Code's Agent (formerly Task) tool runs a sub-agent (`037`).
+    let subagent = matches!(tool_name.as_deref(), Some("Agent" | "Task")).then(|| {
+        let input = |key: &str| {
+            f.raw_input
+                .as_ref()
+                .and_then(|i| i.get(key))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Subagent {
+            kind: input("subagent_type"),
+            prompt: input("prompt"),
+        }
+    });
     let (output, diffs) = match f.content {
         Some(content) => {
             let mut output = Vec::new();
@@ -1159,6 +1194,8 @@ fn tool_fields(
         command,
         output,
         diffs,
+        subagent,
+        parent,
     }
 }
 
@@ -1182,6 +1219,57 @@ fn permission_kind(r: &RequestPermissionRequest) -> PermissionKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tool_update(json: serde_json::Value) -> ToolCallFields {
+        let update: SessionUpdate = serde_json::from_value(json).unwrap();
+        match convert_update(update) {
+            Some(AgentUpdate::Conversation(Update::ToolCall(f) | Update::ToolCallUpdate(f))) => f,
+            _ => panic!("a tool call"),
+        }
+    }
+
+    /// Claude Code's Agent tool is a sub-agent; a call it makes names it as
+    /// its parent (`037`).
+    #[test]
+    fn claude_codes_agent_calls_read_as_sub_agents() {
+        let agent = tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "toolu_1",
+            "title": "Map the parser",
+            "kind": "think",
+            "status": "in_progress",
+            "rawInput": {
+                "description": "Map the parser",
+                "prompt": "Find where tokens are read",
+                "subagent_type": "Explore"
+            },
+            "_meta": { "claudeCode": { "toolName": "Agent" } }
+        }));
+        assert_eq!(
+            agent.subagent,
+            Some(Subagent {
+                kind: "Explore".into(),
+                prompt: "Find where tokens are read".into()
+            })
+        );
+        assert_eq!(agent.parent, None);
+        let child = tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "toolu_2",
+            "title": "Read lexer.rs",
+            "kind": "read",
+            "_meta": { "claudeCode": { "toolName": "Read", "parentToolUseId": "toolu_1" } }
+        }));
+        assert_eq!(child.subagent, None);
+        assert_eq!(child.parent.as_deref(), Some("toolu_1"));
+        // Another agent's call, with no such `_meta`, is neither.
+        let plain = tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "x",
+            "status": "completed"
+        }));
+        assert_eq!((plain.subagent, plain.parent), (None, None));
+    }
 
     #[test]
     fn iso_times_read_as_unix_millis() {

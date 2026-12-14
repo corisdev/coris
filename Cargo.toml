@@ -45,6 +45,9 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+# The Explorer's Delete moves entries to the system Trash, only inside
+# `coris_project`: NSFileManager on macOS, the freedesktop Trash on Linux.
+trash = "5.4"
 # Version order for the update check (`014`), inside `coris_workspace::updates`.
 semver = "1"
 # System notifications (`014`), only in `coris_ui`. Default features: pure-Rust

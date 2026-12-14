@@ -62,12 +62,25 @@ impl Shell {
             .editor
     }
 
+    /// The editor settings, and the text sizes of the terminals and the chat,
+    /// which follow the same settings changes.
     pub(crate) fn sync_editor_settings(&mut self, cx: &mut Context<Self>) {
-        let settings = self.editor_settings();
+        let all = self
+            .settings
+            .resolve(self.workspace.projects.first().map(|p| p.root.as_path()));
+        let settings = all.editor;
         self.editors.update(cx, |e, _| {
             e.set_auto_save(settings.auto_save);
             e.set_word_wrap(settings.word_wrap);
+            e.set_font_size(f32::from(settings.font_size.px()));
         });
+        let terminal = f32::from(all.terminal.font_size.px());
+        for tab in &self.terminals.tabs {
+            tab.pane
+                .update(cx, |pane, cx| pane.set_font_size(terminal, cx));
+        }
+        let chat = f32::from(all.chat.font_size.px());
+        self.agents.update(cx, |a, _| a.set_chat_font_size(chat));
     }
 
     /// View › Word Wrap (Alt Z): flips `editor.word_wrap` in the user's
@@ -205,6 +218,16 @@ impl Shell {
     /// Closes a tab without asking.
     pub(crate) fn close_doc(&mut self, id: DocId, cx: &mut Context<Self>) {
         let was_active = self.center == CenterTab::File(id);
+        // The tab beside it takes its place when the last one is gone too.
+        let neighbour = {
+            let docs = self.editors.read(cx).docs();
+            let at = docs.iter().position(|d| d.id == id);
+            at.and_then(|at| {
+                docs.get(at + 1)
+                    .or(at.checked_sub(1).and_then(|i| docs.get(i)))
+            })
+            .map(|d| CenterTab::File(d.id))
+        };
         self.editors.update(cx, |editors, cx| editors.close(id, cx));
         if was_active {
             let back = match self.previous {
@@ -213,7 +236,7 @@ impl Shell {
                 {
                     self.previous
                 }
-                CenterTab::File(_) => CenterTab::Chat,
+                CenterTab::File(_) => neighbour.unwrap_or(CenterTab::Chat),
                 other => self.live_tab(other, cx),
             };
             self.center = back;
@@ -224,12 +247,24 @@ impl Shell {
         cx.notify();
     }
 
+    /// Gives focus back to the tab in front after one closed, so the next
+    /// shortcut (another ⌘W) still reaches the shell.
+    pub(crate) fn focus_center(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_doc() {
+            Some(id) => self.editors.update(cx, |e, cx| e.show(id, window, cx)),
+            None => window.focus(&self.focus, cx),
+        }
+    }
+
     /// Closes a tab, asking first when it has unsaved changes and the
     /// setting says to ask.
     pub(crate) fn request_close(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         self.resolve_unsaved(
             vec![id],
-            Rc::new(move |this, _, cx| this.close_doc(id, cx)),
+            Rc::new(move |this, window, cx| {
+                this.close_doc(id, cx);
+                this.focus_center(window, cx);
+            }),
             window,
             cx,
         );

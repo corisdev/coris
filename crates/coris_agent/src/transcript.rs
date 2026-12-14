@@ -468,6 +468,8 @@ mod tests {
             removed: 0,
             started_at: 0,
             ended_at: None,
+            subagent: None,
+            parent: None,
         };
         let entries = vec![
             user(OutgoingMessage {

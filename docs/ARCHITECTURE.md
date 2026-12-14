@@ -48,6 +48,7 @@ added by the milestone that first uses it.
 | Settings, files | `serde`, `serde_json` (with `preserve_order`); `jsonc-parser` 0.34 with `cst` and `serde`, only inside `coris_settings`: reads settings files with comments and trailing commas, and changes one key keeping the rest of the file | in use |
 | UI tests | `gpui-kit` feature `test-support`, development only: headless windows for layout and interaction tests in `coris_ui` | in use |
 | File tree | `notify` 9 (non-recursive watches on the directories shown), `ignore` 0.4 (gitignore matching) | in use |
+| Explorer Delete | `trash` 5.4 with its default features, only inside `coris_project`: the context menu's Delete moves an entry to the system Trash (NSFileManager on macOS, so no AppleScript prompt; the freedesktop Trash on Linux), so it can be restored. Reveal in Finder / Open Containing Folder runs the system opener (`open -R`, `xdg-open`) with arguments, never through a shell | in use |
 | Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout and trusted folders | in use |
 | UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
 | Text buffer | the `gpui-component` editor's own rope | M2 |

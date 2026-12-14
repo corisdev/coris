@@ -2,6 +2,7 @@
 //! folders, open a match in the editor, and the keys that reach it.
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::Replace;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Context, KeyBinding, Window, actions};
 
@@ -13,13 +14,21 @@ use crate::{RightTab, Shell};
 actions!(search, [FindInWorkspace, NextMatch, PreviousMatch]);
 
 #[cfg(target_os = "macos")]
-const FIND_KEY: &str = "cmd-shift-f";
+pub(crate) const FIND_KEY: &str = "cmd-shift-f";
 #[cfg(not(target_os = "macos"))]
-const FIND_KEY: &str = "ctrl-shift-f";
+pub(crate) const FIND_KEY: &str = "ctrl-shift-f";
+
+/// The input's own context, where the editor binds ⌘⇧F to Replace.
+const INPUT: &str = "Input";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(FIND_KEY, FindInWorkspace, Some(CONTEXT)),
+        // From a file or any field it still searches the workspace (`037`);
+        // replace in the file moves to ⌘⌥F, as in VS Code.
+        KeyBinding::new(FIND_KEY, FindInWorkspace, Some(INPUT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-alt-f", Replace, Some(INPUT)),
         KeyBinding::new("f4", NextMatch, Some(CONTEXT)),
         KeyBinding::new("shift-f4", PreviousMatch, Some(CONTEXT)),
     ]);
@@ -83,7 +92,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_right(RightTab::Search, cx);
+        // A hidden sidebar comes back to show it.
+        self.show_right(RightTab::Search, cx);
         self.focus_search(window, cx);
     }
 

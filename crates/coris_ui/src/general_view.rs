@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use coris_agent::{NoticeKind, PermissionOptionKind, RequestId, SessionId, SessionState};
 use coris_settings::{
-    AutoSave, NotifyWhen, RunIn, Scope, Settings, SettingsScope, StartupOpen, USER_ONLY,
+    AutoSave, FontSize, NotifyWhen, RunIn, Scope, Settings, SettingsScope, StartupOpen, USER_ONLY,
     UpdateChannel,
 };
 use coris_workspace::Workspace;
@@ -809,6 +809,37 @@ impl Shell {
             ],
             cx,
         );
+        let fonts = self.general_section(
+            "fonts",
+            "FONTS",
+            vec![
+                self.font_size_row(
+                    "editor-font",
+                    "Editor font size",
+                    "Text of open files",
+                    "editor.font_size",
+                    s.editor.font_size,
+                    cx,
+                ),
+                self.font_size_row(
+                    "terminal-font",
+                    "Terminal font size",
+                    "User only",
+                    "terminal.font_size",
+                    s.terminal.font_size,
+                    cx,
+                ),
+                self.font_size_row(
+                    "chat-font",
+                    "Chat font size",
+                    "Messages; the composer is 1 px larger",
+                    "chat.font_size",
+                    s.chat.font_size,
+                    cx,
+                ),
+            ],
+            cx,
+        );
         let updates = self.general_section(
             "updates",
             "UPDATES AND PRIVACY · USER ONLY",
@@ -875,7 +906,7 @@ impl Shell {
                     .items_start()
                     .gap(size(theme::GENERAL_COLUMN_GAP))
                     .child(column([startup, files, notifications]))
-                    .child(column([sessions, updates])),
+                    .child(column([sessions, fonts, updates])),
             )
             .test_support()
             .into_any_element()
@@ -1232,6 +1263,83 @@ impl Shell {
                     })
                     .test_support(),
             )
+            .into_any_element();
+        RowSpec::new(id, name, hint, Some(key), control)
+    }
+
+    /// The size between − and +, which write it one pixel smaller or larger
+    /// within [`FontSize::MIN`] and [`FontSize::MAX`].
+    fn font_size_row(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        hint: &'static str,
+        key: &'static str,
+        current: FontSize,
+        cx: &mut Context<Self>,
+    ) -> RowSpec {
+        let enabled = !is_user_only(key) || self.general.scope == GeneralScope::User;
+        let px = current.px();
+        let step = |text: &'static str, label: &'static str, to: u16, cx: &mut Context<Self>| {
+            let active = enabled && to != px;
+            div()
+                .id(SharedString::from(format!(
+                    "general-{id}-{}",
+                    label.to_lowercase()
+                )))
+                .h(size(theme::GENERAL_SEGMENT_HEIGHT))
+                .px(size(theme::SPACE_10))
+                .flex()
+                .items_center()
+                .text_color(color(if active {
+                    theme::FOREGROUND_BRIGHT
+                } else {
+                    theme::SUBTLE
+                }))
+                .aria_label(format!("{label} {}", name.to_lowercase()))
+                .child(text)
+                .when(active, |s| {
+                    s.cursor_pointer().on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.write_general(key, json!(to), window, cx)
+                        },
+                    ))
+                })
+                .test_support()
+        };
+        let control = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .rounded(size(theme::RADIUS_BUTTON))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .overflow_hidden()
+            .text_size(size(theme::TEXT_SM))
+            .child(step(
+                "\u{2212}",
+                "Decrease",
+                FontSize::new(px.saturating_sub(1)).px(),
+                cx,
+            ))
+            .child(
+                div()
+                    .id(SharedString::from(format!("general-{id}")))
+                    .w(size(theme::GENERAL_FONT_SIZE_WIDTH))
+                    .h(size(theme::GENERAL_SEGMENT_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(color(theme::BORDER_STRONG))
+                    .font_family(Fonts::mono(cx))
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .aria_label(px.to_string())
+                    .child(px.to_string())
+                    .test_support(),
+            )
+            .child(step("+", "Increase", FontSize::new(px + 1).px(), cx))
             .into_any_element();
         RowSpec::new(id, name, hint, Some(key), control)
     }
@@ -1708,6 +1816,44 @@ pub(crate) mod tests {
             label(cx, o.window, "status-saved"),
             format!("Saved to {}", short_path(&user_file(&o)))
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_font_size_steppers_write_their_keys(cx: &mut TestAppContext) {
+        let o = open_two(cx, r#"{ "chat": { "font_size": 32 } }"#, json!({}), "");
+        open_page(cx, &o);
+        assert!(present(cx, o.window, "general-section-fonts"));
+        let resolved = |cx: &mut TestAppContext, scope: Scope<'_>| {
+            let s = cx.update(|cx| o.shell.read(cx).settings.resolve_at(scope));
+            [s.editor.font_size, s.terminal.font_size, s.chat.font_size].map(FontSize::px)
+        };
+        for (id, value) in [
+            ("editor-font", "13"),
+            ("terminal-font", "13"),
+            ("chat-font", "32"),
+        ] {
+            assert_eq!(label(cx, o.window, &format!("general-{id}")), value, "{id}");
+        }
+        click(cx, o.window, "general-editor-font-increase");
+        click(cx, o.window, "general-terminal-font-decrease");
+        // At the largest size, + does nothing.
+        click(cx, o.window, "general-chat-font-increase");
+        assert_eq!(resolved(cx, Scope::User), [14, 12, 32]);
+        assert_eq!(label(cx, o.window, "general-editor-font"), "14");
+        assert!(read(&user_file(&o)).contains("\"font_size\": 14"));
+        click(cx, o.window, "general-chat-font-decrease");
+        assert_eq!(resolved(cx, Scope::User), [14, 12, 31]);
+
+        // A folder sets the editor's size but not the terminal's.
+        click(cx, o.window, "general-scope-folder-0");
+        let proj = canonical(&o, "proj");
+        click(cx, o.window, "general-editor-font-increase");
+        click(cx, o.window, "general-terminal-font-increase");
+        assert_eq!(resolved(cx, Scope::Project(&proj)), [15, 12, 31]);
+        let text = read(&proj_file(&o));
+        assert!(text.contains("\"font_size\": 15"), "{text}");
+        assert!(!text.contains("terminal"), "{text}");
+        assert!(present(cx, o.window, "general-dot-editor-font"));
     }
 
     #[gpui_kit::test]
