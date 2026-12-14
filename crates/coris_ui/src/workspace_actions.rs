@@ -140,11 +140,16 @@ impl Shell {
         self.previous = CenterTab::Chat;
         self.groups = Default::default();
         self.nav.clear();
+        // The sessions are saved under the old workspace's key, before it goes.
+        self.stop_agents(cx);
+        self.agents.update(cx, |agents, _| agents.forget_sessions());
         let old = std::mem::replace(&mut self.workspace, workspace);
         startup::adopt(&mut self.settings, &self.state, &old, &self.workspace);
         self.general.forget_missing(&self.workspace);
         self.files.update(cx, |files, _| files.clear());
         self.sync_files(window, cx);
+        // Sessions first: the saved split names them.
+        self.restore_sessions(window, cx);
         self.apply_saved_layout(window, cx);
         self.sync_settings_watches();
         self.sync_editor_settings(cx);
@@ -435,8 +440,37 @@ impl Shell {
         self.resolve_unsaved(
             docs,
             Rc::new(move |this, window, cx| match open_path(&path) {
-                Ok(workspace) => this.open_workspace(workspace, window, cx),
+                Ok(workspace) => this.confirm_agents_then_open(workspace, window, cx),
                 Err(message) => window.push_notification(Notification::warning(message), cx),
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Running sessions stop with their workspace: asks once first, as
+    /// quitting does (`027` US5.6).
+    fn confirm_agents_then_open(
+        &mut self,
+        workspace: Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let live = self.agents.read(cx).live_count();
+        if live == 0 {
+            self.open_workspace(workspace, window, cx);
+            return;
+        }
+        let name = workspace.name();
+        let shell = cx.entity().downgrade();
+        crate::dialog::open_with_agents(
+            &name,
+            live,
+            Rc::new(move |window, cx| {
+                let workspace = workspace.clone();
+                shell
+                    .update(cx, |this, cx| this.open_workspace(workspace, window, cx))
+                    .ok();
             }),
             window,
             cx,
