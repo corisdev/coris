@@ -11,6 +11,7 @@
 
 mod file;
 pub mod groups;
+pub mod menu;
 pub mod nav;
 pub mod palette;
 mod paths;
