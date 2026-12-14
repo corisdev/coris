@@ -10,6 +10,7 @@
 
 mod blame;
 mod branch;
+mod clone;
 mod diff;
 mod graph;
 mod lanes;
@@ -28,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 pub use blame::{Blame, BlameCommit, age_ago, compact_age};
 pub use branch::{is_valid_branch_name, is_valid_tag_name};
+pub use clone::{clone_repository, repo_name_from_url};
 pub use diff::{diff_texts, hunk_patch, patch_text};
 pub use graph::GraphWalker;
 pub use lanes::{LaneRow, LaneState, STASH_COLOR};
@@ -430,6 +432,9 @@ pub enum GitError {
     Command(String),
     #[error("the git executable was not found on PATH")]
     GitMissing,
+    /// A clone into a folder that already has files; nothing ran.
+    #[error("{} already exists and is not empty", .0.display())]
+    DestinationExists(PathBuf),
     /// A read through `git2` failed.
     #[error("git: {0}")]
     Git(String),
