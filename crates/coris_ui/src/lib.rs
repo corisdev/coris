@@ -31,6 +31,7 @@ mod history;
 mod icons;
 mod keymap_view;
 mod mention_menu;
+mod menus;
 mod new_session;
 mod palette;
 mod panels;
@@ -162,6 +163,7 @@ pub fn run(path: Option<PathBuf>) {
             settings_view::init(cx);
             palette::init(cx);
             init_shell_keys(cx);
+            menus::init(cx);
             keymap_view::init(cx);
             open_main_window(Boot::open(path), cx);
         });
@@ -305,6 +307,8 @@ pub struct Shell {
     /// The sidebar whose border is being dragged, and its width before.
     panel_drag: Option<(panels::Side, f32)>,
     right_hidden: bool,
+    /// What the menus handed to the platform last showed (`035` R6).
+    menus_sent: Option<menus::MenuState>,
     /// The Keymap page and `keymap.json` (`017`).
     keymap: keymap_view::KeymapPage,
     general: general_view::GeneralPage,
@@ -445,6 +449,7 @@ impl Shell {
             right_width: coris_workspace::RIGHT_PANEL.default,
             panel_drag: None,
             right_hidden: false,
+            menus_sent: None,
             keymap: keymap_view::KeymapPage::default(),
             general: general_view::GeneralPage::default(),
             git_page: git_settings_view::GitPage::default(),
@@ -668,6 +673,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_menus(cx);
         let fonts = cx.global::<Fonts>().clone();
         let center = self.render_groups(cx);
         let graph_status = matches!(self.center, CenterTab::Graph | CenterTab::Rebase)
@@ -698,20 +704,37 @@ impl Render for Shell {
                 .map(settings_view::short_path)
         });
         let pane_branches = self.pane_branches(cx);
+        // A menu item is enabled while its handler is registered (`035` R2).
+        let has_file = self.active_doc().is_some();
+        let can_close_tab = has_file || matches!(self.center, CenterTab::Diff(_));
+        let has_repo = !self.git.read(cx).repos.is_empty();
+        let (can_back, can_forward) = (self.nav.can_back(), self.nav.can_forward());
+        // A file, diff or the graph moves to a new group; anything else
+        // splits the chat, once (`011`).
+        let can_split =
+            self.split.is_none() || groups_view::movable(self.group_active(self.groups.focused()));
         div()
             .id("shell")
             .key_context(editing::CONTEXT)
-            .on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_active(cx)))
-            .on_action(
-                cx.listener(|this, _: &editing::ToggleWordWrap, window, cx| {
-                    this.toggle_word_wrap(window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &editing::ToggleFileBlame, window, cx| {
-                    this.toggle_file_blame(window, cx)
-                }),
-            )
+            .map(|el| self.menu_handlers(el, cx))
+            .when(has_file, |el| {
+                el.on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_active(cx)))
+                    .on_action(
+                        cx.listener(|this, _: &editing::ToggleWordWrap, window, cx| {
+                            this.toggle_word_wrap(window, cx)
+                        }),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &editing::ToggleFileBlame, window, cx| {
+                            this.toggle_file_blame(window, cx)
+                        }),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &palette::GoToSymbolInEditor, window, cx| {
+                            this.open_palette_symbols(window, cx)
+                        }),
+                    )
+            })
             .on_action(
                 cx.listener(|this, _: &editing::ToggleMarkdownPreview, window, cx| {
                     this.toggle_markdown_preview(window, cx)
@@ -725,12 +748,16 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &terminals::NewTerminal, window, cx| {
                 this.new_terminal(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &graph_view::ShowGraph, window, cx| {
-                this.show_graph(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &split::SplitRight, window, cx| {
-                this.split_group_right(this.groups.focused(), window, cx)
-            }))
+            .when(has_repo, |el| {
+                el.on_action(cx.listener(|this, _: &graph_view::ShowGraph, window, cx| {
+                    this.show_graph(window, cx)
+                }))
+            })
+            .when(can_split, |el| {
+                el.on_action(cx.listener(|this, _: &split::SplitRight, window, cx| {
+                    this.split_group_right(this.groups.focused(), window, cx)
+                }))
+            })
             .on_action(
                 cx.listener(|this, _: &settings_view::OpenSettings, _, cx| this.open_settings(cx)),
             )
@@ -746,17 +773,16 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &palette::OpenRecent, window, cx| {
                 this.open_palette_recent(window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &palette::GoToSymbolInEditor, window, cx| {
-                    this.open_palette_symbols(window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &palette::GoBack, window, cx| this.go_back(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &palette::GoForward, window, cx| this.go_forward(window, cx)),
-            )
+            .when(can_back, |el| {
+                el.on_action(
+                    cx.listener(|this, _: &palette::GoBack, window, cx| this.go_back(window, cx)),
+                )
+            })
+            .when(can_forward, |el| {
+                el.on_action(cx.listener(|this, _: &palette::GoForward, window, cx| {
+                    this.go_forward(window, cx)
+                }))
+            })
             .on_action(
                 cx.listener(|this, _: &agent_sessions::NewSession, window, cx| {
                     this.open_new_session(window, cx)
@@ -798,13 +824,15 @@ impl Render for Shell {
             .on_action(cx.listener(Self::find_in_workspace))
             .on_action(cx.listener(Self::next_match))
             .on_action(cx.listener(Self::previous_match))
-            .on_action(cx.listener(|this, _: &editing::CloseTab, window, cx| {
-                if let Some(id) = this.active_doc() {
-                    this.request_close(id, window, cx);
-                } else if let CenterTab::Diff(id) = this.center {
-                    this.close_diff(id, cx);
-                }
-            }))
+            .when(can_close_tab, |el| {
+                el.on_action(cx.listener(|this, _: &editing::CloseTab, window, cx| {
+                    if let Some(id) = this.active_doc() {
+                        this.request_close(id, window, cx);
+                    } else if let CenterTab::Diff(id) = this.center {
+                        this.close_diff(id, cx);
+                    }
+                }))
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -1038,6 +1066,7 @@ pub(crate) mod tests {
             settings_view::init(cx);
             palette::init(cx);
             init_shell_keys(cx);
+            menus::init(cx);
             keymap_view::init(cx);
         });
     }

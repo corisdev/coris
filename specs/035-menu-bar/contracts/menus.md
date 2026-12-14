@@ -1,0 +1,265 @@
+# Contract: menus, items and actions
+
+The table `coris_workspace::menu` holds (R1), in board order (`MenuBar.dc.html` @ `dae88b2`). `---` is a
+separator. **Action** is the GPUI action the item runs: an existing one, or a new one declared in
+`coris_ui::menus` under the `menu` namespace (R2). **Now** says whether this feature gives it a
+handler: `yes` (enabled whenever its condition holds), or `—` (disabled until the owner of
+`spec.md` FR-012 adds the handler). **When** is the condition under which the handler is registered.
+
+Toggles are marked ✓ (checked state from `MenuState`, R6). Submenus are marked ›; "dyn" means its
+items come from state, "fixed" lists them, "off" is sent disabled and empty (R6).
+
+## File
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| New Session | `agent::NewSession` | yes | always |
+| New File | `menu::NewFile` | — | |
+| New Window | `menu::NewWindow` | — | |
+| --- | | | |
+| Open File… | `menu::OpenFile` | — | |
+| Open Folder… | `menu::OpenFolder` | yes | always |
+| Open Workspace from File… | `menu::OpenWorkspace` | yes | always |
+| Open Recent › (dyn: recent entries, newest first, at most 10, `---`, More…) | `menu::OpenRecentEntry { index }`; More… `palette::OpenRecent` | yes | always |
+| --- | | | |
+| Add Folder to Workspace… | `menu::AddFolder` | yes | a workspace is open |
+| Save Workspace As… | `menu::SaveWorkspaceAs` | yes | a workspace is open |
+| --- | | | |
+| Save | `editor::Save` | yes | a file tab is active |
+| Save As… | `menu::SaveAs` | — | (no Save As for files yet, `018`) |
+| Save All | `menu::SaveAll` | — | |
+| Save without Formatting | `menu::SaveWithoutFormatting` | — | |
+| --- | | | |
+| ✓ Auto Save | `menu::ToggleAutoSave` | — | |
+| Preferences › (fixed: one item per Settings page, in the Settings navigation order) | `menu::OpenSettingsPage { page }` | yes | always |
+| --- | | | |
+| Revert File | `menu::RevertFile` | — | |
+| Close Editor | `editor::CloseTab` | yes | a file tab is active |
+| Close Folder | `menu::CloseFolder` | — | |
+| Close Window | `menu::CloseWindow` | yes | always |
+| --- | | | |
+| Exit | `menu::Quit` | yes | always |
+
+## Edit
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| Undo | `input::Undo` (OsAction Undo) | yes | a text field has focus |
+| Redo | `input::Redo` (OsAction Redo) | yes | a text field has focus |
+| --- | | | |
+| Cut | `input::Cut` (OsAction Cut) | yes | a text field has focus |
+| Copy | `input::Copy` (OsAction Copy) | yes | a text field has focus |
+| Paste | `input::Paste` (OsAction Paste) | yes | a text field has focus |
+| --- | | | |
+| Find | `input::Search` | yes | a file editor has focus |
+| Replace | `menu::Replace` | — | |
+| --- | | | |
+| Find in Files | `search::FindInWorkspace` | yes | a workspace is open |
+| Replace in Files | `menu::ReplaceInFiles` | — | |
+| --- | | | |
+| Toggle Line Comment | `menu::ToggleLineComment` | — | |
+| Toggle Block Comment | `menu::ToggleBlockComment` | — | |
+| --- | | | |
+| Format Document | `menu::FormatDocument` | — | |
+| Format Selection | `menu::FormatSelection` | — | |
+
+## Selection
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| Select All | `input::SelectAll` (OsAction SelectAll) | yes | a text field has focus |
+| Expand Selection | `menu::ExpandSelection` | — | |
+| Shrink Selection | `menu::ShrinkSelection` | — | |
+| --- | | | |
+| Copy Line Up | `menu::CopyLineUp` | — | |
+| Copy Line Down | `menu::CopyLineDown` | — | |
+| Move Line Up | `menu::MoveLineUp` | — | |
+| Move Line Down | `menu::MoveLineDown` | — | |
+| Duplicate Selection | `menu::DuplicateSelection` | — | |
+| --- | | | |
+| Add Cursor Above | `menu::AddCursorAbove` | — | |
+| Add Cursor Below | `menu::AddCursorBelow` | — | |
+| Add Cursors to Line Ends | `menu::AddCursorsToLineEnds` | — | |
+| Add Next Occurrence | `menu::AddNextOccurrence` | — | |
+| Select All Occurrences | `menu::SelectAllOccurrences` | — | |
+| --- | | | |
+| ✓ Column Selection Mode | `menu::ToggleColumnSelection` | — | |
+
+## View
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| Command Palette… | `palette::OpenCommands` | yes | always |
+| Open View… | `menu::OpenView` | — | |
+| --- | | | |
+| Appearance › (fixed: ✓ Sessions Sidebar, ✓ Right Sidebar, ✓ Status Bar, Full Screen) | `shell::ToggleSessionsSidebar`, `shell::ToggleRightSidebar`, `menu::ToggleStatusBar`, `menu::ToggleFullScreen` | first two yes, last two — | a workspace is open |
+| Editor Layout › (fixed: Split Right, Split Left, Split Down) | `split::SplitRight`, `menu::SplitLeft`, `menu::SplitDown` | Split Right yes | a file, diff or graph tab is active, or the chat is not split yet |
+| --- | | | |
+| Explorer | `menu::ShowExplorer` | yes | a workspace is open |
+| Search | `menu::ShowSearch` | yes | a workspace is open |
+| Source Control | `menu::ShowSourceControl` | yes | a workspace is open |
+| Tasks | `menu::ShowTasks` | — | |
+| Timeline | `menu::ShowTimeline` | — | |
+| --- | | | |
+| Git Graph | `graph::ShowGraph` | yes | a repository is open |
+| Problems | `menu::ShowProblems` | — | |
+| Terminal | `terminals::ShowTerminal` | yes | a workspace is open |
+| --- | | | |
+| ✓ Word Wrap | `editor::ToggleWordWrap` | yes | a file tab is active |
+| ✓ Minimap | `menu::ToggleMinimap` | — | |
+| ✓ Render Whitespace | `menu::ToggleRenderWhitespace` | — | |
+| ✓ File Blame | `editor::ToggleFileBlame` | yes | a file tab of a repository is active |
+
+## Go
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| Back | `palette::GoBack` | yes | there is a place back |
+| Forward | `palette::GoForward` | yes | there is a place ahead |
+| Last Edit Location | `menu::LastEditLocation` | — | |
+| --- | | | |
+| Go to File… | `palette::GoToFile` | yes | a workspace is open |
+| Go to Session… | `menu::GoToSession` | yes | always (the picker says when there is none) |
+| Go to Symbol in Workspace… | `menu::GoToSymbolInWorkspace` | — | |
+| Go to Symbol in Editor… | `palette::GoToSymbolInEditor` | yes | a file tab is active |
+| --- | | | |
+| Go to Definition | `menu::GoToDefinition` | — | |
+| Go to References | `menu::GoToReferences` | — | |
+| Go to Line… | `menu::GoToLine` | — | |
+| Go to Bracket | `menu::GoToBracket` | — | |
+| --- | | | |
+| Next Problem | `menu::NextProblem` | — | |
+| Previous Problem | `menu::PreviousProblem` | — | |
+| Next Change | `menu::NextChange` | — | |
+| Previous Change | `menu::PreviousChange` | — | |
+| --- | | | |
+| Switch Editor › (off) | | — | |
+| Switch Group › (off) | | — | |
+
+## Session
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| New Session | `agent::NewSession` | yes | always |
+| New Session in Folder › (dyn: one item per workspace folder) | `menu::NewSessionInFolder { index }` | yes | a workspace is open |
+| Session History… | `menu::SessionHistory` | yes | a workspace is open |
+| --- | | | |
+| Stop Turn | `agent::StopTurn` | yes | the selected session's turn runs |
+| Clear Conversation… | `menu::ClearConversation` | — | |
+| Compact Conversation | `menu::CompactConversation` | — | |
+| --- | | | |
+| Open Side Chat | `menu::OpenSideChat` | — | |
+| Follow the Agent | `menu::FollowAgent` | — | |
+| Review Changes | `menu::ReviewChanges` | — | |
+| --- | | | |
+| Mode › (off) | | — | |
+| Model › (off) | | — | |
+| Agent › (off) | | — | |
+| --- | | | |
+| Rename… | `menu::RenameSession` | — | |
+| Mark as Done | `agent::MarkSessionDone` | yes | a session not in Done is selected |
+| Export as Markdown… | `menu::ExportMarkdown` | — | |
+| Copy Transcript | `menu::CopyTranscript` | — | |
+| --- | | | |
+| Show Usage | `menu::ShowUsage` | — | |
+| Agents and Usage… | `menu::AgentsAndUsage` | yes | always |
+
+## Git
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| Commit… | `menu::Commit` | — | |
+| Commit Staged | `menu::CommitStaged` | — | |
+| Draft Commit Message | `menu::DraftCommitMessage` | — | |
+| --- | | | |
+| Pull | `menu::Pull` | — | |
+| Pull (Rebase) | `menu::PullRebase` | — | |
+| Push | `menu::Push` | — | |
+| Push (Force)… | `menu::PushForce` | — | |
+| Fetch | `menu::Fetch` | — | |
+| Sync | `menu::Sync` | — | |
+| --- | | | |
+| Branch › (off) | | — | |
+| Checkout to… | `menu::CheckoutTo` | — | |
+| Worktree › (off) | | — | |
+| Stash › (off) | | — | |
+| Tags › (off) | | — | |
+| --- | | | |
+| Create Pull Request… | `menu::CreatePullRequest` | — | |
+| Open Git Graph | `graph::ShowGraph` | yes | a repository is open |
+| Git Settings… | `menu::GitSettings` | yes | always |
+
+Git writes (Commit, Pull, Push, Fetch, Sync) already run from the Source Control view and the graph
+(`004`, `023`); this feature leaves them disabled in the menu and lets those features route their
+existing operations to the action, because each needs a target repository that the menu does not
+pick (open question for `004`/`023`: the active folder's repository, or ask).
+
+## Terminal
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| New Terminal | `terminals::NewTerminal` | yes | a workspace is open |
+| Split Terminal | `menu::SplitTerminal` | — | |
+| New Terminal in Folder › (off) | | — | |
+| --- | | | |
+| Run Task… | `menu::RunTask` | — | |
+| Run Last Task | `menu::RunLastTask` | — | |
+| Show Running Tasks… | `menu::ShowRunningTasks` | — | |
+| Stop Task… | `menu::StopTask` | — | |
+| --- | | | |
+| Run Selected Text | `menu::RunSelectedText` | — | |
+| Run Active File | `menu::RunActiveFile` | — | |
+| --- | | | |
+| Clear | `menu::ClearTerminal` | — | |
+| Kill Terminal | `menu::KillTerminal` | — | |
+
+## Help
+
+| Item | Action | Now | When |
+|---|---|---|---|
+| Welcome | `menu::Welcome` | — | |
+| Show All Commands | `palette::OpenCommands` | yes | always |
+| Documentation | `menu::Documentation` | yes | always |
+| Keyboard Shortcuts Reference | `menu::KeyboardShortcuts` | yes | always |
+| --- | | | |
+| Release Notes | `menu::ReleaseNotes` | yes | always |
+| Report Issue | `menu::ReportIssue` | yes | always |
+| --- | | | |
+| View Logs | `menu::ViewLogs` | — | |
+| Toggle Developer Tools | `menu::ToggleDeveloperTools` | — | |
+| --- | | | |
+| Check for Updates… | `menu::CheckForUpdates` | yes | always |
+| About Coris | `menu::About` | yes | always |
+
+## Coris (macOS only, R8)
+
+| Item | Action |
+|---|---|
+| About Coris | `menu::About` |
+| --- | |
+| Settings… | `settings::OpenSettings` |
+| Check for Updates… | `menu::CheckForUpdates` |
+| --- | |
+| Services › | `os_submenu(Services)` |
+| --- | |
+| Quit Coris | `menu::Quit` |
+
+On macOS, File drops its last separator and Exit, and Preferences ›; Help drops its last group
+(Check for Updates…, About Coris) and the separator before it.
+
+## Palette names (R10)
+
+`palette_title(menu, item)` = `"<Menu>: <label>"` with a trailing "…" removed. Show All Commands and
+Command Palette… run the same action and keep one command, "View: Command Palette". New Session is
+"Session: New Session" with the alias "File: New Session". Items with an argument (Open Recent
+entries, Preferences pages, New Session in Folder) are not palette commands; Preferences pages are
+reached through "Preferences: Open Settings" as today.
+
+## Default bindings this feature adds or moves (R3, R4)
+
+| Action | macOS | Linux, Windows |
+|---|---|---|
+| `agent::NewSession` | ⌘N | Ctrl N |
+| `agent::RejectAgentHunk` (moved) | ⌘⌥N | Ctrl Alt N |
+| `menu::CloseWindow` | ⇧⌘W | Ctrl Shift W |
+| `menu::Quit` | ⌘Q | — |

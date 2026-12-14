@@ -109,6 +109,7 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("palette::GoBack", "Go back", General),
         entry("palette::GoForward", "Go forward", General),
         entry("settings::OpenSettings", "Open settings", General),
+        entry("menu::CloseWindow", "Close window", General),
         entry(
             "shell::ToggleSessionsSidebar",
             "Toggle sessions sidebar",
@@ -117,6 +118,7 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("shell::ToggleRightSidebar", "Toggle right sidebar", General),
         entry("split::SplitRight", "Split right", General),
         entry("agent::NewSession", "New session", Sessions),
+        entry("agent::StopTurn", "Stop turn", Sessions),
         entry(
             "agent::NextWaitingSession",
             "Go to next waiting session",
@@ -1116,7 +1118,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn every_catalogue_action_exists_and_is_bound_but_new_session_and_the_box_click(
+    fn every_catalogue_action_exists_and_is_bound_but_stop_turn_and_the_box_click(
         cx: &mut TestAppContext,
     ) {
         let _o = open_with(cx, "");
@@ -1133,7 +1135,7 @@ mod tests {
                     d.keys.is_none(),
                     matches!(
                         d.action.as_str(),
-                        "agent::NewSession" | "palette::TogglePalette"
+                        "agent::StopTurn" | "palette::TogglePalette"
                     ),
                     "{} has {:?}",
                     d.action,
@@ -1236,14 +1238,14 @@ mod tests {
             label(
                 cx,
                 o.window,
-                &element_id("keymap-source", "agent::NewSession")
+                &element_id("keymap-source", "agent::StopTurn")
             ),
             "Not set"
         );
         assert!(present(
             cx,
             o.window,
-            &element_id("keymap-add", "agent::NewSession")
+            &element_id("keymap-add", "agent::StopTurn")
         ));
         assert_eq!(label(cx, o.window, "keymap-filter-changed"), "Changed · 0");
         let n = CATALOGUE.len();
@@ -1377,10 +1379,10 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn add_gives_new_session_keys_that_open_the_dialog(cx: &mut TestAppContext) {
+    fn add_gives_stop_turn_keys(cx: &mut TestAppContext) {
         let o = open_with(cx, "");
         open_page(cx, &o);
-        click(cx, o.window, &element_id("keymap-add", "agent::NewSession"));
+        click(cx, o.window, &element_id("keymap-add", "agent::StopTurn"));
         press(cx, o.window, FREE);
         cx.executor().advance_clock(Duration::from_millis(1100));
         cx.run_until_parked();
@@ -1388,12 +1390,10 @@ mod tests {
             label(
                 cx,
                 o.window,
-                &element_id("keymap-source", "agent::NewSession")
+                &element_id("keymap-source", "agent::StopTurn")
             ),
             "User"
         );
-        press(cx, o.window, FREE);
-        assert!(present(cx, o.window, "new-session-draft"));
     }
 
     #[gpui_kit::test]

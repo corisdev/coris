@@ -36,7 +36,7 @@ use gpui_kit::{
 use crate::git_panel::unique_names;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, icon, key_caps};
-use crate::{CenterTab, Shell, editing, graph_view, searching, settings_view, split, terminals};
+use crate::{CenterTab, Shell, editing, searching, settings_view};
 
 actions!(
     palette,
@@ -128,39 +128,7 @@ fn always(_: &Shell, _: &App) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn has_folder(shell: &Shell, _: &App) -> Result<(), &'static str> {
-    if shell.workspace.projects.is_empty() {
-        Err("no folder is open")
-    } else {
-        Ok(())
-    }
-}
-
 const COMMANDS: &[PaletteCommand] = &[
-    PaletteCommand {
-        id: "agent.new_session",
-        category: "Agent",
-        name: "New Session",
-        action: Some(|| Box::new(crate::agent_sessions::NewSession)),
-        available: always,
-        run: |shell, window, cx| shell.open_new_session(window, cx),
-    },
-    PaletteCommand {
-        id: "session.mark_done",
-        category: "Session",
-        name: "Mark as Done",
-        action: None,
-        available: |shell, cx| match shell.agents.read(cx).selected() {
-            Some(s) if !s.info.done => Ok(()),
-            Some(_) => Err("the session is already done"),
-            None => Err("no session is selected"),
-        },
-        run: |shell, window, cx| {
-            if let Some(id) = shell.agents.read(cx).selected_id().cloned() {
-                shell.mark_session_done(&id, window, cx);
-            }
-        },
-    },
     PaletteCommand {
         id: "session.next_waiting",
         category: "Session",
@@ -184,160 +152,12 @@ const COMMANDS: &[PaletteCommand] = &[
         run: |shell, _, cx| shell.open_settings(cx),
     },
     PaletteCommand {
-        id: "app.open_folder",
-        category: "File",
-        name: "Open Folder\u{2026}",
-        action: None,
-        available: always,
-        run: |shell, window, cx| shell.open_folder_dialog(window, cx),
-    },
-    PaletteCommand {
-        id: "file.open_workspace",
-        category: "File",
-        name: "Open Workspace from File\u{2026}",
-        action: None,
-        available: always,
-        run: |shell, window, cx| shell.open_workspace_dialog(window, cx),
-    },
-    PaletteCommand {
         id: "file.open_recent",
         category: "File",
-        name: "Open Recent\u{2026}",
+        name: "Open Recent",
         action: Some(|| Box::new(OpenRecent)),
         available: always,
         run: |shell, window, cx| shell.open_palette_recent(window, cx),
-    },
-    PaletteCommand {
-        id: "workspace.add_folder",
-        category: "Workspaces",
-        name: "Add Folder to Workspace\u{2026}",
-        action: None,
-        available: has_folder,
-        run: |shell, window, cx| shell.pick_folder_to_add(window, cx),
-    },
-    PaletteCommand {
-        id: "git.show_graph",
-        category: "Git Graph",
-        name: "Show Graph",
-        action: Some(|| Box::new(graph_view::ShowGraph)),
-        available: |shell, cx| {
-            if shell.git.read(cx).repos.is_empty() {
-                Err("no folder is a git repository")
-            } else {
-                Ok(())
-            }
-        },
-        run: |shell, window, cx| shell.show_graph(window, cx),
-    },
-    PaletteCommand {
-        id: "search.find_in_workspace",
-        category: "Search",
-        name: "Find in Files",
-        action: Some(|| Box::new(searching::FindInWorkspace)),
-        available: has_folder,
-        run: |shell, window, cx| shell.find_in_workspace(&searching::FindInWorkspace, window, cx),
-    },
-    PaletteCommand {
-        id: "terminal.new_terminal",
-        category: "Terminal",
-        name: "New Terminal",
-        action: Some(|| Box::new(terminals::NewTerminal)),
-        available: has_folder,
-        run: |shell, window, cx| shell.new_terminal(window, cx),
-    },
-    PaletteCommand {
-        id: "view.split_right",
-        category: "View",
-        name: "Split Right",
-        action: Some(|| Box::new(split::SplitRight)),
-        available: |shell, _| {
-            if shell.split.is_some() {
-                Err("the editor is already split")
-            } else {
-                Ok(())
-            }
-        },
-        run: |shell, _, cx| shell.split_right(cx),
-    },
-    PaletteCommand {
-        id: "go.file",
-        category: "Go",
-        name: "Go to File\u{2026}",
-        action: Some(|| Box::new(GoToFile)),
-        available: always,
-        run: |shell, window, cx| shell.open_palette_files(window, cx),
-    },
-    PaletteCommand {
-        id: "go.session",
-        category: "Go",
-        name: "Go to Session\u{2026}",
-        action: None,
-        available: always,
-        run: |shell, window, cx| shell.open_quick_pick(Mode::Files, "#", window, cx),
-    },
-    PaletteCommand {
-        id: "go.symbol_in_editor",
-        category: "Go",
-        name: "Go to Symbol in Editor\u{2026}",
-        action: Some(|| Box::new(GoToSymbolInEditor)),
-        available: |shell, _| {
-            if shell.active_doc().is_none() {
-                Err("no editor tab is active")
-            } else {
-                Ok(())
-            }
-        },
-        run: |shell, window, cx| shell.open_palette_symbols(window, cx),
-    },
-    PaletteCommand {
-        id: "go.back",
-        category: "Go",
-        name: "Back",
-        action: Some(|| Box::new(GoBack)),
-        available: |shell, _| {
-            if shell.nav.can_back() {
-                Ok(())
-            } else {
-                Err("there is no place to go back to")
-            }
-        },
-        run: |shell, window, cx| shell.go_back(window, cx),
-    },
-    PaletteCommand {
-        id: "go.forward",
-        category: "Go",
-        name: "Forward",
-        action: Some(|| Box::new(GoForward)),
-        available: |shell, _| {
-            if shell.nav.can_forward() {
-                Ok(())
-            } else {
-                Err("there is no place to go forward to")
-            }
-        },
-        run: |shell, window, cx| shell.go_forward(window, cx),
-    },
-    PaletteCommand {
-        id: "view.toggle_word_wrap",
-        category: "View",
-        name: "Toggle Word Wrap",
-        action: Some(|| Box::new(crate::editing::ToggleWordWrap)),
-        available: always,
-        run: |shell, window, cx| shell.toggle_word_wrap(window, cx),
-    },
-    PaletteCommand {
-        id: "file.toggle_blame",
-        category: "File",
-        name: "Toggle File Blame",
-        action: Some(|| Box::new(crate::editing::ToggleFileBlame)),
-        available: |shell, _| match shell.active_doc() {
-            None => Err("no file is open"),
-            Some(id) if !shell.blame.gutter && shell.blame_unavailable(id).is_some() => {
-                Err("the file has no blame: outside git, or not committed yet")
-            }
-            Some(_) => Ok(()),
-        },
-        run: |shell, window, cx| shell.toggle_file_blame(window, cx),
     },
     PaletteCommand {
         id: "markdown.toggle_preview",
@@ -1492,6 +1312,17 @@ fn binding_of(
         .unwrap_or_default()
 }
 
+/// The key binding of a built action, as [`binding_of`] reads it.
+fn binding_of_action(window: &Window, action: &dyn Action, context: &Option<KeyContext>) -> String {
+    context
+        .clone()
+        .and_then(|context| {
+            window.highest_precedence_binding_for_action_in_context(action, context)
+        })
+        .map(|binding| binding_label(&keystrokes_text(&binding)))
+        .unwrap_or_default()
+}
+
 /// `binding`'s keys as `cmd-shift-p`, the form `binding_label` reads.
 fn keystrokes_text(binding: &KeyBinding) -> String {
     binding
@@ -1551,7 +1382,7 @@ impl Shell {
 
     /// Opens the quick pick in `mode` with `input` typed, or switches the
     /// open one to it.
-    fn open_quick_pick(
+    pub(crate) fn open_quick_pick(
         &mut self,
         mode: Mode,
         input: &str,
@@ -1629,7 +1460,7 @@ impl Shell {
             .iter()
             .map(|row| binding_of(window, row.action, &shell_context).into())
             .collect();
-        let commands = COMMANDS
+        let mut commands: Vec<(Candidate, Row)> = COMMANDS
             .iter()
             .map(|c| {
                 (
@@ -1647,6 +1478,30 @@ impl Shell {
                 )
             })
             .collect();
+        // Every menu item, under its menu's name (`035` User Story 4); the
+        // key is the action's name, which runs it.
+        for entry in coris_workspace::menu::palette_entries() {
+            let Ok(action) = cx.build_action(entry.action, None) else {
+                continue;
+            };
+            let text = std::iter::once(entry.title.as_str())
+                .chain(entry.aliases.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ");
+            commands.push((
+                Candidate {
+                    key: ItemKey::Command(entry.action.into()),
+                    text,
+                    name_start: 0,
+                },
+                Row {
+                    icon: RowIcon::None,
+                    name: entry.title.into(),
+                    detail: "".into(),
+                    keys: binding_of_action(window, &*action, &shell_context).into(),
+                },
+            ));
+        }
         // `@` lists the symbols of the file in the active editor tab.
         let active_file = self
             .active_doc()
@@ -1833,6 +1688,21 @@ impl Shell {
             window.push_notification(Notification::warning(message), cx);
             return;
         }
+        // A menu item's command runs its action, when the menu would.
+        let menu_action = match &key {
+            ItemKey::Command(id) => coris_workspace::menu::palette_entries()
+                .into_iter()
+                .find(|e| e.action == id.as_str())
+                .and_then(|e| Some((e.title, cx.build_action(e.action, None).ok()?))),
+            _ => None,
+        };
+        if let Some((title, action)) = &menu_action
+            && !window.is_action_available(&**action, cx)
+        {
+            let message = format!("{title} is not available now");
+            window.push_notification(Notification::warning(message), cx);
+            return;
+        }
         // The item takes the focus it needs; the shell holds it meanwhile,
         // as the place focus was may not be shown any more (Settings).
         self.palette = None;
@@ -1873,6 +1743,8 @@ impl Shell {
             ItemKey::Command(id) => {
                 if let Some(command) = COMMANDS.iter().find(|c| c.id == id) {
                     (command.run)(self, window, cx);
+                } else if let Some((_, action)) = menu_action {
+                    window.dispatch_action(action, cx);
                 }
             }
         }
@@ -2010,7 +1882,7 @@ impl Shell {
     /// A recent folder or workspace was chosen: it replaces this window's
     /// workspace after the unsaved tabs are settled, or opens in a window of
     /// its own (US6.3). Nothing in it is run (FR-014).
-    fn open_recent(
+    pub(crate) fn open_recent(
         &mut self,
         path: PathBuf,
         new_window: bool,
@@ -2528,11 +2400,10 @@ mod tests {
         assert_eq!(shown_file(cx, &o), o.proj().join("orders.rs"));
         assert_eq!(caret(cx, &o), Some((11, 1)));
 
-        // With no editor tab there is nothing to list.
+        // With no editor tab the command is disabled (`035` FR-007).
         let o = open(cx);
         press(cx, &o, SYMBOL_KEY);
-        assert_eq!(rows(cx, &o), Vec::<String>::new());
-        assert!(present(cx, o.window, "quick-pick-empty"));
+        assert!(!present(cx, o.window, "quick-pick"));
     }
 
     #[gpui_kit::test]
@@ -2697,7 +2568,15 @@ mod tests {
 
     /// Every command's row, in table order: "Category: Name".
     fn command_rows() -> Vec<String> {
-        COMMANDS.iter().map(PaletteCommand::title).collect()
+        COMMANDS
+            .iter()
+            .map(PaletteCommand::title)
+            .chain(
+                coris_workspace::menu::palette_entries()
+                    .into_iter()
+                    .map(|e| e.title),
+            )
+            .collect()
     }
 
     #[gpui_kit::test]
@@ -2718,7 +2597,7 @@ mod tests {
         assert!(present(cx, o.window, "quick-pick"));
         assert_eq!(query_text(cx, &o), ">");
         assert_eq!(rows(cx, &o), command_rows());
-        assert_eq!(rows(cx, &o)[0], "Agent: New Session");
+        assert_eq!(rows(cx, &o)[0], "Session: Go to Next Waiting Session");
         assert_eq!(label(cx, o.window, "quick-pick-tag-0"), "", "none used yet");
         assert!(input_focused(cx, &o));
         // The footer's Commands button is the active one.
@@ -2744,31 +2623,35 @@ mod tests {
         });
         assert_eq!(keys.as_ref(), binding_label(settings_view::SETTINGS_KEY));
 
-        type_query(cx, &o, ">split");
+        type_query(cx, &o, ">split right");
         press(cx, &o, "enter");
         assert!(cx.update(|cx| o.shell.read(cx).split.is_some()));
         press(cx, &o, COMMANDS_KEY);
         assert_eq!(rows(cx, &o)[0], "View: Split Right", "used last, so first");
         assert_eq!(label(cx, o.window, "quick-pick-tag-0"), "recently used");
         assert_eq!(label(cx, o.window, "quick-pick-tag-1"), "");
-        assert_eq!(rows(cx, &o)[1], "Agent: New Session", "then the table");
+        assert_eq!(
+            rows(cx, &o)[1],
+            "Session: Go to Next Waiting Session",
+            "then the table"
+        );
     }
 
     #[gpui_kit::test]
     fn a_command_that_cannot_run_says_so_and_leaves_the_quick_pick_open(cx: &mut TestAppContext) {
         let o = open(cx);
         press(cx, &o, COMMANDS_KEY);
-        type_query(cx, &o, ">split");
+        type_query(cx, &o, ">split right");
         press(cx, &o, "enter");
         assert!(cx.update(|cx| o.shell.read(cx).split.is_some()));
         press(cx, &o, COMMANDS_KEY);
-        type_query(cx, &o, ">split");
+        type_query(cx, &o, ">split right");
         press(cx, &o, "enter");
         assert!(present(cx, o.window, "quick-pick"), "still open");
         assert!(cx.update(|cx| o.shell.read(cx).split.is_some()));
         // Nothing was recorded for it: Back has no place either.
         type_query(cx, &o, ">go: back");
-        assert_eq!(rows(cx, &o), ["Go: Back"]);
+        assert_eq!(rows(cx, &o)[0], "Go: Back");
         press(cx, &o, "enter");
         assert!(present(cx, o.window, "quick-pick"));
         assert_eq!(nav(cx, &o), (false, false));
@@ -2799,7 +2682,7 @@ mod tests {
         let o = open(cx);
         press(cx, &o, COMMANDS_KEY);
         type_query(cx, &o, ">graph");
-        assert_eq!(rows(cx, &o), ["Git Graph: Show Graph"]);
+        assert_eq!(rows(cx, &o), ["View: Git Graph"]);
         press(cx, &o, "enter");
         assert!(present(cx, o.window, "quick-pick"), "no repository here");
         assert_ne!(center(cx, &o), CenterTab::Graph);
@@ -2810,9 +2693,30 @@ mod tests {
         });
         press(cx, &o, COMMANDS_KEY);
         type_query(cx, &o, ">graph");
-        assert_eq!(rows(cx, &o), ["Git Graph: Show Graph"]);
+        assert_eq!(rows(cx, &o), ["View: Git Graph"]);
         press(cx, &o, "enter");
         assert_eq!(center(cx, &o), CenterTab::Graph);
+    }
+
+    /// Every menu item is a command; one that is not built yet says so,
+    /// a second name finds the item, and the others run (035 US2).
+    #[gpui_kit::test]
+    fn the_menu_items_are_commands(cx: &mut TestAppContext) {
+        let o = open(cx);
+        press(cx, &o, COMMANDS_KEY);
+        type_query(cx, &o, ">git: pull");
+        assert_eq!(rows(cx, &o)[0], "Git: Pull");
+        press(cx, &o, "enter");
+        assert!(present(cx, o.window, "quick-pick"), "not built yet");
+
+        type_query(cx, &o, ">file: new session");
+        assert_eq!(rows(cx, &o)[0], "Session: New Session");
+
+        type_query(cx, &o, ">view: search");
+        assert_eq!(rows(cx, &o)[0], "View: Search");
+        press(cx, &o, "enter");
+        assert!(!present(cx, o.window, "quick-pick"));
+        assert_eq!(cx.update(|cx| o.shell.read(cx).right), RightTab::Search);
     }
 
     #[gpui_kit::test]

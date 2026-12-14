@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-13
 
-**Status**: Draft
+**Status**: Implemented (the items of features not built yet are placed and disabled; the macOS walk of the quickstart is still to do, T027)
 
 **Input**: The application menu bar of the design: nine menus, File, Edit, Selection, View, Go, Session, Git, Terminal, Help, with every item, separator, submenu and shortcut of the board. From design `2a56330` the menus are the operating system's own and are never drawn in Coris's title bar: on macOS the system menu bar after a "Coris" menu; on Windows and Linux the native menu of the window, where the platform gives one. Items that cannot act are disabled, never hidden; every item is also a palette command named "<Menu>: <Item>". Many items belong to features not built yet; this spec places them, disables them until their feature lands, and names the spec that owns each. The workspace items of the former title-bar workspace chip (`001-app-shell`) move to the File menu. Depends on `003-main-shell` (title bar), `008-command-palette` and `017-settings-keymap`.
 
@@ -13,6 +13,14 @@
 **Screens**: `screens/MenuBar.dc.html` (every menu open, the macOS menu bar, the rules)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
+
+## Clarifications
+
+### Session 2026-12-14
+
+- Q: New Session (Ctrl N / ⌘N) collides with Reject agent hunk (⌘N on macOS, Ctrl Shift N elsewhere). Which moves? → A: Reject moves to ⌘⌥N / Ctrl Alt N; New Session takes Ctrl N / ⌘N everywhere.
+- Q: The board gives Stop Turn the key Esc. → A: No key: Esc never stops a turn (asked by the user on 2026-12-14, `027` T096); Stop Turn runs from the menu, the palette and the Stop button.
+- Q: Windows and Linux have no window menu from GPUI. → A: No menu is drawn there (the design's "where the platform gives one"); every item stays a palette command (User Story 1).
 
 ## Relation to other specs
 
@@ -92,7 +100,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 ### Edge Cases
 
 - A shortcut of a menu item that the focused view uses differently (Ctrl L in a terminal, ⌘Y in an editor with an agent hunk bar): the narrower context wins, as the keymap's When column says (`017`); the menu still shows the item's own binding.
-- New Session (Ctrl N / ⌘N) and New Window (Ctrl Shift N) collide with Reject agent hunk (⌘N on macOS, Ctrl Shift N on Linux, `027` deviation table) [NEEDS CLARIFICATION: keep Reject on those keys only while the agent hunk bar is in the focused editor, or move Reject to another key? Proposed: move Reject to ⌘⌥N / Ctrl Alt N so New Session works everywhere].
+- New Session (Ctrl N / ⌘N) and New Window (Ctrl Shift N) collide with Reject agent hunk (⌘N on macOS, Ctrl Shift N on Linux, `027` deviation table): Reject moves to ⌘⌥N / Ctrl Alt N, so New Session works everywhere (Clarifications 2026-12-14); New Window has no binding until it is built.
 - A modal dialog is open: on macOS the menu items are disabled.
 - The command an item runs fails (Pull with no upstream): the failure is shown by the owning feature as it is from its own button.
 - A user binding removed in the keymap: the item shows no shortcut and still runs from the menu.
@@ -199,6 +207,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 | Area | Design | This spec | Why |
 |---|---|---|---|
 | "Coris" chips | Session and Git carry a "Coris" chip on the board | Not shown in the app | The chip marks menus new compared with VS Code; a note for the board's reader |
+| Stop Turn | Esc | No shortcut | Asked by the user: a stray Esc lost work (`027` T096) |
 | macOS shortcuts | "Ctrl reads ⌘" for every item | Close Window ⇧⌘W, Redo ⇧⌘Z, Quit ⌘Q in the Coris menu | Platform conventions; Alt F4 and Ctrl Y do not exist on macOS |
 
 ## Success Criteria *(mandatory)*

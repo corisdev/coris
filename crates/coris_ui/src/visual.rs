@@ -52,6 +52,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         crate::settings_view::init(cx);
         crate::palette::init(cx);
         crate::init_shell_keys(cx);
+        crate::menus::init(cx);
         crate::keymap_view::init(cx);
     });
     let workspace = open_path(&folder.canonicalize().expect("the folder exists")).expect("opens");

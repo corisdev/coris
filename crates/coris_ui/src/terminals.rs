@@ -48,6 +48,7 @@ pub const KEYS_FOR_PROGRAMS: &[&str] = &[
     "alt-right",
     "ctrl-b",
     "ctrl-alt-b",
+    "ctrl-n",
 ];
 
 pub fn init(cx: &mut App) {

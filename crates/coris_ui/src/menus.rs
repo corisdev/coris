@@ -1,0 +1,696 @@
+//! The application menus (`035-menu-bar`): the actions of the items that had
+//! none, the menus handed to the platform from `coris_workspace::menu`, and
+//! the handlers that make an item act.
+//!
+//! An item is enabled when its action has a handler on the focus path,
+//! which is what macOS asks each time a menu opens (research R2): `Shell`
+//! registers each handler below only while its item can act, and the items
+//! of features not built have none.
+
+use std::path::PathBuf;
+
+use coris_workspace::menu::{self, Contents, Item, Platform, Source};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, Context, Div, InteractiveElement as _, KeyBinding, MenuItem, OsAction, Stateful,
+    SystemMenuType, actions,
+};
+
+use crate::settings_view::SettingsSection;
+use crate::{RightTab, Shell};
+
+actions!(
+    menu,
+    [
+        About,
+        AddCursorAbove,
+        AddCursorBelow,
+        AddCursorsToLineEnds,
+        AddFolder,
+        AddNextOccurrence,
+        AgentsAndUsage,
+        CheckForUpdates,
+        CheckoutTo,
+        ClearConversation,
+        ClearTerminal,
+        CloseFolder,
+        CloseWindow,
+        Commit,
+        CommitStaged,
+        CompactConversation,
+        CopyLineDown,
+        CopyLineUp,
+        CopyTranscript,
+        CreatePullRequest,
+        Documentation,
+        DraftCommitMessage,
+        DuplicateSelection,
+        ExpandSelection,
+        ExportMarkdown,
+        Fetch,
+        FollowAgent,
+        FormatDocument,
+        FormatSelection,
+        GitSettings,
+        GoToBracket,
+        GoToDefinition,
+        GoToLine,
+        GoToReferences,
+        GoToSession,
+        GoToSymbolInWorkspace,
+        KeyboardShortcuts,
+        KillTerminal,
+        LastEditLocation,
+        MoveLineDown,
+        MoveLineUp,
+        NewFile,
+        NewWindow,
+        NextChange,
+        NextProblem,
+        OpenFile,
+        OpenFolder,
+        OpenSideChat,
+        OpenView,
+        OpenWorkspace,
+        PreviousChange,
+        PreviousProblem,
+        Pull,
+        PullRebase,
+        Push,
+        PushForce,
+        Quit,
+        ReleaseNotes,
+        RenameSession,
+        Replace,
+        ReplaceInFiles,
+        ReportIssue,
+        RevertFile,
+        ReviewChanges,
+        RunActiveFile,
+        RunLastTask,
+        RunSelectedText,
+        RunTask,
+        SaveAll,
+        SaveAs,
+        SaveWithoutFormatting,
+        SaveWorkspaceAs,
+        SelectAllOccurrences,
+        SessionHistory,
+        ShowExplorer,
+        ShowProblems,
+        ShowRunningTasks,
+        ShowSearch,
+        ShowSourceControl,
+        ShowTasks,
+        ShowTimeline,
+        ShowUsage,
+        ShrinkSelection,
+        SplitDown,
+        SplitLeft,
+        SplitTerminal,
+        StopTask,
+        Sync,
+        ToggleAutoSave,
+        ToggleBlockComment,
+        ToggleColumnSelection,
+        ToggleDeveloperTools,
+        ToggleFullScreen,
+        ToggleLineComment,
+        ToggleMinimap,
+        ToggleRenderWhitespace,
+        ToggleStatusBar,
+        ViewLogs,
+        Welcome,
+    ]
+);
+
+/// File › Open Recent: the entry at `index` of the menu last sent.
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = menu, no_json)]
+pub struct OpenRecentEntry {
+    pub index: usize,
+}
+
+/// Session › New Session in Folder: the workspace folder at `index`.
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = menu, no_json)]
+pub struct NewSessionInFolder {
+    pub index: usize,
+}
+
+/// File › Preferences: the Settings page at `index` of
+/// [`SettingsSection::ALL`].
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = menu, no_json)]
+pub struct OpenSettingsPage {
+    pub index: usize,
+}
+
+/// ⇧⌘W / Ctrl Shift W, and ⌘Q on macOS (contracts/menus.md).
+pub(crate) const CLOSE_WINDOW_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-w"
+} else {
+    "ctrl-shift-w"
+};
+pub(crate) const QUIT_KEY: &str = "cmd-q";
+
+const DOCUMENTATION_URL: &str = "https://github.com/corisdev/coris#readme";
+const ISSUE_URL: &str = "https://github.com/corisdev/coris/issues/new";
+const RECENT_IN_MENU: usize = 10;
+
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(CLOSE_WINDOW_KEY, CloseWindow, None)]);
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new(QUIT_KEY, Quit, None)]);
+    }
+}
+
+fn release_notes_url() -> String {
+    format!(
+        "https://github.com/corisdev/coris/releases/tag/v{}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+pub(crate) fn platform() -> Platform {
+    if cfg!(target_os = "macos") {
+        Platform::Macos
+    } else {
+        Platform::Other
+    }
+}
+
+/// What the menus show that changes: compared before each `set_menus`
+/// (research R6).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MenuState {
+    /// The toggles that are on, by action name.
+    pub checks: Vec<&'static str>,
+    /// Recent folders and workspaces: label and path, newest first.
+    pub recent: Vec<(String, PathBuf)>,
+    /// The workspace folders' names.
+    pub folders: Vec<String>,
+}
+
+/// The GPUI menus of `platform`'s layout with `state` filled in.
+pub(crate) fn build(platform: Platform, state: &MenuState, cx: &App) -> Vec<gpui_kit::Menu> {
+    menu::for_platform(platform)
+        .into_iter()
+        .map(|(m, items)| {
+            let mut items: Vec<MenuItem> = items
+                .iter()
+                .filter_map(|item| menu_item(item, state, cx))
+                .collect();
+            if m.name == menu::CORIS.name {
+                // The system's Services submenu, before Quit.
+                let at = items.len().saturating_sub(1);
+                items.splice(
+                    at..at,
+                    [
+                        MenuItem::os_submenu("Services", SystemMenuType::Services),
+                        MenuItem::separator(),
+                    ],
+                );
+            }
+            gpui_kit::Menu::new(m.name).items(items)
+        })
+        .collect()
+}
+
+fn menu_item(item: &Item, state: &MenuState, cx: &App) -> Option<MenuItem> {
+    match *item {
+        Item::Separator => Some(MenuItem::separator()),
+        Item::Action { label, action, .. } | Item::Toggle { label, action, .. } => {
+            let built = cx.build_action(action, None).ok()?;
+            let os_action = match action {
+                "input::Undo" => Some(OsAction::Undo),
+                "input::Redo" => Some(OsAction::Redo),
+                "input::Cut" => Some(OsAction::Cut),
+                "input::Copy" => Some(OsAction::Copy),
+                "input::Paste" => Some(OsAction::Paste),
+                "input::SelectAll" => Some(OsAction::SelectAll),
+                _ => None,
+            };
+            Some(MenuItem::Action {
+                name: label.into(),
+                action: built,
+                os_action,
+                checked: state.checks.contains(&action),
+                disabled: false,
+            })
+        }
+        Item::Submenu {
+            label, contents, ..
+        } => {
+            let sub = gpui_kit::Menu::new(label);
+            Some(MenuItem::submenu(match contents {
+                Contents::Fixed(items) => {
+                    sub.items(items.iter().filter_map(|item| menu_item(item, state, cx)))
+                }
+                Contents::Dynamic(source) => sub.items(dynamic(source, state)),
+                Contents::Off => sub.disabled(true),
+            }))
+        }
+    }
+}
+
+fn dynamic(source: Source, state: &MenuState) -> Vec<MenuItem> {
+    match source {
+        Source::Recent => {
+            let mut items: Vec<MenuItem> = state
+                .recent
+                .iter()
+                .enumerate()
+                .map(|(index, (label, _))| {
+                    MenuItem::action(label.clone(), OpenRecentEntry { index })
+                })
+                .collect();
+            if !items.is_empty() {
+                items.push(MenuItem::separator());
+            }
+            items.push(MenuItem::action("More\u{2026}", crate::palette::OpenRecent));
+            items
+        }
+        Source::Folders => state
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(index, name)| MenuItem::action(name.clone(), NewSessionInFolder { index }))
+            .collect(),
+        Source::SettingsPages => SettingsSection::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, page)| MenuItem::action(page.label(), OpenSettingsPage { index }))
+            .collect(),
+    }
+}
+
+impl Shell {
+    /// What the menus show now.
+    pub(crate) fn menu_state(&self) -> MenuState {
+        let mut checks = Vec::new();
+        if self.editor_settings().word_wrap {
+            checks.push("editor::ToggleWordWrap");
+        }
+        if self.blame.gutter {
+            checks.push("editor::ToggleFileBlame");
+        }
+        if !self.sessions_hidden {
+            checks.push("shell::ToggleSessionsSidebar");
+        }
+        let right_shown = self
+            .split
+            .as_ref()
+            .map_or(!self.right_hidden, |s| s.sidebar);
+        if right_shown {
+            checks.push("shell::ToggleRightSidebar");
+        }
+        let open = self.workspace.key();
+        let recent = self
+            .state
+            .recent(RECENT_IN_MENU + 1)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| Some(&entry.key) != open.as_ref())
+            .take(RECENT_IN_MENU)
+            .map(|entry| {
+                let label = if entry.is_workspace_file() {
+                    format!("{} (Workspace)", entry.name)
+                } else {
+                    entry.name.clone()
+                };
+                (label, entry.path)
+            })
+            .collect();
+        MenuState {
+            checks,
+            recent,
+            folders: self
+                .workspace
+                .projects
+                .iter()
+                .map(|p| p.name.clone())
+                .collect(),
+        }
+    }
+
+    /// Hands the menus to the platform when what they show has changed.
+    pub(crate) fn sync_menus(&mut self, cx: &mut Context<Self>) {
+        let state = self.menu_state();
+        if self.menus_sent.as_ref() == Some(&state) {
+            return;
+        }
+        cx.set_menus(build(platform(), &state, cx));
+        self.menus_sent = Some(state);
+    }
+
+    /// The handlers of the menu items this module owns, each only while its
+    /// item can act (contracts/menus.md, "When").
+    pub(crate) fn menu_handlers(&self, el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let has_workspace = !self.workspace.projects.is_empty();
+        let agents = self.agents.read(cx);
+        let selected = agents.selected();
+        let turn = selected.is_some_and(|s| s.info.state.is_live_turn());
+        let can_mark_done = selected.is_some_and(|s| !s.info.done);
+        el.on_action(
+            cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder_dialog(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &OpenWorkspace, window, cx| {
+                this.open_workspace_dialog(window, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, entry: &OpenRecentEntry, window, cx| {
+            let path = this
+                .menus_sent
+                .as_ref()
+                .and_then(|s| s.recent.get(entry.index))
+                .map(|(_, path)| path.clone());
+            if let Some(path) = path {
+                this.open_recent(path, false, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, page: &OpenSettingsPage, window, cx| {
+            if let Some(section) = SettingsSection::ALL.get(page.index) {
+                this.open_settings(cx);
+                this.select_settings_section(*section, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+            if this.begin_quit(window, cx) {
+                window.remove_window();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &Quit, window, cx| {
+            if this.begin_quit(window, cx) {
+                cx.quit();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &GitSettings, window, cx| {
+            this.open_settings(cx);
+            this.select_settings_section(SettingsSection::Git, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &KeyboardShortcuts, window, cx| {
+            this.open_settings(cx);
+            this.select_settings_section(SettingsSection::Keymap, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &AgentsAndUsage, window, cx| {
+            this.open_settings(cx);
+            this.select_settings_section(SettingsSection::Agents, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
+            this.open_settings(cx);
+            this.select_settings_section(SettingsSection::General, window, cx);
+            this.check_for_updates(cx);
+        }))
+        .on_action(cx.listener(|_, _: &Documentation, _, cx| cx.open_url(DOCUMENTATION_URL)))
+        .on_action(cx.listener(|_, _: &ReleaseNotes, _, cx| cx.open_url(&release_notes_url())))
+        .on_action(cx.listener(|_, _: &ReportIssue, _, cx| cx.open_url(ISSUE_URL)))
+        .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
+        .when(has_workspace, |el| {
+            el.on_action(
+                cx.listener(|this, _: &AddFolder, window, cx| this.pick_folder_to_add(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SaveWorkspaceAs, window, cx| {
+                    this.save_as_dialog(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowExplorer, _, cx| this.show_right(RightTab::Files, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowSearch, _, cx| this.show_right(RightTab::Search, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowSourceControl, _, cx| {
+                this.show_right(RightTab::Changes, cx)
+            }))
+            .on_action(
+                cx.listener(|this, folder: &NewSessionInFolder, window, cx| {
+                    let root = this
+                        .workspace
+                        .projects
+                        .get(folder.index)
+                        .map(|p| p.root.clone());
+                    if let Some(root) = root {
+                        this.open_draft(Some(root), window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &SessionHistory, window, cx| this.toggle_history(window, cx)),
+            )
+        })
+        .on_action(cx.listener(|this, _: &GoToSession, window, cx| {
+            this.open_quick_pick(coris_workspace::palette::Mode::Files, "#", window, cx)
+        }))
+        .when(turn, |el| {
+            el.on_action(
+                cx.listener(|this, _: &crate::agent_sessions::StopTurn, _, cx| {
+                    let agents = this.agents.read(cx);
+                    if let Some(id) = agents.selected_id() {
+                        agents.cancel(id);
+                    }
+                }),
+            )
+        })
+        .when(can_mark_done, |el| {
+            el.on_action(cx.listener(
+                |this, _: &crate::agent_sessions::MarkSessionDone, window, cx| {
+                    if let Some(id) = this.agents.read(cx).selected_id().cloned() {
+                        this.mark_session_done(&id, window, cx);
+                    }
+                },
+            ))
+        })
+    }
+
+    /// A right sidebar view, showing the sidebar if it was hidden.
+    fn show_right(&mut self, tab: RightTab, cx: &mut Context<Self>) {
+        let shown = self
+            .split
+            .as_ref()
+            .map_or(!self.right_hidden, |s| s.sidebar);
+        if !shown {
+            self.toggle_right_sidebar(cx);
+        }
+        self.select_right(tab, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CenterTab;
+    use crate::files::tests::{Opened, open_proj, write};
+    use crate::git_panel::tests::{present, with};
+    use coris_workspace::menu::MENUS;
+    use gpui_kit::{Action, OwnedMenu, OwnedMenuItem, TestAppContext};
+
+    fn names(menus: &[OwnedMenu]) -> Vec<String> {
+        menus.iter().map(|m| m.name.to_string()).collect()
+    }
+
+    fn find<'a>(menu: &'a OwnedMenu, label: &str) -> &'a OwnedMenuItem {
+        menu.items
+            .iter()
+            .find(|item| match item {
+                OwnedMenuItem::Action { name, .. } => name == label,
+                OwnedMenuItem::Submenu(sub) => sub.name.as_ref() == label,
+                _ => false,
+            })
+            .unwrap_or_else(|| panic!("{label} in {}", menu.name))
+    }
+
+    fn checked(menus: &[OwnedMenu], menu: &str, label: &str) -> bool {
+        let menu = menus.iter().find(|m| m.name.as_ref() == menu).unwrap();
+        matches!(
+            find(menu, label),
+            OwnedMenuItem::Action { checked: true, .. }
+        )
+    }
+
+    fn available(cx: &mut TestAppContext, o: &Opened, action: &dyn Action) -> bool {
+        let action = action.boxed_clone();
+        with(cx, o.window, move |w, cx| {
+            w.is_action_available(&*action, cx)
+        })
+    }
+
+    fn dispatch(cx: &mut TestAppContext, o: &Opened, action: impl Action) {
+        with(cx, o.window, move |w, cx| {
+            w.dispatch_action(action.boxed_clone(), cx)
+        });
+        cx.run_until_parked();
+    }
+
+    fn open_file(cx: &mut TestAppContext, o: &Opened, name: &str) {
+        let (shell, path) = (o.shell.clone(), o.proj().join(name));
+        with(cx, o.window, move |window, cx| {
+            shell.update(cx, |shell, cx| shell.open_file(path, window, cx))
+        });
+        cx.run_until_parked();
+    }
+
+    fn project(proj: &std::path::Path) {
+        write(proj, "a.rs", "fn main() {}\n");
+    }
+
+    /// Every action name of the table builds (T006).
+    #[gpui_kit::test]
+    fn every_action_of_the_menus_exists(cx: &mut TestAppContext) {
+        crate::tests::setup(cx);
+        cx.update(|cx| {
+            for (_, items) in menu::for_platform(Platform::Macos)
+                .into_iter()
+                .chain(menu::for_platform(Platform::Other))
+            {
+                for item in items {
+                    let mut all = vec![item];
+                    if let Item::Submenu {
+                        contents: Contents::Fixed(sub),
+                        ..
+                    } = item
+                    {
+                        all.extend_from_slice(sub);
+                    }
+                    for item in all {
+                        if let Some(action) = item.action() {
+                            assert!(cx.build_action(action, None).is_ok(), "{action}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// The platform gets the menus of its layout; checks follow the state
+    /// (T012, T023).
+    #[gpui_kit::test]
+    fn the_platform_gets_the_menus_and_toggles_show_their_state(cx: &mut TestAppContext) {
+        let o = open_proj(cx, project);
+        let menus = cx.update(|cx| cx.get_menus()).expect("menus were set");
+        let mut expected: Vec<String> = MENUS.iter().map(|m| m.name.to_owned()).collect();
+        if platform() == Platform::Macos {
+            expected.insert(0, "Coris".into());
+        }
+        assert_eq!(names(&menus), expected);
+        let before = checked(&menus, "View", "Word Wrap");
+        open_file(cx, &o, "a.rs");
+        dispatch(cx, &o, crate::editing::ToggleWordWrap);
+        let menus = cx.update(|cx| cx.get_menus()).unwrap();
+        assert_ne!(checked(&menus, "View", "Word Wrap"), before);
+        assert!(
+            checked(&menus, "View", "Appearance") || {
+                let view = menus.iter().find(|m| m.name.as_ref() == "View").unwrap();
+                let OwnedMenuItem::Submenu(appearance) = find(view, "Appearance") else {
+                    panic!("a submenu")
+                };
+                matches!(
+                    find(appearance, "Sessions Sidebar"),
+                    OwnedMenuItem::Action { checked: true, .. }
+                )
+            }
+        );
+        // Each platform's layout: the Coris menu with Services on macOS,
+        // Exit and About where they were elsewhere.
+        cx.update(|cx| {
+            let state = MenuState {
+                folders: vec!["proj".into()],
+                ..Default::default()
+            };
+            let mac: Vec<OwnedMenu> = build(Platform::Macos, &state, cx)
+                .into_iter()
+                .map(gpui_kit::Menu::owned)
+                .collect();
+            assert_eq!(mac[0].name.as_ref(), "Coris");
+            assert!(
+                mac[0]
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, OwnedMenuItem::SystemMenu(_)))
+            );
+            let other: Vec<OwnedMenu> = build(Platform::Other, &state, cx)
+                .into_iter()
+                .map(gpui_kit::Menu::owned)
+                .collect();
+            assert_eq!(other.len(), 9);
+            find(&other[0], "Exit");
+            find(&other[8], "About Coris");
+            let OwnedMenuItem::Submenu(folders) = find(&other[5], "New Session in Folder") else {
+                panic!("a submenu")
+            };
+            assert!(
+                matches!(&folders.items[..], [OwnedMenuItem::Action { name, .. }] if name == "proj")
+            );
+        });
+        // The title bar draws no menu.
+        assert!(!present(cx, o.window, "menu-bar"));
+    }
+
+    /// Items act only while they can; the others never (T018).
+    #[gpui_kit::test]
+    fn items_are_available_only_while_they_can_act(cx: &mut TestAppContext) {
+        let o = open_proj(cx, project);
+        assert!(!available(cx, &o, &crate::editing::Save));
+        assert!(!available(cx, &o, &crate::editing::CloseTab));
+        assert!(!available(cx, &o, &crate::editing::ToggleWordWrap));
+        assert!(
+            !available(cx, &o, &crate::graph_view::ShowGraph),
+            "no repository"
+        );
+        assert!(!available(cx, &o, &crate::palette::GoBack));
+        assert!(!available(cx, &o, &crate::agent_sessions::StopTurn));
+        assert!(available(cx, &o, &OpenFolder));
+        assert!(available(cx, &o, &ShowSearch));
+        open_file(cx, &o, "a.rs");
+        assert!(available(cx, &o, &crate::editing::Save));
+        assert!(available(cx, &o, &crate::editing::CloseTab));
+        assert!(available(cx, &o, &crate::editing::ToggleWordWrap));
+        for never in [
+            Box::new(Pull) as Box<dyn Action>,
+            Box::new(NewFile),
+            Box::new(RenameSession),
+            Box::new(RunActiveFile),
+        ] {
+            assert!(!available(cx, &o, &*never), "{}", never.name());
+        }
+        // A disabled item does nothing when dispatched (US3.5).
+        let center = cx.update(|cx| o.shell.read(cx).center);
+        dispatch(cx, &o, Pull);
+        assert_eq!(cx.update(|cx| o.shell.read(cx).center), center);
+    }
+
+    /// Each handler this feature adds does what its item says (T019).
+    #[gpui_kit::test]
+    fn the_new_items_do_what_they_say(cx: &mut TestAppContext) {
+        let o = open_proj(cx, project);
+        dispatch(cx, &o, ShowSearch);
+        assert_eq!(cx.update(|cx| o.shell.read(cx).right), RightTab::Search);
+        dispatch(cx, &o, ShowExplorer);
+        assert_eq!(cx.update(|cx| o.shell.read(cx).right), RightTab::Files);
+        let git = SettingsSection::ALL
+            .iter()
+            .position(|s| *s == SettingsSection::Git)
+            .unwrap();
+        dispatch(cx, &o, OpenSettingsPage { index: git });
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            assert_eq!(shell.center, CenterTab::Settings);
+            assert_eq!(shell.settings_section, SettingsSection::Git);
+        });
+        dispatch(cx, &o, KeyboardShortcuts);
+        assert_eq!(
+            cx.update(|cx| o.shell.read(cx).settings_section),
+            SettingsSection::Keymap
+        );
+        dispatch(cx, &o, ReportIssue);
+        assert_eq!(cx.opened_url().as_deref(), Some(ISSUE_URL));
+        dispatch(cx, &o, ReleaseNotes);
+        assert_eq!(cx.opened_url(), Some(release_notes_url()));
+        dispatch(cx, &o, NewSessionInFolder { index: 0 });
+        assert!(present(cx, o.window, "new-session-draft"));
+        dispatch(cx, &o, About);
+        assert!(present(cx, o.window, "dialog"));
+    }
+}

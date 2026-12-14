@@ -111,6 +111,35 @@ pub fn destructive(d: Destructive, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Help › About Coris (`035` FR-013): the name, the version and the
+/// licence, with OK.
+pub fn about(window: &mut Window, cx: &mut App) {
+    let ok_focus = cx.focus_handle();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_4))
+            .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .child("Licensed under Apache-2.0.");
+        let footer = vec![
+            button("dialog-confirm", "OK".into(), theme::PRIMARY)
+                .track_focus(&ok_focus)
+                .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Info,
+            "Coris".into(),
+            body.into_any_element(),
+            footer,
+        )
+        .on_ok(|_, _, _| true)
+    });
+}
+
 /// "Close terminal? <program> is still running."
 pub fn close_terminal(program: String, on_confirm: Action, window: &mut Window, cx: &mut App) {
     destructive(
