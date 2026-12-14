@@ -100,7 +100,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 ### Edge Cases
 
 - A shortcut of a menu item that the focused view uses differently (Ctrl L in a terminal, ⌘Y in an editor with an agent hunk bar): the narrower context wins, as the keymap's When column says (`017`); the menu still shows the item's own binding.
-- New Session (Ctrl N / ⌘N) and New Window (Ctrl Shift N) collide with Reject agent hunk (⌘N on macOS, Ctrl Shift N on Linux, `027` deviation table): Reject moves to ⌘⌥N / Ctrl Alt N, so New Session works everywhere (Clarifications 2026-12-14); New Window has no binding until it is built.
+- New Session (Ctrl N / ⌘N) and New Window (Ctrl Shift N) collide with Reject agent hunk (⌘N on macOS, Ctrl Shift N on Linux, `027` deviation table): Reject moves to ⌘⌥N / Ctrl Alt N, so New Session works everywhere (Clarifications 2026-12-14); New Window is bound to Ctrl Shift N / ⇧⌘N by `036-multi-window`, which owns it; Close Window closes the focused window only.
 - A modal dialog is open: on macOS the menu items are disabled.
 - The command an item runs fails (Pull with no upstream): the failure is shown by the owning feature as it is from its own button.
 - A user binding removed in the keymap: the item shows no shortcut and still runs from the menu.

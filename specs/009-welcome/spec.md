@@ -127,7 +127,7 @@ Removing entries from the recent list, pinning, a "what's new" section, signing 
 | Section labels | 0.06em letter spacing | No extra letter spacing | GPUI text has no letter-spacing style; the same holds for the lockup's −1.1 px |
 | Clone repository | Goes to the main window | Palette prompt for the URL, then the system folder dialog | Q1 (research R6); no dialog is designed |
 | Settings › General "When Coris starts" | "Reopen last workspace" selected at first | "Welcome" is the default | Coris should always start on the welcome screen unless the user asks otherwise (Clarifications 2026-12-14) |
-| "agents running" chip | Shown on a recent workspace | Shown only with sample data | One window, and no session runs without its workspace's window (spec assumption, research R9) |
+| "agents running" chip | Shown on a recent workspace | Shown only with sample data | Real data since `036-multi-window`: sessions running in the window showing that workspace |
 
 ## Success Criteria *(mandatory)*
 

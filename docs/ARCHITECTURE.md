@@ -68,7 +68,14 @@ added by the milestone that first uses it.
 
 ### Workspace
 
-One window shows one workspace: an ordered list of folders (projects), as in a
+Several windows can be open (`036-multi-window`); each shows one workspace
+(or the welcome screen) with its own `Shell`, sessions, terminals, editors and
+layout. They share one `StateStore` (one SQLite connection, opened once in
+`windows::AppState`), the `Windows` registry (`coris_ui::windows`, which finds
+the window already showing a workspace, so a workspace is never open twice) and
+the agents' quota. The `open_window` table keeps the windows to reopen at start-up
+(workspace key, path, which one was focused); it is written when the last window
+closes and on Quit. A window is one workspace: an ordered list of folders (projects), as in a
 VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 
 ```json
@@ -292,7 +299,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 - **Login environment.** `coris_terminal::login_environment` asks the login
   shell once (in the home directory, 2 s limit) for `PATH` and the locale,
   so agents started from the Dock find `node` and their CLIs.
-- **One process per agent.** Each agent's adapter runs once per window,
+- **One process per agent.** Each agent's adapter runs once per window (two windows start two processes),
   speaking ACP on stdio; all its sessions share it. A driver thread per
   process owns the connection and the transcript, and sends
   `(change, entry)` events the UI mirrors, a batch per frame. A crash

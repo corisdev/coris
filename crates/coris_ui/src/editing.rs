@@ -306,48 +306,97 @@ impl Shell {
         );
     }
 
-    /// The window is asked to close: true when nothing is left to ask.
-    pub(crate) fn begin_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The unsaved files of this window, one question each, in front of
+    /// the other windows (Quit asks window by window, `036` FR-007).
+    pub(crate) fn resolve_unsaved_in_front(
+        &mut self,
+        done: Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ids = self.editors.read(cx).modified_ids();
-        if ids.is_empty() || !self.editor_settings().confirm_close_unsaved {
-            return self.confirm_agents_then_quit(window, cx);
+        if !ids.is_empty() && self.editor_settings().confirm_close_unsaved {
+            window.activate_window();
         }
+        self.resolve_unsaved(ids, done, window, cx);
+    }
+
+    /// Asks about this window's unsaved files, then its running sessions and
+    /// busy terminals (one question for both), and runs `then` once all are
+    /// confirmed (`036` US4.1). Cancel at any question stops.
+    pub(crate) fn confirm_close(
+        &mut self,
+        closing: dialog::Closing,
+        then: Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self.editors.read(cx).modified_ids();
         self.resolve_unsaved(
             ids,
-            Rc::new(|this, window, cx| {
-                if this.confirm_agents_then_quit(window, cx) {
-                    window.remove_window();
+            Rc::new(move |this, window, cx| {
+                let agents = this.agents.read(cx).live_count();
+                let terminals = this.busy_terminals(cx);
+                if agents == 0 && terminals == 0 {
+                    then(this, window, cx);
+                    return;
                 }
+                let shell = cx.entity().downgrade();
+                let then = then.clone();
+                dialog::running(
+                    closing,
+                    agents,
+                    terminals,
+                    Rc::new(move |window, cx| {
+                        let then = then.clone();
+                        shell.update(cx, |this, cx| then(this, window, cx)).ok();
+                    }),
+                    window,
+                    cx,
+                );
             }),
             window,
             cx,
         );
-        false
     }
 
-    /// After the editors: asks once when programs are running in terminals.
-    /// Returns whether the window may close now.
-    pub(crate) fn confirm_terminals_then_quit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let busy = self.busy_terminals(cx);
-        if busy == 0 {
-            self.save_layout(cx);
-            return true;
-        }
-        let handle = cx.entity().downgrade();
-        dialog::quit_with_terminals(
-            busy,
-            Rc::new(move |window, cx| {
-                handle.update(cx, |this, cx| this.save_layout(cx)).ok();
+    /// Close Window: asks as above, then closes this window and no other.
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_close(
+            dialog::Closing::Window,
+            Rc::new(|this, window, cx| {
+                this.finish_close(cx);
                 window.remove_window();
             }),
             window,
             cx,
         );
+    }
+
+    /// The window's close button: true when nothing is left to ask, so the
+    /// window may close now; otherwise the questions are asked and the
+    /// window closes by itself once they are answered.
+    pub(crate) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let unsaved = !self.editors.read(cx).modified_ids().is_empty()
+            && self.editor_settings().confirm_close_unsaved;
+        if !unsaved && self.agents.read(cx).live_count() == 0 && self.busy_terminals(cx) == 0 {
+            self.finish_close(cx);
+            return true;
+        }
+        self.close_window(window, cx);
         false
+    }
+
+    /// What closing this window leaves behind: its sessions saved and
+    /// stopped, its layout saved, and, when it is the last window, the
+    /// workspace to reopen at the next start (research R6 step 2).
+    fn finish_close(&mut self, cx: &mut Context<Self>) {
+        self.stop_agents(cx);
+        self.save_layout(cx);
+        if crate::windows::Windows::count(cx) == 1 {
+            let open = crate::windows::Windows::open_windows(cx);
+            let _ = self.state.save_open_windows(&open);
+        }
     }
 
     /// The open files that live under `root`.

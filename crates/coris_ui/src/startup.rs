@@ -2,15 +2,19 @@
 //! state database (`specs/001-app-shell`).
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_settings::{SettingsStore, StartupOpen};
-use coris_workspace::{RecentWorkspace, StateStore, Workspace, user_config_dir, user_data_dir};
+use coris_workspace::{RecentWorkspace, StateStore, Workspace, user_config_dir};
+
+use crate::windows::AppState;
 
 pub struct Boot {
     pub workspace: Workspace,
     pub settings: SettingsStore,
-    pub state: StateStore,
+    /// Shared by every window (`036` research R4).
+    pub state: Rc<StateStore>,
     /// Watch folders and settings files for changes.
     pub watch: bool,
     /// Things that went wrong while starting, for a banner.
@@ -20,32 +24,68 @@ pub struct Boot {
 }
 
 impl Boot {
-    /// Opens `path` (a folder or a workspace file); without one, reopens the
-    /// last workspace when Settings say so. Reads files only.
-    pub fn open(path: Option<PathBuf>) -> Self {
-        let mut notices = Vec::new();
-        let settings = SettingsStore::new(user_config_dir().join("settings.json"));
-        let state = match StateStore::open(&user_data_dir()) {
-            Ok(state) => state,
-            Err(e) => {
-                notices.push(format!("Recent workspaces and layout won't be saved: {e}"));
-                StateStore::in_memory()
-            }
-        };
-        let workspace = match path {
-            Some(path) => open_path(&path).unwrap_or_else(|e| {
+    /// The windows to open at start: `path` (a folder or a workspace file)
+    /// in one; without one, the workspaces of the windows open at quit when
+    /// Settings say so, the focused one flagged; else one welcome window.
+    /// Reads files only.
+    pub fn open_all(path: Option<PathBuf>, app: &AppState) -> Vec<(Self, bool)> {
+        // Start-up problems are shown once, by the first window.
+        let mut notices = std::mem::take(&mut *app.notices.borrow_mut());
+        if let Some(path) = path {
+            let workspace = open_path(&path).unwrap_or_else(|e| {
                 notices.push(e);
                 Workspace::default()
-            }),
-            None => reopen_last(&settings, &state).unwrap_or_default(),
-        };
+            });
+            let settings = SettingsStore::new(user_settings_file());
+            return vec![(Self::start(workspace, settings, notices, app), true)];
+        }
+        let settings = SettingsStore::new(user_settings_file());
+        let mut windows = reopen_windows(&settings, &app.state);
+        if windows.is_empty() {
+            windows.push((Workspace::default(), true));
+        }
+        windows
+            .into_iter()
+            .map(|(workspace, focused)| {
+                let settings = SettingsStore::new(user_settings_file());
+                let notices = std::mem::take(&mut notices);
+                (Self::start(workspace, settings, notices, app), focused)
+            })
+            .collect()
+    }
+
+    /// Opens `path` (a folder or a workspace file) in a window of its own;
+    /// one that does not open leaves the welcome screen and says why.
+    pub fn open(path: PathBuf, app: &AppState) -> Self {
+        let mut notices = Vec::new();
+        let workspace = open_path(&path).unwrap_or_else(|e| {
+            notices.push(e);
+            Workspace::default()
+        });
+        let settings = SettingsStore::new(user_settings_file());
+        Self::start(workspace, settings, notices, app)
+    }
+
+    /// A start on the welcome screen, for File › New Window (`036`).
+    pub fn welcome(app: &AppState) -> Self {
+        let settings = SettingsStore::new(user_settings_file());
+        Self::start(Workspace::default(), settings, Vec::new(), app)
+    }
+
+    fn start(
+        workspace: Workspace,
+        settings: SettingsStore,
+        notices: Vec<String>,
+        app: &AppState,
+    ) -> Self {
         let mut boot = Self {
             workspace: Workspace::default(),
             settings,
-            state,
-            watch: true,
+            state: app.state.clone(),
+            // Tests do not watch the file system.
+            watch: !cfg!(test),
             notices,
-            agents_dir: user_data_dir().join("agents"),
+            agents_dir: app.agents_dir.clone(),
         };
         boot.adopt(workspace);
         boot
@@ -55,10 +95,16 @@ impl Boot {
     /// tests and screenshots.
     #[cfg(any(test, feature = "visual-test"))]
     pub fn for_test(workspace: Workspace, user_dir: &Path) -> Self {
+        Self::for_test_sharing(workspace, user_dir, Rc::new(StateStore::in_memory()))
+    }
+
+    /// As [`Boot::for_test`], over the state database of another window.
+    #[cfg(any(test, feature = "visual-test"))]
+    pub fn for_test_sharing(workspace: Workspace, user_dir: &Path, state: Rc<StateStore>) -> Self {
         let mut boot = Self {
             workspace: Workspace::default(),
             settings: SettingsStore::new(user_dir.join("settings.json")),
-            state: StateStore::in_memory(),
+            state,
             watch: false,
             notices: Vec::new(),
             agents_dir: user_dir.join("agents"),
@@ -72,6 +118,15 @@ impl Boot {
     pub fn adopt(&mut self, workspace: Workspace) {
         adopt(&mut self.settings, &self.state, &self.workspace, &workspace);
         self.workspace = workspace;
+    }
+}
+
+/// The user's settings file; in tests, one that does not exist.
+fn user_settings_file() -> PathBuf {
+    if cfg!(test) {
+        std::env::temp_dir().join("coris-ui-test-user/settings.json")
+    } else {
+        user_config_dir().join("settings.json")
     }
 }
 
@@ -140,6 +195,33 @@ fn reopen_last(settings: &SettingsStore, state: &StateStore) -> Option<Workspace
     None
 }
 
+/// The workspaces of the windows open at the last quit, in order, each with
+/// whether its window was focused; the ones that no longer open are dropped
+/// from the recent list and skipped. Empty with "Welcome" (`036` FR-008).
+fn reopen_windows(settings: &SettingsStore, state: &StateStore) -> Vec<(Workspace, bool)> {
+    if settings.resolve(None).startup.open != StartupOpen::Last {
+        return Vec::new();
+    }
+    let saved = state.open_windows().unwrap_or_default();
+    if saved.is_empty() {
+        // A database from before windows were saved: the most recent one.
+        return reopen_last(settings, state)
+            .into_iter()
+            .map(|workspace| (workspace, true))
+            .collect();
+    }
+    saved
+        .into_iter()
+        .filter_map(|window| match open_path(&window.path) {
+            Ok(workspace) if !workspace.projects.is_empty() => Some((workspace, window.focused)),
+            _ => {
+                let _ = state.forget_recent(&window.key);
+                None
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +269,86 @@ mod tests {
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(folder(dir.path(), "a"))).unwrap();
         assert!(reopen_last(&settings, &state).is_none());
+    }
+
+    fn last_setting(dir: &Path) -> SettingsStore {
+        let mut settings = SettingsStore::new(dir.join("settings.json"));
+        settings
+            .write(coris_settings::Scope::User, "startup.open", "last".into())
+            .unwrap();
+        settings
+    }
+
+    fn saved(path: &Path, focused: bool) -> coris_workspace::OpenWindow {
+        coris_workspace::OpenWindow {
+            key: Workspace::single(path.to_path_buf()).key().unwrap(),
+            path: path.to_path_buf(),
+            focused,
+        }
+    }
+
+    #[test]
+    fn every_window_open_at_quit_reopens_in_order_and_a_gone_one_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            folder(dir.path(), "a"),
+            folder(dir.path(), "b"),
+            folder(dir.path(), "c"),
+        );
+        let settings = last_setting(dir.path());
+        let state = StateStore::in_memory();
+        state
+            .save_open_windows(&[saved(&a, false), saved(&b, true), saved(&c, false)])
+            .unwrap();
+        let root = |w: &(Workspace, bool)| w.0.projects[0].root.clone();
+        let canon = |p: &PathBuf| std::fs::canonicalize(p).unwrap();
+
+        let windows = reopen_windows(&settings, &state);
+        assert_eq!(
+            windows.iter().map(root).collect::<Vec<_>>(),
+            [canon(&a), canon(&b), canon(&c)]
+        );
+        assert_eq!(
+            windows.iter().map(|w| w.1).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+
+        std::fs::remove_dir(&b).unwrap();
+        let windows = reopen_windows(&settings, &state);
+        assert_eq!(
+            windows.iter().map(root).collect::<Vec<_>>(),
+            [canon(&a), canon(&c)]
+        );
+
+        // None can open: the caller shows the welcome screen.
+        std::fs::remove_dir(&a).unwrap();
+        std::fs::remove_dir(&c).unwrap();
+        assert!(reopen_windows(&settings, &state).is_empty());
+    }
+
+    #[test]
+    fn without_saved_windows_the_most_recent_workspace_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = folder(dir.path(), "a");
+        let settings = last_setting(dir.path());
+        let state = StateStore::in_memory();
+        touch_recent(&state, &Workspace::single(a.clone())).unwrap();
+        let windows = reopen_windows(&settings, &state);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(
+            windows[0].0.projects[0].root,
+            std::fs::canonicalize(a).unwrap()
+        );
+    }
+
+    #[test]
+    fn welcome_opens_no_window_even_with_windows_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = folder(dir.path(), "a");
+        let settings = SettingsStore::new(dir.path().join("settings.json"));
+        let state = StateStore::in_memory();
+        state.save_open_windows(&[saved(&a, true)]).unwrap();
+        assert!(reopen_windows(&settings, &state).is_empty());
     }
 
     #[test]

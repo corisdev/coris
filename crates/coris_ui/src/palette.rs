@@ -1987,7 +1987,9 @@ impl Shell {
         self.focus.focus(window, cx);
         cx.notify();
         if new_window {
-            crate::open_main_window(crate::startup::Boot::open(Some(path)), cx);
+            // Already shown by a window (this one included): that one comes
+            // forward (`036` FR-004).
+            crate::windows::open_in_new_window(path, cx);
         } else {
             self.open_path_or_notify(&path, window, cx);
         }
@@ -3037,6 +3039,45 @@ mod tests {
             std::fs::canonicalize(root).unwrap(),
             std::fs::canonicalize(alpha).unwrap()
         );
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_enter_on_a_recent_folder_opens_it_in_a_new_window(cx: &mut TestAppContext) {
+        use crate::windows::Windows;
+        let o = open(cx);
+        let [alpha, ..] = seed_recent(cx, &o);
+        open_file(cx, &o, o.proj().join("orders.rs"));
+        let CenterTab::File(id) = center(cx, &o) else {
+            panic!("no file is shown");
+        };
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| s.insert("// unsaved\n", window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| Windows::count(cx)), 1);
+
+        press(cx, &o, RECENT_KEY);
+        type_in_mode(cx, &o, "alpha");
+        press(cx, &o, "secondary-enter");
+        // A second window shows it; this one is as it was, with no question
+        // about its unsaved file.
+        assert_eq!(cx.update(|cx| Windows::count(cx)), 2);
+        let key = WorkspaceKey::folder(&alpha);
+        assert!(cx.update(|cx| Windows::showing(&key, None, cx).is_some()));
+        assert!(!present(cx, o.window, "dialog-discard"));
+        assert_eq!(cx.update(|cx| o.shell.read(cx).workspace.name()), "proj");
+        assert_eq!(center(cx, &o), CenterTab::File(id));
     }
 
     #[gpui_kit::test]

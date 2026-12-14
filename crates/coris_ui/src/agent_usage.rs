@@ -4,6 +4,8 @@
 //! reports over ACP's `quota` (FR-022) and what Coris counted for it.
 
 use coris_agent::{Installed, QuotaPool, now_millis, tightest_limit};
+
+use crate::windows::AgentQuota;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _,
@@ -44,9 +46,7 @@ fn rows(shell: &Shell, cx: &App) -> Vec<AgentRow> {
                     .sessions()
                     .iter()
                     .any(|s| s.info.agent_id == id && s.info.state.is_live_turn()),
-                tightest: agents
-                    .quota(&id)
-                    .and_then(|(pools, _)| tightest_limit(pools)),
+                tightest: AgentQuota::get(&id, cx).and_then(|(pools, _)| tightest_limit(&pools)),
                 id,
             }
         })
@@ -403,7 +403,7 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
 
     let (snapshot, running) = {
         let agents = shell.agents.read(cx);
-        (agents.quota(agent).cloned(), agents.is_running(agent))
+        (AgentQuota::get(agent, cx), agents.is_running(agent))
     };
     let now = now_millis();
     let pools = snapshot.as_ref().map(|(p, _)| p.as_slice()).unwrap_or(&[]);
