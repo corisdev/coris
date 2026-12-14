@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented; `EditorDetails.dc.html` cards 1 and 4 (design `e26a2e6`) specified; User Story 7 built in part (file tabs, FR-018), Pin (FR-019) and User Story 8 not built
+**Status**: Implemented; `EditorDetails.dc.html` cards 1 and 4 (design `e26a2e6`) specified; User Story 7 built in part (file tabs, FR-018, and the split items through `011` User Story 4), Pin (FR-019) not built; User Story 8 built (FR-020 to FR-022)
 
 **Input**: Milestone M2 of `docs/ARCHITECTURE.md`, part 1 of 3: the File tab of the center column becomes a real editor. Search (`010-search`, Part B) and language servers (a later spec) are the other two parts of M2.
 
@@ -157,7 +157,7 @@ The developer closes Coris and reopens the same workspace.
 
 ### User Story 7 - Tab context menu (Priority: P2)
 
-*`EditorDetails.dc.html` card 1. Built for file tabs: the close items, the path items and Reveal in Explorer (scenarios 3 and 5). Pin, the split items, the menu on Chat, Terminal and Git Graph tabs (scenario 2) and the Ctrl K U / Ctrl K W / Ctrl K Shift Enter bindings wait for editor groups; until then only Close shows its shortcut.*
+*`EditorDetails.dc.html` card 1. Built for file tabs: the close items, the path items, Reveal in Explorer (scenarios 3 and 5) and Split Right (Ctrl \), Split Left, Split Down and Move to Other Group (`011` User Story 4); the close items act on the tabs of the menu's group. Pin, the menu on Chat, Terminal and Git Graph tabs (scenario 2) and the Ctrl K U / Ctrl K W / Ctrl K Shift Enter bindings are not built; only Close and Split Right show their shortcut.*
 
 **Why this priority**: Closing many tabs one by one is slow; the menu is where users look for it.
 
@@ -175,7 +175,7 @@ The developer closes Coris and reopens the same workspace.
 
 ### User Story 8 - Git blame in the editor (Priority: P3)
 
-*`EditorDetails.dc.html` card 4. Not built yet.*
+*`EditorDetails.dc.html` card 4. Built, except the View › File Blame menu item, which waits for `035-menu-bar`. The editor has no gutter hook, so the gutter and the inline text are painted by Coris at the rows the editor lays out. The toolbar button is a "Blame" chip on the path bar. Lines changed on disk since HEAD, not only unsaved ones, read "Not committed yet": the text shown is what is blamed. The card does not name a session, since Coris does not tell agent commits apart.*
 
 **Why this priority**: Tells human lines from agent lines at a glance; useful, not essential.
 

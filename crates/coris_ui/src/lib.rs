@@ -13,6 +13,7 @@ mod agent_sessions;
 mod agent_usage;
 mod assets;
 mod banner;
+mod blame_view;
 mod branch_picker;
 mod chat;
 mod composer;
@@ -25,6 +26,7 @@ mod general_view;
 mod git_panel;
 mod git_settings_view;
 mod graph_view;
+mod groups_view;
 mod history;
 mod icons;
 mod keymap_view;
@@ -229,7 +231,12 @@ pub struct Shell {
     /// The open branch picker, over the window.
     picker: Option<Entity<branch_picker::BranchPicker>>,
     terminals: terminals::TerminalList,
-    tab_scroll: ScrollHandle,
+    /// The tab bars' scroll, one per group.
+    tab_scrolls: [ScrollHandle; coris_workspace::groups::MAX_GROUPS],
+    /// The editor groups of the center column (`011` US4).
+    pub(crate) groups: coris_workspace::groups::Groups<CenterTab>,
+    /// A border between groups is being dragged.
+    group_drag: bool,
     /// Directories watched for the open files.
     doc_watched: BTreeSet<PathBuf>,
     right: RightTab,
@@ -237,6 +244,8 @@ pub struct Shell {
     agents: Entity<agent_sessions::AgentSessions>,
     /// The session whose row menu is open.
     session_menu: Option<coris_agent::SessionId>,
+    /// Git blame of the open files (`018` US8).
+    pub(crate) blame: blame_view::BlameState,
     /// The file tab whose right-click menu is open, and where.
     tab_menu: Option<(editor::DocId, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Session groups folded in the sidebar, by `sessions::group_key`.
@@ -352,9 +361,12 @@ impl Shell {
             window,
             |this, _, event: &EditorsEvent, window, cx| match event {
                 EditorsEvent::Changed => {
+                    this.blame_prune(cx);
+                    this.groups_follow(cx);
                     this.save_layout(cx);
                     cx.notify();
                 }
+                EditorsEvent::Edited(id) => this.blame_edited(*id, cx),
                 EditorsEvent::Notice(message) => {
                     window.push_notification(Notification::warning(message.clone()), cx)
                 }
@@ -388,13 +400,16 @@ impl Shell {
             rebase: None,
             picker: None,
             terminals: terminals::TerminalList::new(),
-            tab_scroll: ScrollHandle::new(),
+            tab_scrolls: Default::default(),
+            groups: Default::default(),
+            group_drag: false,
             doc_watched: BTreeSet::new(),
             right: RightTab::Files,
             agents,
             session_menu: None,
             collapsed_sessions: BTreeSet::new(),
             tab_menu: None,
+            blame: blame_view::BlameState::default(),
             history: None,
             agent_usage: None,
             split: None,
@@ -461,6 +476,8 @@ impl Shell {
                 this.git_page_status_changed(event.0, window, cx);
                 this.diffs_status_changed(event.0, cx);
                 this.graph_status_changed(event.0, cx);
+                // A save or a new HEAD changes the blame (FR-020).
+                this.blame_active(true, cx);
                 this.rebase_status_changed(event.0, cx);
                 // A refresh or a fetch may have merged a session's branch.
                 this.sweep_merged_worktrees(cx);
@@ -617,7 +634,9 @@ impl Shell {
             self.previous = self.center;
         }
         self.center = tab;
+        self.groups_show(tab);
         self.record_place(cx);
+        self.blame_active(false, cx);
         cx.notify();
     }
 
@@ -631,26 +650,12 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fonts = cx.global::<Fonts>().clone();
-        let (tabs, file) = self.file_tabs(cx);
-        let diff_tabs = self.diff_tabs(cx);
-        let diff_body = match self.center {
-            CenterTab::Diff(id) => Some(self.diff_body(id, cx)),
-            _ => None,
-        };
-        let graph = (self.center == CenterTab::Graph).then(|| self.graph_parts(cx));
+        let center = self.render_groups(cx);
         let graph_status = matches!(self.center, CenterTab::Graph | CenterTab::Rebase)
             .then(|| self.graph_status(cx))
             .flatten();
         let rebase_status = self.rebase_status(cx);
-        let rebase_body = (self.center == CenterTab::Rebase)
-            .then(|| self.rebase_body())
-            .flatten();
-        let split_body = (self.center == CenterTab::Chat)
-            .then(|| self.split_body(cx))
-            .flatten();
-        let split_sidebar = self.split.as_ref().map(|s| s.sidebar);
         let in_settings = self.center == CenterTab::Settings;
-        let settings_body = in_settings.then(|| self.settings_body(cx));
         let keymap_written = self
             .keymap
             .written
@@ -684,6 +689,11 @@ impl Render for Shell {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &editing::ToggleFileBlame, window, cx| {
+                    this.toggle_file_blame(window, cx)
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &editing::ToggleMarkdownPreview, window, cx| {
                     this.toggle_markdown_preview(window, cx)
                 }),
@@ -699,7 +709,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &graph_view::ShowGraph, window, cx| {
                 this.show_graph(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &split::SplitRight, _, cx| this.split_right(cx)))
+            .on_action(cx.listener(|this, _: &split::SplitRight, window, cx| {
+                this.split_group_right(this.groups.focused(), window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &settings_view::OpenSettings, _, cx| this.open_settings(cx)),
             )
@@ -810,22 +822,7 @@ impl Render for Shell {
                     .when(!self.sessions_hidden, |row| {
                         row.child(sessions::render(self, cx))
                     })
-                    .child(chat::render(
-                        self.center,
-                        &tabs,
-                        &diff_tabs,
-                        diff_body,
-                        graph,
-                        self.rebase.is_some(),
-                        rebase_body,
-                        (split_body, split_sidebar),
-                        (self.settings_tab, settings_body),
-                        &self.tab_scroll,
-                        file.as_ref(),
-                        &self.terminals,
-                        &self.agents,
-                        cx,
-                    ))
+                    .child(center)
                     .when(self.right_shown(cx), |row| {
                         row.child(
                             div()
@@ -871,12 +868,12 @@ impl Render for Shell {
 }
 
 impl Shell {
-    /// The file tabs, and what the center column shows for the active one.
-    fn file_tabs(&self, cx: &App) -> (Vec<TabInfo>, Option<FileView>) {
+    /// The file tabs, in the editors' order.
+    pub(crate) fn file_tabs(&self, cx: &App) -> Vec<TabInfo> {
         let editors = self.editors.read(cx);
         let paths: Vec<&Path> = editors.docs().iter().map(|d| d.path.as_path()).collect();
         let labels = editor::tab_labels(&paths);
-        let tabs = editors
+        editors
             .docs()
             .iter()
             .zip(labels)
@@ -885,30 +882,36 @@ impl Shell {
                 label,
                 modified: editors.is_modified(doc.id),
             })
+            .collect()
+    }
+
+    /// What the center column shows for the open file `id`.
+    pub(crate) fn file_view_of(&self, id: DocId, cx: &App) -> Option<FileView> {
+        let editors = self.editors.read(cx);
+        let doc = editors.doc(id)?;
+        let roots: Vec<(&str, &Path)> = self
+            .workspace
+            .projects
+            .iter()
+            .map(|p| (p.name.as_str(), p.root.as_path()))
             .collect();
-        let file = self.active_doc().and_then(|id| {
-            let doc = editors.doc(id)?;
-            let roots: Vec<(&str, &Path)> = self
-                .workspace
-                .projects
-                .iter()
-                .map(|p| (p.name.as_str(), p.root.as_path()))
-                .collect();
-            let hunks = self.agent_hunks(&doc.path, cx);
-            editors.set_agent_rows(id, hunks.iter().map(|h| h.hunk.rows.clone()).collect());
-            let agent = self.current_agent_hunk(cx).map(|(_, k, n)| (k, n));
-            Some(FileView {
-                id,
-                agent,
-                crumbs: editor::breadcrumb(&roots, &doc.path),
-                markdown: editor::is_markdown(&doc.path).then_some(doc.preview),
-                dir: doc.path.parent().map(Path::to_path_buf).unwrap_or_default(),
-                state: doc.state.clone(),
-                notice: doc.notice,
-                counter: editors.match_counter(id, cx),
-            })
-        });
-        (tabs, file)
+        let hunks = self.agent_hunks(&doc.path, cx);
+        editors.set_agent_rows(id, hunks.iter().map(|h| h.hunk.rows.clone()).collect());
+        let agent = (self.active_doc() == Some(id))
+            .then(|| self.current_agent_hunk(cx).map(|(_, k, n)| (k, n)))
+            .flatten();
+        Some(FileView {
+            id,
+            agent,
+            crumbs: editor::breadcrumb(&roots, &doc.path),
+            markdown: editor::is_markdown(&doc.path).then_some(doc.preview),
+            dir: doc.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            state: doc.state.clone(),
+            notice: doc.notice,
+            counter: editors.match_counter(id, cx),
+            blame: self.blame_view(id),
+            blame_reason: self.blame_unavailable(id),
+        })
     }
 
     /// Whether the right sidebar is drawn: in a split the split decides

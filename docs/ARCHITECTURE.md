@@ -75,12 +75,19 @@ VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 { "folders": [{ "path": "api" }, { "path": "/srv/web", "name": "Web" }], "settings": {} }
 ```
 
-Recent workspaces and per-workspace layout (open tabs, expanded entries, the split of the Chat tab
-with the session id in each pane) are stored
+Recent workspaces and per-workspace layout (open tabs and their editor
+group, expanded entries, the split of the Chat tab with the session id in each
+pane) are stored
 in SQLite in the user data directory, not in the workspace file, so the file
 can be committed and shared. Trusted folders are kept there too and never in a
 settings layer, so a repository or a copied dotfile cannot declare a folder
 trusted.
+
+The center column holds up to three editor groups (`011-split-view` User
+Story 4). Which tab is in which group, the focused group, the direction and
+the sizes are `coris_workspace::groups::Groups`, generic over the tab type;
+`coris_ui` renders each group with its own tab bar and forwards drops, menu
+items and border drags to it.
 
 ### Command palette
 

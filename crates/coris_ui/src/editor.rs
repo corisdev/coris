@@ -23,10 +23,10 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _,
-    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
-    div, relative,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EntityInputHandler as _,
+    EventEmitter, Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, TestSupportExt as _, Window, div, relative,
 };
 
 use crate::theme::{self, color, size};
@@ -52,6 +52,8 @@ pub enum EditorsEvent {
     /// Tabs were opened or closed, or a buffer started or stopped being
     /// changed.
     Changed,
+    /// The text of a buffer changed.
+    Edited(DocId),
     /// A message for the user: a save or read that failed.
     Notice(String),
 }
@@ -146,6 +148,31 @@ pub fn offset_of(text: &str, line: u32, column: u32) -> usize {
         .char_indices()
         .nth(column as usize)
         .map_or(end, |(at, _)| start + at)
+}
+
+/// Where `new` differs from `old`: the start, and the end in each, as byte
+/// offsets on character boundaries.
+fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let room = old.len().min(new.len()) - start;
+    let mut tail = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+        tail -= 1;
+    }
+    (start, old.len() - tail, new.len() - tail)
 }
 
 /// Zero-based row of a byte offset.
@@ -265,10 +292,76 @@ impl Editors {
             return Ok(id);
         }
         let loaded = read_text(path)?;
+        let saved = SavedMark::new(&loaded.text);
+        let id = self.add_doc(
+            path,
+            loaded.text,
+            (loaded.format, loaded.disk, saved),
+            window,
+            cx,
+        );
+        cx.emit(EditorsEvent::Changed);
+        cx.notify();
+        Ok(id)
+    }
+
+    /// Opens the file of `id` once more, for another editor group: its own
+    /// caret and scroll over the same text, kept in step with the others
+    /// (`011` US4).
+    pub fn open_twin(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DocId> {
+        let doc = self.doc(id)?;
+        let (path, text) = (doc.path.clone(), doc.state.read(cx).value().to_string());
+        let (marks, modified, preview) =
+            ((doc.format, doc.disk, doc.saved), doc.modified, doc.preview);
+        let twin = self.add_doc(&path, text, marks, window, cx);
+        if let Some(doc) = self.doc_mut(twin) {
+            doc.modified = modified;
+            doc.preview = preview;
+        }
+        cx.emit(EditorsEvent::Changed);
+        cx.notify();
+        Some(twin)
+    }
+
+    /// The other tabs of the file of `id`.
+    pub fn twins(&self, id: DocId) -> Vec<DocId> {
+        let Some(key) = self.doc(id).map(|d| d.key.clone()) else {
+            return Vec::new();
+        };
+        self.docs
+            .iter()
+            .filter(|d| d.key == key && d.id != id)
+            .map(|d| d.id)
+            .collect()
+    }
+
+    /// Every tab of the file at `path`.
+    pub fn docs_of(&self, path: &Path) -> Vec<DocId> {
+        let key = canonical(path);
+        self.docs
+            .iter()
+            .filter(|d| d.key == key)
+            .map(|d| d.id)
+            .collect()
+    }
+
+    fn add_doc(
+        &mut self,
+        path: &Path,
+        text: String,
+        (format, disk, saved): (TextFormat, DiskVersion, SavedMark),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
         let id = DocId(self.next);
         self.next += 1;
         let language = language_for(path);
-        let text: SharedString = loaded.text.clone().into();
+        let text: SharedString = text.into();
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -298,9 +391,9 @@ impl Editors {
             path: path.to_path_buf(),
             key: canonical(path),
             state,
-            format: loaded.format,
-            disk: loaded.disk,
-            saved: SavedMark::new(&loaded.text),
+            format,
+            disk,
+            saved,
             modified: false,
             wrap: self.word_wrap,
             preview: false,
@@ -314,9 +407,49 @@ impl Editors {
             _agent_marks: agent_marks,
             _subscriptions: [subscription, moves],
         });
-        cx.emit(EditorsEvent::Changed);
-        cx.notify();
-        Ok(id)
+        id
+    }
+
+    /// Brings the other tabs of the file of `id` to its text: only the
+    /// changed span is replaced, so their carets and scroll stay.
+    fn sync_twins(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        let (text, modified) = (doc.state.read(cx).value().to_string(), doc.modified);
+        for twin in self.twins(id) {
+            let Some(state) = self.doc(twin).map(|d| d.state.clone()) else {
+                continue;
+            };
+            let old = state.read(cx).value().to_string();
+            if old == text {
+                continue;
+            }
+            let (start, old_end, new_end) = changed_span(&old, &text);
+            let utf16 = |s: &str, at: usize| s[..at].encode_utf16().count();
+            let range = utf16(&old, start)..utf16(&old, old_end);
+            let moved = |at: usize| {
+                if at <= start {
+                    at
+                } else if at >= old_end {
+                    at - old_end + new_end
+                } else {
+                    new_end
+                }
+            };
+            state.update(cx, |state, cx| {
+                let selections: Vec<(Range<usize>, bool)> = state
+                    .selections()
+                    .into_iter()
+                    .map(|(r, reversed)| (moved(r.start)..moved(r.end), reversed))
+                    .collect();
+                let scroll = state.scroll_offset();
+                state.replace_text_in_range(Some(range), &text[start..new_end], window, cx);
+                state.set_selections(selections, cx);
+                state.set_scroll_offset(scroll, cx);
+            });
+            if let Some(doc) = self.doc_mut(twin) {
+                doc.modified = modified;
+            }
+        }
     }
 
     /// The rows of the agents' pending hunks in the file, painted on the
@@ -490,9 +623,11 @@ impl Editors {
                 this.update(cx, |this, cx| this.auto_save_now(id, cx)).ok();
             }));
         }
+        self.sync_twins(id, window, cx);
         if flipped {
             cx.emit(EditorsEvent::Changed);
         }
+        cx.emit(EditorsEvent::Edited(id));
         self.follow_current(id, cx);
         cx.notify();
     }
@@ -530,12 +665,18 @@ impl Editors {
         let text = doc.state.read(cx).value().to_string();
         match write_text(&doc.path, &text, &doc.format) {
             Ok(version) => {
-                doc.disk = version;
-                doc.saved = SavedMark::new(&text);
-                doc.modified = false;
-                doc.notice = None;
-                doc.save_failed = false;
-                doc.autosave = None;
+                let saved = SavedMark::new(&text);
+                for twin in self.twins(id).into_iter().chain([id]) {
+                    let Some(doc) = self.doc_mut(twin) else {
+                        continue;
+                    };
+                    doc.disk = version;
+                    doc.saved = saved;
+                    doc.modified = false;
+                    doc.notice = None;
+                    doc.save_failed = false;
+                    doc.autosave = None;
+                }
                 cx.emit(EditorsEvent::Changed);
                 cx.notify();
                 Ok(())
@@ -623,9 +764,16 @@ impl Editors {
         self.save(id, cx)
     }
 
-    /// Replaces the buffer by what is on disk. A changed buffer keeps its
-    /// undo history, so the edits can be brought back.
+    /// Replaces the buffer, and its other tabs', by what is on disk. A
+    /// changed buffer keeps its undo history, so the edits can be brought
+    /// back.
     pub fn reload(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        for doc in [id].into_iter().chain(self.twins(id)) {
+            self.reload_one(doc, window, cx);
+        }
+    }
+
+    fn reload_one(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(id) else { return };
         let loaded = match read_text(&doc.path) {
             Ok(loaded) => loaded,
@@ -663,13 +811,15 @@ impl Editors {
     /// "Keep mine": the notice goes away and this disk version is accepted;
     /// the buffer stays changed and the next save overwrites the disk.
     pub fn keep_mine(&mut self, id: DocId, cx: &mut Context<Self>) {
-        if let Some(doc) = self.doc_mut(id) {
-            if let Some(version) = doc::disk_version(&doc.path) {
-                doc.disk = version;
+        for twin in [id].into_iter().chain(self.twins(id)) {
+            if let Some(doc) = self.doc_mut(twin) {
+                if let Some(version) = doc::disk_version(&doc.path) {
+                    doc.disk = version;
+                }
+                doc.notice = None;
             }
-            doc.notice = None;
-            cx.notify();
         }
+        cx.notify();
     }
 }
 
@@ -697,7 +847,10 @@ pub fn tab_labels(paths: &[&Path]) -> Vec<String> {
         .iter()
         .zip(&names)
         .map(|(path, name)| {
-            if names.iter().filter(|n| *n == name).count() > 1
+            if paths
+                .iter()
+                .zip(&names)
+                .any(|(other, n)| n == name && other != path)
                 && let Some(parent) = path
                     .parent()
                     .and_then(Path::file_name)
@@ -763,6 +916,10 @@ pub struct FileView {
     pub markdown: Option<bool>,
     /// The file's folder, which relative image paths start from.
     pub dir: PathBuf,
+    /// Git blame of the file (US8).
+    pub blame: crate::blame_view::BlameView,
+    /// Why the file has no blame, once it was tried.
+    pub blame_reason: Option<String>,
 }
 
 /// The id of a center tab's element.
@@ -813,6 +970,29 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                     .id("match-counter")
                     .aria_label(format!("Match {current} of {total}"))
                     .child(format!("Match {current} of {total}"))
+                    .test_support(),
+            )
+        })
+        .when(view.markdown != Some(true), |this| {
+            let on = view.blame.gutter;
+            let reason = view.blame_reason.clone();
+            this.child(
+                chip()
+                    .id("blame-toggle")
+                    .aria_label("Toggle File Blame")
+                    .cursor_pointer()
+                    .when(on, |c| c.text_color(color(theme::FOREGROUND_BRIGHT)))
+                    .when(reason.is_some() && !on, |c| {
+                        c.opacity(theme::DISABLED_OPACITY)
+                    })
+                    .child("Blame")
+                    .tooltip(move |window, cx| {
+                        let text = reason.clone().unwrap_or_else(|| "Toggle File Blame".into());
+                        gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_file_blame(window, cx)
+                    }))
                     .test_support(),
             )
         })
@@ -944,8 +1124,54 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 .on_key_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 .map(|this| match view.markdown {
                     Some(true) => this.child(markdown_preview(view, cx)),
-                    _ => this.child(Editor::new(&view.state).h(relative(1.))),
+                    _ => this.child(
+                        div()
+                            .size_full()
+                            .relative()
+                            .overflow_hidden()
+                            .flex()
+                            .when(view.blame.blame.is_some(), |row| {
+                                let state = view.state.clone();
+                                row.on_mouse_move(cx.listener(
+                                    move |this, event: &gpui_kit::MouseMoveEvent, window, cx| {
+                                        this.blame_hover_code(
+                                            id,
+                                            &state,
+                                            event.position,
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            })
+                            .when(view.blame.gutter, |row| {
+                                row.child(crate::blame_view::gutter(
+                                    id,
+                                    &view.state,
+                                    view.blame.blame.clone(),
+                                    cx,
+                                ))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(Editor::new(&view.state).h(relative(1.))),
+                            )
+                            .child(crate::blame_view::inline(
+                                &view.state,
+                                view.blame.blame.clone(),
+                            )),
+                    ),
                 }),
+        )
+        .children(
+            view.blame
+                .card
+                .as_ref()
+                .zip(view.blame.blame.as_ref())
+                .and_then(|(card, blame)| crate::blame_view::card(card, blame, cx)),
         )
         .test_support()
         .into_any_element()
@@ -1212,8 +1438,11 @@ mod tests {
         let o = open_proj(cx, sample);
         open(cx, &o, "src/mod.rs");
         let crumbs = cx.update(|cx| {
-            let (_, file) = o.shell.read(cx).file_tabs(cx);
-            file.unwrap().crumbs
+            let shell = o.shell.read(cx);
+            shell
+                .file_view_of(shell.active_doc().unwrap(), cx)
+                .unwrap()
+                .crumbs
         });
         assert_eq!(crumbs, vec!["proj", "src", "mod.rs"]);
     }
@@ -1279,7 +1508,7 @@ mod tests {
         click(cx, o.window, "center-tab-file-3");
         assert!(buffer(cx, &o, 3).starts_with("// own\n"));
         let labels = cx.update(|cx| {
-            let (tabs, _) = o.shell.read(cx).file_tabs(cx);
+            let tabs = o.shell.read(cx).file_tabs(cx);
             tabs.into_iter().map(|t| t.label).collect::<Vec<_>>()
         });
         assert_eq!(labels, vec!["src/mod.rs", "web/mod.rs", "main.rs"]);
@@ -1629,7 +1858,7 @@ mod tests {
 
     fn tab_labels(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
         cx.update(|cx| {
-            let (tabs, _) = o.shell.read(cx).file_tabs(cx);
+            let tabs = o.shell.read(cx).file_tabs(cx);
             tabs.into_iter().map(|t| t.label.to_string()).collect()
         })
     }
@@ -1707,7 +1936,7 @@ mod tests {
             s.open_workspace(Workspace::single(proj.clone()), w, cx)
         });
         let names = cx.update(|cx| {
-            let (tabs, _) = o.shell.read(cx).file_tabs(cx);
+            let tabs = o.shell.read(cx).file_tabs(cx);
             tabs.into_iter().map(|t| t.label).collect::<Vec<_>>()
         });
         assert_eq!(
@@ -1717,7 +1946,7 @@ mod tests {
         );
         let active = cx.update(|cx| o.shell.read(cx).center);
         assert!(matches!(active, CenterTab::File(_)));
-        let (tabs, _) = cx.update(|cx| o.shell.read(cx).file_tabs(cx));
+        let tabs = cx.update(|cx| o.shell.read(cx).file_tabs(cx));
         assert_eq!(active, CenterTab::File(tabs[0].id), "other.rs was active");
         assert_eq!(
             cx.update(|cx| editors(&o, cx).read(cx).text(tabs[0].id, cx).unwrap()),
@@ -1795,7 +2024,7 @@ mod tests {
             s.open_workspace(Workspace::single(proj.clone()), w, cx)
         });
         let line = cx.update(|cx| {
-            let (tabs, _) = o.shell.read(cx).file_tabs(cx);
+            let tabs = o.shell.read(cx).file_tabs(cx);
             editors(&o, cx).read(cx).cursor_line(tabs[0].id, cx)
         });
         assert_eq!(line, 2);

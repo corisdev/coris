@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use coris_settings::EditorSettings;
+use coris_workspace::groups::Groups;
 use coris_workspace::{Layout, OpenTab};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
@@ -16,7 +17,13 @@ use crate::{CenterTab, Shell};
 
 actions!(
     editor,
-    [Save, CloseTab, ToggleWordWrap, ToggleMarkdownPreview]
+    [
+        Save,
+        CloseTab,
+        ToggleWordWrap,
+        ToggleMarkdownPreview,
+        ToggleFileBlame
+    ]
 );
 
 pub const CONTEXT: &str = "Shell";
@@ -92,13 +99,44 @@ impl Shell {
     }
 
     pub(crate) fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.editors.read(cx).docs_of(&path);
         let opened = self
             .editors
             .update(cx, |editors, cx| editors.open(&path, window, cx));
         match opened {
-            Ok(id) => self.select_doc(id, window, cx),
+            Ok(id) => {
+                let id = self.doc_here(id, &open, window, cx);
+                self.select_doc(id, window, cx)
+            }
             Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
         }
+    }
+
+    /// Opened from outside the tab bars, a file shows in the focused group:
+    /// its tab there, else a new tab of it beside the one in another group,
+    /// so two groups can show one file (`011` US4). `open` lists the tabs
+    /// the file had before; `id` is one of them, or a new tab.
+    fn doc_here(
+        &mut self,
+        id: DocId,
+        open: &[DocId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
+        let here = self.groups.focused();
+        if let Some(local) = open
+            .iter()
+            .copied()
+            .find(|d| self.groups.owner(&CenterTab::File(*d)) == here)
+        {
+            return local;
+        }
+        if open.is_empty() {
+            return id;
+        }
+        self.editors
+            .update(cx, |editors, cx| editors.open_twin(id, window, cx))
+            .unwrap_or(id)
     }
 
     /// Opens `path`; a Markdown file shows rendered when
@@ -132,14 +170,10 @@ impl Shell {
     }
 
     pub(crate) fn select_doc(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.editors.update(cx, |editors, cx| {
-            editors.show(id, window, cx);
-            editors.docs().iter().position(|d| d.id == id)
-        });
+        self.editors
+            .update(cx, |editors, cx| editors.show(id, window, cx));
         self.select_center(CenterTab::File(id), cx);
-        if let Some(index) = index {
-            self.tab_scroll.scroll_to_item(index);
-        }
+        self.scroll_to_tab(CenterTab::File(id), cx);
         self.sync_doc_watches(cx);
         self.save_layout(cx);
     }
@@ -184,6 +218,7 @@ impl Shell {
             };
             self.center = back;
         }
+        self.groups_follow(cx);
         self.sync_doc_watches(cx);
         self.save_layout(cx);
         cx.notify();
@@ -210,15 +245,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let next = {
+        // A file still open in a tab that stays is not asked about; its
+        // tabs that close are asked about once.
+        let (next, twins) = {
             let editors = self.editors.read(cx);
-            ids.iter().copied().find(|id| editors.is_modified(*id))
+            let next = ids.iter().copied().find(|id| {
+                editors.is_modified(*id) && editors.twins(*id).iter().all(|t| ids.contains(t))
+            });
+            (next, next.map(|id| editors.twins(id)).unwrap_or_default())
         };
         let Some(id) = next.filter(|_| self.editor_settings().confirm_close_unsaved) else {
             done(self, window, cx);
             return;
         };
-        let rest: Vec<DocId> = ids.into_iter().filter(|other| *other != id).collect();
+        let rest: Vec<DocId> = ids
+            .into_iter()
+            .filter(|other| *other != id && !twins.contains(other))
+            .collect();
         let name = self.editors.read(cx).doc(id).map_or_else(String::new, |d| {
             d.path.file_name().map_or_else(
                 || d.path.display().to_string(),
@@ -331,15 +374,20 @@ impl Shell {
             let Ok(rel) = doc.path.strip_prefix(&project.root) else {
                 continue;
             };
-            if self.center == CenterTab::File(doc.id) {
+            let tab = CenterTab::File(doc.id);
+            if self.center == tab {
                 layout.active_tab = Some(layout.open_tabs.len());
             }
+            let group = self.groups.owner(&tab);
             layout.open_tabs.push(OpenTab {
                 root: project.root.to_string_lossy().into_owned(),
                 path: rel.to_path_buf(),
                 line: editors.cursor_line(doc.id, cx),
+                group,
+                shown: self.group_active(group) == tab,
             });
         }
+        layout.groups = (self.groups.len() > 1).then(|| self.groups.layout());
     }
 
     /// Opens the files of a saved layout; what cannot be opened is skipped.
@@ -354,17 +402,31 @@ impl Shell {
         for tab in &layout.open_tabs {
             let path = Path::new(&tab.root).join(&tab.path);
             let id = self.editors.update(cx, |editors, cx| {
-                let id = editors.open(&path, window, cx).ok()?;
+                let mut id = editors.open(&path, window, cx).ok()?;
+                // Shown in two groups: the second tab is a twin.
+                if ids.contains(&Some(id)) {
+                    id = editors.open_twin(id, window, cx)?;
+                }
                 editors.set_pending_line(id, tab.line);
                 editors.set_preview(id, preview, cx);
                 Some(id)
             });
             ids.push(id);
         }
+        self.groups = match &layout.groups {
+            Some(saved) => Groups::restore(
+                saved,
+                ids.iter().zip(&layout.open_tabs).filter_map(|(id, tab)| {
+                    id.map(|id| (CenterTab::File(id), tab.group, tab.shown))
+                }),
+            ),
+            None => Groups::default(),
+        };
         if let Some(Some(id)) = layout.active_tab.and_then(|i| ids.get(i).copied()) {
             self.select_doc(id, window, cx);
         } else {
             self.sync_doc_watches(cx);
         }
+        self.groups_follow(cx);
     }
 }

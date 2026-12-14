@@ -172,6 +172,9 @@ pub const PANE_HEADER_HEIGHT: f32 = 30.;
 pub const DROP_ZONE_SHARE: f32 = 0.25;
 /// The opacity of the primary tint over a drop zone a session is dragged over.
 pub const DROP_ZONE_ALPHA: f32 = 0.15;
+/// The left, right and bottom part of a group a dropped tab splits to
+/// (`EditorDetails.dc.html` card 2).
+pub const GROUP_DROP_SHARE: f32 = 0.3;
 /// Settings screen (`007`, `Settings.dc.html`): the navigation column.
 pub const SETTINGS_NAV_WIDTH: f32 = 180.;
 pub const SETTINGS_NAV_ROW_HEIGHT: f32 = 30.;
@@ -471,6 +474,8 @@ pub const RADIUS_POPOVER: f32 = 10.;
 
 /// Dropdown menu (`Menus.dc.html`): 240 wide, 5 above and below the items.
 pub const MENU_WIDTH: f32 = 240.;
+/// The blame commit card (`EditorDetails.dc.html` card 4).
+pub const BLAME_CARD_WIDTH: f32 = 300.;
 /// The tab context menu (`EditorDetails.dc.html` card 1).
 pub const TAB_MENU_WIDTH: f32 = 280.;
 pub const MENU_PADDING: f32 = 5.;

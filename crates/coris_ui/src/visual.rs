@@ -296,6 +296,78 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .expect("the window is open");
         cx.run_until_parked();
     }
+    // `groups=<a>,<b>` opens both files and splits the second to the right
+    // (`011` US4).
+    if view == "groups" {
+        let paths: Vec<_> = query.split(',').map(|p| folder.join(p)).collect();
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                for path in paths {
+                    shell.open_file(path, window, cx);
+                }
+                if let Some(id) = shell.active_doc() {
+                    shell.split_tab(
+                        crate::CenterTab::File(id),
+                        coris_workspace::groups::Side::Right,
+                        window,
+                        cx,
+                    );
+                }
+            })
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
+    // `blame=<path>` opens a file with the blame gutter on; `blame=card:<path>`
+    // also opens a commit card.
+    if view == "blame" {
+        let path = folder.join(query.trim_start_matches("card:"));
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_file(path, window, cx);
+                shell.blame.gutter = true;
+            })
+        })
+        .expect("the window is open");
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+            cx.update_window(window.into(), |_, _, cx| {
+                shell.update(cx, |shell, cx| shell.blame_active(true, cx))
+            })
+            .expect("the window is open");
+        }
+        // The caret on line 13, and the card of line 16 open.
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                if let Some(id) = shell.active_doc() {
+                    let state = shell.editors.read(cx).doc(id).map(|d| d.state.clone());
+                    if let Some(state) = state {
+                        state.update(cx, |s, cx| {
+                            s.set_cursor_position(
+                                gpui_kit::component::input::Position::new(12, 0),
+                                window,
+                                cx,
+                            )
+                        });
+                    }
+                    if query.contains("card") {
+                        shell.blame.card = Some(crate::blame_view::Card {
+                            doc: id,
+                            line: 15,
+                            at: gpui_kit::point(gpui_kit::px(330.), gpui_kit::px(440.)),
+                        });
+                    }
+                }
+            })
+        })
+        .expect("the window is open");
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+    }
     if view == "open" {
         let path = folder.join(query);
         cx.update_window(window.into(), |_, window, cx| {

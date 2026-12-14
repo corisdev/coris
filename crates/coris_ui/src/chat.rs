@@ -21,50 +21,40 @@ use gpui_kit::{
 
 use crate::agent_sessions::AgentSessions;
 use crate::diff_view::DiffTabInfo;
-use crate::editor::{self, FileView, TabInfo, file_view};
-use crate::graph_view::GraphParts;
+use crate::editor::{self, TabInfo};
 use crate::split::{self, DraggedSession};
-use crate::terminals::{self, TerminalList};
+use crate::terminals::TerminalList;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, icon};
 use crate::{CenterTab, Shell, composer};
 use gpui_kit::assets::IconName;
 
-#[allow(clippy::too_many_arguments)]
+/// One editor group's tab bar (`011` US4): which tabs it shows and which
+/// one is active.
+pub struct GroupBar<'a> {
+    pub ix: usize,
+    pub main: bool,
+    pub active: CenterTab,
+    /// The focused group's active tab has the blue top line.
+    pub focused: bool,
+    pub tabs: &'a [TabInfo],
+    pub diff_tabs: &'a [DiffTabInfo],
+    pub graph: bool,
+    pub rebase: bool,
+    pub settings: bool,
+    /// The session split, while open: whether it shows the right sidebar.
+    pub split: Option<bool>,
+    pub scroll: &'a ScrollHandle,
+}
+
+/// One group of the center column: its tab bar, then `content`.
 pub fn render(
-    tab: CenterTab,
-    tabs: &[TabInfo],
-    diff_tabs: &[DiffTabInfo],
-    diff_body: Option<AnyElement>,
-    graph: Option<GraphParts>,
-    rebase_tab: bool,
-    rebase_body: Option<AnyElement>,
-    (split_body, split): (Option<AnyElement>, Option<bool>),
-    (settings_tab, settings_body): (bool, Option<AnyElement>),
-    scroll: &ScrollHandle,
-    file: Option<&FileView>,
+    bar: GroupBar,
+    content: AnyElement,
     terminals: &TerminalList,
     agents: &Entity<AgentSessions>,
     cx: &mut Context<Shell>,
-) -> impl IntoElement {
-    let graph_body = graph.map(|parts| parts.body);
-    let content: AnyElement = match (tab, file) {
-        (CenterTab::Rebase, _) if rebase_body.is_some() => {
-            rebase_body.expect("checked by the guard")
-        }
-        (CenterTab::Graph, _) if graph_body.is_some() => graph_body.expect("checked by the guard"),
-        (CenterTab::Settings, _) if settings_body.is_some() => {
-            settings_body.expect("checked by the guard")
-        }
-        (CenterTab::Terminal, _) => terminals::render(terminals, cx).into_any_element(),
-        (CenterTab::Diff(_), _) if diff_body.is_some() => diff_body.expect("checked by the guard"),
-        (CenterTab::File(_), Some(view)) => file_view(view, cx),
-        (CenterTab::Chat, _) if split_body.is_some() => split_body.expect("checked by the guard"),
-        _ => {
-            let selected = agents.read(cx).selected_id().cloned();
-            chat(agents.clone(), selected.as_ref(), false, cx)
-        }
-    };
+) -> Stateful<Div> {
     // What the Chat and Terminal tabs carry when dragged (`011` R8).
     let drags = {
         let a = agents.read(cx);
@@ -75,52 +65,71 @@ pub fn render(
             .and_then(|id| DraggedSession::of(a, id));
         (chat, terminal)
     };
+    let (ix, main) = (bar.ix, bar.main);
+    let id = if main {
+        ElementId::Name("center".into())
+    } else {
+        ElementId::Name(format!("center-group-{ix}").into())
+    };
     div()
-        .id("center")
+        .id(id)
         .relative()
-        .flex_1()
+        .size_full()
         .min_w_0()
+        .min_h_0()
         .flex()
         .flex_col()
-        .child(tab_bar(
-            tab,
-            tabs,
-            diff_tabs,
-            scroll,
-            (rebase_tab, settings_tab),
-            split,
-            drags,
-            cx,
-        ))
-        .child(content)
-        .child(split::drop_zone(false, cx))
-        .child(split::drop_zone(true, cx))
-        .test_support()
+        .child(tab_bar(bar, drags, cx))
+        .child(div().flex_1().min_h_0().flex().flex_col().child(content))
+        .when(main, |group| {
+            group
+                .child(split::drop_zone(false, cx))
+                .child(split::drop_zone(true, cx))
+        })
+        .children(crate::groups_view::drop_zones(ix, cx))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn tab_bar(
-    active: CenterTab,
-    tabs: &[TabInfo],
-    diff_tabs: &[DiffTabInfo],
-    scroll: &ScrollHandle,
-    (rebase, settings): (bool, bool),
-    split: Option<bool>,
+    bar: GroupBar,
     (chat_drag, terminal_drag): (Option<DraggedSession>, Option<DraggedSession>),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
+    let GroupBar {
+        ix,
+        main,
+        active,
+        focused,
+        tabs,
+        diff_tabs,
+        graph,
+        rebase,
+        settings,
+        split,
+        scroll,
+    } = bar;
     let mut files = div()
-        .id("file-tabs")
+        .id(ElementId::Name(if main {
+            "file-tabs".into()
+        } else {
+            format!("file-tabs-{ix}").into()
+        }))
         .min_w_0()
         .flex()
         .overflow_x_scroll()
         .track_scroll(scroll);
     for tab in tabs {
-        files = files.child(file_tab(tab, active, cx));
+        files = files.child(file_tab(tab, active, focused, cx));
     }
     for tab in diff_tabs {
-        files = files.child(diff_tab(tab, active, cx));
+        files = files.child(diff_tab(tab, active, focused, cx));
     }
+    // "Split right" acts on the group's active tab; on Chat it is the
+    // session split of User Story 1.
+    let split_id = if main {
+        "split-right".to_string()
+    } else {
+        format!("split-right-{ix}")
+    };
     div()
         .h(size(theme::TAB_BAR_HEIGHT))
         .flex_shrink_0()
@@ -129,27 +138,35 @@ fn tab_bar(
         .border_b_1()
         .border_color(color(theme::BORDER))
         .text_size(size(theme::TEXT_TAB))
-        .child(
-            center_tab(CenterTab::Chat, active, cx)
-                .child(dot(theme::AGENT, theme::DOT_SIZE))
-                .child("Chat")
-                .when_some(chat_drag, draggable)
-                .test_support(),
-        )
-        .child(
-            center_tab(CenterTab::Terminal, active, cx)
-                .child("Terminal")
-                .when_some(terminal_drag, draggable)
-                .test_support(),
-        )
-        .child(
-            center_tab(CenterTab::Graph, active, cx)
-                .child("Git Graph")
-                .test_support(),
-        )
+        .map(|bar| crate::groups_view::bar_drop(bar, ix, cx))
+        .when(main, |bar| {
+            bar.child(
+                center_tab(CenterTab::Chat, active, focused, cx)
+                    .child(dot(theme::AGENT, theme::DOT_SIZE))
+                    .child("Chat")
+                    .when_some(chat_drag, draggable)
+                    .test_support(),
+            )
+            .child(
+                center_tab(CenterTab::Terminal, active, focused, cx)
+                    .child("Terminal")
+                    .when_some(terminal_drag, draggable)
+                    .test_support(),
+            )
+        })
+        .when(graph, |bar| {
+            bar.child(
+                center_tab(CenterTab::Graph, active, focused, cx)
+                    .child("Git Graph")
+                    .map(|tab| {
+                        crate::groups_view::draggable_tab(tab, CenterTab::Graph, "Git Graph")
+                    })
+                    .test_support(),
+            )
+        })
         .when(rebase, |bar| {
             bar.child(
-                center_tab(CenterTab::Rebase, active, cx)
+                center_tab(CenterTab::Rebase, active, focused, cx)
                     .child(icon(
                         IconName::List,
                         theme::ICON_SIZE_SMALL - 1.,
@@ -174,7 +191,7 @@ fn tab_bar(
         })
         .when(settings, |bar| {
             bar.child(
-                center_tab(CenterTab::Settings, active, cx)
+                center_tab(CenterTab::Settings, active, focused, cx)
                     .child("Settings")
                     .child(
                         div()
@@ -204,15 +221,15 @@ fn tab_bar(
                     .gap(size(theme::SPACE_12))
                     .px(size(theme::SPACE_14))
                     .text_color(color(theme::MUTED))
-                    .map(|row| match split {
+                    .map(|row| match split.filter(|_| main) {
                         None => row.child(
                             div()
-                                .id("split-right")
+                                .id(ElementId::Name(split_id.into()))
                                 .cursor_pointer()
                                 .child("Split right")
-                                .on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| this.split_right(cx)),
-                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.split_group_right(ix, window, cx)
+                                }))
                                 .test_support(),
                         ),
                         Some(sidebar) => row
@@ -240,7 +257,7 @@ fn tab_bar(
                                 )
                             }),
                     })
-                    .when(split.is_none(), |row| row.child("+")),
+                    .when(main && split.is_none(), |row| row.child("+")),
             )
         })
 }
@@ -254,7 +271,12 @@ pub(crate) fn draggable(element: Stateful<Div>, drag: DraggedSession) -> Statefu
 
 /// The tab of an open file: its name, a dot while it has unsaved changes,
 /// and a close mark.
-fn file_tab(tab: &TabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
+fn file_tab(
+    tab: &TabInfo,
+    active: CenterTab,
+    focused: bool,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
     let id = tab.id;
     let is_active = active == CenterTab::File(id);
     div()
@@ -279,15 +301,17 @@ fn file_tab(tab: &TabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl I
             theme::MUTED
         }))
         .when(is_active, |this| {
-            this.bg(color(theme::BACKGROUND)).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(size(theme::INDICATOR_THICKNESS))
-                    .bg(color(theme::PRIMARY)),
-            )
+            this.bg(color(theme::BACKGROUND)).when(focused, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(size(theme::INDICATOR_THICKNESS))
+                        .bg(color(theme::PRIMARY)),
+                )
+            })
         })
         .child(
             div()
@@ -310,6 +334,9 @@ fn file_tab(tab: &TabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl I
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.select_doc(id, window, cx)
                 }))
+                .map(|tab_el| {
+                    crate::groups_view::draggable_tab(tab_el, CenterTab::File(id), &tab.label)
+                })
                 .test_support(),
         )
         .child(
@@ -326,7 +353,12 @@ fn file_tab(tab: &TabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl I
 }
 
 /// The tab of an open diff: its label and a close mark.
-fn diff_tab(tab: &DiffTabInfo, active: CenterTab, cx: &mut Context<Shell>) -> impl IntoElement {
+fn diff_tab(
+    tab: &DiffTabInfo,
+    active: CenterTab,
+    focused: bool,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
     let id = tab.id;
     let is_active = active == CenterTab::Diff(id);
     div()
@@ -345,15 +377,17 @@ fn diff_tab(tab: &DiffTabInfo, active: CenterTab, cx: &mut Context<Shell>) -> im
             theme::MUTED
         }))
         .when(is_active, |this| {
-            this.bg(color(theme::BACKGROUND)).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(size(theme::INDICATOR_THICKNESS))
-                    .bg(color(theme::PRIMARY)),
-            )
+            this.bg(color(theme::BACKGROUND)).when(focused, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(size(theme::INDICATOR_THICKNESS))
+                        .bg(color(theme::PRIMARY)),
+                )
+            })
         })
         .child(
             div()
@@ -368,6 +402,9 @@ fn diff_tab(tab: &DiffTabInfo, active: CenterTab, cx: &mut Context<Shell>) -> im
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.select_center(CenterTab::Diff(id), cx)
                 }))
+                .map(|tab_el| {
+                    crate::groups_view::draggable_tab(tab_el, CenterTab::Diff(id), &tab.label)
+                })
                 .test_support(),
         )
         .child(
@@ -385,6 +422,7 @@ fn diff_tab(tab: &DiffTabInfo, active: CenterTab, cx: &mut Context<Shell>) -> im
 fn center_tab(
     tab: CenterTab,
     active: CenterTab,
+    focused: bool,
     cx: &mut Context<Shell>,
 ) -> gpui_kit::Stateful<Div> {
     let is_active = tab == active;
@@ -404,15 +442,17 @@ fn center_tab(
             theme::MUTED
         }))
         .when(is_active, |this| {
-            this.bg(color(theme::BACKGROUND)).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(size(theme::INDICATOR_THICKNESS))
-                    .bg(color(theme::PRIMARY)),
-            )
+            this.bg(color(theme::BACKGROUND)).when(focused, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(size(theme::INDICATOR_THICKNESS))
+                        .bg(color(theme::PRIMARY)),
+                )
+            })
         })
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if tab == CenterTab::Terminal {

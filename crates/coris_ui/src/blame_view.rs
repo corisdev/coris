@@ -1,0 +1,865 @@
+//! Git blame in the editor (`018` User Story 8, `EditorDetails.dc.html`
+//! card 4): the 214 px gutter left of the line numbers, the blame of the
+//! caret's line after its code, and the commit card.
+//!
+//! The editor has no hook for a gutter of this kind, so both are painted
+//! here on canvases, row by row, at the bounds the editor laid its rows out
+//! at (`row_bounds`), which follow scrolling and soft wraps. The blame
+//! itself is `coris_git::Blame`, read off the UI thread.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use coris_git::{Blame, CommitId, GitError, age_ago, compact_age};
+use gpui_kit::component::RopeExt as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::EditorState;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, Font, Hsla,
+    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, TextAlign, TextRun, Window, anchored, canvas, deferred, div, fill, font,
+    point, px, size as gsize,
+};
+
+use crate::diff_view::DiffKey;
+use crate::editor::DocId;
+use crate::theme::{self, color, size};
+use crate::widgets::Fonts;
+use crate::{CenterTab, Shell};
+
+/// The gutter's width and its columns (`EditorDetails.dc.html` card 4).
+pub const GUTTER_WIDTH: f32 = 214.;
+const BAR_WIDTH: f32 = 3.;
+const AUTHOR_WIDTH: f32 = 92.;
+const AGE_WIDTH: f32 = 44.;
+const COLUMN_GAP: f32 = 8.;
+const TEXT_SIZE: f32 = 11.5;
+/// The inline blame starts this far after the end of the code.
+const INLINE_GAP: f32 = 24.;
+/// Edits wait this long before the blame is read again.
+const EDIT_DELAY: Duration = Duration::from_millis(400);
+/// The card stays this long after the pointer leaves the gutter, so it can be
+/// reached.
+const CARD_GRACE: Duration = Duration::from_millis(250);
+
+/// Blame state the shell keeps.
+#[derive(Default)]
+pub struct BlameState {
+    /// The gutter is shown (off by default; saved per workspace).
+    pub gutter: bool,
+    /// The last blame read for each open file, or why there is none.
+    pub docs: HashMap<DocId, Result<Arc<Blame>, String>>,
+    tasks: HashMap<DocId, Task<()>>,
+    /// The commit card, while it is open.
+    pub card: Option<Card>,
+    card_hovered: bool,
+    leave: Option<Task<()>>,
+    /// Repaints the gutter as the active editor scrolls.
+    observed: Option<(DocId, Subscription)>,
+}
+
+/// The commit card over a gutter row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub doc: DocId,
+    pub line: usize,
+    pub at: Point<Pixels>,
+}
+
+/// What the file view needs to draw blame.
+#[derive(Clone)]
+pub struct BlameView {
+    pub blame: Option<Arc<Blame>>,
+    pub gutter: bool,
+    pub card: Option<Card>,
+}
+
+/// Why blame is unavailable, in the words the toolbar shows.
+fn reason(error: &GitError, name: &str) -> String {
+    match error {
+        GitError::NotCommitted(_) => format!("{name} is not committed yet"),
+        GitError::Unsupported => "Blame is not available for this repository".into(),
+        other => other.to_string(),
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn ui_font(mono: bool, cx: &App) -> Font {
+    let fonts = cx.global::<Fonts>();
+    font(if mono {
+        fonts.mono.clone()
+    } else {
+        fonts.ui.clone()
+    })
+}
+
+fn hsla(token: u32) -> Hsla {
+    color(token).into()
+}
+
+/// Paints `text` at `origin` on one row of `height`, in the monospace font
+/// or the interface font.
+fn paint_text(
+    text: impl Into<SharedString>,
+    mono: bool,
+    token: u32,
+    origin: Point<Pixels>,
+    height: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = text.into();
+    if text.is_empty() {
+        return;
+    }
+    let run = TextRun {
+        len: text.len(),
+        font: ui_font(mono, cx),
+        color: hsla(token),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text, px(TEXT_SIZE), &[run], None);
+    let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
+}
+
+/// `text` cut to `chars` characters, with "…" when cut.
+fn clip(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        text.to_owned()
+    } else {
+        let mut out: String = text.chars().take(chars.saturating_sub(1)).collect();
+        out.push('\u{2026}');
+        out
+    }
+}
+
+/// The visible rows with their bounds, as the editor last laid them out.
+fn rows(state: &Entity<EditorState>, cx: &App) -> Vec<(usize, Bounds<Pixels>)> {
+    let state = state.read(cx);
+    let Some(range) = state.visible_row_range() else {
+        return Vec::new();
+    };
+    range
+        .filter_map(|row| state.row_bounds(row).map(|b| (row, b)))
+        .collect()
+}
+
+/// The gutter: a canvas painting each visible row, and the pointer listener
+/// that opens the card.
+pub fn gutter(
+    id: DocId,
+    state: &Entity<EditorState>,
+    blame: Option<Arc<Blame>>,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let paint_state = state.clone();
+    let hover_state = state.clone();
+    div()
+        .id("blame-gutter")
+        .w(size(GUTTER_WIDTH))
+        .h_full()
+        .flex_shrink_0()
+        .border_r_1()
+        .border_color(color(theme::BORDER))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    let Some(blame) = &blame else {
+                        return;
+                    };
+                    let line_height = paint_state.read(cx).line_height().unwrap_or(px(21.));
+                    let now = now();
+                    for (row, row_bounds) in rows(&paint_state, cx) {
+                        let top = row_bounds.top();
+                        let strength = blame.strength(row);
+                        if strength > 0. {
+                            let mut bar = hsla(theme::PRIMARY);
+                            bar.a = strength;
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.left(), top),
+                                    gsize(px(BAR_WIDTH), row_bounds.size.height),
+                                ),
+                                bar,
+                            ));
+                        }
+                        if !blame.starts_run(row) {
+                            continue;
+                        }
+                        let x = bounds.left() + px(BAR_WIDTH + COLUMN_GAP);
+                        match blame.commit(row) {
+                            Some(commit) => {
+                                paint_text(
+                                    clip(&commit.author, 12),
+                                    true,
+                                    theme::MUTED,
+                                    point(x, top),
+                                    line_height,
+                                    window,
+                                    cx,
+                                );
+                                let x = x + px(AUTHOR_WIDTH + COLUMN_GAP);
+                                paint_text(
+                                    compact_age(commit.time, now),
+                                    true,
+                                    theme::SUBTLE,
+                                    point(x, top),
+                                    line_height,
+                                    window,
+                                    cx,
+                                );
+                                paint_text(
+                                    commit.short_id.clone(),
+                                    true,
+                                    theme::SUBTLE,
+                                    point(x + px(AGE_WIDTH + COLUMN_GAP), top),
+                                    line_height,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            None => paint_text(
+                                "Not committed yet",
+                                true,
+                                theme::SUBTLE,
+                                point(x, top),
+                                line_height,
+                                window,
+                                cx,
+                            ),
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            let row = rows(&hover_state, cx)
+                .into_iter()
+                .find(|(_, b)| b.top() <= event.position.y && event.position.y < b.bottom());
+            this.blame_hover(id, row, event.position.x, cx);
+            // The editor's own listener would take it for a move off the
+            // inline text.
+            cx.stop_propagation();
+        }))
+        .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+            if !*hovered {
+                this.blame_leave(window, cx);
+            }
+        }))
+        .test_support()
+        .into_any_element()
+}
+
+/// The blame of the caret's line, after its code in subtle text.
+pub fn inline(state: &Entity<EditorState>, blame: Option<Arc<Blame>>) -> AnyElement {
+    let state = state.clone();
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let Some(blame) = &blame else {
+                return;
+            };
+            let (line, end, height) = {
+                let s = state.read(cx);
+                let line = s.cursor_position().line as usize;
+                let end = s.text().line_end_offset(line);
+                (
+                    line,
+                    s.range_to_bounds(&(end..end)),
+                    s.line_height().unwrap_or(px(21.)),
+                )
+            };
+            let Some(end) = end else {
+                return;
+            };
+            let text = match blame.commit(line) {
+                Some(c) => format!(
+                    "{}, {} \u{b7} {}",
+                    c.author,
+                    age_ago(c.time, now()),
+                    c.summary
+                ),
+                None if blame.is_uncommitted(line) => "Not committed yet".into(),
+                None => return,
+            };
+            let at = point(end.right() + px(INLINE_GAP), end.top());
+            paint_text(text, false, theme::SUBTLE, at, height, window, cx);
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// The commit card: author, hash, summary, age and its three actions.
+pub fn card(card: &Card, blame: &Blame, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let line = card.line;
+    let body = match blame.commit(line) {
+        Some(commit) => {
+            let (id, hash) = (commit.id.clone(), commit.id.0.clone());
+            let action = |el: &'static str, label: &'static str| {
+                div()
+                    .id(el)
+                    .cursor_pointer()
+                    .text_color(color(theme::PRIMARY))
+                    .child(label)
+                    .test_support()
+            };
+            let doc = card.doc;
+            div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_4))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(size(theme::SPACE_8))
+                        .child(
+                            div()
+                                .size(size(theme::DOT_SIZE))
+                                .rounded_full()
+                                .bg(color(theme::PRIMARY)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .child(commit.author.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(Fonts::mono(cx))
+                                .text_color(color(theme::MUTED))
+                                .child(commit.short_id.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(commit.summary.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(age_ago(commit.time, now())),
+                )
+                .child(
+                    div()
+                        .mt(size(theme::SPACE_4))
+                        .flex()
+                        .gap(size(theme::SPACE_12))
+                        .text_size(size(theme::TEXT_SM))
+                        .child(action("blame-open-graph", "Open in Git Graph").on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.blame_open_graph(doc, id.clone(), window, cx)
+                            })
+                        }))
+                        .child(action("blame-show-changes", "Show changes").on_click({
+                            let id = id.clone();
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.blame_show_changes(doc, id.clone(), cx)
+                            })
+                        }))
+                        .child(action("blame-copy-hash", "Copy hash").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(hash.clone()));
+                                this.blame.card = None;
+                                cx.notify();
+                            },
+                        ))),
+                )
+        }
+        None if blame.is_uncommitted(line) => div()
+            .text_color(color(theme::MUTED))
+            .child("Not committed yet"),
+        None => return None,
+    };
+    Some(
+        deferred(
+            anchored().position(card.at).child(
+                div()
+                    .id("blame-card")
+                    .w(size(theme::BLAME_CARD_WIDTH))
+                    .px(size(theme::SPACE_12))
+                    .py(size(theme::SPACE_10))
+                    .rounded(size(theme::RADIUS_POPOVER))
+                    .border_1()
+                    .border_color(color(theme::BORDER_STRONG))
+                    .bg(color(theme::ELEVATED))
+                    .shadow_lg()
+                    .occlude()
+                    .text_size(size(theme::TEXT_BASE))
+                    .text_color(color(theme::FOREGROUND))
+                    .child(body)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        this.blame.card_hovered = *hovered;
+                        if !*hovered {
+                            this.blame.card = None;
+                            cx.notify();
+                        }
+                    }))
+                    .test_support(),
+            ),
+        )
+        .into_any_element(),
+    )
+}
+
+impl Shell {
+    /// What the file view draws for blame of `id`.
+    pub(crate) fn blame_view(&self, id: DocId) -> BlameView {
+        BlameView {
+            blame: self
+                .blame
+                .docs
+                .get(&id)
+                .and_then(|r| r.as_ref().ok().cloned()),
+            gutter: self.blame.gutter,
+            card: self.blame.card.clone().filter(|c| c.doc == id),
+        }
+    }
+
+    /// Why blame is unavailable for `id`, once it was tried.
+    pub(crate) fn blame_unavailable(&self, id: DocId) -> Option<String> {
+        self.blame
+            .docs
+            .get(&id)
+            .and_then(|r| r.as_ref().err().cloned())
+    }
+
+    /// Reads the blame of open file `id` again, after `delay`; a newer call
+    /// replaces a waiting one. The text shown is blamed, unsaved edits
+    /// included (FR-021).
+    pub(crate) fn refresh_blame(&mut self, id: DocId, delay: Duration, cx: &mut Context<Self>) {
+        let (path, buffer) = {
+            let editors = self.editors.read(cx);
+            let Some(doc) = editors.doc(id) else {
+                return;
+            };
+            // The text as shown, so lines changed on disk or in the buffer
+            // since HEAD read "Not committed yet".
+            let buffer = editors.text(id, cx);
+            (doc.path.clone(), buffer)
+        };
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let Some((_, repo, rel)) = self.blame_repo(id, cx) else {
+            self.blame
+                .docs
+                .insert(id, Err(format!("{name} is not in a git repository")));
+            self.blame.tasks.remove(&id);
+            cx.notify();
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let read = cx
+                .background_executor()
+                .spawn(async move { repo.blame(&rel, buffer.as_deref()) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.blame.tasks.remove(&id);
+                if this.editors.read(cx).doc(id).is_none() {
+                    return;
+                }
+                let result = read.map(Arc::new).map_err(|e| reason(&e, &name));
+                this.blame.docs.insert(id, result);
+                cx.notify();
+            })
+            .ok();
+        });
+        self.blame.tasks.insert(id, task);
+    }
+
+    /// The active file changed, or its repository's status was read again:
+    /// its blame is read once it is shown.
+    pub(crate) fn blame_active(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        let CenterTab::File(id) = self.center else {
+            return;
+        };
+        // A read already on its way is not restarted: status reads can come
+        // faster than a large file's blame.
+        let waiting = self.blame.tasks.contains_key(&id);
+        if !waiting && (fresh || !self.blame.docs.contains_key(&id)) {
+            self.refresh_blame(id, Duration::ZERO, cx);
+        }
+        // Repaint the gutter and the inline text as the editor scrolls.
+        if self.blame.observed.as_ref().map(|(d, _)| *d) != Some(id)
+            && let Some(state) = self.editors.read(cx).doc(id).map(|d| d.state.clone())
+        {
+            let sub = cx.observe(&state, |_, _, cx| cx.notify());
+            self.blame.observed = Some((id, sub));
+        }
+    }
+
+    /// A buffer was edited: its blame follows after a pause.
+    pub(crate) fn blame_edited(&mut self, id: DocId, cx: &mut Context<Self>) {
+        if self.blame.docs.contains_key(&id) {
+            self.refresh_blame(id, EDIT_DELAY, cx);
+        }
+    }
+
+    /// Drops the blame of files no longer open.
+    pub(crate) fn blame_prune(&mut self, cx: &App) {
+        let editors = self.editors.read(cx);
+        self.blame.docs.retain(|id, _| editors.doc(*id).is_some());
+        self.blame.tasks.retain(|id, _| editors.doc(*id).is_some());
+        if self
+            .blame
+            .card
+            .as_ref()
+            .is_some_and(|c| editors.doc(c.doc).is_none())
+        {
+            self.blame.card = None;
+        }
+    }
+
+    /// "Toggle File Blame": shows or hides the gutter, for the workspace.
+    pub(crate) fn toggle_file_blame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_doc()
+            && let Some(reason) = self.blame_unavailable(id)
+            && !self.blame.gutter
+        {
+            window.push_notification(Notification::warning(reason), cx);
+            return;
+        }
+        self.blame.gutter = !self.blame.gutter;
+        self.blame.card = None;
+        self.save_layout(cx);
+        cx.notify();
+    }
+
+    /// A pointer move over the code: on the caret line past its end, where
+    /// the inline blame is, it opens the card; elsewhere a card goes.
+    pub(crate) fn blame_hover_code(
+        &mut self,
+        doc: DocId,
+        state: &Entity<EditorState>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let spot = {
+            let s = state.read(cx);
+            let line = s.cursor_position().line as usize;
+            let end = s.text().line_end_offset(line);
+            s.range_to_bounds(&(end..end))
+                .zip(s.row_bounds(line))
+                .map(|(end, row)| (line, end.right() + px(INLINE_GAP), row))
+        };
+        match spot {
+            Some((line, start, row))
+                if position.x >= start && row.top() <= position.y && position.y < row.bottom() =>
+            {
+                self.blame_hover(doc, Some((line, row)), position.x, cx)
+            }
+            _ if self.blame.card.is_some() && self.blame.leave.is_none() => {
+                self.blame_leave(window, cx)
+            }
+            _ => {}
+        }
+    }
+
+    fn blame_hover(
+        &mut self,
+        doc: DocId,
+        row: Option<(usize, Bounds<Pixels>)>,
+        x: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        self.blame.leave = None;
+        let Some((line, bounds)) = row else {
+            return;
+        };
+        let blame = self.blame.docs.get(&doc).and_then(|r| r.as_ref().ok());
+        let known = blame.is_some_and(|b| b.commit(line).is_some() || b.is_uncommitted(line));
+        if !known {
+            return;
+        }
+        // One card per run of lines: it moves only to another commit.
+        let same = self.blame.card.as_ref().is_some_and(|c| {
+            c.doc == doc
+                && blame.is_some_and(|b| {
+                    b.commit(c.line).map(|c| &c.id) == b.commit(line).map(|c| &c.id)
+                })
+        });
+        if same {
+            return;
+        }
+        self.blame.card = Some(Card {
+            doc,
+            line,
+            at: point(x + px(12.), bounds.bottom()),
+        });
+        cx.notify();
+    }
+
+    fn blame_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blame.leave = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(CARD_GRACE).await;
+            this.update(cx, |this, cx| {
+                if !this.blame.card_hovered {
+                    this.blame.card = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// The repository block holding open file `doc`, and the file's path in
+    /// it. Paths are compared resolved, so a symlinked or relative folder
+    /// still matches its repository.
+    fn blame_repo(
+        &self,
+        doc: DocId,
+        cx: &App,
+    ) -> Option<(usize, Arc<dyn coris_git::Repository>, std::path::PathBuf)> {
+        let resolve =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let path = resolve(&self.editors.read(cx).doc(doc)?.path);
+        let git = self.git.read(cx);
+        let (ix, root, block) = git
+            .repos
+            .iter()
+            .enumerate()
+            .map(|(ix, b)| (ix, resolve(&b.root), b))
+            .filter(|(_, root, _)| path.starts_with(root))
+            .max_by_key(|(_, root, _)| root.components().count())?;
+        let rel = path.strip_prefix(&root).ok()?.to_path_buf();
+        Some((ix, block.repo.clone(), rel))
+    }
+
+    fn blame_open_graph(
+        &mut self,
+        doc: DocId,
+        id: CommitId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.blame.card = None;
+        let Some((repo, _, _)) = self.blame_repo(doc, cx) else {
+            return;
+        };
+        self.open_graph(repo, cx);
+        let name = id.0.chars().take(7).collect();
+        self.graph_reveal(id, name, window, cx);
+    }
+
+    fn blame_show_changes(&mut self, doc: DocId, id: CommitId, cx: &mut Context<Self>) {
+        self.blame.card = None;
+        let Some((repo, _, path)) = self.blame_repo(doc, cx) else {
+            return;
+        };
+        let Some((source, root)) = self
+            .git
+            .read(cx)
+            .repos
+            .get(repo)
+            .map(|b| (b.repo.clone(), b.root.clone()))
+        else {
+            return;
+        };
+        let key = DiffKey::CommitFile { root, id, path };
+        let tab = self
+            .diffs
+            .update(cx, |diffs, cx| diffs.open(key, source, cx));
+        self.select_center(CenterTab::Diff(tab), cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, InputEvent as _, Modifiers, MouseMoveEvent, TestAppContext, point, px,
+    };
+
+    use super::clip;
+    use crate::agent_sessions::window_tests::wait_until;
+    use crate::editor::DocId;
+    use crate::files::tests::{Opened, open_proj, write};
+    use crate::git_panel::tests::{click, present, with};
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=Ann", "-c", "user.email=ann@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    fn repo(proj: &Path) {
+        git(proj, &["init", "-q", "-b", "main"]);
+        write(proj, "a.rs", "fn a() {}\nfn b() {}\n");
+        git(proj, &["add", "."]);
+        git(proj, &["commit", "-q", "-m", "add a and b"]);
+    }
+
+    fn blamed(cx: &mut TestAppContext, o: &Opened) -> Option<Result<(), String>> {
+        cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .blame
+                .docs
+                .get(&DocId(1))
+                .map(|r| r.as_ref().map(drop).map_err(Clone::clone))
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_gutter_shows_blame_and_its_card_copies_the_hash(cx: &mut TestAppContext) {
+        let o = open_proj(cx, repo);
+        click(cx, o.window, "files-row-proj-a.rs");
+        wait_until(cx, "the blame", |cx| {
+            // The repository may be found after the file opened.
+            blamed(cx, &o) == Some(Ok(()))
+        });
+        assert!(!present(cx, o.window, "blame-gutter"), "off by default");
+        click(cx, o.window, "blame-toggle");
+        assert!(present(cx, o.window, "blame-gutter"));
+
+        // The pointer over the first row opens the commit card.
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            w.render_frame(cx);
+            let gutter = w.find("blame-gutter").bounds();
+            let state = shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(DocId(1))
+                .unwrap()
+                .state
+                .clone();
+            let row = state.read(cx).row_bounds(0).expect("row 0 is laid out");
+            let at = point(gutter.left() + px(20.), row.top() + px(2.));
+            let event = MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            };
+            w.dispatch_event(event.to_platform_input(), cx);
+        });
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "blame-card"));
+        click(cx, o.window, "blame-copy-hash");
+        let hash = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        assert_eq!(hash.len(), 40, "{hash}");
+
+        // An unsaved line is not committed yet; the others keep their commit.
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(DocId(1))
+                .unwrap()
+                .state
+                .clone()
+        });
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| {
+                s.set_cursor_position(gpui_kit::component::input::Position::new(0, 0), window, cx);
+                s.insert("// new\n", window, cx);
+            })
+        })
+        .unwrap();
+        cx.executor().advance_clock(super::EDIT_DELAY * 2);
+        let shell = o.shell.clone();
+        wait_until(cx, "the blame of the edit", move |cx| {
+            cx.update(|cx| {
+                let s = shell.read(cx);
+                s.blame.docs.get(&DocId(1)).is_some_and(|r| {
+                    r.as_ref()
+                        .is_ok_and(|b| b.is_uncommitted(0) && b.commit(1).is_some())
+                })
+            })
+        });
+
+        // Off again; the choice is saved with the workspace.
+        click(cx, o.window, "blame-toggle");
+        assert!(!present(cx, o.window, "blame-gutter"));
+    }
+
+    #[gpui_kit::test]
+    fn the_inline_blame_opens_the_card_without_the_gutter(cx: &mut TestAppContext) {
+        let o = open_proj(cx, repo);
+        click(cx, o.window, "files-row-proj-a.rs");
+        wait_until(cx, "the blame", |cx| blamed(cx, &o) == Some(Ok(())));
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            w.render_frame(cx);
+            let state = shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(DocId(1))
+                .unwrap()
+                .state
+                .clone();
+            let (end, row) = {
+                let s = state.read(cx);
+                (
+                    s.range_to_bounds(&(9..9)).unwrap(),
+                    s.row_bounds(0).unwrap(),
+                )
+            };
+            let at = point(end.right() + px(40.), row.top() + px(2.));
+            let event = MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            };
+            w.dispatch_event(event.to_platform_input(), cx);
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "blame-gutter"));
+        assert!(present(cx, o.window, "blame-card"));
+    }
+
+    #[gpui_kit::test]
+    fn a_file_outside_git_says_why_it_has_no_blame(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.rs", "x\n"));
+        click(cx, o.window, "files-row-proj-a.rs");
+        wait_until(cx, "the reason", |cx| blamed(cx, &o).is_some());
+        assert_eq!(
+            blamed(cx, &o),
+            Some(Err("a.rs is not in a git repository".into()))
+        );
+        click(cx, o.window, "blame-toggle");
+        assert!(!present(cx, o.window, "blame-gutter"), "it stays off");
+    }
+
+    #[test]
+    fn long_authors_are_cut() {
+        assert_eq!(clip("Ann", 12), "Ann");
+        assert_eq!(clip("Bartholomew Smith", 12), "Bartholomew\u{2026}");
+    }
+}
