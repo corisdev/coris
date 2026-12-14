@@ -58,7 +58,7 @@ added by the milestone that first uses it.
 | Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, for the usage popover) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
-| Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session needs approval off screen or finishes in the background (`014`) | in use |
+| Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
 | Update check | `semver` 1, only inside `coris_workspace::updates`: release order, pre-releases included; the request is the `curl` CLI, run only when the user presses "Check now", so no HTTP or TLS stack is built in | in use |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in

@@ -753,10 +753,10 @@ mod tests {
         assert!(cx.update(|cx| o.shell.read(cx).split.is_none()));
 
         click(cx, o.window, "new-session");
-        click(cx, o.window, "agent-card-fake");
-        click(cx, o.window, "run-terminal");
-        click(cx, o.window, "where-folder");
-        click(cx, o.window, "start-session");
+        crate::agent_sessions::window_tests::pick(cx, &o, "draft-agent", "draft-agent-fake");
+        crate::agent_sessions::window_tests::pick(cx, &o, "draft-run", "draft-run-terminal");
+        crate::agent_sessions::window_tests::pick(cx, &o, "draft-where", "draft-where-folder");
+        crate::agent_sessions::window_tests::send_draft(cx, &o);
         wait_until(cx, "the terminal", |cx| {
             present(cx, o.window, "terminal-view")
         });
@@ -869,10 +869,10 @@ mod tests {
         let o = open_with(cx, Script::new(), "", |_| {});
         let chat = sessions(cx, &o, 1).remove(0);
         click(cx, o.window, "new-session");
-        click(cx, o.window, "agent-card-fake");
-        click(cx, o.window, "run-terminal");
-        click(cx, o.window, "where-folder");
-        click(cx, o.window, "start-session");
+        crate::agent_sessions::window_tests::pick(cx, &o, "draft-agent", "draft-agent-fake");
+        crate::agent_sessions::window_tests::pick(cx, &o, "draft-run", "draft-run-terminal");
+        crate::agent_sessions::window_tests::pick(cx, &o, "draft-where", "draft-where-folder");
+        crate::agent_sessions::window_tests::send_draft(cx, &o);
         wait_until(cx, "the terminal", |cx| {
             present(cx, o.window, "terminal-view")
         });

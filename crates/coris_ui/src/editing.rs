@@ -385,6 +385,7 @@ impl Shell {
                 line: editors.cursor_line(doc.id, cx),
                 group,
                 shown: self.group_active(group) == tab,
+                pinned: doc.pinned,
             });
         }
         layout.groups = (self.groups.len() > 1).then(|| self.groups.layout());
@@ -409,6 +410,9 @@ impl Shell {
                 }
                 editors.set_pending_line(id, tab.line);
                 editors.set_preview(id, preview, cx);
+                if tab.pinned {
+                    editors.set_pinned(id, true, cx);
+                }
                 Some(id)
             });
             ids.push(id);

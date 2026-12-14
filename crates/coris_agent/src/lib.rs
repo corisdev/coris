@@ -243,26 +243,18 @@ pub enum NoticeKind {
     Failed,
 }
 
-/// Whether moving from `prev` to `next` deserves a system notification: a
-/// session that needs approval while it is not on screen, or a turn that
-/// ends (back to Idle, or Done) or fails while the window is in the
-/// background.
-pub fn notice_for(
-    prev: &SessionState,
-    next: &SessionState,
-    on_screen: bool,
-    window_active: bool,
-) -> Option<NoticeKind> {
+/// What moving from `prev` to `next` is worth a system notification for:
+/// a request for permission, a turn that ends (back to Idle, or Done) or a
+/// failure. Whether it is shown is the user's setting (`014` FR-012).
+pub fn notice_for(prev: &SessionState, next: &SessionState) -> Option<NoticeKind> {
     match (prev, next) {
         (SessionState::NeedsApproval, SessionState::NeedsApproval) => None,
-        (_, SessionState::NeedsApproval) if !on_screen => Some(NoticeKind::Approval),
-        (prev, SessionState::Idle | SessionState::Done)
-            if prev.is_live_turn() && !window_active =>
-        {
+        (_, SessionState::NeedsApproval) => Some(NoticeKind::Approval),
+        (prev, SessionState::Idle | SessionState::Done) if prev.is_live_turn() => {
             Some(NoticeKind::Finished)
         }
         (SessionState::Failed { .. }, SessionState::Failed { .. }) => None,
-        (_, SessionState::Failed { .. }) if !window_active => Some(NoticeKind::Failed),
+        (_, SessionState::Failed { .. }) => Some(NoticeKind::Failed),
         _ => None,
     }
 }
@@ -489,6 +481,10 @@ pub struct SessionInfo {
     /// history, from which it opens again.
     #[serde(default)]
     pub closed: bool,
+    /// Marked as done by the user: listed in the sidebar's Done group
+    /// until it is used again (`027` FR-027). Never sent to the agent.
+    #[serde(default)]
+    pub done: bool,
     /// The commands and skills the agent last offered for the session.
     #[serde(default)]
     pub commands: Vec<SlashCommand>,
@@ -711,37 +707,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn notices_follow_the_state_and_what_is_on_screen() {
+    fn notices_follow_the_state() {
         use SessionState::*;
         let failed = || Failed { reason: "x".into() };
         let n = notice_for;
-        assert_eq!(
-            n(&Running, &NeedsApproval, false, true),
-            Some(NoticeKind::Approval)
-        );
-        assert_eq!(
-            n(&Idle, &NeedsApproval, false, false),
-            Some(NoticeKind::Approval)
-        );
-        assert_eq!(n(&Running, &NeedsApproval, true, true), None);
-        assert_eq!(n(&NeedsApproval, &NeedsApproval, false, false), None);
-        assert_eq!(n(&Running, &Idle, true, false), Some(NoticeKind::Finished));
-        assert_eq!(n(&Running, &Done, false, false), Some(NoticeKind::Finished));
-        assert_eq!(
-            n(&NeedsApproval, &Idle, false, false),
-            Some(NoticeKind::Finished)
-        );
-        assert_eq!(n(&Running, &Idle, false, true), None);
-        assert_eq!(n(&Starting, &Idle, false, false), None);
-        assert_eq!(n(&Idle, &Done, false, false), None);
-        assert_eq!(n(&Done, &Done, false, false), None);
-        assert_eq!(
-            n(&Running, &failed(), false, false),
-            Some(NoticeKind::Failed)
-        );
-        assert_eq!(n(&Running, &failed(), false, true), None);
-        assert_eq!(n(&failed(), &failed(), false, false), None);
-        assert_eq!(n(&Idle, &Running, false, false), None);
+        assert_eq!(n(&Running, &NeedsApproval), Some(NoticeKind::Approval));
+        assert_eq!(n(&Idle, &NeedsApproval), Some(NoticeKind::Approval));
+        assert_eq!(n(&NeedsApproval, &NeedsApproval), None);
+        assert_eq!(n(&Running, &Idle), Some(NoticeKind::Finished));
+        assert_eq!(n(&Running, &Done), Some(NoticeKind::Finished));
+        assert_eq!(n(&NeedsApproval, &Idle), Some(NoticeKind::Finished));
+        assert_eq!(n(&Starting, &Idle), None);
+        assert_eq!(n(&Idle, &Done), None);
+        assert_eq!(n(&Done, &Done), None);
+        assert_eq!(n(&Running, &failed()), Some(NoticeKind::Failed));
+        assert_eq!(n(&failed(), &failed()), None);
+        assert_eq!(n(&Idle, &Running), None);
     }
 
     #[test]
@@ -777,6 +758,7 @@ mod tests {
             commands: vec![],
             title_set_by_user: false,
             read_only: false,
+            done: false,
             queue: Default::default(),
             caps: Default::default(),
         };

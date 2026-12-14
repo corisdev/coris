@@ -562,6 +562,7 @@ impl AgentSessions {
             changes: Default::default(),
             title_set_by_user: false,
             read_only: false,
+            done: false,
             queue: Default::default(),
             caps: Default::default(),
             modes: Default::default(),
@@ -1218,6 +1219,8 @@ impl AgentSessions {
             self.ensure_process(&agent, &dir, cx)?;
             let session = self.session_mut(id).expect("looked up above");
             session.rebase();
+            // Used again: back to its folder group (`027` US8.5).
+            let was_done = std::mem::take(&mut session.info.done);
             session.info.connected = true;
             session.info.state = SessionState::Starting;
             let resume = session.info.agent_session_id.clone();
@@ -1227,6 +1230,9 @@ impl AgentSessions {
             self.processes[&agent]
                 .0
                 .open_after(id.clone(), dir, resume, turn, replay);
+            if was_done {
+                self.dirty.insert(id.clone());
+            }
             if let Some(session) = self.session(id) {
                 self.send_policy(&session.info);
             }
@@ -1325,6 +1331,7 @@ impl AgentSessions {
             changes: Default::default(),
             title_set_by_user: false,
             read_only: false,
+            done: false,
             queue: Default::default(),
             caps: Default::default(),
             modes: Default::default(),
@@ -1450,6 +1457,19 @@ impl AgentSessions {
         }
         self.dirty.insert(id.clone());
         cx.notify();
+    }
+
+    /// Mark as done: ends the session as [`Self::end`] does when it is
+    /// still open, and moves it to the sidebar's Done group (`027` US8).
+    pub fn mark_done(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        if self.session(id).is_some_and(|s| !s.info.state.is_ended()) {
+            self.end(id, cx);
+        }
+        if let Some(session) = self.session_mut(id) {
+            session.info.done = true;
+            self.dirty.insert(id.clone());
+            cx.notify();
+        }
     }
 
     /// A terminal session's program ended.
@@ -2367,6 +2387,46 @@ impl crate::Shell {
 
     /// Remove worktree: confirmed, refused while it has changes; the branch
     /// is kept (US4.8, FR-014).
+    /// Mark as done (`027` US8): a session in the middle of a turn asks
+    /// first, since marking it ends the session.
+    pub(crate) fn mark_session_done(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((title, live)) = self
+            .agents
+            .read(cx)
+            .session(id)
+            .map(|s| (s.info.title.clone(), s.info.state.is_live_turn()))
+        else {
+            return;
+        };
+        if !live {
+            self.agents.update(cx, |a, cx| a.mark_done(id, cx));
+            return;
+        }
+        let (shell, id) = (cx.entity().downgrade(), id.clone());
+        crate::dialog::destructive(
+            crate::dialog::Destructive {
+                title: "Mark as done?".into(),
+                names: vec![title.into()],
+                consequence: " is still working. Marking it done ends the session.".into(),
+                confirm: "Mark as done".into(),
+                on_confirm: Rc::new(move |_, cx| {
+                    shell
+                        .update(cx, |this, cx| {
+                            this.agents.update(cx, |a, cx| a.mark_done(&id, cx))
+                        })
+                        .ok();
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
     fn confirm_remove_worktree(
         &mut self,
         id: &SessionId,
@@ -2440,38 +2500,73 @@ impl crate::Shell {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::AppContext as _;
-        use gpui_kit::component::WindowExt as _;
-        use gpui_kit::{ParentElement as _, Styled as _};
-        let cards = crate::new_session::agent_cards(self, cx);
-        let folders = crate::new_session::folder_choices(self, cx);
-        let selected_folder = self
+        let folder = self
             .agents
             .read(cx)
             .selected()
             .map(|s| s.info.folder.clone());
-        let folder = selected_folder
-            .and_then(|f| folders.iter().position(|c| c.root == f))
-            .unwrap_or(0);
-        let first = folders.first().map(|f| f.root.clone());
-        let settings = self.settings.resolve(first.as_deref()).sessions;
-        let shell = cx.entity().downgrade();
-        let dialog = cx.new(|cx| {
-            crate::new_session::NewSession::new(shell, cards, folders, folder, settings, window, cx)
-        });
-        let focus = gpui_kit::Focusable::focus_handle(dialog.read(cx).task.read(cx), cx);
-        window.open_dialog(cx, move |d, _, _| {
-            d.w(crate::theme::size(crate::theme::NEW_SESSION_WIDTH))
-                .p_0()
-                .close_button(false)
-                .bg(crate::theme::color(crate::theme::PANEL))
-                .child(dialog.clone())
-        });
-        window.focus(&focus, cx);
+        self.open_draft(folder, window, cx);
     }
 
-    /// Start session from the dialog: a worktree first when asked, then the
-    /// session. Any failure keeps the dialog open and creates nothing.
+    /// Opens the new session draft (`027` US1b), or brings back the one
+    /// already open, with `folder` chosen when given. Nothing is created
+    /// on disk and no adapter starts (FR-025).
+    pub(crate) fn open_draft(
+        &mut self,
+        folder: Option<std::path::PathBuf>,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::AppContext as _;
+        let draft = match self.draft.clone() {
+            Some(draft) => draft,
+            None => {
+                let cards = crate::new_session::agent_cards(self, cx);
+                let folders = crate::new_session::folder_choices(self, cx);
+                let first = folders.first().map(|f| f.root.clone());
+                let settings = self.settings.resolve(first.as_deref()).sessions;
+                let shell = cx.entity().downgrade();
+                let draft = cx.new(|cx| {
+                    crate::new_session::NewSession::new(
+                        shell, cards, folders, 0, settings, window, cx,
+                    )
+                });
+                cx.observe(&draft, |_, _, cx| cx.notify()).detach();
+                self.draft = Some(draft.clone());
+                draft
+            }
+        };
+        if let Some(folder) = folder {
+            draft.update(cx, |d, cx| {
+                if let Some(index) = d.folders.iter().position(|f| f.root == folder)
+                    && index != d.folder
+                {
+                    d.pick_folder(index, window, cx);
+                }
+            });
+        }
+        self.agents.update(cx, |a, cx| a.set_selected(None, cx));
+        self.session_menu = None;
+        self.select_center(crate::CenterTab::Chat, cx);
+        let focus = gpui_kit::Focusable::focus_handle(draft.read(cx).task.read(cx), cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Discards the draft without a question: nothing was created (US1b.11).
+    pub(crate) fn close_draft(&mut self, cx: &mut Context<Self>) {
+        self.draft = None;
+        cx.notify();
+    }
+
+    /// The draft shows in the Chat tab while no session is selected.
+    pub(crate) fn draft_shown(&self, cx: &gpui_kit::App) -> bool {
+        self.draft.is_some() && self.agents.read(cx).selected_id().is_none()
+    }
+
+    /// Start session from the draft: a worktree first, or the folder's
+    /// branch switched, when asked, then the session. Any failure keeps the
+    /// draft and creates nothing (US1b.12).
     pub(crate) fn start_session_request(
         &mut self,
         request: crate::new_session::Request,
@@ -2481,8 +2576,11 @@ impl crate::Shell {
     ) {
         use coris_git::Repository as _;
         let Some((branch, base, path)) = request.worktree.clone() else {
+            if let Some(target) = request.switch_to.clone() {
+                return self.switch_then_start(request, target, dialog, window, cx);
+            }
             let workdir = SessionWorkdir::Project(request.folder.clone());
-            // The dialog's own update is still running: finish on the next
+            // The draft's own update is still running: finish on the next
             // turn of the loop.
             cx.spawn_in(window, async move |this, cx| {
                 this.update_in(cx, |this, window, cx| {
@@ -2562,6 +2660,59 @@ impl crate::Shell {
         .detach();
     }
 
+    /// "Folder itself" on another branch: the working copy switches first,
+    /// through the git CLI, after the trust check; a refused switch (local
+    /// changes, a hook) keeps the draft with git's message.
+    fn switch_then_start(
+        &mut self,
+        request: crate::new_session::Request,
+        target: String,
+        dialog: gpui_kit::WeakEntity<crate::new_session::NewSession>,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use coris_git::Repository as _;
+        if !self.state.is_trusted(&request.folder).unwrap_or(false) {
+            cx.defer_in(window, move |_, _, cx| {
+                dialog
+                    .update(cx, |d, cx| {
+                        d.failed("Trust the folder to switch its branch.".into(), cx)
+                    })
+                    .ok();
+            });
+            return;
+        }
+        let folder = request.folder.clone();
+        let task = cx.background_executor().spawn(async move {
+            coris_git::GitRepository::open(&folder).and_then(|repo| {
+                repo.switch(&coris_git::BranchChoice {
+                    name: target,
+                    remote: false,
+                    current: false,
+                    upstream: None,
+                    time: None,
+                })
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    this.sync_git(window, cx);
+                    let workdir = SessionWorkdir::Project(request.folder.clone());
+                    this.finish_start(request, workdir, dialog, window, cx)
+                }
+                Err(error) => {
+                    dialog
+                        .update(cx, |d, cx| d.failed(error.to_string(), cx))
+                        .ok();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn finish_start(
         &mut self,
         request: crate::new_session::Request,
@@ -2570,7 +2721,6 @@ impl crate::Shell {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::component::WindowExt as _;
         let name = self
             .agents
             .read(cx)
@@ -2592,8 +2742,18 @@ impl crate::Shell {
             .update(cx, |agents, cx| agents.start(start, composer, cx));
         match result {
             Ok(id) => {
-                window.close_dialog(cx);
+                self.draft = None;
                 self.select_center(crate::CenterTab::Chat, cx);
+                // The draft's composer is gone: typing goes on in the chat.
+                let composer = self
+                    .agents
+                    .read(cx)
+                    .session(&id)
+                    .map(|s| s.composer.clone());
+                if let Some(composer) = composer {
+                    let focus = gpui_kit::Focusable::focus_handle(composer.read(cx), cx);
+                    window.focus(&focus, cx);
+                }
                 if run_mode == RunMode::Terminal {
                     let task = request.task.trim().to_owned();
                     self.open_cli_terminal(&id, (!task.is_empty()).then_some(task), window, cx);
@@ -3086,16 +3246,37 @@ pub(crate) mod window_tests {
         cx.run_until_parked();
     }
 
-    /// New session → Fake → in the folder → the task → Start.
+    /// Opens `picker`'s menu on the draft and picks `item`.
+    pub(crate) fn pick(cx: &mut TestAppContext, o: &Opened, picker: &str, item: &str) {
+        click(cx, o.window, picker);
+        click(cx, o.window, item);
+    }
+
+    /// Sends the draft: the send button with a task, or the draft's own
+    /// start without one (an idle session, as tests need).
+    pub(crate) fn send_draft(cx: &mut TestAppContext, o: &Opened) {
+        let draft = cx.update(|cx| o.shell.read(cx).draft.clone().expect("a draft"));
+        let empty = cx.update(|cx| draft.read(cx).task.read(cx).value().trim().is_empty());
+        if empty {
+            with(cx, o.window, |w, cx| {
+                draft.update(cx, |d, cx| d.start(w, cx))
+            });
+            cx.run_until_parked();
+        } else {
+            click(cx, o.window, "draft-send");
+        }
+    }
+
+    /// New session → Fake → in the folder → the task → send.
     pub(crate) fn start(cx: &mut TestAppContext, o: &Opened, task: &str) -> SessionId {
         click(cx, o.window, "new-session");
-        assert!(present(cx, o.window, "new-session-dialog"));
-        click(cx, o.window, "agent-card-fake");
-        click(cx, o.window, "where-folder");
+        assert!(present(cx, o.window, "new-session-draft"));
+        pick(cx, o, "draft-agent", "draft-agent-fake");
+        pick(cx, o, "draft-where", "draft-where-folder");
         type_task(cx, o.window, task);
-        click(cx, o.window, "start-session");
-        wait_until(cx, "the dialog to close", |cx| {
-            !present(cx, o.window, "new-session-dialog")
+        send_draft(cx, o);
+        wait_until(cx, "the draft to become a session", |cx| {
+            !present(cx, o.window, "new-session-draft")
         });
         selected(cx, o)
     }
@@ -3129,7 +3310,7 @@ pub(crate) mod window_tests {
     }
 
     #[gpui_kit::test]
-    fn the_dialog_lists_agents_and_starts_a_streaming_session(cx: &mut TestAppContext) {
+    fn the_draft_lists_agents_and_starts_a_streaming_session(cx: &mut TestAppContext) {
         let o = open_with(cx, streaming(), "", |_| {});
         click(cx, o.window, "new-session");
         // The built-ins are not on this PATH: dimmed, not selectable.
@@ -3142,10 +3323,18 @@ pub(crate) mod window_tests {
                 .unwrap()
                 .is_found()
         }));
-        assert!(present(cx, o.window, "agent-card-claude-code"));
+        click(cx, o.window, "draft-agent");
+        assert!(present(cx, o.window, "draft-agent-claude-code"));
         assert!(!present(cx, o.window, "agent-install-claude-code"));
-        click(cx, o.window, "new-session-cancel");
-        assert!(!present(cx, o.window, "new-session-dialog"));
+        click(cx, o.window, "draft-agent-claude-code");
+        assert!(
+            present(cx, o.window, "draft-menu"),
+            "a missing agent is not picked"
+        );
+        click(cx, o.window, "draft-agent");
+        assert!(!present(cx, o.window, "draft-menu"));
+        click(cx, o.window, "draft-close");
+        assert!(!present(cx, o.window, "new-session-draft"));
 
         let id = start(cx, &o, "hello");
         assert!(present(cx, o.window, &format!("session-{}", id.0)));
@@ -3165,22 +3354,125 @@ pub(crate) mod window_tests {
         assert_eq!(cx.update(|cx| agents_entity.read(cx).running_count()), 0);
     }
 
+    /// US1b.1, US1b.11, FR-025: without an agent nothing starts; a draft
+    /// creates nothing and closes without a question.
     #[gpui_kit::test]
-    fn escape_closes_the_dialog_and_no_agent_means_no_start(cx: &mut TestAppContext) {
+    fn no_agent_means_no_start_and_a_closed_draft_leaves_nothing(cx: &mut TestAppContext) {
         let o = open_proj(cx, |_| {});
         click(cx, o.window, "new-session");
         assert!(present(cx, o.window, "new-session-summary"));
-        click(cx, o.window, "start-session");
-        assert!(present(cx, o.window, "new-session-dialog"));
+        assert!(present(cx, o.window, "session-draft"));
+        type_task(cx, o.window, "do it");
+        click(cx, o.window, "draft-send");
+        assert!(present(cx, o.window, "new-session-draft"));
         let agents = agents(cx, &o);
         assert!(cx.update(|cx| agents.read(cx).sessions().is_empty()));
-        with(cx, o.window, |w, cx| w.press("escape", cx));
+        click(cx, o.window, "draft-close");
+        assert!(!present(cx, o.window, "new-session-draft"));
+        assert!(!present(cx, o.window, "session-draft"));
+        assert!(cx.update(|cx| agents.read(cx).sessions().is_empty()));
+    }
+
+    /// US1b.2, US1b.3, US1b.9: a folder's own "+" opens the draft there,
+    /// its row follows the folder, one menu is open at a time and the line
+    /// under the composer says the choice.
+    #[gpui_kit::test]
+    fn a_folder_plus_opens_the_draft_there_and_the_row_follows(cx: &mut TestAppContext) {
+        let o = crate::general_view::tests::open_two(cx, "", serde_json::json!({}), "");
+        let other = cx.update(|cx| o.shell.read(cx).workspace.projects[1].root.clone());
+        with(cx, o.window, |w, cx| w.hover("session-group-1", cx));
         cx.run_until_parked();
-        assert!(!present(cx, o.window, "new-session-dialog"));
-        // The close button does the same.
+        click(cx, o.window, "session-group-new-1");
+        assert!(present(cx, o.window, "new-session-draft"));
+        let root = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let draft = o.shell.read(cx).draft.clone().unwrap();
+                draft.read(cx).folder_root().cloned()
+            })
+        };
+        assert_eq!(root(cx), Some(other));
+        let below = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, _| {
+                w.find("session-draft").bounds().top() > w.find("session-group-1").bounds().top()
+            })
+        };
+        assert!(below(cx));
+        click(cx, o.window, "draft-folder");
+        click(cx, o.window, "draft-where");
+        assert!(present(cx, o.window, "draft-where-folder"));
+        assert!(
+            !present(cx, o.window, "draft-folder-0"),
+            "one menu at a time"
+        );
+        click(cx, o.window, "draft-where-folder");
+        pick(cx, &o, "draft-folder", "draft-folder-0");
+        let proj = cx.update(|cx| o.shell.read(cx).workspace.projects[0].root.clone());
+        assert_eq!(root(cx), Some(proj));
+        assert!(!below(cx), "the row moved to the first folder");
+        let place = cx.update(|cx| o.shell.read(cx).draft.clone().unwrap().read(cx).place);
+        assert_eq!(place, crate::new_session::Where::Folder);
+        // The sidebar row brings the draft back after another tab.
+        click(cx, o.window, "center-tab-Terminal");
+        click(cx, o.window, "session-draft");
+        assert!(present(cx, o.window, "new-session-draft"));
+        with(cx, o.window, |w, cx| w.hover("session-draft", cx));
+        cx.run_until_parked();
+        click(cx, o.window, "session-draft-close");
+        assert!(!present(cx, o.window, "session-draft"));
+    }
+
+    /// US1b.10: Enter sends the first message and the draft becomes the
+    /// session; "Folder itself" on another branch switches it first.
+    #[gpui_kit::test]
+    fn enter_starts_the_session_on_the_branch_picked_for_the_folder(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt("*", vec![Step::say("m1", &["Done."])]);
+        let o = open_with(cx, script, "", |proj| {
+            repo(proj);
+            git(proj, &["branch", "feature"]);
+        });
+        let proj = o.proj();
+        cx.update(|cx| o.shell.read(cx).state.set_trusted(&proj, true).unwrap());
         click(cx, o.window, "new-session");
-        click(cx, o.window, "new-session-close");
-        assert!(!present(cx, o.window, "new-session-dialog"));
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        pick(cx, &o, "draft-where", "draft-where-folder");
+        pick(cx, &o, "draft-branch", "draft-branch-feature");
+        let detail = cx.update(|cx| {
+            let draft = o.shell.read(cx).draft.clone().unwrap();
+            draft.read(cx).row_detail()
+        });
+        assert_eq!(detail, "Fake \u{b7} feature");
+        let summary = cx.update(|cx| {
+            let draft = o.shell.read(cx).draft.clone().unwrap();
+            draft.read(cx).summary(cx)
+        });
+        assert_eq!(
+            summary,
+            "Fake in proj, as chat, in your working copy on feature"
+        );
+        let draft = cx.update(|cx| o.shell.read(cx).draft.clone().unwrap());
+        let task = cx.update(|cx| draft.read(cx).task.clone());
+        with(cx, o.window, |w, cx| {
+            let handle = gpui_kit::Focusable::focus_handle(task.read(cx), cx);
+            w.focus(&handle, cx);
+        });
+        type_task(cx, o.window, "go");
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        cx.run_until_parked();
+        wait_until(cx, "the session", |cx| {
+            !present(cx, o.window, "new-session-draft")
+        });
+        let id = selected(cx, &o);
+        wait_idle(cx, &o, &id);
+        assert!(
+            matches!(&entries(cx, &o, &id)[0], Entry::User { message, .. } if message.text == "go")
+        );
+        let head = std::process::Command::new("git")
+            .args(["branch", "--show-current"])
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "feature");
+        assert!(!present(cx, o.window, "session-draft"));
     }
 
     #[gpui_kit::test]
@@ -3643,8 +3935,12 @@ pub(crate) mod window_tests {
         wait_until(cx, "the second turn", |cx| {
             state(cx, &o, &id).is_live_turn()
         });
+        // Esc in an empty composer leaves the turn running; Stop ends it.
         focus_composer(cx, &o, &id);
         with(cx, o.window, |w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert!(state(cx, &o, &id).is_live_turn());
+        click(cx, o.window, "composer-send");
         wait_idle(cx, &o, &id);
 
         click(cx, o.window, &format!("session-{}", id.0));
@@ -3771,8 +4067,7 @@ pub(crate) mod window_tests {
             matches!(entries(cx, &o, &id).last(), Some(Entry::Agent { .. }))
         });
         assert!(!present(cx, o.window, "chat-status"));
-        focus_composer(cx, &o, &id);
-        with(cx, o.window, |w, cx| w.press("escape", cx));
+        click(cx, o.window, "composer-send");
         wait_idle(cx, &o, &id);
         send(cx, &o, &id, "ask");
         wait_until(cx, "the card", |cx| {
@@ -4258,10 +4553,10 @@ pub(crate) mod window_tests {
     fn terminal_mode_opens_the_cli_in_a_terminal_tab(cx: &mut TestAppContext) {
         let o = open_with(cx, Script::new(), "", |_| {});
         click(cx, o.window, "new-session");
-        click(cx, o.window, "agent-card-fake");
-        click(cx, o.window, "run-terminal");
-        click(cx, o.window, "where-folder");
-        click(cx, o.window, "start-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        pick(cx, &o, "draft-run", "draft-run-terminal");
+        pick(cx, &o, "draft-where", "draft-where-folder");
+        send_draft(cx, &o);
         wait_until(cx, "the terminal", |cx| {
             present(cx, o.window, "terminal-view")
         });
@@ -4394,24 +4689,25 @@ pub(crate) mod window_tests {
         let proj = o.proj();
         cx.update(|cx| shell.read(cx).state.set_trusted(&proj, true).unwrap());
 
-        // An invalid name keeps the dialog open and creates nothing.
         click(cx, o.window, "new-session");
-        click(cx, o.window, "agent-card-fake");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
         type_task(cx, o.window, "one");
+        click(cx, o.window, "draft-branch");
         assert!(present(cx, o.window, "branch-field"));
-        click(cx, o.window, "start-session");
-        wait_until(cx, "the dialog to close", |cx| {
-            !present(cx, o.window, "new-session-dialog")
+        click(cx, o.window, "draft-branch");
+        click(cx, o.window, "draft-send");
+        wait_until(cx, "the draft to become a session", |cx| {
+            !present(cx, o.window, "new-session-draft")
         });
         let first = selected(cx, &o);
         wait_idle(cx, &o, &first);
 
         click(cx, o.window, "new-session");
-        click(cx, o.window, "agent-card-fake");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
         type_task(cx, o.window, "two");
-        click(cx, o.window, "start-session");
-        wait_until(cx, "the dialog to close", |cx| {
-            !present(cx, o.window, "new-session-dialog")
+        click(cx, o.window, "draft-send");
+        wait_until(cx, "the draft to become a session", |cx| {
+            !present(cx, o.window, "new-session-draft")
         });
         let second = selected(cx, &o);
         wait_idle(cx, &o, &second);
@@ -4427,18 +4723,17 @@ pub(crate) mod window_tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&status.stdout).trim().is_empty());
 
-        // The same name again is refused under the branch field.
+        // The same name again is refused and the draft stays.
         click(cx, o.window, "new-session");
-        click(cx, o.window, "agent-card-fake");
-        let dialog_branch = "agent/one";
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        click(cx, o.window, "draft-branch");
         with(cx, o.window, |w, cx| w.click("branch-field", cx));
         with(cx, o.window, |w, cx| w.press("cmd-a", cx));
-        type_task(cx, o.window, dialog_branch);
-        click(cx, o.window, "start-session");
+        type_task(cx, o.window, "agent/one");
+        send_draft(cx, &o);
         assert!(present(cx, o.window, "new-session-error"));
-        assert!(present(cx, o.window, "new-session-dialog"));
-        with(cx, o.window, |w, cx| w.press("escape", cx));
-        cx.run_until_parked();
+        assert!(present(cx, o.window, "new-session-draft"));
+        click(cx, o.window, "draft-close");
 
         // Remove worktree: refused while dirty, then done; the branch stays.
         let agents = agents(cx, &o);
@@ -5735,6 +6030,84 @@ pub(crate) mod window_tests {
         click(cx, o.window, "session-group-0");
         assert!(present(cx, o.window, &row(&first)));
         assert!(present(cx, o.window, &row(&second)));
+    }
+
+    /// `027` US8: Mark as done moves a session to the folded Done group,
+    /// the flag survives a restart, and a new message brings it back.
+    #[gpui_kit::test]
+    fn mark_as_done_moves_a_session_to_the_done_group_until_it_is_used(cx: &mut TestAppContext) {
+        let script = streaming().on_prompt("more", vec![Step::say("m2", &["More."])]);
+        let o = open_with(cx, script, "", |_| {});
+        let first = start(cx, &o, "hello");
+        wait_idle(cx, &o, &first);
+        let second = start(cx, &o, "");
+        wait_idle(cx, &o, &second);
+        let row = |id: &SessionId| format!("session-{}", id.0);
+        let done_row = |id: &SessionId| format!("session-done-{}", id.0);
+        assert!(!present(cx, o.window, "session-group-done"));
+
+        click(cx, o.window, &row(&first));
+        click(cx, o.window, "session-mark-done");
+        let agents_entity = agents(cx, &o);
+        let info = |cx: &mut TestAppContext, id: &SessionId| {
+            cx.update(|cx| agents_entity.read(cx).session(id).unwrap().info.clone())
+        };
+        assert!(info(cx, &first).done);
+        assert_eq!(info(cx, &first).state, SessionState::Done, "ended");
+        assert!(!present(cx, o.window, &row(&first)), "left its folder");
+        assert!(present(cx, o.window, &row(&second)));
+        assert!(present(cx, o.window, "session-group-done"));
+        assert!(!present(cx, o.window, &done_row(&first)), "folded at first");
+        assert!(!present(cx, o.window, "session-mark-done"));
+
+        click(cx, o.window, "session-group-done");
+        click(cx, o.window, &row(&second));
+        click(cx, o.window, &done_row(&first));
+        assert_eq!(selected(cx, &o), first);
+
+        // A restart keeps the flag.
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.flush_sessions(cx)));
+        cx.update(|cx| {
+            agents_entity.update(cx, |a, _| {
+                a.shutdown_all();
+                a.sessions.clear();
+                a.selected = None;
+            })
+        });
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.restore_sessions(w, cx))
+        });
+        cx.run_until_parked();
+        assert!(info(cx, &first).done);
+        assert!(present(cx, o.window, &done_row(&first)));
+
+        click(cx, o.window, &done_row(&first));
+        send(cx, &o, &first, "more");
+        wait_idle(cx, &o, &first);
+        assert!(!info(cx, &first).done, "used again");
+        assert!(present(cx, o.window, &row(&first)));
+        assert!(!present(cx, o.window, "session-group-done"));
+    }
+
+    /// `027` US8.3: a session in the middle of a turn asks first.
+    #[gpui_kit::test]
+    fn marking_a_running_session_done_asks_first(cx: &mut TestAppContext) {
+        let script =
+            Script::new().on_prompt("wait", vec![Step::say("w", &["Waiting"]), Step::WaitCancel]);
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "wait");
+        wait_until(cx, "the turn", |cx| state(cx, &o, &id).is_live_turn());
+        click(cx, o.window, "session-mark-done");
+        assert!(present(cx, o.window, "dialog-confirm"));
+        let agents_entity = agents(cx, &o);
+        let done = |cx: &mut TestAppContext| {
+            cx.update(|cx| agents_entity.read(cx).session(&id).unwrap().info.done)
+        };
+        assert!(!done(cx), "nothing happens before the answer");
+        click(cx, o.window, "dialog-confirm");
+        assert!(done(cx));
+        assert_eq!(state(cx, &o, &id), SessionState::Done);
     }
 
     #[gpui_kit::test]

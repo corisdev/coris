@@ -268,6 +268,14 @@ description: "Task list for the General page of Settings"
 - [X] T027 Spec bookkeeping in `specs/014-settings-general/spec.md`: set Status to Implemented, complete "Deviations from the design" with anything changed while building, and tick `checklists/requirements.md` items still valid.
 - [X] T028 Run the gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Fix every failure.
 
+
+---
+
+## Phase 8: User Story 5, system notifications per event (P2)
+
+- [X] T029 [US5] `NotificationSettings.needs_you`, `finished`, `failed` as `NotifyWhen` (Always / Background / Never, default Background) with `NotifyWhen::allows` in `crates/coris_settings/src/lib.rs`; `coris_agent::notice_for` keeps only which transition is an event; unit tests (FR-012)
+- [X] T030 [US5] In `crates/coris_ui/src/general_view.rs` the rows "Agent needs you", "Agent finished a turn", "Agent failed" with dropdown chips writing `notifications.*`; the notice "<agent> needs your approval" / "finished a turn" / "failed" over the session title and one line of the request (FR-014); "Allow once" and "Open" on Linux, answered through `Shell::notice_action`, which answers only a pending request (FR-013); window tests for the rows, the content, Never, Allow once and Open
+
 ---
 
 ## Dependencies & Execution Order

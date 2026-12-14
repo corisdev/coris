@@ -250,6 +250,11 @@ pub struct Shell {
     tab_menu: Option<(editor::DocId, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Session groups folded in the sidebar, by `sessions::group_key`.
     collapsed_sessions: BTreeSet<String>,
+    /// The sessions sidebar's Done group is open; folded at start (`027`
+    /// FR-028).
+    done_open: bool,
+    /// The new session draft, until its first message (`027` US1b).
+    draft: Option<Entity<new_session::NewSession>>,
     /// The session history popover, while open (`027` US7).
     history: Option<history::History>,
     /// The agent whose usage popover is open (`ec65498`).
@@ -408,6 +413,8 @@ impl Shell {
             agents,
             session_menu: None,
             collapsed_sessions: BTreeSet::new(),
+            done_open: false,
+            draft: None,
             tab_menu: None,
             blame: blame_view::BlameState::default(),
             history: None,
@@ -484,6 +491,23 @@ impl Shell {
             },
         )
         .detach();
+        // Choices made on system notifications (`014` US5).
+        if let Some(mut choices) = shell.general.notice_choices.take() {
+            cx.spawn_in(window, async move |this, cx| {
+                use futures::StreamExt as _;
+                while let Some(action) = choices.next().await {
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            this.notice_action(action, window, cx)
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         cx.subscribe(&shell.git, |this, _, event: &git_panel::OpenGraph, cx| {
             this.open_graph(event.0, cx)
         })
@@ -861,7 +885,10 @@ impl Render for Shell {
             .when(self.agent_usage.is_some(), |this| {
                 this.child(agent_usage::backdrop(cx))
             })
-            .children(self.tab_menu.map(|(id, at)| tab_menu::render(id, at, cx)))
+            .children(self.tab_menu.map(|(id, at)| {
+                let pinned = self.editors.read(cx).doc(id).is_some_and(|d| d.pinned);
+                tab_menu::render(id, at, pinned, cx)
+            }))
             .children(self.picker_overlay(cx))
             .children(self.palette_overlay(cx))
     }
@@ -881,6 +908,7 @@ impl Shell {
                 id: doc.id,
                 label,
                 modified: editors.is_modified(doc.id),
+                pinned: doc.pinned,
             })
             .collect()
     }

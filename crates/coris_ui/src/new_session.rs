@@ -1,28 +1,29 @@
-//! The New session dialog (`006-new-session`, `027` contracts/ui.md): the
-//! agent, the folder, how it runs, where it works, and the task.
+//! The new session draft (`027` User Story 1b): an empty chat with the
+//! pickers Folder, Where, Branch, Agent and Run as on its composer. Nothing
+//! exists on disk until the first message is sent (FR-025).
 //!
-//! The dialog only gathers choices. The shell starts the session; a
-//! worktree is created first, on the background executor, after the trust
-//! check of `004` FR-019.
+//! The draft only gathers choices. The shell starts the session; a worktree
+//! is created, or the folder's branch switched, first, on the background
+//! executor, after the trust check of `004` FR-019.
 
 use std::path::PathBuf;
 
 use coris_agent::{Installed, RunMode, Via, expand_home, suggest_branch, worktree_dir};
 use coris_git::{GitRepository, Repository as _, is_valid_branch_name};
 use coris_settings::{RunIn, SessionSettings};
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
     Window, div,
 };
 
 use crate::Shell;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, heading};
+use crate::widgets::{Fonts, chip, icon};
 
 /// One agent card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,12 +50,24 @@ pub struct FolderChoice {
     pub default_branch: Option<String>,
     /// Another session already works in this folder's working copy.
     pub shared: bool,
+    /// The branch the folder's working copy is on.
+    pub current: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Where {
     Worktree,
     Folder,
+}
+
+/// The picker whose menu is open; one at a time (US1b.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    Folder,
+    Where,
+    Branch,
+    Agent,
+    RunAs,
 }
 
 /// What Start session asks the shell to do.
@@ -65,6 +78,8 @@ pub struct Request {
     pub run_mode: RunMode,
     /// `(branch, base, worktree directory)` for a new worktree.
     pub worktree: Option<(String, String, PathBuf)>,
+    /// In the folder itself: the branch to switch its working copy to first.
+    pub switch_to: Option<String>,
     pub task: String,
 }
 
@@ -81,6 +96,11 @@ pub struct NewSession {
     /// the task.
     branch_edited: bool,
     pub base: Option<String>,
+    /// In the folder itself: the branch to work on.
+    pub work_on: Option<String>,
+    pub open: Option<Picker>,
+    /// The filter box of the Folder and Branch menus.
+    filter: Entity<InputState>,
     pub task: Entity<TextareaState>,
     pub error: Option<String>,
     /// An install running, and the last lines of a failed one.
@@ -105,34 +125,47 @@ impl NewSession {
         let branch = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name"));
         let task = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Describe the task (optional)")
-                .rows(4)
+                .placeholder("Describe the task. Type @ to mention a file, / for a skill.")
+                .auto_grow(theme::COMPOSER_MIN_ROWS, theme::COMPOSER_MIN_ROWS * 4)
+                .submit_on_enter(true)
         });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let subscriptions = vec![
             cx.subscribe_in(
                 &task,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => this.suggest(window, cx),
-                    InputEvent::PressEnter {
-                        secondary: true, ..
-                    } => this.start(window, cx),
+                    // The first message creates the session (US1b.10).
+                    InputEvent::PressEnter { shift: false, .. }
+                        if !this.task.read(cx).value().trim().is_empty() =>
+                    {
+                        this.start(window, cx)
+                    }
                     _ => {}
                 },
             ),
             cx.subscribe_in(
                 &branch,
                 window,
-                |this, _, event: &InputEvent, window, cx| match event {
+                |this, _, event: &InputEvent, _, cx| match event {
                     InputEvent::Change => {
                         this.branch_edited = true;
                         this.error = None;
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.start(window, cx),
+                    InputEvent::PressEnter { .. } => {
+                        this.open = None;
+                        cx.notify();
+                    }
                     _ => {}
                 },
             ),
+            cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
         ];
         let default = settings.default_agent.clone();
         let agent = cards
@@ -154,6 +187,9 @@ impl NewSession {
             branch,
             branch_edited: false,
             base: None,
+            work_on: None,
+            open: None,
+            filter,
             task,
             error: None,
             installing: None,
@@ -210,6 +246,7 @@ impl NewSession {
             .default_branch
             .clone()
             .or_else(|| folder.branches.first().cloned());
+        self.work_on = folder.current.clone().or_else(|| self.base.clone());
         self.branch_edited = false;
         self.suggest(window, cx);
     }
@@ -235,21 +272,103 @@ impl NewSession {
         cx.notify();
     }
 
-    /// The next local branch as the base.
-    fn cycle_base(&mut self, cx: &mut Context<Self>) {
-        let Some(folder) = self.current_folder() else {
-            return;
-        };
-        if folder.branches.is_empty() {
+    /// Opens or closes a picker's menu; the Folder picker has none with
+    /// one folder (US1b.4).
+    pub fn toggle(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
+        if picker == Picker::Folder && self.folders.len() <= 1 {
             return;
         }
-        let at = self
-            .base
-            .as_ref()
-            .and_then(|b| folder.branches.iter().position(|x| x == b))
-            .map_or(0, |i| (i + 1) % folder.branches.len());
-        self.base = Some(folder.branches[at].clone());
+        self.open = (self.open != Some(picker)).then_some(picker);
+        self.filter.update(cx, |f, cx| f.set_value("", window, cx));
         cx.notify();
+    }
+
+    pub fn pick_where(&mut self, place: Where, cx: &mut Context<Self>) {
+        if place == Where::Worktree && !self.current_folder().is_some_and(|f| f.git) {
+            return;
+        }
+        self.place = place;
+        self.open = None;
+        cx.notify();
+    }
+
+    pub fn pick_run_as(&mut self, run_as: RunMode, cx: &mut Context<Self>) {
+        let ok = self.card().is_some_and(|c| match run_as {
+            RunMode::Chat => c.chat,
+            RunMode::Terminal => c.terminal,
+        });
+        if ok {
+            self.run_as = run_as;
+        }
+        self.open = None;
+        cx.notify();
+    }
+
+    /// A branch from the Branch menu: the worktree's base, or the branch the
+    /// folder itself works on.
+    pub fn pick_branch(&mut self, name: &str, cx: &mut Context<Self>) {
+        match self.place {
+            Where::Worktree => self.base = Some(name.to_owned()),
+            Where::Folder => self.work_on = Some(name.to_owned()),
+        }
+        self.open = None;
+        cx.notify();
+    }
+
+    /// The local branches the Branch menu lists, the default first, those
+    /// the filter leaves.
+    fn branch_rows(&self, cx: &App) -> Vec<String> {
+        let Some(folder) = self.current_folder() else {
+            return Vec::new();
+        };
+        let query = self.filter.read(cx).value().trim().to_lowercase();
+        let mut rows: Vec<String> = folder.default_branch.iter().cloned().collect();
+        rows.extend(
+            folder
+                .branches
+                .iter()
+                .filter(|b| Some(*b) != folder.default_branch.as_ref())
+                .cloned(),
+        );
+        rows.retain(|b| query.is_empty() || b.to_lowercase().contains(&query));
+        rows
+    }
+
+    /// The folders the Folder menu lists, by index, those the filter leaves.
+    fn folder_rows(&self, cx: &App) -> Vec<usize> {
+        let query = self.filter.read(cx).value().trim().to_lowercase();
+        (0..self.folders.len())
+            .filter(|i| query.is_empty() || self.folders[*i].name.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    /// "What should <agent> do in <folder>?"
+    pub fn heading(&self) -> String {
+        match (self.card(), self.current_folder()) {
+            (Some(card), Some(folder)) => {
+                format!("What should {} do in {}?", card.name, folder.name)
+            }
+            (None, _) => "No agent is installed".into(),
+            (_, None) => "Open a folder first".into(),
+        }
+    }
+
+    /// The sidebar row's second line: "<agent> · new worktree" or
+    /// "<agent> · <branch>" (US1b.3).
+    pub fn row_detail(&self) -> String {
+        let agent = self.card().map(|c| c.name.clone()).unwrap_or_default();
+        match self.place {
+            Where::Worktree => format!("{agent} \u{b7} new worktree"),
+            Where::Folder => format!(
+                "{agent} \u{b7} {}",
+                self.work_on.as_deref().unwrap_or("working copy")
+            ),
+        }
+    }
+
+    /// The folder the draft is under in the sidebar.
+    pub fn folder_root(&self) -> Option<&PathBuf> {
+        self.current_folder().map(|f| &f.root)
     }
 
     fn worktree_path(&self, branch: &str) -> Option<PathBuf> {
@@ -258,8 +377,8 @@ impl NewSession {
         Some(worktree_dir(&location, &folder.name, branch))
     }
 
-    /// The line above the buttons: what Start will do.
-    pub fn summary(&self, cx: &App) -> String {
+    /// The line under the composer: the choice in words (US1b.9).
+    pub fn summary(&self, _: &App) -> String {
         let Some(card) = self.card() else {
             return "No agent is installed".into();
         };
@@ -267,17 +386,27 @@ impl NewSession {
             return "Open a folder first".into();
         };
         let how = match self.run_as {
-            RunMode::Chat => "chat",
-            RunMode::Terminal => "terminal",
+            RunMode::Chat => "as chat",
+            RunMode::Terminal => "in a terminal",
         };
+        let dash = "\u{2014}";
         match self.place {
             Where::Worktree => format!(
-                "{} in {} on a new branch {} ({how})",
+                "{} in {}, {how}, on a new worktree from {}",
                 card.name,
                 folder.name,
-                self.branch.read(cx).value()
+                self.base.as_deref().unwrap_or(dash)
             ),
-            Where::Folder => format!("{} in {} itself ({how})", card.name, folder.name),
+            Where::Folder => match self.work_on.as_deref() {
+                Some(branch) => format!(
+                    "{} in {}, {how}, in your working copy on {branch}",
+                    card.name, folder.name
+                ),
+                None => format!(
+                    "{} in {}, {how}, in your working copy",
+                    card.name, folder.name
+                ),
+            },
         }
     }
 
@@ -321,13 +450,22 @@ impl NewSession {
                 Some((branch, base, path))
             }
         };
+        let switch_to = match self.place {
+            Where::Folder => self
+                .work_on
+                .clone()
+                .filter(|b| Some(b) != folder.current.as_ref()),
+            Where::Worktree => None,
+        };
         let request = Request {
             agent_id: card.id,
             folder: folder.root,
             run_mode: self.run_as,
             worktree,
+            switch_to,
             task: self.task.read(cx).value().to_string(),
         };
+        self.open = None;
         self.busy = true;
         self.error = None;
         let dialog = cx.entity().downgrade();
@@ -339,8 +477,8 @@ impl NewSession {
         cx.notify();
     }
 
-    /// The shell could not start the session: the dialog stays open and
-    /// nothing was created (US4.7).
+    /// The shell could not start the session: the draft keeps the message
+    /// and the choices for another try, and nothing was created (US1b.12).
     pub fn failed(&mut self, message: String, cx: &mut Context<Self>) {
         self.busy = false;
         self.error = Some(message);
@@ -440,17 +578,15 @@ pub fn folder_choices(shell: &Shell, cx: &App) -> Vec<FolderChoice> {
         .filter(|p| p.available)
         .map(|p| {
             let repo = GitRepository::open(&p.root).ok();
-            let branches = repo
+            let local: Vec<_> = repo
                 .as_ref()
                 .and_then(|r| r.branch_choices().ok())
-                .map(|choices| {
-                    choices
-                        .into_iter()
-                        .filter(|c| !c.remote)
-                        .map(|c| c.name)
-                        .collect()
-                })
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| !c.remote)
+                .collect();
+            let current = local.iter().find(|c| c.current).map(|c| c.name.clone());
+            let branches = local.into_iter().map(|c| c.name).collect();
             let default_branch = repo
                 .as_ref()
                 .and_then(|r| r.default_branch().ok().flatten());
@@ -465,378 +601,578 @@ pub fn folder_choices(shell: &Shell, cx: &App) -> Vec<FolderChoice> {
                 branches,
                 default_branch,
                 shared,
+                current,
             }
         })
         .collect()
 }
 
-fn section(label: &'static str) -> impl IntoElement {
-    div().pt(size(theme::SPACE_12)).child(heading(label))
+/// A pill of the toolbar on the composer.
+fn pill(id: &'static str, open: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .h(size(theme::DRAFT_PILL_HEIGHT))
+        .px(size(theme::DRAFT_PILL_PADDING))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .when(open, |p| p.bg(color(theme::ELEVATED)))
+        .hover(|p| p.bg(color(theme::ELEVATED)))
 }
 
-/// A two-line choice card: the label and what it means (`006` US2.1–2).
-fn choice(
-    id: impl Into<ElementId>,
-    label: SharedString,
-    hint: &'static str,
-    active: bool,
-    enabled: bool,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+/// A menu row: a name, and what it means or a tag at the right.
+fn row(id: impl Into<ElementId>, checked: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id.into())
-        .flex_1()
-        .flex()
-        .flex_col()
-        .gap(size(theme::SPACE_2))
+        .min_h(size(theme::MENU_ITEM_HEIGHT))
         .px(size(theme::SPACE_12))
-        .py(size(theme::SPACE_8))
-        .rounded(size(theme::RADIUS_CARD))
-        .border_1()
-        .border_color(color(theme::BORDER_STRONG))
-        .when(enabled, |c| c.cursor_pointer())
-        .when(!enabled, |c| c.opacity(theme::DISABLED_OPACITY))
-        .when(active, |c| {
-            c.bg(color(theme::SELECTED))
-                .border_color(color(theme::PRIMARY))
-                .text_color(color(theme::FOREGROUND_BRIGHT))
-        })
-        .child(label)
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .cursor_pointer()
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .when(checked, |r| r.bg(color(theme::SELECTED)))
+        .hover(|r| r.bg(color(theme::ELEVATED)))
+}
+
+/// A row with a second line, for Where and Run as.
+fn two_line(
+    id: &'static str,
+    name: &'static str,
+    sub: String,
+    checked: bool,
+    enabled: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    row(id, checked)
+        .py(size(theme::SPACE_6))
+        .when(!enabled, |r| r.opacity(theme::DISABLED_OPACITY))
         .child(
             div()
-                .text_size(size(theme::TEXT_SM))
-                .text_color(color(theme::MUTED))
-                .child(hint),
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_2))
+                .child(name)
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(sub),
+                ),
         )
 }
 
-impl Render for NewSession {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+fn caption(text: &'static str) -> impl IntoElement {
+    div()
+        .px(size(theme::SPACE_12))
+        .pt(size(theme::SPACE_6))
+        .pb(size(theme::SPACE_2))
+        .text_size(size(theme::TEXT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(theme::MUTED))
+        .child(text)
+}
+
+impl NewSession {
+    /// The open picker's menu, under the toolbar.
+    fn menu(&self, picker: Picker, cx: &mut Context<Self>) -> AnyElement {
         let mono = Fonts::mono(cx);
-        let mut agents = div().flex().flex_col().gap(size(theme::SPACE_6));
-        for card in &self.cards {
-            let id = card.id.clone();
-            let active = self.agent.as_ref() == Some(&card.id);
-            let installing = self.installing.as_ref() == Some(&card.id);
-            let mut row = div()
-                .id(ElementId::Name(format!("agent-card-{}", card.id).into()))
-                .h(size(theme::AGENT_CARD_HEIGHT))
-                .px(size(theme::SPACE_12))
-                .flex()
-                .items_center()
-                .gap(size(theme::SPACE_10))
-                .rounded(size(theme::RADIUS_CARD))
-                .border_1()
-                .border_color(color(if active {
-                    theme::PRIMARY
-                } else {
-                    theme::BORDER_STRONG
-                }))
-                .when(active, |r| r.bg(color(theme::SELECTED)))
-                .when(!card.found, |r| r.opacity(theme::DISABLED_OPACITY))
-                .when(card.found, |r| {
-                    r.cursor_pointer().on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_agent(&id, cx)),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
+        let mut menu = div()
+            .id("draft-menu")
+            .absolute()
+            .top(size(theme::DRAFT_TOOLBAR_HEIGHT))
+            .left(size(theme::SPACE_14))
+            .w(size(theme::DRAFT_MENU_WIDTH))
+            .max_h(size(theme::DRAFT_MENU_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .p(size(theme::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_CARD))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .shadow_lg()
+            .occlude()
+            .text_size(size(theme::TEXT_BASE));
+        let filter = |placeholder: &'static str| {
+            div()
+                .id("draft-filter")
+                .px(size(theme::SPACE_4))
+                .pb(size(theme::SPACE_4))
+                .child(Input::new(&self.filter).h(size(theme::FIELD_HEIGHT)))
+                .aria_label(placeholder)
+                .test_support()
+        };
+        match picker {
+            Picker::Folder => {
+                menu = menu
+                    .child(filter("Search folders"))
+                    .child(caption("FOLDERS IN THIS WORKSPACE"));
+                let rows = self.folder_rows(cx);
+                if rows.is_empty() {
+                    menu = menu.child(
+                        div()
+                            .px(size(theme::SPACE_12))
+                            .py(size(theme::SPACE_4))
+                            .text_color(color(theme::MUTED))
+                            .child("No matching folders"),
+                    );
+                }
+                for index in rows {
+                    let folder = &self.folders[index];
+                    menu = menu.child(
+                        row(
+                            ElementId::Name(format!("draft-folder-{index}").into()),
+                            index == self.folder,
+                        )
+                        .child(folder.name.clone())
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(color(theme::FOREGROUND_BRIGHT))
-                                .child(card.name.clone()),
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono.clone())
+                                .text_size(size(theme::TEXT_SM))
+                                .text_color(color(theme::MUTED))
+                                .child(crate::settings_view::short_path(&folder.root)),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.open = None;
+                            this.pick_folder(index, window, cx)
+                        }))
+                        .test_support(),
+                    );
+                }
+                menu = menu.child(separator()).child(
+                    row("draft-add-folder", false)
+                        .child("Add Folder to Workspace\u{2026}")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open = None;
+                            if let Some(shell) = this.shell.upgrade() {
+                                shell.update(cx, |s, cx| s.pick_folder_to_add(window, cx));
+                            }
+                        }))
+                        .test_support(),
+                );
+            }
+            Picker::Where => {
+                let folder = self
+                    .current_folder()
+                    .map(|f| f.name.clone())
+                    .unwrap_or_default();
+                let git = self.current_folder().is_some_and(|f| f.git);
+                menu = menu
+                    .child(
+                        two_line(
+                            "draft-where-worktree",
+                            "New worktree",
+                            "A separate copy and branch for this session".into(),
+                            self.place == Where::Worktree,
+                            git,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.pick_where(Where::Worktree, cx)
+                        }))
+                        .test_support(),
+                    )
+                    .child(
+                        two_line(
+                            "draft-where-folder",
+                            "Folder itself",
+                            format!("Works in {folder}, on the branch you choose"),
+                            self.place == Where::Folder,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.pick_where(Where::Folder, cx)
+                        }))
+                        .test_support(),
+                    );
+            }
+            Picker::Branch => {
+                menu = menu.child(filter("Filter branches"));
+                let chosen = match self.place {
+                    Where::Worktree => self.base.clone(),
+                    Where::Folder => self.work_on.clone(),
+                };
+                if self.place == Where::Worktree {
+                    menu = menu.child(caption("NEW BRANCH FOR THE WORKTREE")).child(
+                        div()
+                            .px(size(theme::SPACE_8))
+                            .pb(size(theme::SPACE_6))
+                            .flex()
+                            .items_center()
+                            .gap(size(theme::SPACE_8))
+                            .child(
+                                div()
+                                    .id("branch-field")
+                                    .flex_1()
+                                    .font_family(mono.clone())
+                                    .child(Input::new(&self.branch).h(size(theme::FIELD_HEIGHT)))
+                                    .test_support(),
+                            )
+                            .child(div().text_color(color(theme::MUTED)).child("from")),
+                    );
+                }
+                let default = self.current_folder().and_then(|f| f.default_branch.clone());
+                let rows = self.branch_rows(cx);
+                menu = menu.child(caption("BRANCHES"));
+                for name in rows {
+                    let tag = if default.as_ref() == Some(&name) {
+                        "default"
+                    } else {
+                        ""
+                    };
+                    let pick = name.clone();
+                    menu = menu.child(
+                        row(
+                            ElementId::Name(format!("draft-branch-{name}").into()),
+                            chosen.as_ref() == Some(&name),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_family(mono.clone())
+                                .text_size(size(theme::TEXT_SM))
+                                .child(name),
                         )
                         .child(
                             div()
                                 .text_size(size(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
-                                .child(if installing {
-                                    "Installing\u{2026}".to_owned()
-                                } else {
-                                    card.status.clone()
-                                }),
-                        ),
-                );
-            if card.installable && !card.found && !installing {
-                let id = card.id.clone();
-                row = row.child(
-                    chip()
-                        .id(ElementId::Name(format!("agent-install-{}", card.id).into()))
-                        .cursor_pointer()
-                        .opacity(1.)
-                        .child("Install")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.install(id.clone(), window, cx)
+                                .child(tag),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.pick_branch(&pick, cx)
+                        }))
+                        .test_support(),
+                    );
+                }
+            }
+            Picker::Agent => {
+                for card in &self.cards {
+                    let id = card.id.clone();
+                    let installing = self.installing.as_ref() == Some(&card.id);
+                    let tag = if installing {
+                        "Installing\u{2026}"
+                    } else if card.found {
+                        ""
+                    } else {
+                        "Not installed"
+                    };
+                    let mut item = row(
+                        ElementId::Name(format!("draft-agent-{}", card.id).into()),
+                        self.agent.as_ref() == Some(&card.id),
+                    )
+                    .when(!card.found, |r| r.text_color(color(theme::SUBTLE)))
+                    .child(div().flex_1().child(card.name.clone()))
+                    .child(
+                        div()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child(tag),
+                    )
+                    .when(card.found, |r| {
+                        r.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open = None;
+                            this.pick_agent(&id, cx)
+                        }))
+                    });
+                    if card.installable && !card.found && !installing {
+                        let id = card.id.clone();
+                        item = item.child(
+                            chip()
+                                .id(ElementId::Name(format!("agent-install-{}", card.id).into()))
+                                .cursor_pointer()
+                                .child("Install")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.install(id.clone(), window, cx)
+                                }))
+                                .test_support(),
+                        );
+                    }
+                    menu = menu.child(item.test_support());
+                    if let Some((failed, output)) = &self.install_error
+                        && *failed == card.id
+                    {
+                        menu = menu.child(
+                            div()
+                                .id("agent-install-error")
+                                .px(size(theme::SPACE_12))
+                                .font_family(mono.clone())
+                                .text_size(size(theme::TEXT_SM))
+                                .text_color(color(theme::DANGER))
+                                .child(output.clone())
+                                .test_support(),
+                        );
+                    }
+                }
+                menu = menu.child(separator()).child(
+                    row("draft-add-agent", false)
+                        .child("Add Agent\u{2026}")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open = None;
+                            if let Some(shell) = this.shell.upgrade() {
+                                shell.update(cx, |s, cx| s.open_settings(cx));
+                            }
                         }))
                         .test_support(),
                 );
             }
-            agents = agents.child(row.test_support());
-            if let Some((failed, output)) = &self.install_error
-                && *failed == card.id
-            {
-                agents = agents.child(
-                    div()
-                        .id("agent-install-error")
-                        .px(size(theme::SPACE_12))
-                        .font_family(mono.clone())
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::DANGER))
-                        .child(output.clone())
+            Picker::RunAs => {
+                let card = self.card().cloned();
+                menu = menu
+                    .child(
+                        two_line(
+                            "draft-run-chat",
+                            "Chat",
+                            "Native chat, with approvals and diff review".into(),
+                            self.run_as == RunMode::Chat,
+                            card.as_ref().is_some_and(|c| c.chat),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.pick_run_as(RunMode::Chat, cx)
+                        }))
                         .test_support(),
-                );
+                    )
+                    .child(
+                        two_line(
+                            "draft-run-terminal",
+                            "Terminal",
+                            "The agent\u{2019}s own CLI, in a terminal tab".into(),
+                            self.run_as == RunMode::Terminal,
+                            card.as_ref().is_some_and(|c| c.terminal),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.pick_run_as(RunMode::Terminal, cx)
+                        }))
+                        .test_support(),
+                    );
             }
         }
+        menu.test_support().into_any_element()
+    }
+}
 
-        let mut folders = div().flex().flex_wrap().gap(size(theme::SPACE_6));
-        for (index, folder) in self.folders.iter().enumerate() {
-            folders = folders.child(
-                chip()
-                    .id(ElementId::Name(format!("folder-chip-{index}").into()))
-                    .h(size(theme::CONTROL_HEIGHT))
-                    .px(size(theme::SPACE_12))
-                    .cursor_pointer()
-                    .when(index == self.folder, |c| {
-                        c.bg(color(theme::SELECTED))
-                            .border_color(color(theme::PRIMARY))
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                    })
-                    .child(folder.name.clone())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.pick_folder(index, window, cx)
-                    }))
-                    .test_support(),
-            );
-        }
+fn separator() -> impl IntoElement {
+    div()
+        .h(gpui_kit::px(1.))
+        .my(size(theme::SPACE_4))
+        .bg(color(theme::BORDER_STRONG))
+}
 
+impl Render for NewSession {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let card = self.card().cloned();
-        let chat_ok = card.as_ref().is_some_and(|c| c.chat);
-        let term_ok = card.as_ref().is_some_and(|c| c.terminal);
-        let run_as = div()
+        let folder = self.current_folder().cloned();
+        let folder_name = folder.as_ref().map(|f| f.name.clone()).unwrap_or_default();
+        let branch_name = match self.place {
+            Where::Worktree => self.branch.read(cx).value().to_string(),
+            Where::Folder => self.work_on.clone().unwrap_or_default(),
+        };
+        let toggle = |picker: Picker| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                this.toggle(picker, window, cx)
+            })
+        };
+        let toolbar = div()
+            .ml(size(theme::SPACE_10))
+            .h(size(theme::DRAFT_TOOLBAR_HEIGHT))
+            .px(size(theme::SPACE_4))
+            .pt(size(theme::SPACE_4))
             .flex()
-            .gap(size(theme::SPACE_6))
+            .items_center()
+            .gap(size(theme::SPACE_2))
+            .bg(color(theme::PANEL))
+            .border_1()
+            .border_b_0()
+            .border_color(color(theme::BORDER_STRONG))
+            .rounded_t(size(theme::RADIUS_CARD))
+            .text_size(size(theme::TEXT_TAB))
             .child(
-                choice(
-                    "run-chat",
-                    "Chat".into(),
-                    "Native chat over ACP, with approvals and diff review",
-                    self.run_as == RunMode::Chat,
-                    chat_ok,
-                )
-                .when(chat_ok, |c| {
-                    c.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.run_as = RunMode::Chat;
-                        cx.notify();
-                    }))
-                })
-                .test_support(),
+                pill("draft-folder", self.open == Some(Picker::Folder))
+                    .child(icon(IconName::Folder, theme::ICON_SIZE_SMALL, theme::MUTED))
+                    .child(folder_name.clone())
+                    .on_click(toggle(Picker::Folder))
+                    .test_support(),
             )
             .child(
-                choice(
-                    "run-terminal",
-                    "Terminal".into(),
-                    "Its own CLI, in a terminal tab",
-                    self.run_as == RunMode::Terminal,
-                    term_ok,
-                )
-                .when(term_ok, |c| {
-                    c.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.run_as = RunMode::Terminal;
-                        cx.notify();
-                    }))
-                })
-                .test_support(),
-            );
-
-        let folder = self.current_folder().cloned();
-        let git = folder.as_ref().is_some_and(|f| f.git);
-        let mut place = div().flex().flex_col().gap(size(theme::SPACE_6)).child(
-            div()
-                .flex()
-                .gap(size(theme::SPACE_6))
-                .child(
-                    choice(
-                        "where-worktree",
-                        "New git worktree".into(),
-                        "Its own branch and folder, so agents do not collide",
-                        self.place == Where::Worktree,
-                        git,
-                    )
-                    .when(git, |c| {
-                        c.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.place = Where::Worktree;
-                            cx.notify();
-                        }))
+                pill("draft-where", self.open == Some(Picker::Where))
+                    .child(icon(
+                        IconName::ListTree,
+                        theme::ICON_SIZE_SMALL,
+                        theme::MUTED,
+                    ))
+                    .child(match self.place {
+                        Where::Worktree => "New worktree",
+                        Where::Folder => "Folder itself",
                     })
+                    .on_click(toggle(Picker::Where))
                     .test_support(),
+            )
+            .when(folder.as_ref().is_some_and(|f| f.git), |bar| {
+                bar.child(
+                    pill("draft-branch", self.open == Some(Picker::Branch))
+                        .child(icon(
+                            IconName::GitBranch,
+                            theme::ICON_SIZE_SMALL,
+                            theme::MUTED,
+                        ))
+                        .child(branch_name)
+                        .on_click(toggle(Picker::Branch))
+                        .test_support(),
                 )
-                .child(
-                    choice(
-                        "where-folder",
-                        "In the folder itself".into(),
-                        "Edits your working copy directly",
-                        self.place == Where::Folder,
-                        true,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.place = Where::Folder;
-                        cx.notify();
-                    }))
+            })
+            .child(
+                div()
+                    .w(gpui_kit::px(1.))
+                    .h(size(theme::SPACE_14))
+                    .mx(size(theme::SPACE_4))
+                    .bg(color(theme::BORDER_STRONG)),
+            )
+            .child(
+                pill("draft-agent", self.open == Some(Picker::Agent))
+                    .child(crate::widgets::dot(theme::AGENT, theme::DOT_SIZE))
+                    .child(card.as_ref().map(|c| c.name.clone()).unwrap_or_default())
+                    .on_click(toggle(Picker::Agent))
                     .test_support(),
-                ),
-        );
-        if self.place == Where::Worktree {
-            place = place.child(
+            )
+            .child(
+                pill("draft-run", self.open == Some(Picker::RunAs))
+                    .child(match self.run_as {
+                        RunMode::Chat => "Chat",
+                        RunMode::Terminal => "Terminal",
+                    })
+                    .on_click(toggle(Picker::RunAs))
+                    .test_support(),
+            );
+        let can_send = card.as_ref().is_some_and(|c| c.found)
+            && folder.is_some()
+            && !self.busy
+            && !self.task.read(cx).value().trim().is_empty();
+        let hint = match (&card, self.run_as) {
+            (Some(card), RunMode::Terminal) => format!("Opens {} in a terminal", card.name),
+            _ => "Default model".into(),
+        };
+        let composer = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_10))
+            .pt(size(theme::SPACE_12))
+            .px(size(theme::SPACE_12))
+            .pb(size(theme::SPACE_8))
+            .rounded(size(theme::RADIUS_COMPOSER))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::PANEL))
+            .child(
+                div()
+                    .id("task-field")
+                    .child(Textarea::new(&self.task).appearance(false))
+                    .test_support(),
+            )
+            .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(size(theme::SPACE_6))
-                    .child(div().text_color(color(theme::MUTED)).child("Branch"))
+                    .text_size(size(theme::TEXT_TAB))
+                    .child(div().flex_1())
+                    .child(div().text_color(color(theme::MUTED)).child(hint))
                     .child(
                         div()
-                            .id("branch-field")
-                            .flex_1()
-                            .font_family(mono.clone())
-                            .child(Input::new(&self.branch).h(size(theme::FIELD_HEIGHT)))
-                            .test_support(),
-                    )
-                    .child(div().text_color(color(theme::MUTED)).child("from"))
-                    .child(
-                        chip()
-                            .id("base-chip")
-                            .h(size(theme::FIELD_HEIGHT))
-                            .cursor_pointer()
-                            .font_family(mono.clone())
-                            .child(format!(
-                                "{} \u{25be}",
-                                self.base.as_deref().unwrap_or("\u{2014}")
-                            ))
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.cycle_base(cx)),
-                            )
+                            .id("draft-send")
+                            .size(size(theme::DRAFT_SEND_SIZE))
+                            .ml(size(theme::SPACE_6))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(size(theme::RADIUS_BUTTON))
+                            .bg(color(theme::AGENT))
+                            .when(!can_send, |b| b.opacity(theme::DISABLED_OPACITY))
+                            .when(can_send, |b| {
+                                b.cursor_pointer().on_click(cx.listener(
+                                    |this, _: &ClickEvent, window, cx| this.start(window, cx),
+                                ))
+                            })
+                            .child(icon(IconName::ArrowUp, theme::ICON_SIZE, theme::PANEL))
                             .test_support(),
                     ),
             );
-        } else if folder.as_ref().is_some_and(|f| f.shared) {
-            place = place.child(
+        let mut notes = div()
+            .mt(size(theme::SPACE_10))
+            .px(size(theme::SPACE_12))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(size(theme::SPACE_4))
+            .text_size(size(theme::TEXT_SM))
+            .child(
+                div()
+                    .id("new-session-summary")
+                    .text_color(color(theme::MUTED))
+                    .child(self.summary(cx))
+                    .test_support(),
+            );
+        if self.place == Where::Folder && folder.as_ref().is_some_and(|f| f.shared) {
+            notes = notes.child(
                 div()
                     .id("shared-warning")
-                    .text_size(size(theme::TEXT_SM))
                     .text_color(color(theme::WARNING))
                     .child("Another session already works in this folder\u{2019}s working copy.")
                     .test_support(),
             );
         }
         if let Some(error) = &self.error {
-            place = place.child(
+            notes = notes.child(
                 div()
                     .id("new-session-error")
-                    .text_size(size(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .child(error.clone())
                     .test_support(),
             );
         }
-
-        let can_start = card.as_ref().is_some_and(|c| c.found) && folder.is_some() && !self.busy;
-        let summary = self.summary(cx);
+        let open = self.open;
         div()
-            .id("new-session-dialog")
-            .w(size(theme::NEW_SESSION_WIDTH))
+            .id("new-session-draft")
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .gap(size(theme::SPACE_6))
-            .p(size(theme::SPACE_18))
+            .items_center()
+            .px(size(theme::DRAFT_SIDE_PADDING))
             .text_size(size(theme::TEXT_BASE))
             .text_color(color(theme::FOREGROUND))
+            .child(div().flex_1())
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(size(theme::TEXT_DIALOG_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                            .child("New session"),
-                    )
-                    .child(
-                        div()
-                            .id("new-session-close")
-                            .cursor_pointer()
-                            .text_color(color(theme::MUTED))
-                            .child("\u{d7}")
-                            .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
-                            .test_support(),
-                    ),
-            )
-            .child(section("AGENT"))
-            .child(agents)
-            .child(section("FOLDER"))
-            .child(folders)
-            .child(section("RUN AS"))
-            .child(run_as)
-            .child(section("WHERE IT WORKS"))
-            .child(place)
-            .child(section("TASK"))
-            .child(
-                div()
-                    .id("task-field")
-                    .child(Textarea::new(&self.task))
+                    .id("draft-heading")
+                    .mb(size(theme::DRAFT_HEADING_GAP))
+                    .text_size(size(theme::DRAFT_HEADING_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .whitespace_nowrap()
+                    .child(self.heading())
                     .test_support(),
             )
             .child(
                 div()
-                    .id("new-session-summary")
-                    .pt(size(theme::SPACE_8))
-                    .text_size(size(theme::TEXT_SM))
-                    .text_color(color(theme::MUTED))
-                    .child(summary)
-                    .test_support(),
-            )
-            .child(
-                div()
-                    .pt(size(theme::SPACE_8))
+                    .relative()
+                    .w_full()
+                    .max_w(size(theme::CHAT_MAX_WIDTH))
                     .flex()
-                    .justify_end()
-                    .gap(size(theme::SPACE_10))
-                    .child(
-                        chip()
-                            .id("new-session-cancel")
-                            .h(size(theme::CONTROL_HEIGHT))
-                            .px(size(theme::SPACE_12))
-                            .cursor_pointer()
-                            .child("Cancel")
-                            .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
-                            .test_support(),
-                    )
-                    .child(
-                        div()
-                            .id("start-session")
-                            .h(size(theme::CONTROL_HEIGHT))
-                            .px(size(theme::SPACE_12))
-                            .flex()
-                            .items_center()
-                            .rounded(size(theme::RADIUS_BUTTON))
-                            .bg(color(theme::AGENT))
-                            .text_color(color(theme::PANEL))
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(!can_start, |b| b.opacity(theme::DISABLED_OPACITY))
-                            .when(can_start, |b| {
-                                b.cursor_pointer().on_click(cx.listener(
-                                    |this, _: &ClickEvent, window, cx| this.start(window, cx),
-                                ))
-                            })
-                            .child("Start session")
-                            .test_support(),
-                    ),
+                    .flex_col()
+                    .child(div().flex().child(toolbar))
+                    .child(composer)
+                    .child(notes)
+                    .children(open.map(|picker| self.menu(picker, cx))),
             )
+            .child(div().flex_grow(1.6).flex_basis(gpui_kit::px(0.)))
             .test_support()
     }
 }

@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use coris_agent::{NoticeKind, SessionId, SessionState};
+use coris_agent::{NoticeKind, PermissionOptionKind, RequestId, SessionId, SessionState};
 use coris_settings::{
-    AutoSave, RunIn, Scope, Settings, SettingsScope, StartupOpen, USER_ONLY, UpdateChannel,
+    AutoSave, NotifyWhen, RunIn, Scope, Settings, SettingsScope, StartupOpen, USER_ONLY,
+    UpdateChannel,
 };
 use coris_workspace::Workspace;
 use gpui_kit::assets::IconName;
@@ -83,6 +84,20 @@ pub struct Notice {
     pub title: String,
     pub body: String,
     pub sound: bool,
+    /// The session it is about; a click brings Coris to it.
+    pub session: SessionId,
+    /// The permission request "Allow once" answers, where the agent offers
+    /// that option (`014` US5.4).
+    pub allow_once: Option<RequestId>,
+}
+
+/// What the user chose on a system notification. Only Linux shows the
+/// buttons that make them.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoticeAction {
+    Open(SessionId),
+    AllowOnce(SessionId, RequestId),
 }
 
 /// Shows a [`Notice`]; replaced in tests.
@@ -94,9 +109,14 @@ pub struct GeneralPage {
     location: Option<Entity<InputState>>,
     prefix: Option<Entity<InputState>>,
     agent_menu: bool,
+    /// The key of the notification row whose menu is open.
+    notify_menu: Option<&'static str>,
     pub update: UpdateCheck,
     pub release_source: ReleaseSource,
     pub notifier: Notifier,
+    /// Where a notification's choice comes back from the system's thread;
+    /// the shell takes it when it starts.
+    pub(crate) notice_choices: Option<futures::channel::mpsc::UnboundedReceiver<NoticeAction>>,
     /// A merged-worktree sweep is running.
     pub sweeping: bool,
     subscriptions: Vec<Subscription>,
@@ -104,11 +124,13 @@ pub struct GeneralPage {
 
 impl Default for GeneralPage {
     fn default() -> Self {
+        let (reply, choices) = futures::channel::mpsc::unbounded();
         Self {
             scope: GeneralScope::User,
             location: None,
             prefix: None,
             agent_menu: false,
+            notify_menu: None,
             update: UpdateCheck::NotChecked,
             release_source: Arc::new(fetch_releases),
             // Tests never reach the system: a window test's background
@@ -116,8 +138,9 @@ impl Default for GeneralPage {
             notifier: if cfg!(test) {
                 Rc::new(|_| {})
             } else {
-                Rc::new(send_system_notification)
+                Rc::new(move |notice| send_system_notification(notice, reply.clone()))
             },
+            notice_choices: Some(choices),
             sweeping: false,
             subscriptions: Vec::new(),
         }
@@ -166,8 +189,13 @@ fn fetch_releases() -> Result<String, String> {
     Err(line.strip_prefix("curl: ").unwrap_or(line).to_owned())
 }
 
-/// Sends through `notify-rust` in the background; an error is dropped (FR-011).
-fn send_system_notification(notice: Notice) {
+/// Sends through `notify-rust` in the background; an error is dropped
+/// (FR-011). Where the system has buttons (Linux), "Allow once" and "Open"
+/// answer through `reply`; macOS only shows the notification.
+fn send_system_notification(
+    notice: Notice,
+    reply: futures::channel::mpsc::UnboundedSender<NoticeAction>,
+) {
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
         {
@@ -184,8 +212,46 @@ fn send_system_notification(notice: Notice) {
             #[cfg(all(unix, not(target_os = "macos")))]
             notification.sound_name("message-new-instant");
         }
-        let _ = notification.show();
+        #[cfg(target_os = "macos")]
+        {
+            let _ = reply;
+            let _ = notification.show();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if notice.allow_once.is_some() {
+                notification.action("allow-once", "Allow once");
+            }
+            notification.action("default", "Open");
+            if let Ok(handle) = notification.show() {
+                handle.wait_for_action(|action| {
+                    let choice = match (action, notice.allow_once) {
+                        ("default", _) => NoticeAction::Open(notice.session.clone()),
+                        ("allow-once", Some(request)) => {
+                            NoticeAction::AllowOnce(notice.session.clone(), request)
+                        }
+                        _ => return,
+                    };
+                    let _ = reply.unbounded_send(choice);
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = reply;
+            let _ = notification.show();
+        }
     });
+}
+
+/// The longest description of a request a notification carries.
+const NOTICE_LINE_CHARS: usize = 120;
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}\u{2026}", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 fn is_user_only(key: &str) -> bool {
@@ -309,6 +375,7 @@ impl Shell {
     ) {
         self.general.scope = scope;
         self.general.agent_menu = false;
+        self.general.notify_menu = None;
         self.git_page.branches_menu = false;
         self.load_general_fields(window, cx);
         self.read_git_page(window, cx);
@@ -355,8 +422,9 @@ impl Shell {
     }
 
     /// Sends a system notification when a session's state change deserves
-    /// one (R9). The text names the agent and the folder, never the
-    /// session's title, which can be the first prompt (US4.9).
+    /// one and its event's setting allows it (`014` US5): "<agent> needs
+    /// your approval", "<agent> finished a turn" or "<agent> failed", over
+    /// the session's title and, for a request, one line of what it wants.
     pub(crate) fn notify_state_change(
         &mut self,
         id: &SessionId,
@@ -365,32 +433,88 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let active = window.is_window_active();
-        let agents = self.agents.read(cx);
-        let on_screen = active
-            && self.center == crate::CenterTab::Chat
-            && agents.selected().is_some_and(|s| &s.info.id == id);
-        let Some(kind) = coris_agent::notice_for(prev, next, on_screen, active) else {
+        let Some(kind) = coris_agent::notice_for(prev, next) else {
             return;
         };
-        let Some(info) = agents.session(id).map(|s| &s.info) else {
+        let settings = self.settings.resolve_at(Scope::User).notifications;
+        let when = match kind {
+            NoticeKind::Approval => settings.needs_you,
+            NoticeKind::Finished => settings.finished,
+            NoticeKind::Failed => settings.failed,
+        };
+        if !when.allows(window.is_window_active()) {
+            return;
+        }
+        let Some(session) = self.agents.read(cx).session(id) else {
             return;
         };
+        let info = &session.info;
         let what = match kind {
-            NoticeKind::Approval => "needs approval",
-            NoticeKind::Finished => "finished",
+            NoticeKind::Approval => "needs your approval",
+            NoticeKind::Finished => "finished a turn",
             NoticeKind::Failed => "failed",
         };
-        let folder = info.folder.file_name().map_or_else(
-            || info.folder.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        let request = (kind == NoticeKind::Approval)
+            .then(|| session.pending_request())
+            .flatten();
+        let mut body = info.title.clone();
+        if let Some(request) = request {
+            // One line of what it wants, never output or file text (FR-014).
+            let wants = match &request.command {
+                Some(command) => format!("wants to run {command}"),
+                None => request.title.clone(),
+            };
+            let line = wants.lines().next().unwrap_or_default();
+            body = format!("{body} \u{b7} {}", truncate_chars(line, NOTICE_LINE_CHARS));
+        }
+        let allow_once = request
+            .filter(|r| {
+                r.options
+                    .iter()
+                    .any(|o| o.kind == PermissionOptionKind::AllowOnce)
+            })
+            .map(|r| r.id);
         let notice = Notice {
-            title: "Coris".into(),
-            body: format!("{} in {folder} {what}", info.agent_name),
-            sound: self.settings.resolve_at(Scope::User).notifications.sound,
+            title: format!("{} {what}", info.agent_name),
+            body,
+            sound: settings.sound,
+            session: id.clone(),
+            allow_once,
         };
         (self.general.notifier)(notice);
+    }
+
+    /// A choice made on a system notification: Open brings Coris to the
+    /// session; Allow once answers the request with the agent's allow-once
+    /// option only if it is still pending (FR-013), leaving Coris where it
+    /// is.
+    pub(crate) fn notice_action(
+        &mut self,
+        action: NoticeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            NoticeAction::Open(id) => {
+                window.activate_window();
+                self.select_session(&id, window, cx);
+            }
+            NoticeAction::AllowOnce(id, request) => {
+                let agents = self.agents.read(cx);
+                let option = agents
+                    .session(&id)
+                    .and_then(|s| s.conversation.permission(request))
+                    .and_then(|r| {
+                        r.options
+                            .iter()
+                            .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+                    })
+                    .map(|o| o.id.clone());
+                if let Some(option) = option {
+                    agents.decide(&id, request, &option);
+                }
+            }
+        }
     }
 
     /// Removes the worktrees of sessions whose branch was merged into their
@@ -595,28 +719,34 @@ impl Shell {
             "notifications",
             "NOTIFICATIONS · USER ONLY",
             vec![
-                RowSpec::new(
-                    "approval",
-                    "An agent needs approval",
-                    "When the session is not on screen",
-                    None,
-                    dropdown_chip("general-approval-chip", "System notification".into())
-                        .test_support()
-                        .into_any_element(),
+                self.notify_row(
+                    "needs-you",
+                    "Agent needs you",
+                    "A session asks for permission",
+                    "notifications.needs_you",
+                    s.notifications.needs_you,
+                    cx,
                 ),
-                RowSpec::new(
+                self.notify_row(
                     "finished",
-                    "An agent finishes or fails",
-                    "When Coris is in the background",
-                    None,
-                    dropdown_chip("general-finished-chip", "System notification".into())
-                        .test_support()
-                        .into_any_element(),
+                    "Agent finished a turn",
+                    "A session's turn ends",
+                    "notifications.finished",
+                    s.notifications.finished,
+                    cx,
+                ),
+                self.notify_row(
+                    "failed",
+                    "Agent failed",
+                    "A session stops on an error",
+                    "notifications.failed",
+                    s.notifications.failed,
+                    cx,
                 ),
                 self.switch_row(
                     "sound",
                     "Play a sound",
-                    "With either notification",
+                    "With every system notification",
                     "notifications.sound",
                     s.notifications.sound,
                     cx,
@@ -1189,6 +1319,92 @@ impl Shell {
             .into_any_element()
     }
 
+    /// One event's system notification: Always / When Coris is in the
+    /// background / Never, from a dropdown chip (`014` US5.1).
+    fn notify_row(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        hint: &'static str,
+        key: &'static str,
+        value: NotifyWhen,
+        cx: &mut Context<Self>,
+    ) -> RowSpec {
+        const CHOICES: [(NotifyWhen, &str, &str); 3] = [
+            (NotifyWhen::Always, "always", "Always"),
+            (
+                NotifyWhen::Background,
+                "background",
+                "When Coris is in the background",
+            ),
+            (NotifyWhen::Never, "never", "Never"),
+        ];
+        let label = |when: NotifyWhen| CHOICES.iter().find(|c| c.0 == when).map_or("", |c| c.2);
+        let open = self.general.notify_menu == Some(key);
+        let chip_id = SharedString::from(format!("general-{id}-chip"));
+        let control = div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                dropdown_chip(chip_id, label(value).into())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.general.agent_menu = false;
+                        this.general.notify_menu =
+                            (this.general.notify_menu != Some(key)).then_some(key);
+                        cx.notify();
+                    }))
+                    .test_support(),
+            )
+            .when(open, |this| {
+                this.child(deferred(
+                    div()
+                        .id(SharedString::from(format!("general-{id}-menu")))
+                        .absolute()
+                        .top(size(theme::FIELD_HEIGHT + theme::SPACE_4))
+                        .right_0()
+                        .w(size(theme::GENERAL_NOTIFY_MENU_WIDTH))
+                        .py(size(theme::MENU_PADDING))
+                        .flex()
+                        .flex_col()
+                        .rounded(size(theme::RADIUS_CARD))
+                        .border_1()
+                        .border_color(color(theme::BORDER_STRONG))
+                        .bg(color(theme::ELEVATED))
+                        .shadow_lg()
+                        .occlude()
+                        .text_size(size(theme::TEXT_BASE))
+                        .children(CHOICES.iter().map(|&(when, json_value, text)| {
+                            let checked = when == value;
+                            div()
+                                .id(SharedString::from(format!("general-{id}-{json_value}")))
+                                .h(size(theme::MENU_ITEM_HEIGHT))
+                                .px(size(theme::SPACE_12))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|r| r.bg(color(theme::SELECTED)))
+                                .text_color(color(theme::FOREGROUND_BRIGHT))
+                                .aria_selected(checked)
+                                .child(div().flex_1().child(text))
+                                .child(div().text_color(color(theme::SUCCESS)).child(if checked {
+                                    "\u{2713}"
+                                } else {
+                                    ""
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.general.notify_menu = None;
+                                    this.write_general(key, json!(json_value), window, cx)
+                                }))
+                                .test_support()
+                        }))
+                        .test_support(),
+                ))
+            })
+            .into_any_element();
+        RowSpec::new(id, name, hint, Some(key), control)
+    }
+
     /// Update channel: the running version or the check's result, Stable /
     /// Preview, and "Check now".
     fn channel_row(&self, s: &Settings, cx: &mut Context<Self>) -> RowSpec {
@@ -1277,7 +1493,10 @@ pub(crate) fn column<const N: usize>(sections: [AnyElement; N]) -> impl IntoElem
 }
 
 /// A chip with "▾", 26 high.
-pub(crate) fn dropdown_chip(id: &'static str, text: String) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(crate) fn dropdown_chip(
+    id: impl Into<gpui_kit::ElementId>,
+    text: String,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     chip()
         .id(id)
         .h(size(theme::FIELD_HEIGHT))
@@ -1856,14 +2075,19 @@ pub(crate) mod tests {
     fn notifications_and_updates_write_and_lock(cx: &mut TestAppContext) {
         let o = open_two(cx, "", json!({}), "");
         open_page(cx, &o);
-        assert_eq!(
-            label(cx, o.window, "general-approval-chip"),
-            "System notification"
-        );
-        assert_eq!(
-            label(cx, o.window, "general-finished-chip"),
-            "System notification"
-        );
+        for row in ["needs-you", "finished", "failed"] {
+            assert_eq!(
+                label(cx, o.window, &format!("general-{row}-chip")),
+                "When Coris is in the background",
+                "{row}"
+            );
+        }
+        click(cx, o.window, "general-failed-chip");
+        assert!(present(cx, o.window, "general-failed-menu"));
+        click(cx, o.window, "general-failed-always");
+        assert!(!present(cx, o.window, "general-failed-menu"));
+        assert!(read(&user_file(&o)).contains("\"failed\": \"always\""));
+        assert_eq!(label(cx, o.window, "general-failed-chip"), "Always");
         assert_eq!(label(cx, o.window, "general-switch-sound"), "Off");
         click(cx, o.window, "general-switch-sound");
         assert!(read(&user_file(&o)).contains("\"sound\": true"));
@@ -1900,10 +2124,6 @@ pub(crate) mod tests {
             sent
         }
 
-        fn bodies(sent: &RefCell<Vec<Notice>>) -> Vec<String> {
-            sent.borrow().iter().map(|n| n.body.clone()).collect()
-        }
-
         fn prompt(cx: &mut TestAppContext, o: &Opened, id: &SessionId, text: &str) {
             let agents = agents(cx, o);
             let (id, text) = (id.clone(), text.to_owned());
@@ -1919,34 +2139,104 @@ pub(crate) mod tests {
             }
         }
 
+        /// US5.2, US5.5: "Always" notifies even with Coris in front, with
+        /// the session's title and one line of what it wants; the default
+        /// (in the background) does not.
         #[gpui_kit::test]
-        fn approval_off_screen_notifies_with_the_agent_and_folder_only(cx: &mut TestAppContext) {
+        fn a_request_notifies_with_the_title_and_what_it_wants(cx: &mut TestAppContext) {
             let script = Script::new()
-                .on_prompt("secret task", vec![Step::say("m1", &["Done."])])
-                .on_prompt("ask", vec![Step::ask_command("t1", "ls"), Step::WaitCancel]);
-            let o = open_with(cx, script, "", |_| {});
+                .on_prompt("Add refund endpoint", vec![Step::say("m1", &["Done."])])
+                .on_prompt(
+                    "ask",
+                    vec![
+                        Step::ask_command("t1", "cargo test -p api refund\nsecond line"),
+                        Step::WaitCancel,
+                    ],
+                );
+            let o = open_with(
+                cx,
+                script,
+                r#""notifications": { "needs_you": "always" }"#,
+                |_| {},
+            );
             let sent = record(cx, &o);
             set_active(cx, &o, true);
-            let id = start(cx, &o, "secret task");
+            let id = start(cx, &o, "Add refund endpoint");
             wait_idle(cx, &o, &id);
-            assert_eq!(bodies(&sent), Vec::<String>::new(), "on screen, active");
-            // Settings in front: the session is not on screen.
-            click(cx, o.window, "title-settings");
+            assert!(sent.borrow().is_empty(), "a finished turn, in front");
             prompt(cx, &o, &id, "ask");
-            wait_until(cx, "the question", |cx| {
-                state(cx, &o, &id) == SessionState::NeedsApproval
-            });
-            assert_eq!(bodies(&sent), ["Fake in proj needs approval"]);
+            wait_until(cx, "the request", |_| !sent.borrow().is_empty());
             let notice = sent.borrow()[0].clone();
-            assert_eq!(notice.title, "Coris");
-            assert!(!notice.body.contains("secret"));
+            assert_eq!(notice.title, "Fake needs your approval");
+            assert_eq!(
+                notice.body,
+                "Add refund endpoint \u{b7} wants to run cargo test -p api refund"
+            );
+            assert_eq!(notice.session, id);
+            assert!(notice.allow_once.is_some());
             assert!(!notice.sound);
         }
 
+        /// US5.4, FR-013: Allow once answers only its own pending request,
+        /// once; Open selects the session.
         #[gpui_kit::test]
-        fn a_turn_that_ends_in_the_background_notifies_with_the_sound_setting(
-            cx: &mut TestAppContext,
-        ) {
+        fn allow_once_answers_the_pending_request_once_and_open_selects(cx: &mut TestAppContext) {
+            let script = Script::new()
+                .on_prompt("ask", vec![Step::ask_command("t1", "ls"), Step::WaitCancel])
+                .on_prompt("*", vec![Step::say("m1", &["Done."])]);
+            let log = script.clone();
+            let o = open_with(
+                cx,
+                script,
+                r#""notifications": { "needs_you": "always" }"#,
+                |_| {},
+            );
+            let sent = record(cx, &o);
+            let id = start(cx, &o, "ask");
+            wait_until(cx, "the notice", |_| !sent.borrow().is_empty());
+            let request = sent.borrow()[0].allow_once.expect("allow once offered");
+            let other = start(cx, &o, "");
+            wait_idle(cx, &o, &other);
+
+            let act = |cx: &mut TestAppContext, action: NoticeAction| {
+                let shell = o.shell.clone();
+                with(cx, o.window, move |w, cx| {
+                    shell.update(cx, |s, cx| s.notice_action(action, w, cx))
+                });
+                cx.run_until_parked();
+            };
+            act(cx, NoticeAction::AllowOnce(id.clone(), request));
+            wait_until(cx, "the answer", |_| {
+                log.calls().iter().any(|c| c == "permission:AllowOnce")
+            });
+            assert_eq!(
+                {
+                    let a = agents(cx, &o);
+                    cx.update(|cx| a.read(cx).selected_id().cloned())
+                },
+                Some(other.clone()),
+                "Allow once leaves Coris where it is"
+            );
+            act(cx, NoticeAction::AllowOnce(id.clone(), request));
+            let answers = log
+                .calls()
+                .into_iter()
+                .filter(|c| c.starts_with("permission:"))
+                .count();
+            assert_eq!(answers, 1, "a decided request is not answered again");
+
+            act(cx, NoticeAction::Open(id.clone()));
+            assert_eq!(
+                {
+                    let a = agents(cx, &o);
+                    cx.update(|cx| a.read(cx).selected_id().cloned())
+                },
+                Some(id)
+            );
+        }
+
+        #[gpui_kit::test]
+        fn a_turn_that_ends_in_the_background_notifies_unless_never(cx: &mut TestAppContext) {
             let script = Script::new().on_prompt("*", vec![Step::say("m1", &["Done."])]);
             let o = open_with(cx, script, r#""notifications": { "sound": true }"#, |_| {});
             let sent = record(cx, &o);
@@ -1959,8 +2249,31 @@ pub(crate) mod tests {
             wait_until(cx, "the turn to end", |cx| {
                 state(cx, &o, &id) == SessionState::Idle && !sent.borrow().is_empty()
             });
-            assert_eq!(bodies(&sent), ["Fake in proj finished"]);
-            assert!(sent.borrow()[0].sound);
+            let a = agents(cx, &o);
+            let title = cx.update(|cx| a.read(cx).session(&id).unwrap().info.title.clone());
+            let notice = sent.borrow()[0].clone();
+            assert_eq!(notice.title, "Fake finished a turn");
+            assert_eq!(notice.body, title);
+            assert!(notice.sound);
+            assert_eq!(notice.allow_once, None);
+        }
+
+        #[gpui_kit::test]
+        fn never_sends_nothing(cx: &mut TestAppContext) {
+            let script = Script::new().on_prompt("*", vec![Step::say("m1", &["Done."])]);
+            let o = open_with(
+                cx,
+                script,
+                r#""notifications": { "finished": "never" }"#,
+                |_| {},
+            );
+            let sent = record(cx, &o);
+            let id = start(cx, &o, "work");
+            wait_idle(cx, &o, &id);
+            set_active(cx, &o, false);
+            prompt(cx, &o, &id, "again");
+            wait_idle(cx, &o, &id);
+            assert!(sent.borrow().is_empty());
         }
 
         #[gpui_kit::test]
@@ -2022,11 +2335,11 @@ pub(crate) mod tests {
         /// and merges that branch into `main`, which moves past it.
         fn merged_session(cx: &mut TestAppContext, o: &Opened, task: &str) -> (SessionId, PathBuf) {
             click(cx, o.window, "new-session");
-            click(cx, o.window, "agent-card-fake");
+            crate::agent_sessions::window_tests::pick(cx, o, "draft-agent", "draft-agent-fake");
             type_task(cx, o.window, task);
-            click(cx, o.window, "start-session");
-            wait_until(cx, "the dialog to close", |cx| {
-                !present(cx, o.window, "new-session-dialog")
+            click(cx, o.window, "draft-send");
+            wait_until(cx, "the draft to become a session", |cx| {
+                !present(cx, o.window, "new-session-draft")
             });
             let id = crate::agent_sessions::window_tests::selected(cx, o);
             wait_idle(cx, o, &id);

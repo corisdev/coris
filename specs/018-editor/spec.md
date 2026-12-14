@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented; `EditorDetails.dc.html` cards 1 and 4 (design `e26a2e6`) specified; User Story 7 built in part (file tabs, FR-018, and the split items through `011` User Story 4), Pin (FR-019) not built; User Story 8 built (FR-020 to FR-022)
+**Status**: Implemented; `EditorDetails.dc.html` cards 1 and 4 (design `e26a2e6`) specified; User Story 7 built for file tabs (FR-018, FR-019, and the split items through `011` User Story 4); User Story 8 built (FR-020 to FR-022)
 
 **Input**: Milestone M2 of `docs/ARCHITECTURE.md`, part 1 of 3: the File tab of the center column becomes a real editor. Search (`010-search`, Part B) and language servers (a later spec) are the other two parts of M2.
 
@@ -157,7 +157,7 @@ The developer closes Coris and reopens the same workspace.
 
 ### User Story 7 - Tab context menu (Priority: P2)
 
-*`EditorDetails.dc.html` card 1. Built for file tabs: the close items, the path items, Reveal in Explorer (scenarios 3 and 5) and Split Right (Ctrl \), Split Left, Split Down and Move to Other Group (`011` User Story 4); the close items act on the tabs of the menu's group. Pin, the menu on Chat, Terminal and Git Graph tabs (scenario 2) and the Ctrl K U / Ctrl K W / Ctrl K Shift Enter bindings are not built; only Close and Split Right show their shortcut.*
+*`EditorDetails.dc.html` card 1. Built for file tabs: the close items, the path items, Reveal in Explorer, Pin and Unpin (scenarios 3 to 5) and Split Right (Ctrl \), Split Left, Split Down and Move to Other Group (`011` User Story 4); the close items act on the tabs of the menu's group. A pinned tab shows the file's icon without a close mark; Close (Ctrl W) still closes it, Close Saved does not spare it (FR-019 names only the other three). The menu on Chat, Terminal and Git Graph tabs (scenario 2) and the Ctrl K U / Ctrl K W / Ctrl K Shift Enter bindings are not built; only Close and Split Right show their shortcut.*
 
 **Why this priority**: Closing many tabs one by one is slow; the menu is where users look for it.
 

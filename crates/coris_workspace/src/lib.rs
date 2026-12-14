@@ -207,6 +207,9 @@ pub struct OpenTab {
     pub group: usize,
     #[serde(default)]
     pub shown: bool,
+    /// Pinned in its tab bar (`018` FR-019).
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// What the window looked like when a workspace was last closed. Fields of
@@ -453,6 +456,7 @@ mod tests {
                 line: 7,
                 group: 0,
                 shown: false,
+                pinned: true,
             }],
             active_tab: Some(0),
             ..Layout::default()
@@ -497,6 +501,7 @@ mod tests {
                 line: 1,
                 group: 0,
                 shown: false,
+                pinned: false,
             }],
             active_tab: Some(0),
             ..Layout::default()
