@@ -134,6 +134,7 @@ pub(crate) mod tests {
             }],
             title_set_by_user: true,
             read_only: false,
+            done: false,
             queue: Default::default(),
             caps: Default::default(),
         }
@@ -168,6 +169,20 @@ pub(crate) mod tests {
         assert!(
             matches!(&back.entries[1], Entry::Permission(p) if p.state == PermissionState::Cancelled)
         );
+    }
+
+    /// `027` FR-027: the Done flag is kept with the saved session, and
+    /// sessions saved before it existed load as not done.
+    #[test]
+    fn the_done_flag_is_saved_and_old_files_load_without_it() {
+        let mut marked = info();
+        marked.done = true;
+        let saved =
+            SavedSession::from_live(&marked, &Conversation::default(), &ReviewStore::default());
+        assert!(SavedSession::from_json(&saved.to_json()).unwrap().info.done);
+        let old = saved.to_json().replace(",\"done\":true", "");
+        assert!(!old.contains("\"done\""));
+        assert!(!SavedSession::from_json(&old).unwrap().info.done);
     }
 
     #[test]

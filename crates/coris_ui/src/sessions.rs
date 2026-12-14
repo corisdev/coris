@@ -99,16 +99,27 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .gap(size(theme::SPACE_2))
         .px(size(theme::SPACE_6));
     let roots = roots(shell);
+    // Sessions marked as done wait in the Done group, after every folder
+    // group (`027` FR-028).
+    let (done, all): (Vec<Row>, Vec<Row>) = all.into_iter().partition(|r| r.info.done);
     let groups = groups(&roots, all.iter(), |row| &row.info);
     let mono = Fonts::mono(cx);
+    // The draft's folder, its second line, and whether it is on screen.
+    let draft = shell.draft.as_ref().map(|d| {
+        let d = d.read(cx);
+        (d.folder_root().cloned(), d.row_detail())
+    });
+    let draft_shown = shell.draft_shown(cx);
     let mut rows: Vec<AnyElement> = Vec::new();
     for (index, (name, sessions)) in groups.iter().enumerate() {
         let key = group_key(&roots, index);
         let folded = shell.collapsed_sessions.contains(&key);
+        let root = roots.get(index).map(|(_, root)| root.clone());
         rows.push(
             div()
                 .when_first(index == 0)
                 .id(ElementId::Name(format!("session-group-{index}").into()))
+                .group(FOLDER_GROUP)
                 .h(size(theme::ROW_HEIGHT))
                 .pl(size(theme::SPACE_6))
                 .pr(size(theme::SPACE_8))
@@ -135,6 +146,27 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                             .child(sessions.len().to_string()),
                     )
                 })
+                .when_some(root.clone(), |header, root| {
+                    // Its own "+": the draft with this folder (US1b.2).
+                    header.child(div().flex_1()).child(
+                        div()
+                            .id(ElementId::Name(format!("session-group-new-{index}").into()))
+                            .size(size(theme::SESSIONS_ICON_BUTTON))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(size(theme::RADIUS_ICON_BUTTON))
+                            .invisible()
+                            .group_hover(FOLDER_GROUP, |s| s.visible())
+                            .hover(|b| b.bg(color(theme::BORDER_STRONG)))
+                            .child(icon(IconName::Plus, theme::ICON_SIZE_SMALL, theme::MUTED))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_draft(Some(root.clone()), window, cx)
+                            }))
+                            .test_support(),
+                    )
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if !this.collapsed_sessions.remove(&key) {
                         this.collapsed_sessions.insert(key.clone());
@@ -145,7 +177,15 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 .test_support()
                 .into_any_element(),
         );
-        if sessions.is_empty() && !folded {
+        if let Some((Some(draft_root), detail)) = &draft
+            && root.as_ref() == Some(draft_root)
+        {
+            rows.push(draft_row(detail.clone(), draft_shown, cx));
+        }
+        let has_draft = draft
+            .as_ref()
+            .is_some_and(|(r, _)| r.is_some() && r.as_ref() == root.as_ref());
+        if sessions.is_empty() && !folded && !has_draft {
             rows.push(
                 div()
                     .px(size(theme::SPACE_12))
@@ -168,6 +208,17 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             if menu {
                 rows.push(row_menu(session, cx));
             }
+        }
+    }
+    if !done.is_empty() {
+        rows.push(done_header(shell.done_open, done.len(), cx));
+    }
+    if shell.done_open {
+        let mut done = done;
+        done.sort_by_key(|r| std::cmp::Reverse(r.info.created_at));
+        for session in &done {
+            let selected = selected_id.as_ref() == Some(&session.info.id);
+            rows.push(done_row(session, &roots, selected, cx));
         }
     }
     list = list.children(rows);
@@ -372,7 +423,7 @@ fn state(session: &Row) -> AnyElement {
     match &session.info.state {
         SessionState::Starting => text("Starting\u{2026}".into(), theme::MUTED),
         SessionState::Idle => text("Idle".into(), theme::MUTED),
-        SessionState::Done => text("Done".into(), theme::SUCCESS),
+        SessionState::Done => text("Ended".into(), theme::SUCCESS),
         SessionState::Failed { .. } => text("Failed".into(), theme::DANGER),
         SessionState::Running | SessionState::NeedsApproval => div()
             .flex_shrink_0()
@@ -385,6 +436,173 @@ fn state(session: &Row) -> AnyElement {
             .child(session.running_since.map(elapsed).unwrap_or_default())
             .into_any_element(),
     }
+}
+
+/// The hover group of a folder header, for its "+".
+const FOLDER_GROUP: &str = "session-folder";
+
+/// "New session · Draft" with "<agent> · new worktree" under it, until the
+/// draft's first message (US1b.3).
+fn draft_row(detail: String, shown: bool, cx: &mut Context<Shell>) -> AnyElement {
+    div()
+        .id("session-draft")
+        .group(ROW_GROUP)
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_4))
+        .py(size(theme::SPACE_8))
+        .pl(size(theme::SPACE_12))
+        .pr(size(theme::SPACE_10))
+        .rounded(size(theme::RADIUS_BUTTON))
+        .cursor_pointer()
+        .when(shown, |row| row.bg(color(theme::SELECTED)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .italic()
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child("New session"),
+                )
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child("Draft"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .truncate()
+                .child(detail),
+        )
+        .child(
+            div()
+                .id("session-draft-close")
+                .absolute()
+                .top(size(theme::SPACE_6))
+                .right(size(theme::SPACE_6))
+                .size(size(theme::SESSIONS_ICON_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_ICON_BUTTON))
+                .bg(color(theme::ELEVATED))
+                .invisible()
+                .group_hover(ROW_GROUP, |s| s.visible())
+                .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.close_draft(cx);
+                }))
+                .test_support(),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_draft(None, window, cx)))
+        .test_support()
+        .into_any_element()
+}
+
+/// "▸ Done <count>": the folded group of sessions marked as done, after the
+/// folder groups (`027` US8.4).
+fn done_header(open: bool, count: usize, cx: &mut Context<Shell>) -> AnyElement {
+    div()
+        .id("session-group-done")
+        .mt(size(theme::SPACE_8))
+        .h(size(theme::ROW_HEIGHT))
+        .pl(size(theme::SPACE_6))
+        .pr(size(theme::SPACE_10))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .cursor_pointer()
+        .hover(|b| b.bg(color(theme::ELEVATED)))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .text_color(color(theme::MUTED))
+        .child(if open { "\u{25be}" } else { "\u{25b8}" })
+        .child("Done")
+        .child(
+            div()
+                .font_weight(FontWeight::NORMAL)
+                .child(count.to_string()),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.done_open = !this.done_open;
+            cx.notify();
+        }))
+        .test_support()
+        .into_any_element()
+}
+
+/// A session in the Done group: its title in `muted` and "<folder> ·
+/// <agent> · <state>" under it.
+fn done_row(
+    session: &Row,
+    roots: &[(String, PathBuf)],
+    selected: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let id = session.info.id.clone();
+    let folder = roots
+        .iter()
+        .find(|(_, root)| *root == session.info.folder)
+        .map(|(name, _)| name.clone())
+        .or_else(|| {
+            let name = session.info.folder.file_name()?;
+            Some(name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    let state = match &session.info.state {
+        SessionState::Starting => "Starting",
+        SessionState::Idle => "Idle",
+        SessionState::Running | SessionState::NeedsApproval => "Running",
+        SessionState::Done => "Ended",
+        SessionState::Failed { .. } => "Failed",
+    };
+    div()
+        .id(row_id("session-done", &id))
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_4))
+        .py(size(theme::SPACE_8))
+        .pl(size(theme::SPACE_12))
+        .pr(size(theme::SPACE_10))
+        .rounded(size(theme::RADIUS_BUTTON))
+        .cursor_pointer()
+        .text_color(color(theme::MUTED))
+        .when(selected, |row| row.bg(color(theme::SELECTED)))
+        .hover(|row| row.bg(color(theme::ELEVATED)))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .truncate()
+                .child(session.info.title.clone()),
+        )
+        .child(
+            div()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::SUBTLE))
+                .truncate()
+                .child(format!(
+                    "{folder} \u{b7} {} \u{b7} {state}",
+                    session.info.agent_name
+                )),
+        )
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.select_session(&id, window, cx)
+            }),
+        )
+        .test_support()
+        .into_any_element()
 }
 
 /// "Agent · branch · +added −removed · own worktree", or "Agent · in your

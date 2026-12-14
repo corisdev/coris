@@ -146,6 +146,22 @@ const COMMANDS: &[PaletteCommand] = &[
         run: |shell, window, cx| shell.open_new_session(window, cx),
     },
     PaletteCommand {
+        id: "session.mark_done",
+        category: "Session",
+        name: "Mark as Done",
+        action: None,
+        available: |shell, cx| match shell.agents.read(cx).selected() {
+            Some(s) if !s.info.done => Ok(()),
+            Some(_) => Err("the session is already done"),
+            None => Err("no session is selected"),
+        },
+        run: |shell, window, cx| {
+            if let Some(id) = shell.agents.read(cx).selected_id().cloned() {
+                shell.mark_session_done(&id, window, cx);
+            }
+        },
+    },
+    PaletteCommand {
         id: "app.open_settings",
         category: "Preferences",
         name: "Open Settings",

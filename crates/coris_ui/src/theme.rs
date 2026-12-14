@@ -362,10 +362,17 @@ pub const FADE_MS: u64 = 120;
 pub const CARET_WIDTH: f32 = 7.;
 /// The review tab's hunk header.
 pub const REVIEW_HUNK_HEADER_HEIGHT: f32 = 28.;
-/// The New session dialog.
-pub const NEW_SESSION_WIDTH: f32 = 560.;
-/// An agent card in the New session dialog.
-pub const AGENT_CARD_HEIGHT: f32 = 56.;
+/// The new session draft (`NewSession.dc.html`): the heading, the toolbar
+/// of pickers on the composer, its pills and menus, and the send button.
+pub const DRAFT_HEADING_SIZE: f32 = 22.;
+pub const DRAFT_HEADING_GAP: f32 = 44.;
+pub const DRAFT_TOOLBAR_HEIGHT: f32 = 34.;
+pub const DRAFT_PILL_HEIGHT: f32 = 26.;
+pub const DRAFT_PILL_PADDING: f32 = 9.;
+pub const DRAFT_MENU_WIDTH: f32 = 400.;
+pub const DRAFT_MENU_MAX_HEIGHT: f32 = 360.;
+pub const DRAFT_SEND_SIZE: f32 = 28.;
+pub const DRAFT_SIDE_PADDING: f32 = 28.;
 
 pub fn color(token: u32) -> Rgba {
     rgb(token)
@@ -603,6 +610,8 @@ pub const GENERAL_SWITCH_HEIGHT: f32 = 20.;
 pub const GENERAL_SWITCH_KNOB: f32 = 16.;
 pub const GENERAL_FIELD_WIDTH: f32 = 190.;
 pub const GENERAL_AGENT_MENU_WIDTH: f32 = 220.;
+/// The menu of a notification row (`014` US5).
+pub const GENERAL_NOTIFY_MENU_WIDTH: f32 = 260.;
 /// A section a wider scope may not change.
 pub const GENERAL_LOCKED_OPACITY: f32 = 0.45;
 

@@ -1,6 +1,6 @@
 //! The menu a right-click on a file tab opens (`018` User Story 7): close
 //! items, the path items, Reveal in Explorer and the editor group items
-//! (`011` US4). Pin is not built.
+//! (`011` US4) and Pin (FR-019).
 
 use std::rc::Rc;
 
@@ -27,6 +27,8 @@ pub(crate) enum Item {
     CopyPath,
     CopyRelativePath,
     Reveal,
+    /// Pin, or Unpin on a pinned tab.
+    Pin,
     SplitRight,
     SplitLeft,
     SplitDown,
@@ -34,7 +36,7 @@ pub(crate) enum Item {
 }
 
 /// The items in the design's order, by group.
-const ITEMS: [&[Item]; 3] = [
+const ITEMS: [&[Item]; 4] = [
     &[
         Item::Close,
         Item::CloseOthers,
@@ -43,6 +45,7 @@ const ITEMS: [&[Item]; 3] = [
         Item::CloseAll,
     ],
     &[Item::CopyPath, Item::CopyRelativePath, Item::Reveal],
+    &[Item::Pin],
     &[
         Item::SplitRight,
         Item::SplitLeft,
@@ -52,8 +55,10 @@ const ITEMS: [&[Item]; 3] = [
 ];
 
 impl Item {
-    fn label(self) -> &'static str {
+    fn label(self, pinned: bool) -> &'static str {
         match self {
+            Item::Pin if pinned => "Unpin",
+            Item::Pin => "Pin",
             Item::Close => "Close",
             Item::CloseOthers => "Close Others",
             Item::CloseRight => "Close to the Right",
@@ -79,6 +84,7 @@ impl Item {
             Item::CopyPath => "tab-menu-copy-path",
             Item::CopyRelativePath => "tab-menu-copy-relative-path",
             Item::Reveal => "tab-menu-reveal",
+            Item::Pin => "tab-menu-pin",
             Item::SplitRight => "tab-menu-split-right",
             Item::SplitLeft => "tab-menu-split-left",
             Item::SplitDown => "tab-menu-split-down",
@@ -88,7 +94,13 @@ impl Item {
 }
 
 /// The menu over the window, at the pointer, with a backdrop that closes it.
-pub(crate) fn render(id: DocId, at: Point<Pixels>, cx: &mut Context<Shell>) -> AnyElement {
+/// `pinned` is whether the tab it was opened on is pinned.
+pub(crate) fn render(
+    id: DocId,
+    at: Point<Pixels>,
+    pinned: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let mut list = div()
         .id("tab-menu")
         .w(size(theme::TAB_MENU_WIDTH))
@@ -119,7 +131,7 @@ pub(crate) fn render(id: DocId, at: Point<Pixels>, cx: &mut Context<Shell>) -> A
                 _ => String::new(),
             };
             list = list.child(
-                menu_item(item.id().into(), item.label().into(), false)
+                menu_item(item.id().into(), item.label(pinned).into(), false)
                     .gap(size(theme::SPACE_8))
                     .child(div().flex_1())
                     .child(
@@ -174,30 +186,54 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (docs, path) = {
+        let (docs, pinned, path) = {
             let editors = self.editors.read(cx);
             // The close items act on the tabs of the menu's group.
             let group = self.groups.owner(&CenterTab::File(id));
-            let docs: Vec<DocId> = editors
+            let docs: Vec<(DocId, bool)> = editors
                 .docs()
                 .iter()
-                .map(|d| d.id)
-                .filter(|d| self.group_owns(group, CenterTab::File(*d)))
+                .map(|d| (d.id, d.pinned))
+                .filter(|(d, _)| self.group_owns(group, CenterTab::File(*d)))
                 .collect();
-            (docs, editors.doc(id).map(|d| d.path.clone()))
+            let doc = editors.doc(id);
+            (
+                docs,
+                doc.is_some_and(|d| d.pinned),
+                doc.map(|d| d.path.clone()),
+            )
         };
         let Some(path) = path else {
             return;
         };
-        let at = docs.iter().position(|d| *d == id).unwrap_or(0);
+        let at = docs.iter().position(|(d, _)| *d == id).unwrap_or(0);
+        // Close Others, Close to the Right and Close All spare pinned tabs.
+        let unpinned = |docs: &[(DocId, bool)]| -> Vec<DocId> {
+            docs.iter()
+                .filter(|(d, pinned)| !pinned && *d != id)
+                .map(|(d, _)| *d)
+                .collect()
+        };
         let closing: Vec<DocId> = match item {
             Item::Close => vec![id],
-            Item::CloseOthers => docs.iter().copied().filter(|d| *d != id).collect(),
-            Item::CloseRight => docs[at + 1..].to_vec(),
-            Item::CloseAll => docs,
+            Item::CloseOthers => unpinned(&docs),
+            Item::CloseRight => unpinned(&docs[at + 1..]),
+            Item::CloseAll => {
+                let mut all = unpinned(&docs);
+                if !pinned {
+                    all.push(id);
+                }
+                all
+            }
+            Item::Pin => {
+                self.editors
+                    .update(cx, |editors, cx| editors.set_pinned(id, !pinned, cx));
+                return;
+            }
             Item::CloseSaved => {
                 let editors = self.editors.read(cx);
                 docs.into_iter()
+                    .map(|(d, _)| d)
                     .filter(|d| !editors.is_modified(*d))
                     .collect()
             }

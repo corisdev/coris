@@ -416,6 +416,7 @@ impl Shell {
             focused,
             tabs: &tabs,
             diff_tabs: &diff_tabs,
+            draft: main && self.draft_shown(cx),
             graph: self.group_owns(ix, CenterTab::Graph),
             rebase: main && self.rebase.is_some(),
             settings: main && self.settings_tab,
@@ -443,6 +444,9 @@ impl Shell {
             CenterTab::Chat => self.split_body(cx),
         };
         body.unwrap_or_else(|| {
+            if let Some(draft) = self.draft.clone().filter(|_| self.draft_shown(cx)) {
+                return draft.into_any_element();
+            }
             let selected = self.agents.read(cx).selected_id().cloned();
             chat::chat(self.agents.clone(), selected.as_ref(), false, cx)
         })

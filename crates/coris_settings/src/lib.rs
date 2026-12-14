@@ -100,8 +100,37 @@ pub struct GitSettings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationSettings {
+    /// A session asks for permission (`014` US5).
+    pub needs_you: NotifyWhen,
+    /// A session finishes a turn.
+    pub finished: NotifyWhen,
+    /// A session fails.
+    pub failed: NotifyWhen,
     /// Play the system's default sound with a notification.
     pub sound: bool,
+}
+
+/// When one kind of event shows a system notification (`014` FR-012).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyWhen {
+    /// Even while Coris is in front.
+    Always,
+    /// Only while another app is in front.
+    #[default]
+    Background,
+    Never,
+}
+
+impl NotifyWhen {
+    /// Whether an event is shown, given whether Coris is in front.
+    pub fn allows(self, in_front: bool) -> bool {
+        match self {
+            NotifyWhen::Always => true,
+            NotifyWhen::Background => !in_front,
+            NotifyWhen::Never => false,
+        }
+    }
 }
 
 /// Which releases "Check now" counts (`014`).
@@ -330,11 +359,25 @@ mod tests {
     }
 
     #[test]
+    fn notify_when_follows_whether_coris_is_in_front() {
+        assert!(NotifyWhen::Always.allows(true) && NotifyWhen::Always.allows(false));
+        assert!(!NotifyWhen::Background.allows(true) && NotifyWhen::Background.allows(false));
+        assert!(!NotifyWhen::Never.allows(true) && !NotifyWhen::Never.allows(false));
+    }
+
+    #[test]
     fn the_014_keys_have_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.startup.restore_sessions);
         assert!(settings.sessions.remove_after_merge);
         assert!(!settings.notifications.sound);
+        assert_eq!(settings.notifications.needs_you, NotifyWhen::Background);
+        assert_eq!(settings.notifications.finished, NotifyWhen::Background);
+        assert_eq!(settings.notifications.failed, NotifyWhen::Background);
+        let failed: NotificationSettings =
+            serde_json::from_str(r#"{ "failed": "always", "finished": "never" }"#).unwrap();
+        assert_eq!(failed.failed, NotifyWhen::Always);
+        assert_eq!(failed.finished, NotifyWhen::Never);
         assert_eq!(settings.updates.channel, UpdateChannel::Stable);
     }
 

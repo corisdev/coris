@@ -109,6 +109,8 @@ Branch `feat/018-editor` from `feat/001-app-shell`. The Files tab selects on cli
 - [X] T031 Update `docs/ARCHITECTURE.md` (M2 row: editor part done, search and LSP remaining), the spec Status to Implemented and the Deviations table
 - [X] T032 Run the quickstart walk, then `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
 
+- [X] T033 [US7] Pin (FR-019): `OpenDoc.pinned` and `Editors::set_pinned` keep pinned tabs leftmost; the tab menu's Pin / Unpin item; Close Others, Close to the Right and Close All spare pinned tabs; a pinned tab draws its file icon only; `OpenTab.pinned` saves and restores it; window test `pinned_tabs_stay_left_survive_bulk_closes_and_come_back`
+
 ---
 
 ## Dependencies

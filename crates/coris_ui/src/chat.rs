@@ -39,6 +39,8 @@ pub struct GroupBar<'a> {
     pub focused: bool,
     pub tabs: &'a [TabInfo],
     pub diff_tabs: &'a [DiffTabInfo],
+    /// The Chat tab shows the new session draft.
+    pub draft: bool,
     pub graph: bool,
     pub rebase: bool,
     pub settings: bool,
@@ -101,6 +103,7 @@ fn tab_bar(
         focused,
         tabs,
         diff_tabs,
+        draft,
         graph,
         rebase,
         settings,
@@ -142,9 +145,38 @@ fn tab_bar(
         .when(main, |bar| {
             bar.child(
                 center_tab(CenterTab::Chat, active, focused, cx)
-                    .child(dot(theme::AGENT, theme::DOT_SIZE))
-                    .child("Chat")
-                    .when_some(chat_drag, draggable)
+                    .map(|tab| {
+                        if draft {
+                            // The draft's tab: italic, a hollow dot and a
+                            // close mark (`027` US1b.1, US1b.11).
+                            tab.italic()
+                                .child(
+                                    div()
+                                        .size(size(theme::DOT_SIZE))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(color(theme::MUTED)),
+                                )
+                                .child("New session")
+                                .child(
+                                    div()
+                                        .id("draft-close")
+                                        .ml(size(theme::SPACE_4))
+                                        .text_color(color(theme::MUTED))
+                                        .cursor_pointer()
+                                        .child("\u{d7}")
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.close_draft(cx);
+                                        }))
+                                        .test_support(),
+                                )
+                        } else {
+                            tab.child(dot(theme::AGENT, theme::DOT_SIZE))
+                                .child("Chat")
+                                .when_some(chat_drag, draggable)
+                        }
+                    })
                     .test_support(),
             )
             .child(
@@ -270,7 +302,7 @@ pub(crate) fn draggable(element: Stateful<Div>, drag: DraggedSession) -> Statefu
 }
 
 /// The tab of an open file: its name, a dot while it has unsaved changes,
-/// and a close mark.
+/// and a close mark. A pinned tab shrinks to its file icon (`018` FR-019).
 fn file_tab(
     tab: &TabInfo,
     active: CenterTab,
@@ -323,7 +355,15 @@ fn file_tab(
                 .items_center()
                 .gap(size(theme::SPACE_8))
                 .cursor_pointer()
-                .child(tab.label.clone())
+                .map(|this| {
+                    if tab.pinned {
+                        // The label is "<name>" or "<parent>/<name>".
+                        let name = tab.label.rsplit('/').next().unwrap_or_default();
+                        this.child(crate::icons::material(crate::icons::file_icon(name)))
+                    } else {
+                        this.child(tab.label.clone())
+                    }
+                })
                 .when(tab.modified, |this| {
                     this.child(
                         dot(theme::WARNING, theme::DOT_SIZE)
@@ -339,17 +379,19 @@ fn file_tab(
                 })
                 .test_support(),
         )
-        .child(
-            div()
-                .id(ElementId::Name(format!("close-tab-{}", id.0).into()))
-                .cursor_pointer()
-                .text_color(color(theme::MUTED))
-                .child("\u{d7}")
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.request_close(id, window, cx)
-                }))
-                .test_support(),
-        )
+        .when(!tab.pinned, |this| {
+            this.child(
+                div()
+                    .id(ElementId::Name(format!("close-tab-{}", id.0).into()))
+                    .cursor_pointer()
+                    .text_color(color(theme::MUTED))
+                    .child("\u{d7}")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.request_close(id, window, cx)
+                    }))
+                    .test_support(),
+            )
+        })
 }
 
 /// The tab of an open diff: its label and a close mark.
@@ -647,6 +689,9 @@ pub(crate) fn chat(
         chips = chips
             .child(chip().font_family(mono.clone()).child(branch.to_owned()))
             .child(chip().child("own worktree"));
+    }
+    if !info.done {
+        chips = chips.child(done_button(&info.id, cx));
     }
     chips = chips.child(usage_button(&info, menu, &mono, cx));
     let (renaming, can_clear) = {
@@ -1141,6 +1186,34 @@ fn compact_tokens(n: u64) -> String {
 
 /// The usage button after the header's chips and, when open, its popover
 /// (US7.9–11): what the session works in, and what the agent reported.
+/// "Mark as done" (`027` US8): the double check before the usage button.
+fn done_button(id: &coris_agent::SessionId, cx: &mut Context<Shell>) -> AnyElement {
+    let id = id.clone();
+    div()
+        .id("session-mark-done")
+        .w(size(theme::USAGE_BUTTON_WIDTH))
+        .h(size(theme::USAGE_BUTTON_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .cursor_pointer()
+        .hover(|b| b.bg(color(theme::ELEVATED)))
+        .child(icon(
+            IconName::CheckCheck,
+            theme::ICON_SIZE_SMALL,
+            theme::MUTED,
+        ))
+        .tooltip(|window, cx| {
+            Tooltip::new("Mark as done: moves the session to Done").build(window, cx)
+        })
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.mark_session_done(&id, window, cx)
+        }))
+        .test_support()
+        .into_any_element()
+}
+
 fn usage_button(
     info: &coris_agent::SessionInfo,
     menu: Option<composer::ComposerMenu>,
@@ -3452,10 +3525,7 @@ impl Shell {
             }
             return false;
         }
-        if key == "escape" && session.info.state.is_live_turn() {
-            agents.cancel(id);
-            return true;
-        }
+        // Esc never stops a turn: Stop does, so a stray Esc loses no work.
         false
     }
 

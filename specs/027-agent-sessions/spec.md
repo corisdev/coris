@@ -4,13 +4,11 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented (the side-by-side check with the real Claude Code and Codex adapters is still to be walked through); design `b0b3d17` specified, not built: User Stories 1b and 8, FR-025 to FR-028
+**Status**: Implemented (the side-by-side check with the real Claude Code and Codex adapters is still to be walked through); design `b0b3d17` built: User Stories 1b and 8 (FR-025 to FR-028), with the deviations noted under each
 
 **Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
 
-**Design reference**: `corisdev/coris-design` @ `ec65498` (agent usage in the sidebar; was `ab12363`, `33b7fe5`, `4ec2942`, `c31c1b2`, before that `26e4c8c`)
-
-**Design sync pending**: `b0b3d17` (new session as a draft chat `4b72b43`, Done group and Mark as done `f8046e5`); the Design reference moves there once User Stories 1b and 8 are built
+**Design reference**: `corisdev/coris-design` @ `b0b3d17` (new session as a draft chat `4b72b43`, Done group and Mark as done `f8046e5`; was `ec65498`, `ab12363`, `33b7fe5`, `4ec2942`, `c31c1b2`, before that `26e4c8c`)
 
 **Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog up to `ec65498`; from `4b72b43` the draft chat of User Story 1b); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
 
@@ -40,7 +38,7 @@ Direction from the user: take whichever of Zed's and Athas's ACP clients does it
 
 - Q: What replaces the New session dialog? → A: A "New session" tab with an empty chat and pickers on the composer (Folder, Where, Branch, Agent, Run as); the session is created by the first message, and nothing exists on disk before (User Story 1b; FR-025, FR-026). The dialog's rules that still hold (agent found or not, Install, worktree creation, the defaults of Settings › General, the warning for two sessions in one working copy) move to the pickers unchanged.
 - Q: What is "Done" now? → A: A flag Coris keeps itself, set by "Mark as done" in the session header; flagged sessions leave their folder group for a collapsed "Done" group at the end of the sidebar (User Story 8; FR-027). The adapter offers no archive that Coris can rely on.
-- Q: The sessions sidebar already calls an ended or restored session "Done" (User Story 5, scenarios 4 and 7). Does every such session go to the Done group? → A: [NEEDS CLARIFICATION: recommended: no; the group holds only sessions the user marked, and the state of an ended session is renamed "Ended" so the two words do not clash.]
+- Q: The sessions sidebar already calls an ended or restored session "Done" (User Story 5, scenarios 4 and 7). Does every such session go to the Done group? → A: No; the group holds only sessions the user marked, and the state of an ended session reads "Ended" so the two words do not clash (the recommendation, taken on 2026-12-14 when User Story 8 was built).
 - Q: The status line rule of `ChatDetails.dc.html` card 8 (text replaced on every tool call, rotating verbs only when no tool runs) contradicts User Story 2 scenario 7 (one verb per turn, kept while tools run), which the user asked for. Which wins? → A: Neither as written (user, 2026-12-13, revised the same day): the line never names the tool call, since its group line already does and the two lines repeat each other; it always shows a verb, which changes on every tool call instead of staying for the whole turn. User Story 2 scenario 7 is updated.
 - Message actions, the time under a message, the turn header and footer, quotes, attachments, mentions, queueing, the session "⋯" menu and compaction are specified in `028-chat-details`; the side chat in `029-side-chat`; following the agent, line comments and Keep / Reject per change in `030-agent-review`.
 
@@ -69,7 +67,7 @@ Where the screens above do not decide, the chat follows the interaction patterns
 - Permission requests appear inline at the bottom of the transcript, with the choices as buttons and as number keys (1, 2, 3), Escape to deny.
 - Streaming text grows smoothly with a caret at its end; the view follows the bottom until the user scrolls up.
 - While a turn runs, one status line closes the transcript (`ab12363`): a spinner, what the agent does and the elapsed time.
-- The composer is one rounded field with its controls inside it; Escape stops a turn.
+- The composer is one rounded field with its controls inside it; Stop ends a turn, Escape never does (asked by the user 2026-12-14: a stray Esc lost work).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -103,7 +101,7 @@ A developer opens New session, picks Claude Code and a folder, types a task and 
 
 ### User Story 1b - Start a session from a draft chat (Priority: P1)
 
-*Design `4b72b43` (`NewSession.dc.html`); replaces the dialog of User Story 1, scenarios 1 to 4, 6 and 11. Not built yet.*
+*Design `4b72b43` (`NewSession.dc.html`); replaces the dialog of User Story 1, scenarios 1 to 4, 6 and 11. Built. The draft lives in the Chat tab while no session is selected (the tab reads "New session", italic, with a hollow dot and a close mark); the Terminal tab stays beside it. The composer has no Attach or mode chip before the session exists, and the folder menu shows each folder's path without a language tag. "Add Agent…" opens Settings. "Folder itself" on another branch switches the working copy with `git switch` when the message is sent, after the folder's trust check; a refused switch keeps the draft with git's message. Every menu opens under the start of the toolbar.*
 
 A developer presses "+", sees an empty chat that asks what the agent should do, sets folder, worktree, branch and agent on the pickers above the composer, and types the first message. The session exists from that message on.
 
@@ -144,7 +142,7 @@ The developer sees each tool call the agent makes, what it touched and how it en
 4. **Given** a tool call with output or a diff, **When** the user clicks its row, **Then** the output (code font) or the diff (added lines in `success`, removed in `danger`) opens under the row, cut after 200 lines with "… <n> more lines".
 5. **Given** several consecutive tool calls, **When** they render, **Then** they share one summary line, collapsed by default; text from the agent between them starts a new group, drawn as plain text with a grey dot. Thoughts and the plan (a card of checkboxes) sit on the timeline without a dot; a decided permission request stays on it as its outcome line, a pending one is the card under it.
 6. **Given** the files the session changed, **When** the turn ends, **Then** a summary under the last card reads "<n> files changed +<added> −<removed>" with "Show changes", which opens the Changes tab on the session's folder or worktree. Once User Story 3a is built, the summary offers Review, Keep all and Reject all in place of Show changes.
-7. **Given** a running turn, **When** neither the agent's text is streaming in nor a permission card waits, **Then** a status line closes the transcript (`Main.dc.html` @ `ab12363`): on the left a spinner and a verb in the manner of Claude Code's spinner ("Percolating…", "Pondering…"), picked at random when the turn starts and changed on every tool call; the line never names the tool call, since its group line already says what runs; right after the verb the elapsed time, counting every second ("45s", "4m 5s", "1h 5m 3s"). Esc in the composer and Stop still stop the turn; the line itself has no stop hint. The line sits right under the last entry and scrolls with the transcript, not pinned above the composer. Under the system's reduce motion setting the spinner stands still. It is gone once the turn ends.
+7. **Given** a running turn, **When** neither the agent's text is streaming in nor a permission card waits, **Then** a status line closes the transcript (`Main.dc.html` @ `ab12363`): on the left a spinner and a verb in the manner of Claude Code's spinner ("Percolating…", "Pondering…"), picked at random when the turn starts and changed on every tool call; the line never names the tool call, since its group line already says what runs; right after the verb the elapsed time, counting every second ("45s", "4m 5s", "1h 5m 3s"). Stop ends the turn; the line itself has no stop hint. The line sits right under the last entry and scrolls with the transcript, not pinned above the composer. Under the system's reduce motion setting the spinner stands still. It is gone once the turn ends.
 
 ---
 
@@ -221,7 +219,7 @@ The developer stops a turn that goes the wrong way, gives new instructions, and 
 
 **Acceptance Scenarios**:
 
-1. **Given** a running turn, **When** it runs, **Then** the composer's send button becomes Stop; pressing it, or Escape in an empty composer, cancels the turn.
+1. **Given** a running turn, **When** it runs, **Then** the composer's send button becomes Stop; pressing it cancels the turn. Escape does not.
 2. **Given** a cancel, **When** the agent confirms, **Then** the session becomes "Idle", running tool calls end as cancelled, pending permission requests read "Cancelled", and the chat shows "Stopped by you".
 3. **Given** an agent that does not stop within 10 seconds of a cancel, **When** the time passes, **Then** the turn is ended as cancelled (Coris stops waiting), and the chat offers "End session" in case the agent keeps working.
 4. **Given** a session, **When** the user chooses "End session" from its menu in the sidebar, **Then** the session is closed with the agent (its process keeps serving the agent's other sessions, and stops when none is left or when idle), the session stays in the sidebar as "Done" with its chat readable, and its composer is disabled.
@@ -283,7 +281,7 @@ The developer reopens an older session from a history list, including one the ag
 
 ### User Story 8 - Mark a session as done (Priority: P2)
 
-*Design `f8046e5` (`Main.dc.html`). Not built yet.*
+*Design `f8046e5` (`Main.dc.html`). Built. The Done group's fold is not saved with the layout (folded at every start). The button is hidden on a session already in Done. The Done group's rows show the session's state where the design shows its age or "merged into main".*
 
 The developer marks a finished session as done; it leaves its folder group and waits in a collapsed Done group at the end of the sidebar.
 
@@ -422,7 +420,8 @@ The developer marks a finished session as done; it leaves its folder group and w
 | Checks | T075 walkthrough | Walked through by the user with Claude Code; Codex side by side and the SC-003–006 / SC-010 measurements not recorded | Codex is not installed on the reference machine. §1 gates and the fake-agent paths of §2–§4 are covered by the window and process tests |
 | Composer "+" menu (`c31c1b2`) | "+" opens Attach file, Mention file, Browse the web | No "+"; the Commands button opens the agent's commands (US1.15) | Attaching and mentioning files are out of scope for this milestone (Out of scope); a later spec |
 | Commands menu | No screen (only the Commands button in `c31c1b2`) | A popup like the mode menu, 440 wide, above the whole composer so the text stays in view: "COMMANDS", rows "/<name>" with the hint and the description, scrolling past 340, footer "Commands and skills from <agent>. This session only." | Built from the composer popups' parts until the design draws it |
-| Status line (`ab12363`) | Pinned above the composer; elapsed time on the right with "Esc to interrupt" | Right under the last entry, scrolling with the transcript; the elapsed time with its seconds right after the verb; no stop hint | Asked by the user: the line belongs to the text it reports on, and Stop and Esc already stop the turn |
+| Status line (`ab12363`) | Pinned above the composer; elapsed time on the right with "Esc to interrupt" | Right under the last entry, scrolling with the transcript; the elapsed time with its seconds right after the verb; no stop hint | Asked by the user: the line belongs to the text it reports on, and Stop already stops the turn |
+| Esc in the composer | Stops a running turn, as in Claude Code | Never stops a turn; only Stop does. Esc still closes a popup and denies a waiting permission | Asked by the user 2026-12-14: a stray Esc interrupted work |
 | Model menu (`c31c1b2`) | Effort slider and an Ultracode switch | Effort only when the agent offers a thought-level option; no Ultracode | Coris shows only what the agent offers over ACP (Out of scope: model settings beyond that) |
 | Timeline (`33b7fe5`) | A run's result on the group line ("3 passed", "exit 101") | The line count, or "failed" | ACP reports no exit code or test summary; Coris does not parse output |
 | Timeline (`33b7fe5`) | Plan item in progress drawn like a pending one | Its checkbox has an `agent`-colored border | Shows which item the agent is on |

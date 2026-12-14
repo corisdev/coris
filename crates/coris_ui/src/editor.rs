@@ -73,6 +73,9 @@ pub struct OpenDoc {
     wrap: bool,
     /// A Markdown file shown rendered instead of as text (Ctrl Shift V).
     pub preview: bool,
+    /// Kept leftmost, shrunk to its icon and spared by the bulk close
+    /// items (`018` FR-019).
+    pub pinned: bool,
     pub notice: Option<Notice>,
     /// Applied the first time the tab is shown.
     pending_line: Option<u32>,
@@ -397,6 +400,7 @@ impl Editors {
             modified: false,
             wrap: self.word_wrap,
             preview: false,
+            pinned: false,
             notice: None,
             pending_line: None,
             save_failed: false,
@@ -578,6 +582,20 @@ impl Editors {
     pub fn position(&self, id: DocId, cx: &App) -> Option<(u32, u32)> {
         let position = self.doc(id)?.state.read(cx).cursor_position();
         Some((position.line + 1, position.character + 1))
+    }
+
+    /// Pins or unpins `id`: a pinned tab moves to the end of the pinned
+    /// ones at the left, an unpinned one to just after them.
+    pub fn set_pinned(&mut self, id: DocId, pinned: bool, cx: &mut Context<Self>) {
+        let Some(from) = self.docs.iter().position(|d| d.id == id) else {
+            return;
+        };
+        let mut doc = self.docs.remove(from);
+        doc.pinned = pinned;
+        let at = self.docs.iter().take_while(|d| d.pinned).count();
+        self.docs.insert(at, doc);
+        cx.emit(EditorsEvent::Changed);
+        cx.notify();
     }
 
     pub fn close(&mut self, id: DocId, cx: &mut Context<Self>) {
@@ -895,6 +913,7 @@ pub struct TabInfo {
     pub id: DocId,
     pub label: String,
     pub modified: bool,
+    pub pinned: bool,
 }
 
 /// Whether `path` is a Markdown file, which can be shown rendered.
@@ -1899,6 +1918,69 @@ mod tests {
         assert_eq!(tab_count(cx, &o), 1);
         click(cx, o.window, "dialog-discard");
         assert_eq!(tab_count(cx, &o), 0);
+    }
+
+    fn pinned_labels(cx: &mut TestAppContext, o: &Opened) -> Vec<(String, bool)> {
+        cx.update(|cx| {
+            let tabs = o.shell.read(cx).file_tabs(cx);
+            tabs.into_iter().map(|t| (t.label, t.pinned)).collect()
+        })
+    }
+
+    /// FR-019: a pinned tab stays leftmost, as its icon, and the bulk close
+    /// items spare it; it comes back pinned.
+    #[gpui_kit::test]
+    fn pinned_tabs_stay_left_survive_bulk_closes_and_come_back(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        for rel in ["main.rs", "other.rs", "src/mod.rs", "web/mod.rs"] {
+            open(cx, &o, rel);
+        }
+        tab_menu(cx, &o, 3, "tab-menu-pin");
+        assert_eq!(
+            pinned_labels(cx, &o),
+            vec![
+                ("src/mod.rs".into(), true),
+                ("main.rs".into(), false),
+                ("other.rs".into(), false),
+                ("web/mod.rs".into(), false),
+            ]
+        );
+        assert!(!present(cx, o.window, "close-tab-3"), "shrunk to its icon");
+
+        tab_menu(cx, &o, 2, "tab-menu-close-others");
+        let labels = |cx: &mut TestAppContext| -> Vec<String> {
+            pinned_labels(cx, &o).into_iter().map(|t| t.0).collect()
+        };
+        assert_eq!(labels(cx), vec!["mod.rs", "other.rs"]);
+        open(cx, &o, "main.rs");
+        tab_menu(cx, &o, 3, "tab-menu-close-right");
+        assert_eq!(labels(cx), vec!["mod.rs"]);
+        open(cx, &o, "main.rs");
+        tab_menu(cx, &o, 6, "tab-menu-close-all");
+        assert_eq!(labels(cx), vec!["mod.rs"], "Close All keeps the pinned tab");
+
+        open(cx, &o, "other.rs");
+        act(cx, &o, |s, _, cx| s.save_layout(cx));
+        let proj = o.proj();
+        act(cx, &o, |s, w, cx| {
+            s.open_workspace(Workspace::single(proj.clone()), w, cx)
+        });
+        assert_eq!(
+            pinned_labels(cx, &o),
+            vec![("mod.rs".into(), true), ("other.rs".into(), false)]
+        );
+
+        let id = cx.update(|cx| o.shell.read(cx).file_tabs(cx)[0].id);
+        tab_menu(cx, &o, id.0, "tab-menu-pin");
+        assert_eq!(
+            pinned_labels(cx, &o),
+            vec![("mod.rs".into(), false), ("other.rs".into(), false)],
+            "Unpin keeps it first, after no pinned tabs"
+        );
+        // Close on a pinned tab still closes it.
+        tab_menu(cx, &o, id.0, "tab-menu-pin");
+        tab_menu(cx, &o, id.0, "tab-menu-close");
+        assert_eq!(labels(cx), vec!["other.rs"]);
     }
 
     #[gpui_kit::test]

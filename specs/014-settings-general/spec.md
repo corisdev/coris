@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented; `AgentFlow.dc.html` card 7 (design `8ccec54`) specified, not built: User Story 5, FR-012 to FR-014
+**Status**: Implemented, with User Story 5 (`AgentFlow.dc.html` card 7, design `8ccec54`; FR-012 to FR-014) built on 2026-12-14
 
 **Input**: The General page of Settings: startup, files (auto save, ignored files, unsaved tabs), notifications, defaults for new sessions (agent, worktree or folder, worktree location, branch prefix, cleanup after merge), updates and privacy, with the User / Workspace / folder scope and settings marked "user only". Depends on `007-settings` (the Settings tab, navigation and scope chips); its values feed `006-new-session`, `009-welcome`, `010-search`, `012-main-window-controls` and `013-dialogs`.
 
@@ -31,7 +31,9 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 ### Session 2026-12-13 (design `8ccec54`: `AgentFlow.dc.html` card 7)
 
-- Q: The board asks for "a new page or group: Settings › Notifications" with one choice per event. Page or group? → A: [NEEDS CLARIFICATION: recommended: keep the NOTIFICATIONS · USER ONLY group of this page and give it the board's four rows, since the interactive Settings screens do not draw a Notifications page yet; a separate page only once the design draws it.]
+- Q: The board asks for "a new page or group: Settings › Notifications" with one choice per event. Page or group? → A: The NOTIFICATIONS · USER ONLY group of this page, with the board's four rows (answered 2026-12-14).
+- Q: User Story 4, scenario 9 keeps the session title out of a notification; User Story 5, scenario 2 shows it with what the request wants. Which holds? → A: User Story 5: the title and one line of the request (FR-014); scenario 9 of User Story 4 is replaced (answered 2026-12-14).
+- Q: Buttons and clicks on a notification exist only where the system reports them. What does macOS get? → A: The notification alone; "Allow once", "Open" and the click that selects the session work where the system reports them (Linux through D-Bus) (answered 2026-12-14).
 - Q: Which events? → A: Four rows: "Agent needs you" (a permission request or a question), "Agent finished a turn", "Agent failed", each Always / When Coris is in the background (default) / Never, and "Play a sound", Off by default. They replace the two dropdown chips and the switch of User Story 3, scenario 1.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -88,7 +90,7 @@ The developer decides how Coris tells them an agent needs them, and what Coris s
 
 **Acceptance Scenarios**:
 
-1. **Given** NOTIFICATIONS · USER ONLY, **When** it renders, **Then** "An agent needs approval" ("When the session is not on screen") and "An agent finishes or fails" ("When Coris is in the background") each show a dropdown chip ("System notification ▾" in the design), and "Play a sound" ("With either notification") has a switch.
+1. *Replaced by User Story 5, scenario 1.* **Given** NOTIFICATIONS · USER ONLY, **When** it renders, **Then** "An agent needs approval" ("When the session is not on screen") and "An agent finishes or fails" ("When Coris is in the background") each show a dropdown chip ("System notification ▾" in the design), and "Play a sound" ("With either notification") has a switch.
 2. **Given** UPDATES AND PRIVACY · USER ONLY, **When** it renders, **Then** "Update channel" shows "Coris <running version>" as its hint until "Check now" is pressed, then the result of the check (4 below), a Stable / Preview segmented control and a "Check now" chip. There is no "Install updates automatically" row (Clarification 2026-12-13).
 3. **Given** UPDATES AND PRIVACY, **When** it renders, **Then** it has no "Send anonymous usage data" or "Send crash reports" row: Coris sends neither (Clarification 2026-12-13).
 4. **Given** "Check now", **When** pressed, **Then** Coris asks GitHub Releases for the newest release of the chosen channel (Stable: releases only; Preview: pre-releases too). The hint then reads "Coris <version> is available" with a link that opens the release page in the browser, or "Up to date", or "Could not check: <reason>". Nothing is downloaded or installed, and Coris never checks unless the button is pressed.
@@ -97,7 +99,7 @@ The developer decides how Coris tells them an agent needs them, and what Coris s
 
 ### User Story 5 - System notifications per event (Priority: P2)
 
-*`AgentFlow.dc.html` card 7. Not built yet.*
+*`AgentFlow.dc.html` card 7. Built. Coris has no agent questions yet, so "Agent needs you" is a permission request. "Allow once", "Open" and a click work where the system reports them (Linux); macOS shows the notification only. Failures carry the session title, not the reason, which can hold the agent's output (FR-014).*
 
 The developer works in another app while an agent runs; the operating system tells them when the agent needs them, finishes or fails, and lets them allow a request without switching back.
 
@@ -134,7 +136,7 @@ Part B. Each control reads its resolved value, writes changes to the selected sc
 6. **Given** "Hide ignored files", **When** Files and Search list entries, **Then** entries matched by `.gitignore` are left out or shown as set (`010-search`).
 7. **Given** the NEW SESSIONS values, **When** New session opens (`006-new-session`), **Then** they are its defaults: agent, worktree or folder, the worktree under "Worktree location", and the branch named with "Branch prefix".
 8. **Given** "Remove worktree after merge" on, **When** Coris reads the branches again (a fetch, a refresh or the start) and a session's branch is merged into the session's base, **Then** its worktree is removed if it has no uncommitted changes and the session is not running; the branch is kept, and a notice names the agent, the folder, the branch and the base ("Removed the worktree of Claude Code in shop: agent/fix was merged into main"). A worktree with changes, or a running session, is left alone.
-9. **Given** the notification settings, **When** a session that is not on screen needs approval, or one finishes or fails while Coris is in the background, **Then** Coris sends a system notification naming the agent and the folder of the session and what happened ("Claude Code in shop needs approval"), never the session title, which can be the first prompt, with the system's default sound if "Play a sound" is on. A notification never includes prompts, code or tool output (constitution IV).
+9. *Replaced by User Story 5 (Clarifications 2026-12-14).* **Given** the notification settings, **When** a session that is not on screen needs approval, or one finishes or fails while Coris is in the background, **Then** Coris sends a system notification naming the agent and the folder of the session and what happened ("Claude Code in shop needs approval"), never the session title, which can be the first prompt, with the system's default sound if "Play a sound" is on. A notification never includes prompts, code or tool output (constitution IV).
 
 ### Edge Cases
 
@@ -191,7 +193,8 @@ The other Settings pages (`007-settings`, `015-settings-permissions`, `016-setti
 |---|---|---|---|
 | Default agent | the menu is not drawn | a dropdown of the registry's agents | the default could not be changed otherwise (Clarification 2026-12-13) |
 | Scope row | the Workspace chip is always live | disabled, with the tooltip "Save the workspace to keep workspace settings", while the workspace has no file | a value set there could not be saved (plan research R4) |
-| Notification rows | the chips open a menu | the chips open nothing | only "System notification" exists (FR-004) |
+| Notification rows | "Play a sound" is an Off ▾ chip | a switch, as before | the same choice with the page's existing control |
+| System notification | "Allow once" and "Open" everywhere | only on Linux | macOS reports no buttons through `notify-rust` (Clarifications 2026-12-14) |
 | UPDATES AND PRIVACY | "Install updates automatically" switch | not built; "Check now" only links to the release | no update mechanism; the app is not notarized (Clarification 2026-12-13) |
 | UPDATES AND PRIVACY | "Send anonymous usage data" and "Send crash reports" switches | not built | Coris sends neither; there is no service to receive them (Clarification 2026-12-13) |
 
@@ -207,6 +210,6 @@ The other Settings pages (`007-settings`, `015-settings-permissions`, `016-setti
 
 ## Assumptions
 
-- The design's initial values are the defaults: Reopen last workspace, Restore sessions on, Auto save Off, Hide ignored files on, Confirm unsaved tabs on, System notification for both, sound off, New worktree, `~/.coris/worktrees`, `agent/`, Remove worktree after merge on, Stable.
+- The design's initial values are the defaults: Reopen last workspace, Restore sessions on, Auto save Off, Hide ignored files on, Confirm unsaved tabs on, notifications when Coris is in the background for each event, sound off, New worktree, `~/.coris/worktrees`, `agent/`, Remove worktree after merge on, Stable.
 - "Claude Code" as default agent, the folder names, "Coris 0.1.0 · checked 2 hours ago" and the paths in the design are sample data.
 - Ctrl S in the Auto save hint is shown for Linux; on macOS it is ⌘ S, as `017-settings-keymap` says.

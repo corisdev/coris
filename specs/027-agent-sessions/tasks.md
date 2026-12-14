@@ -378,6 +378,24 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
 
 ---
 
+## Phase 11: User Story 8 — Mark a session as done (P2)
+
+- [X] T090 [US8] `SessionInfo.done` (serde default) in `crates/coris_agent/src/lib.rs`, kept with the saved session and never sent to the agent (FR-027); unit test `the_done_flag_is_saved_and_old_files_load_without_it` in `saved.rs`
+- [X] T091 [US8] `AgentSessions::mark_done` ends an open session as `end` does and sets the flag; `reconnect` clears it, so a message or a resume brings the session back to its folder group (US8.5); `Shell::mark_session_done` asks first during a turn (US8.3); the "Mark as done" button before the usage button and the palette command "Session: Mark as Done"
+- [X] T092 [US8] The sessions sidebar lists done sessions only in a "Done <count>" group after every folder group, folded at start, rows "<folder> · <agent> · <state>" (FR-028); the ended state reads "Ended" (Clarifications 2026-12-13); window tests `mark_as_done_moves_a_session_to_the_done_group_until_it_is_used` and `marking_a_running_session_done_asks_first`
+
+
+---
+
+## Phase 12: User Story 1b — Start a session from a draft chat (P1)
+
+- [X] T093 [US1b] `crates/coris_ui/src/new_session.rs` becomes the draft: the pickers Folder, Where, Branch, Agent and Run as (one menu at a time, a filter box on Folder and Branch, Install and "Add Agent…" in the Agent menu, "Add Folder to Workspace…" in the Folder menu), the heading, the composer whose Enter sends, the line under it (US1b.4–9); `Request.switch_to` for "Folder itself" on another branch (FR-026)
+- [X] T094 [US1b] The shell keeps `Shell.draft`: "+", Ctrl N and a folder's own "+" open it in the Chat tab ("New session", italic, hollow dot, close mark); the sidebar's "New session · Draft" row under its folder; the first message creates the session, worktree or branch switch first, and focuses its composer; a failure keeps the draft; closing it creates nothing (FR-025, US1b.10–12)
+- [X] T095 [US1b] Window tests: the test helper `start` goes through the draft; `no_agent_means_no_start_and_a_closed_draft_leaves_nothing`, `a_folder_plus_opens_the_draft_there_and_the_row_follows`, `enter_starts_the_session_on_the_branch_picked_for_the_folder`; the worktree, terminal and split tests use the pickers
+- [X] T096 [US5] Esc no longer stops a turn (asked by the user): `chat_key` drops the cancel; `stop_ends_the_turn_and_end_session_disables_the_composer` checks that Esc in an empty composer leaves the turn running
+
+---
+
 ## Dependencies & Execution Order
 
 - **Setup (T001–T005)** → **Foundational (T006–T014)**, which blocks every story.

@@ -1388,7 +1388,7 @@ mod tests {
             "User"
         );
         press(cx, o.window, FREE);
-        assert!(present(cx, o.window, "new-session-dialog"));
+        assert!(present(cx, o.window, "new-session-draft"));
     }
 
     #[gpui_kit::test]
