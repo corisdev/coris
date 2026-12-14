@@ -179,7 +179,7 @@ Out of scope for this feature: opening or editing file contents (M2); creating, 
 ## Assumptions
 
 - macOS and Linux only for this feature.
-- One workspace per window; multiple windows are not required yet.
+- One workspace per window; several windows can be open at once (`036-multi-window`).
 - The user data directory is `~/.local/share/coris` on Linux and `~/Library/Application Support/Coris` on macOS; the user settings file stays at `~/.config/coris/settings.toml` on both, as `docs/ARCHITECTURE.md` says.
 - The workspace name is the workspace file's name without extension, or the folder name for a single folder.
 - Ignore state is derived from ignore files alone; no git repository access is needed for it.

@@ -716,6 +716,22 @@ mod tests {
         assert!(!s.reload(&file), "unchanged content reports no change");
     }
 
+    /// Two windows each hold a store on the user's file: what one writes,
+    /// the other reads when its watcher reloads the file (`036` FR-009).
+    #[test]
+    fn a_user_setting_written_by_one_store_reaches_another_on_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = store(dir.path());
+        let mut second = store(dir.path());
+        assert!(second.resolve(None).files.hide_ignored);
+        let file = first
+            .write(Scope::User, "files.hide_ignored", serde_json::json!(false))
+            .unwrap();
+        assert!(second.resolve(None).files.hide_ignored, "not read yet");
+        assert!(second.reload(&file));
+        assert!(!second.resolve(None).files.hide_ignored);
+    }
+
     #[test]
     fn a_syntax_error_keeps_the_last_valid_values_and_names_the_position() {
         let dir = tempfile::tempdir().unwrap();

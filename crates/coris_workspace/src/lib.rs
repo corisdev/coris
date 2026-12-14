@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use paths::{user_config_dir, user_data_dir};
-pub use state::{RecentWorkspace, StateError, StateStore};
+pub use state::{OpenWindow, RecentWorkspace, StateError, StateStore};
 
 /// File extension of a saved workspace.
 pub const WORKSPACE_FILE_EXTENSION: &str = "coris-workspace";

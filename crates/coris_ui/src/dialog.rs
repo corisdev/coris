@@ -158,40 +158,58 @@ pub fn close_terminal(program: String, on_confirm: Action, window: &mut Window, 
     );
 }
 
-/// "Quit Coris? N terminals have a running program."
-pub fn quit_with_terminals(count: usize, on_confirm: Action, window: &mut Window, cx: &mut App) {
-    let consequence = if count == 1 {
-        "1 terminal has a running program.".to_string()
-    } else {
-        format!("{count} terminals have a running program.")
-    };
-    destructive(
-        Destructive {
-            title: "Quit Coris?".into(),
-            names: Vec::new(),
-            consequence: consequence.into(),
-            confirm: "Quit".into(),
-            on_confirm,
-        },
-        window,
-        cx,
-    );
+/// What the user is about to do to the running sessions and programs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    /// One window closes (`036` US4.1).
+    Window,
+    /// Every window closes (`027` US5.6, `020`).
+    Quit,
 }
 
-/// "Quit Coris? N agent sessions are running and will be stopped." (`027`
-/// US5.6).
-pub fn quit_with_agents(count: usize, on_confirm: Action, window: &mut Window, cx: &mut App) {
-    let consequence = if count == 1 {
+fn agents_line(count: usize) -> String {
+    if count == 1 {
         "1 agent session is running and will be stopped.".to_string()
     } else {
         format!("{count} agent sessions are running and will be stopped.")
+    }
+}
+
+fn terminals_line(count: usize) -> String {
+    if count == 1 {
+        "1 terminal has a running program.".to_string()
+    } else {
+        format!("{count} terminals have a running program.")
+    }
+}
+
+/// "Close window?" or "Quit Coris?" with the running agent sessions and the
+/// terminals with a program, whichever there are, counted over what closes.
+pub fn running(
+    closing: Closing,
+    agents: usize,
+    terminals: usize,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let lines: Vec<String> = [
+        (agents > 0).then(|| agents_line(agents)),
+        (terminals > 0).then(|| terminals_line(terminals)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let (title, confirm) = match closing {
+        Closing::Window => ("Close window?", "Close"),
+        Closing::Quit => ("Quit Coris?", "Quit"),
     };
     destructive(
         Destructive {
-            title: "Quit Coris?".into(),
+            title: title.into(),
             names: Vec::new(),
-            consequence: consequence.into(),
-            confirm: "Quit".into(),
+            consequence: lines.join(" ").into(),
+            confirm: confirm.into(),
             on_confirm,
         },
         window,
@@ -208,16 +226,11 @@ pub fn open_with_agents(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let consequence = if count == 1 {
-        "1 agent session is running and will be stopped.".to_string()
-    } else {
-        format!("{count} agent sessions are running and will be stopped.")
-    };
     destructive(
         Destructive {
             title: format!("Open {workspace}?").into(),
             names: Vec::new(),
-            consequence: consequence.into(),
+            consequence: agents_line(count).into(),
             confirm: "Open".into(),
             on_confirm,
         },

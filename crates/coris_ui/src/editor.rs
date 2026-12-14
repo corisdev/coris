@@ -1661,13 +1661,13 @@ mod tests {
         let o = open_proj(cx, sample);
         open(cx, &o, "main.rs");
         assert!(
-            act(cx, &o, |s, w, cx| s.begin_quit(w, cx)),
+            act(cx, &o, |s, w, cx| s.close_requested(w, cx)),
             "nothing to ask"
         );
         type_text(cx, &o, 1, "// edit\n");
         open(cx, &o, "other.rs");
         type_text(cx, &o, 2, "// edit\n");
-        assert!(!act(cx, &o, |s, w, cx| s.begin_quit(w, cx)));
+        assert!(!act(cx, &o, |s, w, cx| s.close_requested(w, cx)));
         assert!(present(cx, o.window, "dialog"));
         click(cx, o.window, "dialog-confirm");
         assert!(

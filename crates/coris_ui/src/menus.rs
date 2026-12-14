@@ -10,13 +10,15 @@
 use std::path::PathBuf;
 
 use coris_workspace::menu::{self, Contents, Item, Platform, Source};
+use coris_workspace::{StateStore, WorkspaceKey};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, KeyBinding, MenuItem, OsAction, Stateful,
-    SystemMenuType, actions,
+    SystemMenuType, Window, actions,
 };
 
 use crate::settings_view::SettingsSection;
+use crate::windows::AppState;
 use crate::{RightTab, Shell};
 
 actions!(
@@ -153,6 +155,12 @@ pub(crate) const CLOSE_WINDOW_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-shift-w"
 };
 pub(crate) const QUIT_KEY: &str = "cmd-q";
+/// File › New Window (`036`).
+pub(crate) const NEW_WINDOW_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-n"
+} else {
+    "ctrl-shift-n"
+};
 /// Session › Open Side Chat (`029` R9).
 pub(crate) const SIDE_CHAT_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-shift-;"
@@ -165,8 +173,11 @@ const ISSUE_URL: &str = "https://github.com/corisdev/coris/issues/new";
 const RECENT_IN_MENU: usize = 10;
 
 pub(crate) fn init(cx: &mut App) {
+    init_window_menus(cx);
+    crate::windows::init(cx);
     cx.bind_keys([
         KeyBinding::new(CLOSE_WINDOW_KEY, CloseWindow, None),
+        KeyBinding::new(NEW_WINDOW_KEY, NewWindow, None),
         KeyBinding::new(SIDE_CHAT_KEY, OpenSideChat, None),
     ]);
     if cfg!(target_os = "macos") {
@@ -294,6 +305,70 @@ fn dynamic(source: Source, state: &MenuState) -> Vec<MenuItem> {
     }
 }
 
+/// The menus last handed to the platform, whichever window sent them.
+#[derive(Default)]
+pub(crate) struct MenusSent(Option<MenuState>);
+
+impl MenusSent {
+    /// The Open Recent entries last sent: label and path.
+    pub fn recent(&self) -> &[(String, PathBuf)] {
+        self.0.as_ref().map_or(&[], |s| s.recent.as_slice())
+    }
+}
+
+impl gpui_kit::Global for MenusSent {}
+
+/// The recent folders and workspaces of the Open Recent submenu, other than
+/// the one open (`open`).
+fn recent_entries(state: &StateStore, open: Option<&WorkspaceKey>) -> Vec<(String, PathBuf)> {
+    state
+        .recent(RECENT_IN_MENU + 1)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| Some(&entry.key) != open)
+        .take(RECENT_IN_MENU)
+        .map(|entry| {
+            let label = if entry.is_workspace_file() {
+                format!("{} (Workspace)", entry.name)
+            } else {
+                entry.name.clone()
+            };
+            (label, entry.path)
+        })
+        .collect()
+}
+
+/// Sends `state` to the platform unless it is what was sent last.
+fn send_menus(state: MenuState, cx: &mut App) {
+    if cx
+        .try_global::<MenusSent>()
+        .is_some_and(|sent| sent.0.as_ref() == Some(&state))
+    {
+        return;
+    }
+    cx.set_menus(build(platform(), &state, cx));
+    cx.set_global(MenusSent(Some(state)));
+}
+
+/// With no window left the menus show nothing of any workspace; the recent
+/// list stays, for Open Recent (`036` FR-012).
+pub(crate) fn init_window_menus(cx: &mut App) {
+    cx.on_window_closed(|cx, _| {
+        if !cx.windows().is_empty() {
+            return;
+        }
+        let Some(app) = cx.try_global::<AppState>() else {
+            return;
+        };
+        let state = MenuState {
+            recent: recent_entries(&app.state, None),
+            ..Default::default()
+        };
+        send_menus(state, cx);
+    })
+    .detach();
+}
+
 impl Shell {
     /// What the menus show now.
     pub(crate) fn menu_state(&self) -> MenuState {
@@ -314,26 +389,9 @@ impl Shell {
         if right_shown {
             checks.push("shell::ToggleRightSidebar");
         }
-        let open = self.workspace.key();
-        let recent = self
-            .state
-            .recent(RECENT_IN_MENU + 1)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|entry| Some(&entry.key) != open.as_ref())
-            .take(RECENT_IN_MENU)
-            .map(|entry| {
-                let label = if entry.is_workspace_file() {
-                    format!("{} (Workspace)", entry.name)
-                } else {
-                    entry.name.clone()
-                };
-                (label, entry.path)
-            })
-            .collect();
         MenuState {
             checks,
-            recent,
+            recent: recent_entries(&self.state, self.workspace.key().as_ref()),
             folders: self
                 .workspace
                 .projects
@@ -343,14 +401,15 @@ impl Shell {
         }
     }
 
-    /// Hands the menus to the platform when what they show has changed.
-    pub(crate) fn sync_menus(&mut self, cx: &mut Context<Self>) {
-        let state = self.menu_state();
-        if self.menus_sent.as_ref() == Some(&state) {
+    /// Hands the menus to the platform when what they show has changed. Only
+    /// the active window does: the menus are the focused window's (`036`
+    /// FR-010).
+    pub(crate) fn sync_menus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
             return;
         }
-        cx.set_menus(build(platform(), &state, cx));
-        self.menus_sent = Some(state);
+        let state = self.menu_state();
+        send_menus(state, cx);
     }
 
     /// The handlers of the menu items this module owns, each only while its
@@ -373,9 +432,9 @@ impl Shell {
             }),
         )
         .on_action(cx.listener(|this, entry: &OpenRecentEntry, window, cx| {
-            let path = this
-                .menus_sent
-                .as_ref()
+            let path = cx
+                .try_global::<MenusSent>()
+                .and_then(|sent| sent.0.as_ref())
                 .and_then(|s| s.recent.get(entry.index))
                 .map(|(_, path)| path.clone());
             if let Some(path) = path {
@@ -389,14 +448,7 @@ impl Shell {
             }
         }))
         .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-            if this.begin_quit(window, cx) {
-                window.remove_window();
-            }
-        }))
-        .on_action(cx.listener(|this, _: &Quit, window, cx| {
-            if this.begin_quit(window, cx) {
-                cx.quit();
-            }
+            this.close_window(window, cx);
         }))
         .on_action(cx.listener(|this, _: &GitSettings, window, cx| {
             this.open_settings(cx);
@@ -555,6 +607,84 @@ mod tests {
         write(proj, "a.rs", "fn main() {}\n");
     }
 
+    fn sent(cx: &mut TestAppContext) -> MenuState {
+        cx.update(|cx| cx.global::<MenusSent>().0.clone().expect("menus were sent"))
+    }
+
+    fn activate(cx: &mut TestAppContext, o: &Opened) {
+        with(cx, o.window, |w, _| w.activate_window());
+        cx.run_until_parked();
+    }
+
+    /// The menus are the active window's, and an action acts on that window
+    /// only (`036` FR-010, T021).
+    #[gpui_kit::test]
+    fn the_menus_follow_the_active_window(cx: &mut TestAppContext) {
+        let o1 = open_proj(cx, project);
+        let o2 = crate::agent_sessions::window_tests::open_second_with(
+            cx,
+            &o1,
+            coris_agent::testing::Script::new(),
+        );
+        const SIDEBAR: &str = "shell::ToggleSessionsSidebar";
+        activate(cx, &o2);
+        dispatch(cx, &o2, crate::ToggleSessionsSidebar);
+        assert!(!sent(cx).checks.contains(&SIDEBAR));
+
+        activate(cx, &o1);
+        assert!(sent(cx).checks.contains(&SIDEBAR));
+        assert!(cx.update(|cx| !o1.shell.read(cx).sessions_hidden));
+        assert!(cx.update(|cx| o2.shell.read(cx).sessions_hidden));
+
+        activate(cx, &o2);
+        assert!(!sent(cx).checks.contains(&SIDEBAR));
+    }
+
+    /// Typing in one window draws that window and no other (`036` SC-006).
+    #[gpui_kit::test]
+    fn typing_in_one_window_renders_no_other(cx: &mut TestAppContext) {
+        let first = open_proj(cx, project);
+        let mut all = vec![first];
+        for _ in 0..3 {
+            let next = crate::agent_sessions::window_tests::open_second_with(
+                cx,
+                &all[0],
+                coris_agent::testing::Script::new(),
+            );
+            all.push(next);
+        }
+        open_file(cx, &all[0], "a.rs");
+        cx.run_until_parked();
+        let renders = |cx: &mut TestAppContext| -> Vec<usize> {
+            cx.update(|cx| all.iter().map(|o| o.shell.read(cx).renders.get()).collect())
+        };
+        let before = renders(cx);
+        let crate::CenterTab::File(id) = cx.update(|cx| all[0].shell.read(cx).center) else {
+            panic!("a file is shown");
+        };
+        let doc = cx.update(|cx| {
+            all[0]
+                .shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        for _ in 0..5 {
+            gpui_kit::AppContext::update_window(cx, all[0].window.into(), |_, window, cx| {
+                doc.update(cx, |d, cx| d.insert("x", window, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        let after = renders(cx);
+        assert!(after[0] > before[0], "the typed-in window draws");
+        assert_eq!(&after[1..], &before[1..], "no other window draws");
+    }
+
     /// Every action name of the table builds (T006).
     #[gpui_kit::test]
     fn every_action_of_the_menus_exists(cx: &mut TestAppContext) {
@@ -588,6 +718,9 @@ mod tests {
     #[gpui_kit::test]
     fn the_platform_gets_the_menus_and_toggles_show_their_state(cx: &mut TestAppContext) {
         let o = open_proj(cx, project);
+        // Only the active window sends its menus (`036` FR-010).
+        with(cx, o.window, |w, _| w.activate_window());
+        cx.run_until_parked();
         let menus = cx.update(|cx| cx.get_menus()).expect("menus were set");
         let mut expected: Vec<String> = MENUS.iter().map(|m| m.name.to_owned()).collect();
         if platform() == Platform::Macos {

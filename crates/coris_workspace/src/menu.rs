@@ -124,6 +124,7 @@ const SEP: Item = Item::Separator;
 
 const MENU_SPEC: &str = "035-menu-bar";
 const SHELL: &str = "001-app-shell";
+const WINDOWS: &str = "036-multi-window";
 const EDITOR: &str = "018-editor";
 const LSP: &str = "019-lsp";
 const PALETTE: &str = "008-command-palette";
@@ -149,7 +150,7 @@ const FILE: Menu = Menu {
     items: &[
         NEW_SESSION,
         act("New File", "menu::NewFile", EDITOR),
-        act("New Window", "menu::NewWindow", SHELL),
+        act("New Window", "menu::NewWindow", WINDOWS),
         SEP,
         act("Open File\u{2026}", "menu::OpenFile", EDITOR),
         act("Open Folder\u{2026}", "menu::OpenFolder", SHELL),

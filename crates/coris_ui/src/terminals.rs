@@ -780,7 +780,7 @@ mod tests {
         let shell = o.shell.clone();
         let may_close = cx
             .update_window(o.window.into(), |_, window, cx| {
-                shell.update(cx, |s, cx| s.begin_quit(window, cx))
+                shell.update(cx, |s, cx| s.close_requested(window, cx))
             })
             .unwrap();
         assert!(may_close);
@@ -790,7 +790,7 @@ mod tests {
         let shell = o.shell.clone();
         let may_close = cx
             .update_window(o.window.into(), |_, window, cx| {
-                shell.update(cx, |s, cx| s.begin_quit(window, cx))
+                shell.update(cx, |s, cx| s.close_requested(window, cx))
             })
             .unwrap();
         assert!(!may_close);

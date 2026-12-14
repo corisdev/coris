@@ -61,6 +61,7 @@ mod title_bar;
 pub mod visual;
 mod welcome;
 mod widgets;
+mod windows;
 mod workspace_actions;
 mod workspace_menu;
 
@@ -150,28 +151,37 @@ pub(crate) fn init_shell_keys(cx: &mut App) {
 /// Starts the application and blocks until it quits. `path` is a folder or a
 /// workspace file to open.
 pub fn run(path: Option<PathBuf>) {
-    gpui_kit::application()
-        .with_assets(assets::Assets)
-        .run(|cx| {
-            gpui_kit::init(cx);
-            Fonts::install(cx);
-            apply_theme(cx);
-            git_panel::init(cx);
-            terminals::init(cx);
-            graph_view::init(cx);
-            editing::init(cx);
-            agent_sessions::init(cx);
-            composer::init(cx);
-            searching::init(cx);
-            split::init(cx);
-            settings_view::init(cx);
-            palette::init(cx);
-            init_shell_keys(cx);
-            menus::init(cx);
-            keymap_view::init(cx);
-            merge_view::init(cx);
-            open_main_window(Boot::open(path), cx);
-        });
+    let app = gpui_kit::application().with_assets(assets::Assets);
+    app.on_reopen(windows::reopen);
+    app.run(|cx| {
+        gpui_kit::init(cx);
+        Fonts::install(cx);
+        apply_theme(cx);
+        git_panel::init(cx);
+        terminals::init(cx);
+        graph_view::init(cx);
+        editing::init(cx);
+        agent_sessions::init(cx);
+        composer::init(cx);
+        searching::init(cx);
+        split::init(cx);
+        settings_view::init(cx);
+        palette::init(cx);
+        init_shell_keys(cx);
+        menus::init(cx);
+        keymap_view::init(cx);
+        merge_view::init(cx);
+        cx.set_global(windows::AppState::open());
+        let boots = Boot::open_all(path, cx.global::<windows::AppState>());
+        let focused = boots.iter().position(|(_, focused)| *focused);
+        for (boot, _) in boots {
+            open_main_window(boot, cx);
+        }
+        // The window focused at quit comes to the front (`036` FR-008).
+        if let Some(index) = focused {
+            cx.defer(move |cx| windows::Windows::activate_nth(index, cx));
+        }
+    });
 }
 
 /// Points the component library's theme at the design tokens, so the parts
@@ -196,12 +206,27 @@ fn apply_theme(cx: &mut App) {
     });
 }
 
+/// Where a new window opens: beside the active one, offset down and right
+/// while it stays on that window's display; centred otherwise (`036` R11).
+fn new_window_bounds(cx: &mut App) -> Bounds<gpui_kit::Pixels> {
+    let window_size = gpui_kit::size(size(theme::WINDOW_WIDTH), size(theme::WINDOW_HEIGHT));
+    let offset = size(theme::NEW_WINDOW_OFFSET);
+    let beside = cx.active_window().and_then(|active| {
+        active
+            .update(cx, |_, window, cx| {
+                let origin = window.bounds().origin + point(offset, offset);
+                let bounds = Bounds::new(origin, window_size);
+                let display = window.display(cx)?.bounds();
+                display.contains(&bounds.bottom_right()).then_some(bounds)
+            })
+            .ok()
+            .flatten()
+    });
+    beside.unwrap_or_else(|| Bounds::centered(None, window_size, cx))
+}
+
 pub(crate) fn open_main_window(boot: Boot, cx: &mut App) {
-    let bounds = Bounds::centered(
-        None,
-        gpui_kit::size(size(theme::WINDOW_WIDTH), size(theme::WINDOW_HEIGHT)),
-        cx,
-    );
+    let bounds = new_window_bounds(cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(gpui_kit::size(
@@ -281,10 +306,16 @@ pub struct Shell {
     search: Entity<SearchPanel>,
     workspace: Workspace,
     settings: SettingsStore,
-    state: StateStore,
+    state: Rc<StateStore>,
     watcher: Option<SharedWatcher>,
     /// Directories watched for changes to settings files.
     settings_watched: BTreeSet<PathBuf>,
+    /// Whether each available folder was trusted when the git panel last
+    /// read it; another window may change that (`036` R10).
+    trusted_seen: Vec<bool>,
+    /// How many times this window drew itself (`036` SC-006).
+    #[cfg(test)]
+    renders: std::cell::Cell<usize>,
     notices: Vec<String>,
     /// Holds the keys when nothing inside has focus, so window-wide
     /// bindings (Ctrl K, Ctrl ,) work from the start (`008`).
@@ -314,8 +345,6 @@ pub struct Shell {
     /// The sidebar whose border is being dragged, and its width before.
     panel_drag: Option<(panels::Side, f32)>,
     right_hidden: bool,
-    /// What the menus handed to the platform last showed (`035` R6).
-    menus_sent: Option<menus::MenuState>,
     /// The Keymap page and `keymap.json` (`017`).
     keymap: keymap_view::KeymapPage,
     general: general_view::GeneralPage,
@@ -394,6 +423,10 @@ impl Shell {
         cx.observe(&editors, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                // Trust given in another window while this one was behind.
+                this.refresh_trust(window, cx);
+                // The menus are this window's now (`036` FR-010).
+                this.sync_menus(window, cx);
                 // Changes made outside while the window was in the background.
                 this.git
                     .update(cx, |git, cx| git.reload_all_status(window, cx));
@@ -406,7 +439,7 @@ impl Shell {
         let shell_handle = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             shell_handle
-                .update(cx, |shell, cx| shell.begin_quit(window, cx))
+                .update(cx, |shell, cx| shell.close_requested(window, cx))
                 .unwrap_or(true)
         });
         let mut shell = Self {
@@ -445,6 +478,9 @@ impl Shell {
             settings: boot.settings,
             state: boot.state,
             watcher,
+            trusted_seen: Vec::new(),
+            #[cfg(test)]
+            renders: std::cell::Cell::new(0),
             settings_watched: BTreeSet::new(),
             notices: boot.notices,
             focus: cx.focus_handle(),
@@ -460,7 +496,6 @@ impl Shell {
             right_width: coris_workspace::RIGHT_PANEL.default,
             panel_drag: None,
             right_hidden: false,
-            menus_sent: None,
             keymap: keymap_view::KeymapPage::default(),
             general: general_view::GeneralPage::default(),
             git_page: git_settings_view::GitPage::default(),
@@ -562,6 +597,13 @@ impl Shell {
             },
         )
         .detach();
+        windows::Windows::register(
+            window.window_handle(),
+            cx.weak_entity(),
+            &shell.agents,
+            &shell.workspace,
+            cx,
+        );
         shell.focus.focus(window, cx);
         shell.init_keymap(window, cx);
         shell.init_general(window, cx);
@@ -578,8 +620,27 @@ impl Shell {
         shell
     }
 
+    /// Whether each available workspace folder is trusted now.
+    fn trusted_now(&self) -> Vec<bool> {
+        self.workspace
+            .projects
+            .iter()
+            .filter(|p| p.available)
+            .map(|p| self.state.is_trusted(&p.root).unwrap_or(false))
+            .collect()
+    }
+
+    /// Reads trust again; the git panel and the sessions' policies follow
+    /// when another window changed it.
+    fn refresh_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trusted_now() != self.trusted_seen {
+            self.sync_git(window, cx);
+        }
+    }
+
     /// Gives the git panel one repository per workspace folder in a repository.
     pub(crate) fn sync_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.trusted_seen = self.trusted_now();
         let projects: Vec<(String, PathBuf)> = self
             .workspace
             .projects
@@ -694,7 +755,9 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_menus(cx);
+        #[cfg(test)]
+        self.renders.set(self.renders.get() + 1);
+        self.sync_menus(window, cx);
         // No workspace: the welcome screen, and none of the actions that
         // need one (`009` R2).
         let welcome = self.shows_welcome();
@@ -1145,6 +1208,15 @@ pub(crate) mod tests {
         boot: Boot,
     ) -> (WindowHandle<Root>, Entity<Shell>) {
         setup(cx);
+        cx.update(|cx| {
+            if !cx.has_global::<windows::AppState>() {
+                cx.set_global(windows::AppState {
+                    state: boot.state.clone(),
+                    agents_dir: boot.agents_dir.clone(),
+                    notices: Default::default(),
+                });
+            }
+        });
         // A terminal's threads wake the window from outside the test's own.
         cx.executor().allow_parking();
         let mut shell = None;
@@ -1157,6 +1229,19 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         (window, shell.expect("the window ran its builder"))
+    }
+
+    /// Opens another window over `workspace`, on the state database of
+    /// `first`'s window (`036`).
+    pub(crate) fn open_second(
+        cx: &mut TestAppContext,
+        first: &Entity<Shell>,
+        workspace: Workspace,
+        user_dir: &Path,
+    ) -> (WindowHandle<Root>, Entity<Shell>) {
+        let state = cx.update(|cx| first.read(cx).state.clone());
+        let boot = Boot::for_test_sharing(workspace, user_dir, state);
+        open_boot(cx, 1440., 900., boot)
     }
 
     /// Delivers a file system event to the shell, as the watcher would.

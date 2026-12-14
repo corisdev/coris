@@ -94,6 +94,8 @@ pub const WINDOW_MIN_HEIGHT: f32 = 720.;
 /// Size the window opens at, the design canvas.
 pub const WINDOW_WIDTH: f32 = 1440.;
 pub const WINDOW_HEIGHT: f32 = 900.;
+/// A new window opens this far right and down from the active one (`036`).
+pub const NEW_WINDOW_OFFSET: f32 = 24.;
 
 // Spacing: gaps, paddings and margins. The design puts them on a 2 px step
 // (`Tokens.dc.html`); the few off-step values are the ones `Main.dc.html` draws.

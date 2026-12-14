@@ -17,9 +17,9 @@ use coris_agent::permissions::Policy;
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Change, Command, CommandLookup, Conversation, Entry,
     ListedSession, OutgoingMessage, PermissionKind, PermissionOptionKind, PermissionState,
-    ProcessEvent, QueueKind, QuotaPool, Registry, RequestId, ReviewStore, RunMode, SavedSession,
-    SendState, SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir, Spawn,
-    builtin_agents, now_millis,
+    ProcessEvent, QueueKind, Registry, RequestId, ReviewStore, RunMode, SavedSession, SendState,
+    SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir, Spawn, builtin_agents,
+    now_millis,
 };
 use coris_settings::AgentSettings;
 use futures::StreamExt as _;
@@ -356,9 +356,6 @@ pub struct AgentSessions {
     /// What running agents answered to `session/list`, by agent and
     /// folder (FR-020).
     listed: BTreeMap<(String, PathBuf), Vec<ListedSession>>,
-    /// The last quota snapshot of each agent and when it came, in Unix
-    /// milliseconds (FR-022). Kept while Coris runs.
-    quota: BTreeMap<String, (Vec<QuotaPool>, u64)>,
     /// What each workspace folder's sessions are decided with (`015` R2);
     /// a folder missing here asks for everything.
     policies: BTreeMap<PathBuf, Policy>,
@@ -398,7 +395,6 @@ impl AgentSessions {
             dirty: BTreeSet::new(),
             removed: Vec::new(),
             listed: BTreeMap::new(),
-            quota: BTreeMap::new(),
             policies: BTreeMap::new(),
             side: HashMap::new(),
             hidden_forks: BTreeSet::new(),
@@ -796,7 +792,11 @@ impl AgentSessions {
                 self.listed.insert((agent.to_owned(), cwd), sessions);
             }
             AgentEvent::Quota(pools) => {
-                self.quota.insert(agent.to_owned(), (pools, now_millis()));
+                // Shared by every window: the quota is the agent's (`036` R7).
+                cx.default_global::<crate::windows::AgentQuota>()
+                    .0
+                    .insert(agent.to_owned(), (pools, now_millis()));
+                cx.refresh_windows();
             }
         }
     }
@@ -1335,11 +1335,6 @@ impl AgentSessions {
                 }
             }
         }
-    }
-
-    /// The agent's last quota snapshot and when it came (FR-022).
-    pub fn quota(&self, agent_id: &str) -> Option<&(Vec<QuotaPool>, u64)> {
-        self.quota.get(agent_id)
     }
 
     /// Asks a running agent for its quota again; no process is started.
@@ -3081,39 +3076,6 @@ impl crate::Shell {
         }
     }
 
-    /// Quit with live sessions: asks once, then saves them and stops every
-    /// agent's process (US5.6, FR-008). Returns whether the window may
-    /// close now.
-    pub(crate) fn confirm_agents_then_quit(
-        &mut self,
-        window: &mut gpui_kit::Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let live = self.agents.read(cx).live_count();
-        if live == 0 {
-            self.stop_agents(cx);
-            return self.confirm_terminals_then_quit(window, cx);
-        }
-        let shell = cx.entity().downgrade();
-        crate::dialog::quit_with_agents(
-            live,
-            Rc::new(move |window, cx| {
-                let close = shell
-                    .update(cx, |this, cx| {
-                        this.stop_agents(cx);
-                        this.confirm_terminals_then_quit(window, cx)
-                    })
-                    .unwrap_or(true);
-                if close {
-                    window.remove_window();
-                }
-            }),
-            window,
-            cx,
-        );
-        false
-    }
-
     /// Saves every session, then gives each agent the stop sequence.
     pub(crate) fn stop_agents(&mut self, cx: &mut Context<Self>) {
         self.agents.update(cx, |a, _| a.mark_all_dirty());
@@ -3290,6 +3252,13 @@ pub(crate) mod window_tests {
             std::fs::create_dir_all(&user).unwrap();
             std::fs::write(user.join("settings.json"), settings).unwrap();
         });
+        fake_agent(cx, &o, script);
+        o
+    }
+
+    /// Serves the fake agent of `o`'s user settings with `script`, and
+    /// trusts its folder.
+    fn fake_agent(cx: &mut TestAppContext, o: &Opened, script: Script) {
         let agents = cx.update(|cx| o.shell.read(cx).agents.clone());
         let user = cx.update(|cx| o.shell.read(cx).settings.agents());
         cx.update(|cx| {
@@ -3307,6 +3276,29 @@ pub(crate) mod window_tests {
                 s.refresh_policies(cx);
             })
         });
+    }
+
+    /// Another window, over its own folder `proj` and the fake agent, on the
+    /// state database of `first`'s window (`036`).
+    pub(crate) fn open_second_with(
+        cx: &mut TestAppContext,
+        first: &Opened,
+        script: Script,
+    ) -> Opened {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("settings.json"), format!("{{ {FAKE} }}")).unwrap();
+        let (window, shell) = crate::tests::open_second(
+            cx,
+            &first.shell,
+            coris_workspace::Workspace::single(proj),
+            &user,
+        );
+        let o = Opened { window, shell, dir };
+        fake_agent(cx, &o, script);
         o
     }
 
@@ -5076,7 +5068,7 @@ pub(crate) mod window_tests {
         wait_idle(cx, &o, &id);
         let shell = o.shell.clone();
         let close = with(cx, o.window, |w, cx| {
-            shell.update(cx, |s, cx| s.begin_quit(w, cx))
+            shell.update(cx, |s, cx| s.close_requested(w, cx))
         });
         assert!(!close);
         assert!(present(cx, o.window, "dialog-confirm"));

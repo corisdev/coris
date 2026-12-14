@@ -8,7 +8,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
 use crate::{Layout, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS palette_recent (
   opened_at     INTEGER NOT NULL,
   PRIMARY KEY (workspace_key, key)
 );
+-- Version 4: the windows open at quit, to reopen them (036 research R6).
+CREATE TABLE IF NOT EXISTS open_window (
+  position INTEGER PRIMARY KEY,
+  key      TEXT NOT NULL UNIQUE,
+  path     TEXT NOT NULL,
+  focused  INTEGER NOT NULL
+);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +62,8 @@ pub enum StateError {
     },
     #[error("layout: {0}")]
     Layout(#[from] serde_json::Error),
+    #[error("open windows: {0}")]
+    OpenWindows(&'static str),
 }
 
 /// One workspace in the recent list.
@@ -75,6 +84,17 @@ impl RecentWorkspace {
     pub fn is_workspace_file(&self) -> bool {
         self.key.as_str().starts_with("file:")
     }
+}
+
+/// One window that was open when Coris quit (`036`): the workspace it
+/// showed, in opening order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWindow {
+    pub key: WorkspaceKey,
+    /// The workspace file, or the folder.
+    pub path: PathBuf,
+    /// The window focused last; at most one.
+    pub focused: bool,
 }
 
 pub struct StateStore {
@@ -234,6 +254,47 @@ impl StateStore {
         Ok(())
     }
 
+    /// Replaces the windows to reopen at the next start with `windows`, in
+    /// order. A workspace twice, or two focused windows, is refused.
+    pub fn save_open_windows(&self, windows: &[OpenWindow]) -> Result<(), StateError> {
+        let mut keys: Vec<&str> = windows.iter().map(|w| w.key.as_str()).collect();
+        keys.sort_unstable();
+        if keys.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(StateError::OpenWindows("a workspace is open twice"));
+        }
+        if windows.iter().filter(|w| w.focused).count() > 1 {
+            return Err(StateError::OpenWindows("more than one focused window"));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM open_window", [])?;
+        for (position, window) in windows.iter().enumerate() {
+            let Some(path) = window.path.to_str() else {
+                continue; // not stored; the workspace still opens
+            };
+            tx.execute(
+                "INSERT INTO open_window (position, key, path, focused) VALUES (?1, ?2, ?3, ?4)",
+                params![position as i64, window.key.as_str(), path, window.focused],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The windows saved by [`StateStore::save_open_windows`], in order.
+    pub fn open_windows(&self) -> Result<Vec<OpenWindow>, StateError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT key, path, focused FROM open_window ORDER BY position")?;
+        let rows = statement.query_map([], |r| {
+            Ok(OpenWindow {
+                key: WorkspaceKey::from_stored(r.get(0)?),
+                path: PathBuf::from(r.get::<_, String>(1)?),
+                focused: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Saves one agent session of a workspace; the JSON is opaque here.
     pub fn save_session(
         &self,
@@ -352,13 +413,14 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         for table in [
             "recent",
             "layout",
             "trusted_folder",
             "agent_session",
             "palette_recent",
+            "open_window",
         ] {
             store
                 .conn
@@ -389,6 +451,67 @@ mod tests {
         let key = WorkspaceKey::folder(Path::new("/nowhere/a"));
         store.save_session(&key, "s-1", 0, "{}").unwrap();
         assert_eq!(store.load_sessions(&key).unwrap().len(), 1);
+    }
+
+    fn window(name: &str, focused: bool) -> OpenWindow {
+        let path = PathBuf::from(format!("/nowhere/{name}"));
+        OpenWindow {
+            key: WorkspaceKey::folder(&path),
+            path,
+            focused,
+        }
+    }
+
+    #[test]
+    fn open_windows_round_trip_in_order_and_a_save_replaces_the_last() {
+        let store = StateStore::in_memory();
+        assert!(store.open_windows().unwrap().is_empty());
+        let first = [window("b", false), window("a", true), window("c", false)];
+        store.save_open_windows(&first).unwrap();
+        assert_eq!(store.open_windows().unwrap(), first);
+        let second = [window("d", true)];
+        store.save_open_windows(&second).unwrap();
+        assert_eq!(store.open_windows().unwrap(), second);
+        store.save_open_windows(&[]).unwrap();
+        assert!(store.open_windows().unwrap().is_empty());
+    }
+
+    #[test]
+    fn open_windows_refuse_a_workspace_twice_and_two_focused_and_keep_the_last_save() {
+        let store = StateStore::in_memory();
+        store.save_open_windows(&[window("a", true)]).unwrap();
+        let twice = store.save_open_windows(&[window("b", false), window("b", false)]);
+        assert!(matches!(twice, Err(StateError::OpenWindows(_))));
+        let two = store.save_open_windows(&[window("b", true), window("c", true)]);
+        assert!(matches!(two, Err(StateError::OpenWindows(_))));
+        assert_eq!(store.open_windows().unwrap(), [window("a", true)]);
+    }
+
+    #[test]
+    fn a_version_3_database_gains_the_open_window_table_and_keeps_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE recent (key TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL,
+                   folder_count INTEGER NOT NULL, opened_at INTEGER NOT NULL);
+                 CREATE TABLE layout (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+                 CREATE TABLE trusted_folder (path TEXT PRIMARY KEY);
+                 CREATE TABLE agent_session (workspace_key TEXT NOT NULL, id TEXT NOT NULL,
+                   position INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (workspace_key, id));
+                 CREATE TABLE palette_recent (workspace_key TEXT NOT NULL, key TEXT NOT NULL,
+                   opened_at INTEGER NOT NULL, PRIMARY KEY (workspace_key, key));
+                 INSERT INTO trusted_folder VALUES ('/kept');
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(!store.is_read_only());
+        assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
+        assert!(store.open_windows().unwrap().is_empty());
+        store.save_open_windows(&[window("a", true)]).unwrap();
+        assert_eq!(store.open_windows().unwrap().len(), 1);
     }
 
     #[test]

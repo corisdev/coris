@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, FontWeight, Image, ImageFormat, InteractiveElement as _,
+    AnyElement, App, ClickEvent, Context, FontWeight, Image, ImageFormat, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, img,
 };
@@ -64,7 +64,7 @@ pub struct WelcomeRecent {
     pub name: SharedString,
     /// "~/code/x · 3 folders".
     pub detail: SharedString,
-    /// Sessions still running; always 0 from real data (R9).
+    /// Sessions running in the window that shows it (`036` FR-013).
     pub running: u32,
 }
 
@@ -120,7 +120,7 @@ impl Shell {
     }
 
     /// The recent workspaces, newest first.
-    fn welcome_recent(&self) -> Vec<WelcomeRecent> {
+    fn welcome_recent(&self, cx: &App) -> Vec<WelcomeRecent> {
         if self.welcome.sample {
             return sample::WELCOME_RECENT
                 .iter()
@@ -140,7 +140,8 @@ impl Shell {
                 detail: detail(&short_path(&r.path), r.folder_count),
                 name: r.name.into(),
                 path: r.path,
-                running: 0,
+                // Sessions run in the window showing it, if any (`036` FR-013).
+                running: crate::windows::Windows::running(&r.key, cx),
             })
             .collect()
     }
@@ -215,7 +216,7 @@ pub fn render(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyEle
         Some(id) => column.child(guide_page(&id, cx)),
         None => {
             let agents = shell.welcome_agents(cx);
-            let mut recent = shell.welcome_recent();
+            let mut recent = shell.welcome_recent(cx);
             let available = f32::from(window.viewport_size().height)
                 - theme::TITLE_BAR_HEIGHT
                 - theme::STATUS_BAR_HEIGHT;

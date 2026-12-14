@@ -1,0 +1,900 @@
+//! What is shared by every window of the app (`036-multi-window`): the one
+//! state database connection, the list of open windows, the agents' quota
+//! and the menus last sent. Each window's own state stays on its `Shell`.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use coris_agent::QuotaPool;
+use coris_workspace::{OpenWindow, StateStore, Workspace, WorkspaceKey, user_data_dir};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, App, Context, Entity, EntityId, Global, PathPromptOptions, WeakEntity, Window,
+};
+
+use crate::Shell;
+use crate::agent_sessions::AgentSessions;
+use crate::dialog::{self, Closing};
+use crate::editing::Done;
+use crate::menus::{
+    MenusSent, NewWindow, OpenFolder, OpenRecentEntry, OpenSettingsPage, OpenWorkspace, Quit,
+};
+use crate::settings_view::{OpenSettings, SettingsSection};
+use crate::startup::Boot;
+
+/// The state database every window uses, opened once (research R4).
+pub(crate) struct AppState {
+    pub state: Rc<StateStore>,
+    /// Where Coris installs agent adapters (`027` R12).
+    pub agents_dir: PathBuf,
+    /// Things that went wrong while starting, for the first window's banner.
+    pub notices: RefCell<Vec<String>>,
+}
+
+impl Global for AppState {}
+
+impl AppState {
+    /// Opens `state.sqlite3` in the user data directory; when it cannot be
+    /// opened, recent workspaces and layouts are kept for this run only.
+    pub fn open() -> Self {
+        let mut notices = Vec::new();
+        let state = match StateStore::open(&user_data_dir()) {
+            Ok(state) => state,
+            Err(e) => {
+                notices.push(format!("Recent workspaces and layout won't be saved: {e}"));
+                StateStore::in_memory()
+            }
+        };
+        Self {
+            state: Rc::new(state),
+            agents_dir: user_data_dir().join("agents"),
+            notices: RefCell::new(notices),
+        }
+    }
+}
+
+/// The actions that work with any window, or none (contracts/ui.md).
+pub(crate) fn init(cx: &mut App) {
+    cx.on_action(|_: &NewWindow, cx| new_window(cx));
+    cx.on_action(|_: &Quit, cx| quit(cx));
+    // With no window, the menus that open something open it in a new one;
+    // with a window, its own handlers run first.
+    cx.on_action(|_: &OpenFolder, cx| pick_and_open(true, cx));
+    cx.on_action(|_: &OpenWorkspace, cx| pick_and_open(false, cx));
+    cx.on_action(|entry: &OpenRecentEntry, cx| {
+        let path = cx
+            .try_global::<MenusSent>()
+            .and_then(|sent| sent.recent().get(entry.index))
+            .map(|(_, path)| path.clone());
+        if let Some(path) = path {
+            open_in_new_window(path, cx);
+        }
+    });
+    cx.on_action(|_: &OpenSettings, cx| {
+        new_window_then(cx, |shell, _, cx| shell.open_settings(cx))
+    });
+    cx.on_action(|page: &OpenSettingsPage, cx| {
+        let Some(section) = SettingsSection::ALL.get(page.index).copied() else {
+            return;
+        };
+        new_window_then(cx, move |shell, window, cx| {
+            shell.open_settings(cx);
+            shell.select_settings_section(section, window, cx);
+        })
+    });
+}
+
+/// The Dock icon was clicked: with no window open, a welcome window opens
+/// (macOS; `036` FR-012).
+pub(crate) fn reopen(cx: &mut App) {
+    if Windows::count(cx) == 0 {
+        new_window(cx);
+    }
+}
+
+/// A window on the welcome screen, then `then` on its shell.
+fn new_window_then(
+    cx: &mut App,
+    then: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) {
+    new_window(cx);
+    if let Some((handle, shell)) = Windows::newest(cx) {
+        handle
+            .update(cx, |_, window, cx| {
+                shell.update(cx, |s, cx| then(s, window, cx))
+            })
+            .ok();
+    }
+}
+
+/// Opens `path` in a new window, or brings forward the window that already
+/// shows it (`036` FR-004).
+pub(crate) fn open_in_new_window(path: PathBuf, cx: &mut App) {
+    if let Ok(workspace) = crate::startup::open_path(&path)
+        && let Some(key) = workspace.key()
+        && Windows::bring_forward(&key, None, cx)
+    {
+        return;
+    }
+    let boot = Boot::open(path, cx.global::<AppState>());
+    crate::open_main_window(boot, cx);
+}
+
+/// The system dialog for a folder or a workspace file, then a new window.
+fn pick_and_open(directories: bool, cx: &mut App) {
+    let rx = cx.prompt_for_paths(PathPromptOptions {
+        files: !directories,
+        directories,
+        multiple: false,
+        prompt: None,
+    });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = rx.await
+            && let Some(path) = paths.into_iter().next()
+        {
+            cx.update(|cx| open_in_new_window(path, cx));
+        }
+    })
+    .detach();
+}
+
+/// File › New Window: a window on the welcome screen, in front.
+pub(crate) fn new_window(cx: &mut App) {
+    let boot = Boot::welcome(cx.global::<AppState>());
+    crate::open_main_window(boot, cx);
+}
+
+/// Quit (⌘Q, Coris › Quit Coris, File › Exit): asks about the unsaved files
+/// of each window in turn, then once about the running sessions and busy
+/// terminals of all of them; Cancel at any step keeps every window open
+/// (`036` FR-007). With no window it quits at once.
+pub(crate) fn quit(cx: &mut App) {
+    let windows = Windows::shells(cx);
+    if windows.is_empty() {
+        cx.quit();
+        return;
+    }
+    // A window with a dialog open comes forward first; quitting waits for
+    // it, so no dialog is hidden by another (spec Edge Cases).
+    for (handle, _) in &windows {
+        let open = handle
+            .update(cx, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap_or(false);
+        if open {
+            handle
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
+            return;
+        }
+    }
+    quit_step(Rc::new(windows), 0, cx);
+}
+
+/// Asks about the unsaved files of window `index`, then goes on.
+fn quit_step(windows: Rc<Vec<(AnyWindowHandle, Entity<Shell>)>>, index: usize, cx: &mut App) {
+    let Some((handle, shell)) = windows.get(index).cloned() else {
+        return quit_after_files(cx);
+    };
+    let next = windows.clone();
+    let done: Done = Rc::new(move |_, _, cx| {
+        let next = next.clone();
+        // Not inside the window that was just asked.
+        cx.defer(move |cx| quit_step(next, index + 1, cx));
+    });
+    handle
+        .update(cx, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.resolve_unsaved_in_front(done, window, cx)
+            })
+        })
+        .ok();
+}
+
+/// Every window's files are settled: one question for what still runs.
+fn quit_after_files(cx: &mut App) {
+    let (mut agents, mut terminals) = (0, 0);
+    for (_, shell) in Windows::shells(cx) {
+        let shell = shell.read(cx);
+        agents += shell.agents.read(cx).live_count();
+        terminals += shell.busy_terminals(cx);
+    }
+    if agents == 0 && terminals == 0 {
+        return finish_quit(cx);
+    }
+    let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        return finish_quit(cx);
+    };
+    handle
+        .update(cx, |_, window, cx| {
+            dialog::running(
+                Closing::Quit,
+                agents,
+                terminals,
+                Rc::new(|_, cx| cx.defer(finish_quit)),
+                window,
+                cx,
+            )
+        })
+        .ok();
+}
+
+/// Remembers the windows to reopen, saves and stops every window's
+/// sessions, and quits (research R6 step 1, R9).
+fn finish_quit(cx: &mut App) {
+    let open = Windows::open_windows(cx);
+    if let Some(app) = cx.try_global::<AppState>() {
+        let _ = app.state.save_open_windows(&open);
+    }
+    for (_, shell) in Windows::shells(cx) {
+        shell.update(cx, |shell, cx| {
+            shell.stop_agents(cx);
+            shell.save_layout(cx);
+        });
+    }
+    cx.quit();
+}
+
+/// The last quota snapshot of each agent and when it came, in Unix
+/// milliseconds (`027` FR-022): the agent's, so the same in every window.
+#[derive(Default)]
+pub(crate) struct AgentQuota(pub BTreeMap<String, (Vec<QuotaPool>, u64)>);
+
+impl Global for AgentQuota {}
+
+impl AgentQuota {
+    pub fn get(agent_id: &str, cx: &App) -> Option<(Vec<QuotaPool>, u64)> {
+        cx.try_global::<Self>()?.0.get(agent_id).cloned()
+    }
+}
+
+/// The open windows in opening order, and which workspace each shows
+/// (research R5). A window's `Shell` announces its workspace when it
+/// changes, so nothing here reads a `Shell` that may be mid-update.
+#[derive(Default)]
+pub(crate) struct Windows(Vec<Entry>);
+
+impl Global for Windows {}
+
+struct Entry {
+    handle: AnyWindowHandle,
+    shell: WeakEntity<Shell>,
+    agents: WeakEntity<AgentSessions>,
+    /// `None` for the welcome screen and for an unsaved workspace of
+    /// several folders, which has no identity to save under.
+    workspace: Option<(WorkspaceKey, PathBuf)>,
+}
+
+fn identity(workspace: &Workspace) -> Option<(WorkspaceKey, PathBuf)> {
+    let path = workspace
+        .file
+        .clone()
+        .or_else(|| workspace.projects.first().map(|p| p.root.clone()))?;
+    Some((workspace.key()?, path))
+}
+
+impl Windows {
+    /// A new window, last in the order.
+    pub fn register(
+        handle: AnyWindowHandle,
+        shell: WeakEntity<Shell>,
+        agents: &Entity<AgentSessions>,
+        workspace: &Workspace,
+        cx: &mut App,
+    ) {
+        let windows = cx.default_global::<Self>();
+        windows.0.push(Entry {
+            handle,
+            shell,
+            agents: agents.downgrade(),
+            workspace: identity(workspace),
+        });
+    }
+
+    /// The window of `shell` shows `workspace` from now on.
+    pub fn announce(shell: EntityId, workspace: &Workspace, cx: &mut App) {
+        if let Some(entry) = cx
+            .default_global::<Self>()
+            .0
+            .iter_mut()
+            .find(|e| e.shell.entity_id() == shell)
+        {
+            entry.workspace = identity(workspace);
+        }
+    }
+
+    fn live<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Entry> {
+        let open = cx.windows();
+        self.0.iter().filter(move |e| open.contains(&e.handle))
+    }
+
+    /// The window showing `key`, other than the one of `except`.
+    pub fn showing(
+        key: &WorkspaceKey,
+        except: Option<EntityId>,
+        cx: &App,
+    ) -> Option<AnyWindowHandle> {
+        cx.try_global::<Self>()?
+            .live(cx)
+            .filter(|e| Some(e.shell.entity_id()) != except)
+            .find(|e| e.workspace.as_ref().is_some_and(|(k, _)| k == key))
+            .map(|e| e.handle)
+    }
+
+    /// Brings the window showing `key`, other than `except`, to the front;
+    /// false when no window shows it (FR-004).
+    pub fn bring_forward(key: &WorkspaceKey, except: Option<EntityId>, cx: &mut App) -> bool {
+        let Some(handle) = Self::showing(key, except, cx) else {
+            return false;
+        };
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        true
+    }
+
+    /// The sessions running in the window showing `key`, for the welcome
+    /// screen's chip (FR-013).
+    pub fn running(key: &WorkspaceKey, cx: &App) -> u32 {
+        let Some(windows) = cx.try_global::<Self>() else {
+            return 0;
+        };
+        windows
+            .live(cx)
+            .find(|e| e.workspace.as_ref().is_some_and(|(k, _)| k == key))
+            .and_then(|e| e.agents.upgrade())
+            .map_or(0, |agents| agents.read(cx).live_count() as u32)
+    }
+
+    /// The open windows front to back, with their shells.
+    fn shells(cx: &App) -> Vec<(AnyWindowHandle, Entity<Shell>)> {
+        let Some(windows) = cx.try_global::<Self>() else {
+            return Vec::new();
+        };
+        let order = cx.window_stack().unwrap_or_else(|| cx.windows());
+        let live: Vec<&Entry> = windows.live(cx).collect();
+        order
+            .into_iter()
+            .filter_map(|handle| {
+                let entry = live.iter().find(|e| e.handle == handle)?;
+                Some((handle, entry.shell.upgrade()?))
+            })
+            .collect()
+    }
+
+    /// The window opened last, with its shell.
+    fn newest(cx: &App) -> Option<(AnyWindowHandle, Entity<Shell>)> {
+        let windows = cx.try_global::<Self>()?;
+        let entry = windows.live(cx).last()?;
+        Some((entry.handle, entry.shell.upgrade()?))
+    }
+
+    /// Brings the `index`th window in opening order to the front.
+    pub fn activate_nth(index: usize, cx: &mut App) {
+        let handle = cx
+            .try_global::<Self>()
+            .and_then(|w| w.live(cx).nth(index).map(|e| e.handle));
+        if let Some(handle) = handle {
+            handle
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
+        }
+    }
+
+    /// How many windows are open.
+    pub fn count(cx: &App) -> usize {
+        cx.try_global::<Self>().map_or(0, |w| w.live(cx).count())
+    }
+
+    /// The windows to reopen at the next start, in opening order, welcome
+    /// windows left out; the active window is the focused one.
+    pub fn open_windows(cx: &App) -> Vec<OpenWindow> {
+        let Some(windows) = cx.try_global::<Self>() else {
+            return Vec::new();
+        };
+        let active = cx.active_window();
+        windows
+            .live(cx)
+            .filter_map(|e| {
+                let (key, path) = e.workspace.clone()?;
+                Some(OpenWindow {
+                    key,
+                    path,
+                    focused: Some(e.handle) == active,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use coris_agent::testing::{Script, Step};
+    use coris_workspace::Workspace;
+    use gpui_kit::component::Root;
+    use gpui_kit::{Action as _, TestAppContext, WindowHandle};
+
+    use super::*;
+    use crate::agent_sessions::window_tests::{
+        agents, open_second_with, open_with, start, state, wait_idle, wait_until,
+    };
+    use crate::files::tests::Opened;
+    use crate::git_panel::tests::{present, with};
+
+    fn count(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| Windows::count(cx))
+    }
+
+    /// The windows other than `known`, as `Root` handles.
+    fn others(cx: &mut TestAppContext, known: &[WindowHandle<Root>]) -> Vec<WindowHandle<Root>> {
+        cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .filter_map(|h| h.downcast::<Root>())
+                .filter(|h| !known.contains(h))
+                .collect()
+        })
+    }
+
+    fn key_of(cx: &mut TestAppContext, o: &Opened) -> WorkspaceKey {
+        cx.update(|cx| o.shell.read(cx).workspace.key().unwrap())
+    }
+
+    fn saved_ids(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+        let key = key_of(cx, o);
+        cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .state
+                .load_sessions(&key)
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        })
+    }
+
+    fn flush(cx: &mut TestAppContext, o: &Opened) {
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.flush_sessions(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn new_window_opens_the_welcome_screen_and_leaves_the_first_window_alone(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let first_root = o.proj();
+        assert_eq!(count(cx), 1);
+        with(cx, o.window, |w, cx| {
+            w.dispatch_action(crate::menus::NewWindow.boxed_clone(), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(count(cx), 2);
+        let new = others(cx, &[o.window]);
+        assert_eq!(new.len(), 1);
+        assert!(present(cx, new[0], "welcome"));
+        // The first window keeps its folder.
+        assert!(!present(cx, o.window, "welcome"));
+        cx.update(|cx| assert_eq!(o.shell.read(cx).workspace.projects[0].root, first_root));
+    }
+
+    #[gpui_kit::test]
+    fn windows_keep_their_own_sessions_terminals_and_saves(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let o2 = open_second_with(cx, &o1, Script::new());
+        assert_eq!(count(cx), 2);
+        let one = start(cx, &o1, "");
+        wait_idle(cx, &o1, &one);
+        let two = start(cx, &o2, "");
+        wait_idle(cx, &o2, &two);
+        // Each window lists its own session only.
+        for (o, mine, other) in [(&o1, &one, &two), (&o2, &two, &one)] {
+            let list = agents(cx, o);
+            cx.update(|cx| {
+                let sessions = list.read(cx).sessions();
+                assert_eq!(sessions.len(), 1);
+                assert_eq!(&sessions[0].info.id, mine);
+                assert!(list.read(cx).session(other).is_none());
+            });
+        }
+        // And saves it under its own workspace only (SC-002).
+        flush(cx, &o1);
+        flush(cx, &o2);
+        assert_eq!(saved_ids(cx, &o1), std::slice::from_ref(&one.0));
+        assert_eq!(saved_ids(cx, &o2), std::slice::from_ref(&two.0));
+        // A terminal in each belongs to its window.
+        for o in [&o1, &o2] {
+            let shell = o.shell.clone();
+            with(cx, o.window, |w, cx| {
+                shell.update(cx, |s, cx| {
+                    s.terminals.factory =
+                        crate::terminal_view::program_factory("/bin/sh", &["-c", "exec cat"]);
+                    s.new_terminal(w, cx)
+                })
+            });
+        }
+        cx.run_until_parked();
+        for o in [&o1, &o2] {
+            assert_eq!(cx.update(|cx| o.shell.read(cx).terminals.tabs.len()), 1);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_folder_in_one_window_leaves_the_other_unchanged(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let o2 = open_second_with(cx, &o1, Script::new());
+        let (root1, root2) = (o1.proj(), o2.proj());
+        let other = o2.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let shell = o2.shell.clone();
+        let target = other.clone();
+        with(cx, o2.window, |w, cx| {
+            shell.update(cx, |s, cx| {
+                s.open_workspace(Workspace::single(target), w, cx)
+            })
+        });
+        cx.run_until_parked();
+        let shown = |cx: &mut TestAppContext, o: &Opened| {
+            cx.update(|cx| o.shell.read(cx).workspace.projects[0].root.clone())
+        };
+        assert_eq!(shown(cx, &o1), root1);
+        assert_ne!(shown(cx, &o2), root2);
+    }
+
+    #[gpui_kit::test]
+    fn a_quota_reported_in_one_window_shows_in_the_other(cx: &mut TestAppContext) {
+        let mut script = Script::new();
+        script.quota = Some(vec![(
+            "Plan usage".into(),
+            vec![("5-hour limit".into(), 38, Some(8_040))],
+        )]);
+        let o1 = open_with(cx, script, "", |_| {});
+        let o2 = open_second_with(cx, &o1, Script::new());
+        assert!(!present(cx, o2.window, "agent-usage-percent-fake"));
+        let id = start(cx, &o1, "");
+        wait_idle(cx, &o1, &id);
+        wait_until(cx, "the quota", |cx| {
+            present(cx, o1.window, "agent-usage-percent-fake")
+        });
+        wait_until(cx, "the quota in the other window", |cx| {
+            present(cx, o2.window, "agent-usage-percent-fake")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn trust_given_in_one_window_reaches_the_other_when_it_is_used(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        // The second window shows the same folder, as if opened by an older
+        // build: what matters here is the shared state database.
+        let user = o1.dir.path().join("user");
+        let (window, shell) =
+            crate::tests::open_second(cx, &o1.shell, Workspace::single(o1.proj()), &user);
+        let o2 = Opened {
+            window,
+            shell,
+            dir: tempfile::tempdir().unwrap(),
+        };
+        // `open_with` trusted the folder before the second window read it.
+        assert_eq!(
+            cx.update(|cx| o2.shell.read(cx).trusted_seen.clone()),
+            [true]
+        );
+        let root = o1.proj();
+        cx.update(|cx| o1.shell.read(cx).state.set_trusted(&root, false).unwrap());
+        with(cx, o2.window, |w, _| w.activate_window());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| o2.shell.read(cx).trusted_seen.clone()),
+            [false]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_permission_request_belongs_to_its_windows_session(cx: &mut TestAppContext) {
+        let script =
+            Script::new().on_prompt("ask", vec![Step::ask_command("t", "ls"), Step::WaitCancel]);
+        let o1 = open_with(cx, script, "", |_| {});
+        let o2 = open_second_with(cx, &o1, Script::new());
+        let id = start(cx, &o1, "");
+        wait_idle(cx, &o1, &id);
+        crate::agent_sessions::window_tests::send(cx, &o1, &id, "ask");
+        let list1 = agents(cx, &o1);
+        wait_until(cx, "the request", |cx| {
+            cx.update(|cx| list1.read(cx).waiting().len() == 1)
+        });
+        let list2 = agents(cx, &o2);
+        cx.update(|cx| assert!(list2.read(cx).waiting().is_empty()));
+        assert!(state(cx, &o1, &id).is_live_turn());
+        // Opening the session from its notice brings its own window forward.
+        let shell = o1.shell.clone();
+        let target = id.clone();
+        with(cx, o1.window, |w, cx| {
+            shell.update(cx, |s, cx| {
+                s.notice_action(crate::general_view::NoticeAction::Open(target), w, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(with(cx, o1.window, |w, _| w.is_window_active()));
+        assert!(!with(cx, o2.window, |w, _| w.is_window_active()));
+    }
+    /// Window 2 of `o1`'s state, on the welcome screen.
+    fn open_welcome(cx: &mut TestAppContext, o1: &Opened) -> Opened {
+        let dir = tempfile::tempdir().unwrap();
+        let (window, shell) = crate::tests::open_second(
+            cx,
+            &o1.shell,
+            Workspace::default(),
+            &dir.path().join("user"),
+        );
+        Opened { window, shell, dir }
+    }
+
+    fn active(cx: &mut TestAppContext, o: &Opened) -> bool {
+        with(cx, o.window, |w, _| w.is_window_active())
+    }
+
+    /// Window 1 is behind, window 2 asked: after `ask`, window 1 is in
+    /// front, window 2 still shows the welcome screen, no window was added.
+    fn assert_brought_forward(
+        cx: &mut TestAppContext,
+        o1: &Opened,
+        o2: &Opened,
+        ask: impl FnOnce(&mut TestAppContext, &Opened),
+    ) {
+        with(cx, o2.window, |w, _| w.activate_window());
+        cx.run_until_parked();
+        assert!(!active(cx, o1));
+        ask(cx, o2);
+        cx.run_until_parked();
+        assert!(active(cx, o1), "the window showing it comes to the front");
+        assert!(
+            present(cx, o2.window, "welcome"),
+            "the asking window is unchanged"
+        );
+        assert_eq!(count(cx), 2);
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_workspace_shown_elsewhere_brings_that_window_forward(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let a = o1.proj();
+        // A folder, by Open Folder or Recent in the asking window.
+        let o2 = open_welcome(cx, &o1);
+        let path = a.clone();
+        assert_brought_forward(cx, &o1, &o2, |cx, o2| {
+            let shell = o2.shell.clone();
+            with(cx, o2.window, |w, cx| {
+                shell.update(cx, |s, cx| s.open_path_or_notify(&path, w, cx))
+            });
+        });
+        // A row of the welcome screen's recent list.
+        assert_brought_forward(cx, &o1, &o2, |cx, o2| {
+            crate::git_panel::tests::click(cx, o2.window, "welcome-recent-0")
+        });
+        // Ctrl+Enter in the Recent quick pick.
+        let path = a.clone();
+        assert_brought_forward(cx, &o1, &o2, |cx, o2| {
+            let shell = o2.shell.clone();
+            with(cx, o2.window, |w, cx| {
+                shell.update(cx, |s, cx| s.open_recent(path, true, w, cx))
+            });
+        });
+        // Opening it again in its own window changes nothing.
+        let shell = o1.shell.clone();
+        let tabs = cx.update(|cx| o1.shell.read(cx).center);
+        with(cx, o1.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_path_or_notify(&a, w, cx))
+        });
+        assert_eq!(count(cx), 2);
+        assert_eq!(cx.update(|cx| o1.shell.read(cx).center), tabs);
+    }
+
+    #[gpui_kit::test]
+    fn a_workspace_file_and_its_folder_are_two_workspaces(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let file = o1.dir.path().join("w.coris-workspace");
+        let mut with_a = Workspace::single(o1.proj());
+        with_a.save_as(&file).unwrap();
+        let o2 = open_welcome(cx, &o1);
+        let shell = o2.shell.clone();
+        with(cx, o2.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_path_or_notify(&file, w, cx))
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, o2.window, "welcome"));
+        assert_eq!(count(cx), 2);
+        cx.update(|cx| {
+            assert_eq!(o2.shell.read(cx).workspace.projects[0].root, o1.proj());
+            assert_ne!(
+                o2.shell.read(cx).workspace.key(),
+                o1.shell.read(cx).workspace.key()
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_recent_workspace_shows_the_sessions_running_in_its_window(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let o2 = open_welcome(cx, &o1);
+        assert!(!present(cx, o2.window, "welcome-recent-0-running"));
+        let id = start(cx, &o1, "");
+        wait_idle(cx, &o1, &id);
+        assert_eq!(
+            crate::git_panel::tests::label(cx, o2.window, "welcome-recent-0-running"),
+            "1 agent running"
+        );
+    }
+    fn dispatch(cx: &mut TestAppContext, o: &Opened, action: impl gpui_kit::Action) {
+        with(cx, o.window, move |w, cx| {
+            w.dispatch_action(action.boxed_clone(), cx)
+        });
+        cx.run_until_parked();
+    }
+
+    fn open_rows(cx: &mut TestAppContext, o: &Opened) -> Vec<coris_workspace::OpenWindow> {
+        cx.update(|cx| o.shell.read(cx).state.open_windows().unwrap())
+    }
+
+    /// Opens `name` in `o` and types into it, so it has unsaved changes.
+    fn modify(cx: &mut TestAppContext, o: &Opened, name: &str) {
+        let path = o.proj().join(name);
+        std::fs::write(&path, "// a\n").unwrap();
+        let shell = o.shell.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_file(path, w, cx))
+        });
+        cx.run_until_parked();
+        let crate::CenterTab::File(id) = cx.update(|cx| o.shell.read(cx).center) else {
+            panic!("no file is shown");
+        };
+        let doc = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        gpui_kit::AppContext::update_window(cx, o.window.into(), |_, window, cx| {
+            doc.update(cx, |d, cx| d.insert("// edit\n", window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The index of the one window of `all` showing a dialog.
+    fn asking(cx: &mut TestAppContext, all: &[&Opened]) -> usize {
+        let asking: Vec<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| present(cx, o.window, "dialog"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(asking.len(), 1, "one window asks at a time");
+        asking[0]
+    }
+
+    fn live(cx: &mut TestAppContext, o: &Opened, id: &coris_agent::SessionId) -> bool {
+        let list = agents(cx, o);
+        cx.update(|cx| {
+            list.read(cx)
+                .session(id)
+                .is_some_and(|s| s.info.connected && !s.info.state.is_ended())
+        })
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_window_asks_about_itself_only_and_the_last_one_is_remembered(
+        cx: &mut TestAppContext,
+    ) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let o2 = open_second_with(cx, &o1, Script::new());
+        let one = start(cx, &o1, "");
+        wait_idle(cx, &o1, &one);
+        let two = start(cx, &o2, "");
+        wait_idle(cx, &o2, &two);
+        let (key1, key2) = (key_of(cx, &o1), key_of(cx, &o2));
+
+        dispatch(cx, &o2, crate::menus::CloseWindow);
+        assert!(present(cx, o2.window, "dialog-confirm"));
+        assert!(
+            !present(cx, o1.window, "dialog"),
+            "the other window is not asked"
+        );
+        crate::git_panel::tests::click(cx, o2.window, "dialog-cancel");
+        assert_eq!(count(cx), 2);
+        assert!(live(cx, &o2, &two));
+
+        dispatch(cx, &o2, crate::menus::CloseWindow);
+        crate::git_panel::tests::click(cx, o2.window, "dialog-confirm");
+        assert_eq!(count(cx), 1);
+        // Its session was saved under its workspace; the other window's runs on.
+        let state = cx.update(|cx| o1.shell.read(cx).state.clone());
+        assert_eq!(state.load_sessions(&key2).unwrap().len(), 1);
+        assert!(live(cx, &o1, &one));
+        // A window that is not the last leaves nothing to reopen.
+        assert!(open_rows(cx, &o1).is_empty());
+
+        // The last one is remembered, with itself focused or not as active.
+        dispatch(cx, &o1, crate::menus::CloseWindow);
+        crate::git_panel::tests::click(cx, o1.window, "dialog-confirm");
+        assert_eq!(count(cx), 0);
+        let rows = state.open_windows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, key1);
+    }
+
+    #[gpui_kit::test]
+    fn quitting_asks_window_by_window_then_once_for_everything_that_runs(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let o2 = open_second_with(cx, &o1, Script::new());
+        let one = start(cx, &o1, "");
+        wait_idle(cx, &o1, &one);
+        let two = start(cx, &o2, "");
+        wait_idle(cx, &o2, &two);
+        modify(cx, &o1, "a.rs");
+        modify(cx, &o2, "a.rs");
+        let all = [&o1, &o2];
+        let (key1, key2) = (key_of(cx, &o1), key_of(cx, &o2));
+
+        // The first window asks; a second Quit while it waits asks nothing new.
+        cx.update(quit);
+        cx.run_until_parked();
+        let first = asking(cx, &all);
+        cx.update(quit);
+        cx.run_until_parked();
+        assert_eq!(asking(cx, &all), first);
+        crate::git_panel::tests::click(cx, all[first].window, "dialog-discard");
+        // Then the second; Cancel there keeps every window open and running.
+        let second = asking(cx, &all);
+        assert_ne!(first, second);
+        crate::git_panel::tests::click(cx, all[second].window, "dialog-cancel");
+        assert_eq!(count(cx), 2);
+        assert!(live(cx, &o1, &one) && live(cx, &o2, &two));
+        assert!(open_rows(cx, &o1).is_empty());
+
+        // Again, answered through: one question for both running sessions.
+        cx.update(quit);
+        cx.run_until_parked();
+        for _ in 0..2 {
+            let n = asking(cx, &all);
+            crate::git_panel::tests::click(cx, all[n].window, "dialog-discard");
+        }
+        let n = asking(cx, &all);
+        assert!(present(cx, all[n].window, "dialog-confirm"));
+        crate::git_panel::tests::click(cx, all[n].window, "dialog-confirm");
+        cx.run_until_parked();
+        let state = cx.update(|cx| o1.shell.read(cx).state.clone());
+        assert_eq!(state.load_sessions(&key1).unwrap().len(), 1);
+        assert_eq!(state.load_sessions(&key2).unwrap().len(), 1);
+        let rows = state.open_windows().unwrap();
+        let keys: Vec<_> = rows.iter().map(|r| r.key.clone()).collect();
+        assert_eq!(keys, [key1, key2]);
+    }
+
+    #[gpui_kit::test]
+    fn with_every_window_closed_the_app_opens_windows_again(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let path = o1.proj();
+        gpui_kit::AppContext::update_window(cx, o1.window.into(), |_, w, _| w.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(count(cx), 0);
+        // The Dock icon, then a recent workspace chosen from the menu.
+        cx.update(reopen);
+        cx.run_until_parked();
+        assert_eq!(count(cx), 1);
+        cx.update(reopen);
+        assert_eq!(count(cx), 1, "a window is open: nothing more opens");
+        cx.update(|cx| open_in_new_window(path.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(count(cx), 2);
+        cx.update(|cx| open_in_new_window(path.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(count(cx), 2, "shown already: brought forward, not opened");
+    }
+}

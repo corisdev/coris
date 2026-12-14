@@ -119,6 +119,7 @@ impl Shell {
                 self.settings
                     .set_workspace(self.workspace.file.clone(), self.workspace.settings.clone());
                 let _ = startup::touch_recent(&self.state, &self.workspace);
+                crate::windows::Windows::announce(cx.entity_id(), &self.workspace, cx);
                 self.save_layout(cx);
                 self.sync_settings_watches();
                 cx.notify();
@@ -156,6 +157,7 @@ impl Shell {
     }
 
     fn sync_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::windows::Windows::announce(cx.entity_id(), &self.workspace, cx);
         let (workspace, settings) = (&self.workspace, &self.settings);
         self.files
             .update(cx, |files, cx| files.sync(workspace, settings, cx));
@@ -435,11 +437,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = path.to_path_buf();
+        let opened = open_path(path);
+        // A workspace is shown by one window only: it is brought forward
+        // rather than opened again (`036` FR-004).
+        if let Ok(workspace) = &opened
+            && let Some(key) = workspace.key()
+        {
+            if self.workspace.key().as_ref() == Some(&key) {
+                return;
+            }
+            if crate::windows::Windows::bring_forward(&key, Some(cx.entity_id()), cx) {
+                return;
+            }
+        }
         let docs = self.editors.read(cx).docs().iter().map(|d| d.id).collect();
         self.resolve_unsaved(
             docs,
-            Rc::new(move |this, window, cx| match open_path(&path) {
+            Rc::new(move |this, window, cx| match opened.clone() {
                 Ok(workspace) => this.confirm_agents_then_open(workspace, window, cx),
                 Err(message) => window.push_notification(Notification::warning(message), cx),
             }),
