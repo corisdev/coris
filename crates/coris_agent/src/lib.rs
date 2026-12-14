@@ -339,6 +339,42 @@ impl SessionModes {
             .iter()
             .find(|m| Some(&m.id) == self.current.as_ref())
     }
+
+    /// The mode a side chat's fork takes (`029` R4): a mode that only reads,
+    /// else an asking one; none when every mode lets the agent act without
+    /// asking, since refusing what Coris sees cannot stop that.
+    pub fn side_mode(&self) -> SideMode {
+        if self.available.is_empty() {
+            return SideMode::Keep;
+        }
+        let asking = || self.available.iter().filter(|m| !m.skips_permissions);
+        if let Some(reads) = asking().find(|m| {
+            let both = format!("{} {}", m.id, m.name).to_lowercase();
+            both.contains("plan") || both.contains("read")
+        }) {
+            return SideMode::Set(reads.id.clone());
+        }
+        if self.current_choice().is_some_and(|m| !m.skips_permissions) {
+            return SideMode::Keep;
+        }
+        asking()
+            .next()
+            .map_or(SideMode::Unavailable, |m| SideMode::Set(m.id.clone()))
+    }
+}
+
+/// Why a side chat's edit, command or write was refused (`029` R3).
+pub const READ_ONLY_REASON: &str = "Refused: the side chat is read only";
+
+/// What a side chat's fork does with its mode (`029` R4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SideMode {
+    /// Switch the fork to this mode before its first question.
+    Set(String),
+    /// Leave the mode the fork starts in: it asks before acting.
+    Keep,
+    /// No mode asks: the session offers no side chat.
+    Unavailable,
 }
 
 impl ModeChoice {
@@ -512,6 +548,8 @@ pub struct AgentCaps {
     pub fork: bool,
     /// `session/close`.
     pub close: bool,
+    /// `session/delete`.
+    pub delete: bool,
     /// The steering extension.
     pub steering: bool,
 }
@@ -898,6 +936,47 @@ mod tests {
         assert_eq!(SessionUsage::format_cost(0.8412, "USD"), "$0.84");
         assert_eq!(SessionUsage::format_cost(2.0, "eur"), "\u{20ac}2.00");
         assert_eq!(SessionUsage::format_cost(12.5, "credits"), "12.50 credits");
+    }
+
+    #[test]
+    fn a_side_chat_reads_only_or_asks_and_is_unavailable_otherwise() {
+        let mode = |id: &str, name: &str| ModeChoice {
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            skips_permissions: ModeChoice::skips(id, name),
+        };
+        let claude = SessionModes {
+            current: Some("bypassPermissions".into()),
+            available: vec![
+                mode("default", "Default"),
+                mode("acceptEdits", "Accept Edits"),
+                mode("plan", "Plan Mode"),
+                mode("bypassPermissions", "Bypass Permissions"),
+            ],
+        };
+        assert_eq!(claude.side_mode(), SideMode::Set("plan".into()));
+        let codex = SessionModes {
+            current: Some("auto".into()),
+            available: vec![mode("read-only", "Read Only"), mode("auto", "Auto")],
+        };
+        assert_eq!(codex.side_mode(), SideMode::Set("read-only".into()));
+        let asking = SessionModes {
+            current: Some("ask".into()),
+            available: vec![mode("ask", "Ask"), mode("yolo", "YOLO")],
+        };
+        assert_eq!(asking.side_mode(), SideMode::Keep);
+        let from_bypass = SessionModes {
+            current: Some("yolo".into()),
+            ..asking
+        };
+        assert_eq!(from_bypass.side_mode(), SideMode::Set("ask".into()));
+        assert_eq!(SessionModes::default().side_mode(), SideMode::Keep);
+        let only_bypass = SessionModes {
+            current: Some("yolo".into()),
+            available: vec![mode("yolo", "YOLO")],
+        };
+        assert_eq!(only_bypass.side_mode(), SideMode::Unavailable);
     }
 
     #[test]

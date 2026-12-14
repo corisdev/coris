@@ -38,8 +38,9 @@ use agent_client_protocol::v1::schema::{
     CloseSessionRequest, CloseSessionResponse, CompactionStatus as AcpCompactionStatus,
     CompactionSummaryChunk, CompactionUpdate, CursorAnchor as AcpCursorAnchor,
     CursorAnchorPosition, CursorCapabilities, CursorForkCapabilities, CursorMessageAnchor,
-    CursorUpdate, ForkSessionRequest, ForkSessionResponse, PromptCapabilities,
-    SessionCloseCapabilities, SessionForkCapabilities,
+    CursorUpdate, DeleteSessionRequest, DeleteSessionResponse, ForkSessionRequest,
+    ForkSessionResponse, PromptCapabilities, SessionCloseCapabilities, SessionDeleteCapabilities,
+    SessionForkCapabilities,
 };
 use agent_client_protocol::{Client, Lines, UntypedMessage};
 use futures::StreamExt as _;
@@ -311,6 +312,9 @@ pub struct Script {
     pub fork: bool,
     #[serde(default)]
     pub close: bool,
+    /// Offers `session/delete`.
+    #[serde(default)]
+    pub delete: bool,
     /// Offers the `_session/steering` extension.
     #[serde(default)]
     pub steering: bool,
@@ -761,6 +765,7 @@ async fn run_fake(
 ) -> Result<(), agent_client_protocol::Error> {
     let fq = fake.clone();
     let (f11, f12, f13) = (fake.clone(), fake.clone(), fake.clone());
+    let f14 = fake.clone();
     let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) = (
         fake.clone(),
         fake.clone(),
@@ -807,6 +812,9 @@ async fn run_fake(
                 }
                 if f1.script.close {
                     session = session.close(SessionCloseCapabilities::new());
+                }
+                if f1.script.delete {
+                    session = session.delete(SessionDeleteCapabilities::new());
                 }
                 let mut capabilities = AgentCapabilities::new()
                     .load_session(f1.script.load)
@@ -1041,6 +1049,16 @@ async fn run_fake(
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }
                 responder.respond(CloseSessionResponse::new())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: DeleteSessionRequest, responder, _cx| {
+                f14.script.record(format!("session/delete:{}", r.session_id.0));
+                if !f14.script.delete {
+                    return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                responder.respond(DeleteSessionResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
         )
