@@ -1659,14 +1659,14 @@ pub(crate) mod tests {
 
         assert_eq!(
             label(cx, o.window, "general-row-start"),
-            "Opens your last workspace"
-        );
-        click(cx, o.window, "general-start-1");
-        assert_eq!(
-            label(cx, o.window, "general-row-start"),
             "Shows recent workspaces"
         );
-        assert!(read(&user_file(&o)).contains("\"welcome\""));
+        click(cx, o.window, "general-start-0");
+        assert_eq!(
+            label(cx, o.window, "general-row-start"),
+            "Opens your last workspace"
+        );
+        assert!(read(&user_file(&o)).contains("\"last\""));
 
         assert_eq!(
             label(cx, o.window, "general-row-save"),

@@ -154,7 +154,10 @@ mod tests {
     fn the_last_workspace_reopens_and_a_deleted_one_falls_through() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (folder(dir.path(), "a"), folder(dir.path(), "b"));
-        let settings = SettingsStore::new(dir.path().join("settings.json"));
+        let mut settings = SettingsStore::new(dir.path().join("settings.json"));
+        settings
+            .write(coris_settings::Scope::User, "startup.open", "last".into())
+            .unwrap();
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(a.clone())).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -174,6 +177,15 @@ mod tests {
         );
 
         std::fs::remove_dir(&a).unwrap();
+        assert!(reopen_last(&settings, &state).is_none());
+    }
+
+    #[test]
+    fn by_default_the_welcome_screen_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(dir.path().join("settings.json"));
+        let state = StateStore::in_memory();
+        touch_recent(&state, &Workspace::single(folder(dir.path(), "a"))).unwrap();
         assert!(reopen_last(&settings, &state).is_none());
     }
 
