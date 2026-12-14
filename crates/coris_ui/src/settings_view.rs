@@ -56,7 +56,7 @@ impl SettingsSection {
         Self::Keymap,
     ];
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Agents => "Agents",

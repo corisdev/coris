@@ -29,7 +29,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), reading GitHub's release list for the update check (`updates`). | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list for the update check (`updates`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout. | no |
@@ -122,6 +122,23 @@ The logic is split by layer:
 
 Symbols come only from running language servers; until `019-lsp` the group
 is empty. Opening the quick pick starts nothing.
+
+### Menus
+
+The application menus (`035-menu-bar`) are the operating system's: the
+macOS menu bar, after a Coris menu. Linux and Windows draw none; the palette
+holds the same commands. Nothing is drawn in the title bar.
+
+- `coris_workspace::menu` is the table: the nine menus, each item a label,
+  a GPUI action name as a string and the spec that owns it. `for_platform`
+  moves About, Settings, Check for Updates and Quit into the Coris menu on
+  macOS. `palette_entries` names each action once, "<Menu>: <Item>".
+- `coris_ui::menus` declares one action per item (handler-less until its
+  feature is built), turns the table into `gpui::Menu`s and holds the
+  handlers. An item is enabled exactly when the shell registers its handler,
+  so GPUI's action availability decides both the menu and the palette.
+- `MenuState` (checks, recents, folders) is computed at each render of the
+  shell; `set_menus` is called only when it changed.
 
 ### Settings
 

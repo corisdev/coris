@@ -3018,7 +3018,9 @@ gpui_kit::actions!(
         KeepAgentHunk,
         RejectAgentHunk,
         NewSession,
-        NextWaitingSession
+        NextWaitingSession,
+        StopTurn,
+        MarkSessionDone
     ]
 );
 
@@ -3026,19 +3028,26 @@ gpui_kit::actions!(
 #[cfg(target_os = "macos")]
 const KEEP_KEY: &str = "cmd-y";
 #[cfg(target_os = "macos")]
-const REJECT_KEY: &str = "cmd-n";
+const REJECT_KEY: &str = "cmd-alt-n";
 #[cfg(not(target_os = "macos"))]
 const KEEP_KEY: &str = "ctrl-shift-y";
 #[cfg(not(target_os = "macos"))]
-const REJECT_KEY: &str = "ctrl-shift-n";
+const REJECT_KEY: &str = "ctrl-alt-n";
 #[cfg(target_os = "macos")]
 pub(crate) const KEEP_HINT: &str = "\u{2318}Y";
 #[cfg(target_os = "macos")]
-pub(crate) const REJECT_HINT: &str = "\u{2318}N";
+pub(crate) const REJECT_HINT: &str = "\u{2325}\u{2318}N";
 #[cfg(not(target_os = "macos"))]
 pub(crate) const KEEP_HINT: &str = "Ctrl+Shift+Y";
 #[cfg(not(target_os = "macos"))]
-pub(crate) const REJECT_HINT: &str = "Ctrl+Shift+N";
+pub(crate) const REJECT_HINT: &str = "Ctrl+Alt+N";
+
+/// ⌘N / Ctrl N: New Session, everywhere; Reject moved off it (`035` R4).
+pub(crate) const NEW_SESSION_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-n"
+} else {
+    "ctrl-n"
+};
 
 /// ⌘⇧A / Ctrl Shift A: go to the next session that needs you (`027` US9).
 pub(crate) const NEXT_WAITING_KEY: &str = if cfg!(target_os = "macos") {
@@ -3052,6 +3061,7 @@ pub fn init(cx: &mut gpui_kit::App) {
         gpui_kit::KeyBinding::new(KEEP_KEY, KeepAgentHunk, Some(crate::editing::CONTEXT)),
         gpui_kit::KeyBinding::new(REJECT_KEY, RejectAgentHunk, Some(crate::editing::CONTEXT)),
         gpui_kit::KeyBinding::new(NEXT_WAITING_KEY, NextWaitingSession, None),
+        gpui_kit::KeyBinding::new(NEW_SESSION_KEY, NewSession, None),
     ]);
 }
 
@@ -3982,6 +3992,44 @@ pub(crate) mod window_tests {
         click(cx, o.window, "menu-end");
         assert_eq!(state(cx, &o, &id), SessionState::Done);
         assert!(present(cx, o.window, "composer-hint"));
+    }
+
+    /// Stop Turn in the menus acts only while a turn runs (035 US3).
+    #[gpui_kit::test]
+    fn the_stop_turn_item_is_available_only_while_a_turn_runs(cx: &mut TestAppContext) {
+        let script =
+            Script::new().on_prompt("wait", vec![Step::say("w", &["Waiting"]), Step::WaitCancel]);
+        let o = open_with(cx, script, "", |_| {});
+        let available = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, cx| w.is_action_available(&StopTurn, cx))
+        };
+        assert!(!available(cx));
+        let id = start(cx, &o, "wait");
+        wait_until(cx, "the turn", |cx| state(cx, &o, &id).is_live_turn());
+        assert!(available(cx));
+        with(cx, o.window, |w, cx| {
+            w.dispatch_action(Box::new(StopTurn), cx)
+        });
+        wait_idle(cx, &o, &id);
+        assert!(!available(cx));
+    }
+
+    /// ⌘N / Ctrl N opens a new session from anywhere, an editor included
+    /// (035 R4).
+    #[gpui_kit::test]
+    fn the_new_session_key_opens_the_draft_from_an_editor(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| {
+            write(proj, "a.rs", "fn a() {}\n")
+        });
+        let (shell, path) = (o.shell.clone(), o.proj().join("a.rs"));
+        with(cx, o.window, move |window, cx| {
+            shell.update(cx, |shell, cx| shell.open_file(path, window, cx))
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "new-session-draft"));
+        with(cx, o.window, |w, cx| w.press(NEW_SESSION_KEY, cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "new-session-draft"));
     }
 
     #[gpui_kit::test]
