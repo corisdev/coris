@@ -537,7 +537,7 @@ impl Shell {
     }
 
     /// A right sidebar view, showing the sidebar if it was hidden.
-    fn show_right(&mut self, tab: RightTab, cx: &mut Context<Self>) {
+    pub(crate) fn show_right(&mut self, tab: RightTab, cx: &mut Context<Self>) {
         let shown = self
             .split
             .as_ref()
@@ -556,7 +556,7 @@ mod tests {
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{present, with};
     use coris_workspace::menu::MENUS;
-    use gpui_kit::{Action, OwnedMenu, OwnedMenuItem, TestAppContext};
+    use gpui_kit::{Action, Focusable as _, OwnedMenu, OwnedMenuItem, TestAppContext};
 
     fn names(menus: &[OwnedMenu]) -> Vec<String> {
         menus.iter().map(|m| m.name.to_string()).collect()
@@ -781,6 +781,66 @@ mod tests {
     }
 
     /// Items act only while they can; the others never (T018).
+    /// ⌘W pressed again and again closes one tab after another (`037`).
+    #[gpui_kit::test]
+    fn close_tab_again_and_again_closes_every_tab(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            for name in ["a.rs", "b.rs", "c.rs"] {
+                write(proj, name, "fn main() {}\n");
+            }
+        });
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            open_file(cx, &o, name);
+        }
+        let open = |cx: &mut TestAppContext| {
+            cx.update(|cx| o.shell.read(cx).editors.read(cx).docs().len())
+        };
+        assert_eq!(open(cx), 3);
+        for left in [2, 1, 0] {
+            cx.simulate_keystrokes(o.window.into(), crate::editing::CLOSE_KEY);
+            assert_eq!(open(cx), left);
+        }
+        assert_eq!(
+            cx.update(|cx| o.shell.read(cx).center),
+            crate::CenterTab::Chat
+        );
+    }
+
+    /// ⌘⇧F from an open file shows the Search tab, even with the sidebar
+    /// hidden, and puts the caret in its field (`037`).
+    #[gpui_kit::test]
+    fn find_in_workspace_from_a_file_shows_the_search(cx: &mut TestAppContext) {
+        let o = open_proj(cx, project);
+        open_file(cx, &o, "a.rs");
+        cx.update(|cx| o.shell.update(cx, |s, cx| s.toggle_right_sidebar(cx)));
+        cx.simulate_keystrokes(o.window.into(), crate::searching::FIND_KEY);
+        assert!(cx.update(|cx| o.shell.read(cx).right == crate::RightTab::Search));
+        assert!(present(cx, o.window, "right-sidebar"));
+        let input = cx.update(|cx| o.shell.read(cx).search.read(cx).input.clone());
+        let focused = with(cx, o.window, move |w, cx| {
+            input.read(cx).focus_handle(cx).is_focused(w)
+        });
+        assert!(focused, "the search field has the caret");
+    }
+
+    /// A middle click on a file tab closes it (`037`).
+    #[gpui_kit::test]
+    fn a_middle_click_closes_a_file_tab(cx: &mut TestAppContext) {
+        use gpui_kit::test::{ClickOptions, TestWindowExt as _};
+        let o = open_proj(cx, project);
+        open_file(cx, &o, "a.rs");
+        let CenterTab::File(id) = cx.update(|cx| o.shell.read(cx).center) else {
+            panic!("a.rs is in front")
+        };
+        let tab = crate::editor::center_tab_id(CenterTab::File(id));
+        let options = ClickOptions::new().with_button(gpui_kit::MouseButton::Middle);
+        with(cx, o.window, move |w, cx| {
+            w.click_with_options(tab, options, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| o.shell.read(cx).editors.read(cx).docs().is_empty()));
+    }
+
     #[gpui_kit::test]
     fn items_are_available_only_while_they_can_act(cx: &mut TestAppContext) {
         let o = open_proj(cx, project);

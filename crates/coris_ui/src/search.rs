@@ -374,7 +374,7 @@ impl SearchPanel {
         self.run(cx);
     }
 
-    fn set_scope(&mut self, scope: Option<ProjectId>, cx: &mut Context<Self>) {
+    pub(crate) fn set_scope(&mut self, scope: Option<ProjectId>, cx: &mut Context<Self>) {
         self.menu_open = false;
         self.scope = scope;
         self.run(cx);

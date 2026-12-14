@@ -3,11 +3,14 @@
 //! The Files tab reads a folder through [`read_dir`], keeps what it has read
 //! in a [`FileTree`] (which knows nothing about the screen), and learns about
 //! changes on disk from a [`Watcher`]. New files and folders are made by
-//! [`create_entry`]. Nothing here starts a process or runs anything from the
-//! folder.
+//! [`create_entry`]; [`rename_entry`], [`trash_entry`] and [`reveal`] serve
+//! the Explorer's context menu. Nothing here runs anything from the folder;
+//! the only process started is the system's file manager, by [`reveal`], on
+//! the user's request.
 
 mod create;
 pub mod doc;
+mod entries;
 pub mod files;
 mod ignore_rules;
 mod read;
@@ -19,6 +22,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub use create::{CreateError, NewEntry, create_entry};
+pub use entries::{rename_entry, reveal, reveal_command, trash_entry};
 pub use ignore_rules::IgnoreRules;
 pub use read::read_dir;
 pub use tree::{DirState, FileTree, RowKind, TreeRow};

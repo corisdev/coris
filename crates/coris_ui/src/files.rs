@@ -1,6 +1,7 @@
 //! The Explorer view of the right sidebar (`specs/001-app-shell`): every
 //! folder of the workspace as a root row with its tree below, and the title
-//! row's New File, New Folder, Refresh, Collapse and "…" actions.
+//! row's New File, New Folder, Refresh and Collapse actions, and the context
+//! menu a right-click opens on a row or on the empty space below the tree.
 //!
 //! The panel is a view over `coris_project::FileTree`, one per folder. A
 //! directory is read on the background executor when it is first expanded,
@@ -18,22 +19,24 @@ use std::sync::Arc;
 use coris_git::{ChangeKind, FileChange, GitRepository, Repository as _, status_letter};
 use coris_project::{
     FileTree, FsEvent, IgnoreRules, NewEntry, RowKind, TreeRow, Watcher, create_entry, read_dir,
+    rename_entry,
 };
 use coris_settings::SettingsStore;
 use coris_workspace::{Layout, Project, ProjectId, Workspace};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    Role, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollStrategy,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    UniformListScrollHandle, Window, anchored, deferred, div, uniform_list,
 };
 
 use crate::git_panel::{kind_color, unique_names};
 use crate::icons::{self, Codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{chip, dot};
+use crate::widgets::dot;
 use crate::{sidebar, workspace_menu};
 
 /// The Watcher is shared with the shell, which watches the settings files.
@@ -42,12 +45,22 @@ pub type SharedWatcher = Rc<RefCell<Watcher>>;
 /// What the panel asks the shell to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilesEvent {
-    /// "Add folder to workspace…" was chosen in the "…" menu.
+    /// "Add Folder to Workspace…" was chosen in the context menu.
     AddFolder,
-    /// "Save workspace as…" was chosen in the "…" menu.
-    SaveWorkspace,
-    /// A folder was chosen under "Remove folder" in the "…" menu.
+    /// "Remove Folder from Workspace" was chosen on a folder's root row.
     RemoveFolder(ProjectId),
+    /// "Open to the Side" on a file.
+    OpenToSide(PathBuf),
+    /// "Reveal in Finder" (Linux: "Open Containing Folder") on an entry.
+    Reveal(PathBuf),
+    /// "Open in Integrated Terminal": a terminal starting in this folder.
+    Terminal(PathBuf),
+    /// "Find in Folder…" on a folder's root row.
+    FindInFolder(ProjectId),
+    /// "Delete" on an entry, to confirm: `rel` inside the folder at `root`.
+    Delete { root: PathBuf, rel: PathBuf },
+    /// An entry was renamed from one absolute path to another.
+    Renamed { from: PathBuf, to: PathBuf },
     /// The user opened, closed or selected something: the layout changed.
     Changed,
     /// A file was double-clicked, or Enter was pressed on it.
@@ -65,7 +78,6 @@ struct ProjectView {
     tree: FileTree,
     rules: Arc<IgnoreRules>,
     hide_ignored: bool,
-    lsp_on: bool,
     /// Git status letters by path relative to `root`.
     letters: HashMap<PathBuf, (char, ChangeKind)>,
     /// The change that colours each directory holding changed files.
@@ -89,7 +101,6 @@ impl ProjectView {
             tree: FileTree::new(project.root.clone()),
             rules: Arc::new(IgnoreRules::new(&project.root)),
             hide_ignored: true,
-            lsp_on: false,
             letters: HashMap::new(),
             dir_changes: HashMap::new(),
             git_dir: None,
@@ -118,14 +129,86 @@ enum Line {
     NewEntryError { depth: usize },
 }
 
-/// The name field of New File / New Folder, shown at the top of `parent`.
+/// The name field of New File / New Folder, shown at the top of `parent`,
+/// or of Rename, shown in place of the entry's row.
 struct NewEntryField {
     project: ProjectId,
     parent: PathBuf,
+    /// What is made, or what is renamed.
     kind: NewEntry,
+    /// The entry being renamed, relative to the folder.
+    rename: Option<PathBuf>,
     input: Entity<InputState>,
     error: Option<String>,
     _subscription: Subscription,
+}
+
+/// What a right-click opened the context menu on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MenuTarget {
+    /// A row of a folder; `rel` empty is the folder's root row.
+    Entry { project: ProjectId, rel: PathBuf },
+    /// The empty space below the tree.
+    Empty,
+}
+
+struct ContextMenu {
+    target: MenuTarget,
+    at: Point<Pixels>,
+}
+
+/// The items of the context menu, with VS Code's labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuItem {
+    OpenToSide,
+    NewFile,
+    NewFolder,
+    Reveal,
+    Terminal,
+    FindInFolder,
+    CopyPath,
+    CopyRelativePath,
+    Rename,
+    Delete,
+    AddFolder,
+    RemoveFolder,
+}
+
+impl MenuItem {
+    fn label(self) -> &'static str {
+        match self {
+            MenuItem::OpenToSide => "Open to the Side",
+            MenuItem::NewFile => "New File…",
+            MenuItem::NewFolder => "New Folder…",
+            MenuItem::Reveal if cfg!(target_os = "macos") => "Reveal in Finder",
+            MenuItem::Reveal => "Open Containing Folder",
+            MenuItem::Terminal => "Open in Integrated Terminal",
+            MenuItem::FindInFolder => "Find in Folder…",
+            MenuItem::CopyPath => "Copy Path",
+            MenuItem::CopyRelativePath => "Copy Relative Path",
+            MenuItem::Rename => "Rename…",
+            MenuItem::Delete => "Delete",
+            MenuItem::AddFolder => "Add Folder to Workspace…",
+            MenuItem::RemoveFolder => "Remove Folder from Workspace",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            MenuItem::OpenToSide => "files-menu-open-to-side",
+            MenuItem::NewFile => "files-menu-new-file",
+            MenuItem::NewFolder => "files-menu-new-folder",
+            MenuItem::Reveal => "files-menu-reveal",
+            MenuItem::Terminal => "files-menu-terminal",
+            MenuItem::FindInFolder => "files-menu-find-in-folder",
+            MenuItem::CopyPath => "files-menu-copy-path",
+            MenuItem::CopyRelativePath => "files-menu-copy-relative-path",
+            MenuItem::Rename => "files-menu-rename",
+            MenuItem::Delete => "files-menu-delete",
+            MenuItem::AddFolder => "files-menu-add-folder",
+            MenuItem::RemoveFolder => "files-menu-remove-folder",
+        }
+    }
 }
 
 pub struct FilesPanel {
@@ -137,7 +220,7 @@ pub struct FilesPanel {
     /// The title row: the workspace's name.
     title: String,
     new_entry: Option<NewEntryField>,
-    menu_open: bool,
+    menu: Option<ContextMenu>,
     scroll: UniformListScrollHandle,
     /// The selection still to scroll into view once its directories are read.
     revealing: bool,
@@ -158,7 +241,7 @@ impl FilesPanel {
             focus: cx.focus_handle(),
             title: String::new(),
             new_entry: None,
-            menu_open: false,
+            menu: None,
             scroll: UniformListScrollHandle::new(),
             revealing: false,
         };
@@ -211,13 +294,10 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Takes the resolved settings of every folder (Hide ignored files, the
-    /// language server chip).
+    /// Takes the resolved settings of every folder (Hide ignored files).
     pub fn apply_settings(&mut self, settings: &SettingsStore, cx: &mut Context<Self>) {
         for view in &mut self.projects {
-            let resolved = settings.resolve(Some(&view.root));
-            view.hide_ignored = resolved.files.hide_ignored;
-            view.lsp_on = resolved.lsp.enabled;
+            view.hide_ignored = settings.resolve(Some(&view.root)).files.hide_ignored;
         }
         self.rebuild();
         cx.notify();
@@ -464,14 +544,6 @@ impl FilesPanel {
 
     /// Test accessors.
     #[cfg(test)]
-    pub(crate) fn lsp_on(&self, name: &str) -> Option<bool> {
-        self.projects
-            .iter()
-            .find(|v| v.name == name)
-            .map(|v| v.lsp_on)
-    }
-
-    #[cfg(test)]
     pub(crate) fn letter_count(&self, name: &str) -> usize {
         self.projects
             .iter()
@@ -543,7 +615,12 @@ impl FilesPanel {
         let field = self
             .new_entry
             .as_ref()
+            .filter(|f| f.rename.is_none())
             .map(|f| (f.project, f.parent.clone(), f.error.is_some()));
+        let renaming = self.new_entry.as_ref().and_then(|f| {
+            let rel = f.rename.clone()?;
+            Some((f.project, rel, f.error.is_some()))
+        });
         for (ix, view) in self.projects.iter().enumerate() {
             lines.push(Line::Root(ix));
             if !view.available || !view.tree.is_expanded(Path::new("")) {
@@ -571,6 +648,13 @@ impl FilesPanel {
                         && matches!(row.kind, RowKind::Dir { expanded: true, .. })
                 });
                 let depth = usize::from(row.depth) + 1;
+                if let Some((_, _, error)) = renaming
+                    .as_ref()
+                    .filter(|(id, rel, _)| *id == view.id && *rel == row.path)
+                {
+                    push_field(&mut lines, usize::from(row.depth), *error);
+                    continue;
+                }
                 lines.push(Line::Row(ix, row));
                 if opens_field && let Some((_, error)) = &here {
                     push_field(&mut lines, depth, *error);
@@ -630,6 +714,50 @@ impl FilesPanel {
         let Some((ix, parent)) = self.new_entry_target() else {
             return;
         };
+        self.open_field(ix, parent, kind, None, window, cx);
+    }
+
+    /// Opens the name field of Rename in place of `rel`'s row, holding its
+    /// name with the part before the extension selected.
+    fn start_rename(
+        &mut self,
+        ix: usize,
+        rel: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = if self.projects[ix].abs(&rel).is_dir() {
+            NewEntry::Folder
+        } else {
+            NewEntry::File
+        };
+        let name = rel
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let parent = rel.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.open_field(ix, parent, kind, Some(rel), window, cx);
+        let stem = match name.rfind('.') {
+            Some(at) if at > 0 && kind == NewEntry::File => at,
+            _ => name.len(),
+        };
+        if let Some(field) = &self.new_entry {
+            field.input.update(cx, |input, cx| {
+                input.set_value(name, window, cx);
+                input.set_selected_range(0..stem, cx);
+            });
+        }
+    }
+
+    fn open_field(
+        &mut self,
+        ix: usize,
+        parent: PathBuf,
+        kind: NewEntry,
+        rename: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for dir in std::iter::once(Path::new("")).chain(parent.ancestors()) {
             if self.projects[ix].tree.expand(dir) {
                 self.read(ix, dir.to_path_buf(), cx);
@@ -659,6 +787,7 @@ impl FilesPanel {
             project: self.projects[ix].id,
             parent,
             kind,
+            rename,
             input,
             error: None,
             _subscription: subscription,
@@ -686,6 +815,9 @@ impl FilesPanel {
         let name = field.input.read(cx).value().to_string();
         let kind = field.kind;
         let parent = field.parent.clone();
+        if let Some(rel) = field.rename.clone() {
+            return self.commit_rename(ix, rel, &name, window, cx);
+        }
         match create_entry(&self.projects[ix].root, &parent, &name, kind) {
             Ok(rel) => {
                 self.new_entry = None;
@@ -712,6 +844,222 @@ impl FilesPanel {
         }
         self.rebuild();
         cx.notify();
+    }
+
+    /// Renames the entry under the field; a refused name keeps the field
+    /// open with the reason under it. The folders on both sides are read
+    /// again and the renamed entry is selected.
+    fn commit_rename(
+        &mut self,
+        ix: usize,
+        rel: PathBuf,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.projects[ix].root.clone();
+        match rename_entry(&root, &rel, name) {
+            Ok(to) => {
+                self.new_entry = None;
+                let dirs =
+                    [rel.parent(), to.parent()].map(|d| d.unwrap_or(Path::new("")).to_path_buf());
+                for dir in dirs {
+                    for at in dir.ancestors() {
+                        self.projects[ix].tree.expand(at);
+                    }
+                    self.read(ix, dir, cx);
+                }
+                self.sync_watches(ix);
+                self.selected = Some((self.projects[ix].id, to.clone()));
+                window.focus(&self.focus, cx);
+                if to != rel {
+                    cx.emit(FilesEvent::Renamed {
+                        from: root.join(&rel),
+                        to: root.join(&to),
+                    });
+                }
+                cx.emit(FilesEvent::Changed);
+            }
+            Err(error) => {
+                if let Some(field) = &mut self.new_entry {
+                    field.error = Some(error.to_string());
+                }
+            }
+        }
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// Opens the context menu at the pointer on `target`. A row is selected
+    /// first, as VS Code does.
+    fn open_menu(&mut self, target: MenuTarget, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let MenuTarget::Entry { project, rel } = &target {
+            self.selected = Some((*project, rel.clone()));
+        }
+        self.menu = Some(ContextMenu { target, at });
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The items of the menu on `target`, by group.
+    fn menu_groups(&self, target: &MenuTarget) -> Vec<Vec<MenuItem>> {
+        use MenuItem::*;
+        let MenuTarget::Entry { project, rel } = target else {
+            return vec![vec![NewFile, NewFolder], vec![AddFolder]];
+        };
+        let Some(view) = self.projects.iter().find(|v| v.id == *project) else {
+            return Vec::new();
+        };
+        if rel.as_os_str().is_empty() {
+            if !view.available {
+                return vec![vec![CopyPath], vec![AddFolder, RemoveFolder]];
+            }
+            return vec![
+                vec![NewFile, NewFolder, Reveal, FindInFolder],
+                vec![CopyPath],
+                vec![AddFolder, RemoveFolder],
+            ];
+        }
+        let first = if view.abs(rel).is_dir() {
+            vec![NewFile, NewFolder, Reveal, Terminal]
+        } else {
+            vec![OpenToSide, Reveal, Terminal]
+        };
+        vec![
+            first,
+            vec![CopyPath, CopyRelativePath],
+            vec![Rename, Delete],
+        ]
+    }
+
+    fn run_menu_item(
+        &mut self,
+        target: MenuTarget,
+        item: MenuItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        cx.notify();
+        let (ix, rel) = match target {
+            MenuTarget::Entry { project, rel } => {
+                match self.projects.iter().position(|v| v.id == project) {
+                    Some(ix) => (ix, rel),
+                    None => return,
+                }
+            }
+            // The empty space: the selected entry's folder, else the first.
+            MenuTarget::Empty => {
+                let ix = self
+                    .selected
+                    .as_ref()
+                    .and_then(|(id, _)| {
+                        self.projects
+                            .iter()
+                            .position(|v| v.id == *id && v.available)
+                    })
+                    .or_else(|| self.projects.iter().position(|v| v.available));
+                match (item, ix) {
+                    (MenuItem::AddFolder, _) => return cx.emit(FilesEvent::AddFolder),
+                    (_, Some(ix)) => (ix, PathBuf::new()),
+                    (_, None) => return,
+                }
+            }
+        };
+        let view = &self.projects[ix];
+        let (id, root, abs) = (view.id, view.root.clone(), view.abs(&rel));
+        match item {
+            MenuItem::NewFile | MenuItem::NewFolder => {
+                let kind = if item == MenuItem::NewFile {
+                    NewEntry::File
+                } else {
+                    NewEntry::Folder
+                };
+                self.open_field(ix, rel, kind, None, window, cx);
+            }
+            MenuItem::Rename => self.start_rename(ix, rel, window, cx),
+            MenuItem::CopyPath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(abs.display().to_string()))
+            }
+            MenuItem::CopyRelativePath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(rel.display().to_string()))
+            }
+            MenuItem::OpenToSide => cx.emit(FilesEvent::OpenToSide(abs)),
+            MenuItem::Reveal => cx.emit(FilesEvent::Reveal(abs)),
+            MenuItem::Terminal => {
+                let dir = if abs.is_dir() {
+                    abs
+                } else {
+                    abs.parent().map_or(root, Path::to_path_buf)
+                };
+                cx.emit(FilesEvent::Terminal(dir));
+            }
+            MenuItem::FindInFolder => cx.emit(FilesEvent::FindInFolder(id)),
+            MenuItem::Delete => cx.emit(FilesEvent::Delete { root, rel }),
+            MenuItem::AddFolder => cx.emit(FilesEvent::AddFolder),
+            MenuItem::RemoveFolder => cx.emit(FilesEvent::RemoveFolder(id)),
+        }
+    }
+
+    /// The context menu over the panel, at the pointer, with a backdrop
+    /// that closes it.
+    fn render_menu(&self, menu: &ContextMenu, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div()
+            .id("files-context-menu")
+            .w(size(theme::MENU_WIDTH))
+            .py(size(theme::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_POPOVER))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .shadow_lg()
+            .occlude()
+            .text_size(size(theme::TEXT_BASE))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)));
+        // The last folder stays: a workspace is never left empty this way.
+        let can_remove = self.projects.len() > 1;
+        for (n, group) in self.menu_groups(&menu.target).into_iter().enumerate() {
+            if n > 0 {
+                list = list.child(workspace_menu::separator());
+            }
+            for item in group {
+                let target = menu.target.clone();
+                list = list.child(workspace_menu::item(
+                    item.id(),
+                    item.label(),
+                    item != MenuItem::RemoveFolder || can_remove,
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run_menu_item(target.clone(), item, window, cx)
+                    }),
+                ));
+            }
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("files-context-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_menu(cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| this.close_menu(cx)),
+                    )
+                    .test_support(),
+            )
+            .child(deferred(
+                anchored().position(menu.at).child(list.test_support()),
+            ))
+            .into_any_element()
     }
 
     fn render_line(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -753,7 +1101,11 @@ impl FilesPanel {
             theme::PRIMARY
         };
         sidebar::tree_row(depth)
-            .id("files-new-entry")
+            .id(if field.rename.is_some() {
+                "files-rename"
+            } else {
+                "files-new-entry"
+            })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.cancel_new_entry(cx);
@@ -785,8 +1137,20 @@ impl FilesPanel {
     fn render_root(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let view = &self.projects[ix];
         let expanded = view.tree.is_expanded(Path::new(""));
+        let project = view.id;
         let item = sidebar::tree_row(0)
             .id(id(format!("files-root-{}", view.name)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let target = MenuTarget::Entry {
+                        project,
+                        rel: PathBuf::new(),
+                    };
+                    this.open_menu(target, event.position, cx);
+                }),
+            )
             .hover(|style| style.bg(color(theme::ELEVATED)))
             .role(Role::TreeItem)
             .aria_label(view.name.clone())
@@ -811,24 +1175,10 @@ impl FilesPanel {
                 .test_support()
                 .into_any_element();
         }
-        let (dot_token, label) = if view.lsp_on {
-            (theme::SUCCESS, "LSP on")
-        } else {
-            (theme::SUBTLE, "LSP off")
-        };
         item.aria_expanded(expanded)
             .cursor_pointer()
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle(ix, Path::new(""), cx)),
-            )
-            .child(div().flex_1())
-            .child(
-                chip()
-                    .id(id(format!("lsp-{}", view.name)))
-                    .h(size(theme::STATE_CHIP_HEIGHT))
-                    .child(dot(dot_token, theme::DOT_SIZE_SMALL))
-                    .child(label)
-                    .test_support(),
             )
             .test_support()
             .into_any_element()
@@ -843,6 +1193,16 @@ impl FilesPanel {
             .as_ref()
             .is_some_and(|(id, rel)| *id == view.id && *rel == tree_row.path);
         let path = tree_row.path.clone();
+        let project = view.id;
+        let menu_path = path.clone();
+        let on_menu = cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            let target = MenuTarget::Entry {
+                project,
+                rel: menu_path.clone(),
+            };
+            this.open_menu(target, event.position, cx);
+        });
         let base = sidebar::tree_row(depth)
             .when(is_selected, |this| this.bg(color(theme::SELECTED)))
             .when(!is_selected, |this| {
@@ -868,6 +1228,7 @@ impl FilesPanel {
                     None => theme::FOREGROUND,
                 };
                 base.id(id(format!("files-row-{}-{key}", view.name)))
+                    .on_mouse_down(MouseButton::Right, on_menu)
                     .cursor_pointer()
                     .role(Role::TreeItem)
                     .aria_label(tree_row.name.clone())
@@ -907,6 +1268,7 @@ impl FilesPanel {
                     None => theme::FOREGROUND,
                 };
                 base.id(id(format!("files-row-{}-{key}", view.name)))
+                    .on_mouse_down(MouseButton::Right, on_menu)
                     .cursor_pointer()
                     .role(Role::TreeItem)
                     .aria_label(tree_row.name.clone())
@@ -971,91 +1333,7 @@ impl FilesPanel {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.collapse_all(cx)))
             .test_support()
             .into_any_element(),
-            sidebar::action("files-more", "More Actions...", Codicon::Ellipsis)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.menu_open = !this.menu_open;
-                    cx.notify();
-                }))
-                .test_support()
-                .into_any_element(),
         ]
-    }
-
-    /// The "…" menu of the title row.
-    fn render_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let close = |this: &mut Self, cx: &mut Context<Self>| {
-            this.menu_open = false;
-            cx.notify();
-        };
-        let mut menu = div()
-            .id("files-menu")
-            .absolute()
-            .top(size(theme::SIDEBAR_TITLE_HEIGHT))
-            .right(size(theme::SPACE_8))
-            .w(size(theme::MENU_WIDTH))
-            .py(size(theme::MENU_PADDING))
-            .flex()
-            .flex_col()
-            .bg(color(theme::ELEVATED))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .rounded(size(theme::RADIUS_CARD))
-            .shadow_lg()
-            .text_size(size(theme::TEXT_BASE))
-            .child(workspace_menu::item(
-                "files-menu-add-folder",
-                "Add folder to workspace…",
-                true,
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    close(this, cx);
-                    cx.emit(FilesEvent::AddFolder);
-                }),
-            ))
-            .child(workspace_menu::item(
-                "files-menu-save-as",
-                "Save workspace as…",
-                !self.projects.is_empty(),
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    close(this, cx);
-                    cx.emit(FilesEvent::SaveWorkspace);
-                }),
-            ))
-            .child(workspace_menu::separator())
-            .child(
-                div()
-                    .h(size(theme::MENU_ITEM_HEIGHT))
-                    .px(size(theme::SPACE_12))
-                    .flex()
-                    .items_center()
-                    .text_size(size(theme::TEXT_SM))
-                    .text_color(color(theme::MUTED))
-                    .child("Remove folder"),
-            );
-        // The last folder stays: a workspace is never left empty this way.
-        let can_remove = self.projects.len() > 1;
-        let names = unique_names(self.projects.iter().map(|p| p.name.as_str()));
-        for (project, name) in self.projects.iter().zip(names) {
-            let id = project.id;
-            menu = menu.child(workspace_menu::item(
-                &format!("files-menu-remove-{name}"),
-                &name,
-                can_remove,
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    close(this, cx);
-                    cx.emit(FilesEvent::RemoveFolder(id));
-                }),
-            ));
-        }
-        div()
-            .id("files-menu-backdrop")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| close(this, cx)))
-            .child(menu)
-            .test_support()
-            .into_any_element()
     }
 }
 
@@ -1136,10 +1414,21 @@ impl Render for FilesPanel {
                     }),
                 )
                 .track_scroll(&self.scroll)
+                // Rows stop the event: what reaches the list is the empty
+                // space below the tree.
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.open_menu(MenuTarget::Empty, event.position, cx)
+                    }),
+                )
                 .flex_1()
-                .min_h_0(),
+                .min_h_0()
+                .test_support(),
             )
-            .when(self.menu_open, |this| this.child(self.render_menu(cx)))
+            .when_some(self.menu.as_ref(), |this, menu| {
+                this.child(self.render_menu(menu, cx))
+            })
             .test_support()
     }
 }
@@ -1194,6 +1483,12 @@ pub(crate) mod tests {
         with(cx, window, |window, _| window.find(id).bounds().origin.y)
     }
 
+    pub(crate) fn right_click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) {
+        let id = id.to_owned();
+        with(cx, window, |window, cx| window.right_click(id, cx));
+        cx.run_until_parked();
+    }
+
     fn sample_project(proj: &Path) {
         write(proj, "src/routes/orders.rs", "");
         write(proj, "src/main.rs", "");
@@ -1213,7 +1508,10 @@ pub(crate) mod tests {
         let cargo = y(cx, o.window, "files-row-proj-Cargo.toml");
         assert!(root < src && src < gitignore && gitignore < cargo);
         assert!(!present(cx, o.window, "files-row-proj-target"));
-        assert!(present(cx, o.window, "files-more"));
+        assert!(
+            !present(cx, o.window, "files-more"),
+            "no More Actions button"
+        );
     }
 
     #[gpui_kit::test]
@@ -1350,7 +1648,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn collapse_refresh_and_the_more_menu(cx: &mut TestAppContext) {
+    fn collapse_and_refresh(cx: &mut TestAppContext) {
         let o = open_proj(cx, sample_project);
         click(cx, o.window, "files-row-proj-src");
         assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
@@ -1365,13 +1663,221 @@ pub(crate) mod tests {
         assert!(!present(cx, o.window, "files-row-proj-added.rs"));
         click(cx, o.window, "files-refresh");
         assert!(present(cx, o.window, "files-row-proj-added.rs"));
+    }
 
-        click(cx, o.window, "files-more");
-        assert!(present(cx, o.window, "files-menu-add-folder"));
-        assert!(present(cx, o.window, "files-menu-save-as"));
-        assert!(present(cx, o.window, "files-menu-remove-proj"));
-        click(cx, o.window, "files-more");
-        assert!(!present(cx, o.window, "files-menu"));
+    fn menu_items(cx: &mut TestAppContext, o: &Opened) -> Vec<&'static str> {
+        const ALL: [MenuItem; 12] = [
+            MenuItem::OpenToSide,
+            MenuItem::NewFile,
+            MenuItem::NewFolder,
+            MenuItem::Reveal,
+            MenuItem::Terminal,
+            MenuItem::FindInFolder,
+            MenuItem::CopyPath,
+            MenuItem::CopyRelativePath,
+            MenuItem::Rename,
+            MenuItem::Delete,
+            MenuItem::AddFolder,
+            MenuItem::RemoveFolder,
+        ];
+        let mut shown: Vec<(Pixels, &'static str)> = Vec::new();
+        for item in ALL {
+            let id = item.id().to_owned();
+            if let Some(y) = with(cx, o.window, |w, _| {
+                w.try_find(id).map(|e| e.bounds().origin.y)
+            }) {
+                shown.push((y, item.id().trim_start_matches("files-menu-")));
+            }
+        }
+        shown.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        shown.into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn clipboard(cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+    }
+
+    #[gpui_kit::test]
+    fn the_context_menu_floats_at_the_pointer_on_rows_and_empty_space(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        let cargo = y(cx, o.window, "files-row-proj-Cargo.toml");
+        right_click(cx, o.window, "files-row-proj-Cargo.toml");
+        assert_eq!(
+            menu_items(cx, &o),
+            [
+                "open-to-side",
+                "reveal",
+                "terminal",
+                "copy-path",
+                "copy-relative-path",
+                "rename",
+                "delete"
+            ]
+        );
+        // Over the tree at the pointer: the rows do not move.
+        assert_eq!(y(cx, o.window, "files-row-proj-Cargo.toml"), cargo);
+        assert!(y(cx, o.window, "files-context-menu") >= cargo);
+        cx.update(|cx| {
+            let files = o.shell.read(cx).files.read(cx);
+            assert_eq!(files.selected().unwrap().1, Path::new("Cargo.toml"));
+        });
+        click(cx, o.window, "files-menu-copy-path");
+        assert!(!present(cx, o.window, "files-context-menu"));
+        let path = o.proj().join("Cargo.toml").display().to_string();
+        assert_eq!(clipboard(cx), Some(path));
+
+        right_click(cx, o.window, "files-row-proj-src");
+        assert_eq!(
+            menu_items(cx, &o),
+            [
+                "new-file",
+                "new-folder",
+                "reveal",
+                "terminal",
+                "copy-path",
+                "copy-relative-path",
+                "rename",
+                "delete"
+            ]
+        );
+        click(cx, o.window, "files-context-menu-backdrop");
+        assert!(!present(cx, o.window, "files-context-menu"));
+        assert!(
+            !present(cx, o.window, "files-row-proj-src/main.rs"),
+            "a right-click does not open the folder"
+        );
+
+        right_click(cx, o.window, "files-root-proj");
+        assert_eq!(
+            menu_items(cx, &o),
+            [
+                "new-file",
+                "new-folder",
+                "reveal",
+                "find-in-folder",
+                "copy-path",
+                "add-folder",
+                "remove-folder"
+            ]
+        );
+        click(cx, o.window, "files-context-menu-backdrop");
+
+        // The list's middle is below the few rows of the sample.
+        right_click(cx, o.window, "files-list");
+        assert_eq!(menu_items(cx, &o), ["new-file", "new-folder", "add-folder"]);
+        click(cx, o.window, "files-menu-new-folder");
+        assert!(present(cx, o.window, "files-new-entry"));
+    }
+
+    #[gpui_kit::test]
+    fn copy_relative_path_and_new_file_act_on_the_row(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        click(cx, o.window, "files-row-proj-src");
+        right_click(cx, o.window, "files-row-proj-src/main.rs");
+        click(cx, o.window, "files-menu-copy-relative-path");
+        let rel = Path::new("src").join("main.rs").display().to_string();
+        assert_eq!(clipboard(cx), Some(rel));
+
+        right_click(cx, o.window, "files-row-proj-src/routes");
+        click(cx, o.window, "files-menu-new-file");
+        name_entry(cx, &o, "mod.rs");
+        assert!(o.proj().join("src/routes/mod.rs").is_file());
+    }
+
+    #[gpui_kit::test]
+    fn rename_edits_the_name_in_place_and_open_tabs_follow(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        click(cx, o.window, "files-row-proj-Cargo.toml");
+        right_click(cx, o.window, "files-row-proj-Cargo.toml");
+        click(cx, o.window, "files-menu-rename");
+        assert!(present(cx, o.window, "files-rename"));
+        assert!(!present(cx, o.window, "files-row-proj-Cargo.toml"));
+        let value = cx.update(|cx| {
+            let files = o.shell.read(cx).files.read(cx);
+            let input = &files.new_entry.as_ref().unwrap().input;
+            input.read(cx).value().to_string()
+        });
+        assert_eq!(value, "Cargo.toml");
+
+        // A name that is taken keeps the field open with the reason.
+        name_entry(cx, &o, ".gitignore");
+        assert!(present(cx, o.window, "files-new-entry-error"));
+        assert!(o.proj().join("Cargo.toml").is_file());
+
+        name_entry(cx, &o, "Build.toml");
+        assert!(!present(cx, o.window, "files-rename"));
+        assert!(o.proj().join("Build.toml").is_file());
+        assert!(!o.proj().join("Cargo.toml").exists());
+        assert!(present(cx, o.window, "files-row-proj-Build.toml"));
+        let proj = o.proj();
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let paths: Vec<_> = shell
+                .editors
+                .read(cx)
+                .docs()
+                .iter()
+                .map(|d| d.path.clone())
+                .collect();
+            assert_eq!(paths, [proj.join("Build.toml")]);
+            assert_eq!(
+                shell.files.read(cx).selected(),
+                Some((proj.as_path(), Path::new("Build.toml")))
+            );
+        });
+
+        // Escape leaves the name as it was.
+        right_click(cx, o.window, "files-row-proj-Build.toml");
+        click(cx, o.window, "files-menu-rename");
+        with(cx, o.window, |window, cx| window.press("escape", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "files-rename"));
+        assert!(present(cx, o.window, "files-row-proj-Build.toml"));
+    }
+
+    #[gpui_kit::test]
+    fn delete_asks_then_moves_the_file_to_the_trash_and_closes_its_tab(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        click(cx, o.window, "files-row-proj-Cargo.toml");
+        cx.update(|cx| assert!(matches!(o.shell.read(cx).center, crate::CenterTab::File(_))));
+        right_click(cx, o.window, "files-row-proj-Cargo.toml");
+        click(cx, o.window, "files-menu-delete");
+        assert!(present(cx, o.window, "dialog"));
+        click(cx, o.window, "dialog-cancel");
+        assert!(o.proj().join("Cargo.toml").is_file(), "Cancel keeps it");
+
+        right_click(cx, o.window, "files-row-proj-Cargo.toml");
+        click(cx, o.window, "files-menu-delete");
+        click(cx, o.window, "dialog-confirm");
+        assert!(!o.proj().join("Cargo.toml").exists());
+        assert!(!present(cx, o.window, "files-row-proj-Cargo.toml"));
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            assert!(shell.editors.read(cx).docs().is_empty(), "its tab closed");
+            assert!(!matches!(shell.center, crate::CenterTab::File(_)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn find_in_folder_shows_the_search_tab(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        right_click(cx, o.window, "files-root-proj");
+        click(cx, o.window, "files-menu-find-in-folder");
+        cx.update(|cx| assert_eq!(o.shell.read(cx).right, crate::RightTab::Search));
+    }
+
+    #[gpui_kit::test]
+    fn open_to_the_side_shows_the_file_in_another_group(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        right_click(cx, o.window, "files-row-proj-Cargo.toml");
+        click(cx, o.window, "files-menu-open-to-side");
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let crate::CenterTab::File(id) = shell.center else {
+                panic!("the file is shown");
+            };
+            assert_ne!(shell.groups.owner(&crate::CenterTab::File(id)), 0);
+        });
     }
 
     #[cfg(unix)]

@@ -109,6 +109,8 @@ pub struct TerminalPane {
     selecting: bool,
     /// The button a program is being sent drags for.
     reporting: Option<TermButton>,
+    /// `terminal.font_size`, in pixels; the cells follow it.
+    font_size: f32,
 }
 
 impl TerminalPane {
@@ -178,6 +180,16 @@ impl TerminalPane {
             scroll_remainder: 0.,
             selecting: false,
             reporting: None,
+            font_size: theme::TEXT_BASE,
+        }
+    }
+
+    /// Draws the grid at `px`; the next frame resizes the program's
+    /// terminal to the cells that fit.
+    pub(crate) fn set_font_size(&mut self, px: f32, cx: &mut Context<Self>) {
+        if self.font_size != px {
+            self.font_size = px;
+            cx.notify();
         }
     }
 
@@ -644,14 +656,17 @@ impl Element for GridElement {
             fallbacks: icon_fallbacks(cx),
             ..Font::default()
         };
-        let font_size = size(theme::TEXT_BASE);
+        let font_size = size(self.pane.read(cx).font_size);
         let font_id = cx.text_system().resolve_font(&font);
         let cell_width = cx
             .text_system()
             .advance(font_id, font_size, 'm')
             .map(|s| s.width)
             .unwrap_or(px(8.));
-        let cell = gsize(cell_width, size(theme::LINE_HEIGHT_CODE));
+        // Rows keep the design's 13/21 proportion at any size.
+        let line_height =
+            (f32::from(font_size) * theme::LINE_HEIGHT_CODE / theme::TEXT_BASE).round();
+        let cell = gsize(cell_width, size(line_height));
         let cols = (bounds.size.width / cell.width).floor().max(1.) as u16;
         let rows = (bounds.size.height / cell.height).floor().max(1.) as u16;
         let focused = self.pane.read(cx).focus.is_focused(window);
@@ -694,7 +709,7 @@ impl Element for GridElement {
 
         let palette = theme::terminal_palette();
         let default_bg = palette.background;
-        let font_size = size(theme::TEXT_BASE);
+        let font_size = size(self.pane.read(cx).font_size);
         let cell = pre.cell;
         let at = |row: usize, col: usize| {
             bounds.origin + point(cell.width * col as f32, cell.height * row as f32)

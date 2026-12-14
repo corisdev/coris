@@ -568,6 +568,26 @@ pub fn file_uri(path: &Path) -> String {
 }
 
 /// Markdown block quote of one quote.
+/// What Quote types into the draft at the caret (`037`): `text` as a block
+/// quote on lines of its own, then a blank line, so the reply typed after
+/// it is not read as part of the quote. `before` and `after` are the draft's
+/// text on each side of the caret.
+pub fn quote_insertion(text: &str, before: &str, after: &str) -> String {
+    let mut out = String::new();
+    if !before.is_empty() && !before.ends_with('\n') {
+        out.push_str("\n\n");
+    } else if !before.is_empty() && !before.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(&block_quote(text.trim_end_matches('\n')));
+    out.push_str(if after.starts_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    });
+    out
+}
+
 fn block_quote(text: &str) -> String {
     text.lines()
         .map(|line| {
@@ -585,7 +605,7 @@ fn block_quote(text: &str) -> String {
 pub fn prompt_text(msg: &OutgoingMessage) -> String {
     let mut blocks: Vec<String> = msg.quotes.iter().map(|q| block_quote(&q.text)).collect();
     if !msg.text.trim().is_empty() {
-        blocks.push(msg.text.clone());
+        blocks.push(crate::lists::to_markdown(&msg.text));
     }
     blocks.join("\n\n")
 }
@@ -836,6 +856,22 @@ mod tests {
                 "> one\n>\n> two\n\n> three\n\nUse 422 here instead.".into()
             )]
         );
+    }
+
+    #[test]
+    fn a_quote_goes_on_its_own_lines_with_a_blank_line_after() {
+        // An empty draft: the quote, then a blank line to type under.
+        assert_eq!(quote_insertion("a\nb", "", ""), "> a\n> b\n\n");
+        // After text on the same line: a blank line first.
+        assert_eq!(quote_insertion("q", "see", ""), "\n\n> q\n\n");
+        // At the start of a line under a paragraph: a blank line first.
+        assert_eq!(quote_insertion("q", "first\n", ""), "\n> q\n\n");
+        // After a blank line already there: nothing more before it.
+        assert_eq!(quote_insertion("q", "first\n\n", ""), "> q\n\n");
+        // A line break after the caret makes the blank line.
+        assert_eq!(quote_insertion("q", "", "\nrest"), "> q\n");
+        // A trailing newline in the selection adds no empty quote line.
+        assert_eq!(quote_insertion("q\n", "", ""), "> q\n\n");
     }
 
     #[test]

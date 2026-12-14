@@ -9,6 +9,7 @@ use coris_agent::{
 };
 use coris_git::LineKind;
 use gpui_kit::component::input::{self, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -333,6 +334,13 @@ fn file_tab(
                 this.open_tab_menu(id, event.position, cx)
             }),
         )
+        // A middle click closes the tab, as in an editor (`037`).
+        .on_mouse_down(
+            gpui_kit::MouseButton::Middle,
+            cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                this.request_close(id, window, cx)
+            }),
+        )
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -419,6 +427,10 @@ fn diff_tab(
     let is_active = active == CenterTab::Diff(id);
     div()
         .relative()
+        .on_mouse_down(
+            gpui_kit::MouseButton::Middle,
+            cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| this.close_diff(id, cx)),
+        )
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -485,6 +497,12 @@ fn merge_tab(
     let id = tab.id;
     let tab_id = CenterTab::Merge(id);
     center_tab(tab_id, active, focused, cx)
+        .on_mouse_down(
+            gpui_kit::MouseButton::Middle,
+            cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                this.request_close_merges(vec![id], window, cx)
+            }),
+        )
         .child(icon(
             IconName::GitMerge,
             theme::ICON_SIZE_SMALL - 1.,
@@ -764,12 +782,16 @@ fn chat_view(
                     && s.info.state == SessionState::Starting,
                 (s.command_pick, s.command_scroll.clone()),
                 (
-                    s.quotes.clone(),
                     s.selection_menu.clone(),
                     s.attachments.clone(),
                     s.mention.clone(),
                     s.gone.clone(),
                 ),
+                s.conversation
+                    .running_subagents()
+                    .into_iter()
+                    .map(|c| composer::SubagentRow::of(c, &s.conversation))
+                    .collect::<Vec<_>>(),
             )
         })
     };
@@ -780,7 +802,8 @@ fn chat_view(
         menu,
         still_starting,
         (pick, scroll),
-        (quotes, selection, attached, mention, gone),
+        (selection, attached, mention, gone),
+        subagents,
     )) = data
     else {
         return div()
@@ -862,6 +885,7 @@ fn chat_view(
     let sid = info.id.clone();
     let item_shell = shell.clone();
     let item_mono = mono.clone();
+    let font = agents.read(cx).chat_font_size;
     let body = list(list_state.clone(), move |ix, _, cx| {
         // The row after the entries is the status line, right under them.
         let footer = weak_agents.upgrade().and_then(|agents| {
@@ -1004,7 +1028,7 @@ fn chat_view(
                 let timeline = item.timeline;
                 let dimmed = item.dimmed;
                 let dot = timeline_dot(&item);
-                let element = entry_element(ix, item, &item_shell, &sid, &item_mono);
+                let element = entry_element(ix, item, &item_shell, &sid, &item_mono, font);
                 let inner = match timeline {
                     Some((above, below)) => div()
                         .flex()
@@ -1041,6 +1065,7 @@ fn chat_view(
     let following =
         list_state.is_following_tail() || list_state.is_scrolled_to_end() != Some(false);
     let pill_list = list_state.clone();
+    let bar_list = list_state.clone();
     let key_id = info.id.clone();
     let key_composer = composer.clone();
     let drop_id = info.id.clone();
@@ -1125,6 +1150,26 @@ fn chat_view(
                 }
             })
         })
+        // ⇧⏎ on a list item starts the next one; ⇥ moves it in (`037`).
+        .capture_action({
+            let composer = composer.clone();
+            cx.listener(move |_, action: &input::Enter, window, cx| {
+                if action.shift
+                    && !action.secondary
+                    && composer::edit_list(&composer, coris_agent::lists::on_newline, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            })
+        })
+        .capture_action({
+            let composer = composer.clone();
+            cx.listener(move |_, _: &input::IndentInline, window, cx| {
+                if composer::edit_list(&composer, coris_agent::lists::on_tab, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+        })
         .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             let key = event.keystroke.key.as_str();
             if this.chat_key(&key_id, &key_composer, key, window, cx) {
@@ -1164,6 +1209,8 @@ fn chat_view(
                 .flex_1()
                 .min_h_0()
                 .child(body)
+                // A scrollbar to drag through a long session (`037`).
+                .vertical_scrollbar(&bar_list)
                 .when(!following, |this| {
                     this.child(
                         div()
@@ -1237,17 +1284,16 @@ fn chat_view(
             )
         })
         .when(!info.read_only, |d| {
-            d.children(composer::quotes(&info.id, &quotes, cx))
-                .children(composer::attachments(&info, &attached, cx))
+            d.children(composer::attachments(&info, &attached, cx))
                 .children(composer::queue(&info, &composer, cx))
                 .children(composer::context_notice(&info, cx))
                 .child(composer::render(
                     &info,
                     &composer,
-                    menu,
+                    (menu, &subagents),
                     (pick, &scroll),
                     (mention.as_ref(), &gone),
-                    side,
+                    (side, font),
                     cx,
                 ))
                 .child(composer_cap(&agents, &info.id, &composer))
@@ -2147,7 +2193,10 @@ fn entry_element(
     shell: &WeakEntity<Shell>,
     sid: &SessionId,
     mono: &SharedString,
+    font: f32,
 ) -> AnyElement {
+    // The message line keeps the design's 14/22 proportion at any size.
+    let line_height = (font * theme::LINE_HEIGHT_MESSAGE / theme::TEXT_MESSAGE).round();
     match item.entry.clone() {
         Entry::User {
             message,
@@ -2197,7 +2246,7 @@ fn entry_element(
                         .px(size(theme::SPACE_14))
                         .rounded(size(theme::RADIUS_INPUT))
                         .bg(color(theme::SELECTED))
-                        .text_size(size(theme::TEXT_MESSAGE))
+                        .text_size(size(font))
                         .when(sending, |b| b.opacity(theme::OPACITY_SENDING))
                         .children(message.quotes.iter().enumerate().map(|(q, quote)| {
                             div()
@@ -2270,15 +2319,15 @@ fn entry_element(
                     gpui_kit::MouseButton::Left,
                     selection_menu_on_release(sid, true, shell),
                 )
-                .text_size(size(theme::TEXT_MESSAGE))
-                .line_height(size(theme::LINE_HEIGHT_MESSAGE))
+                .text_size(size(font))
+                .line_height(size(line_height))
                 .child(TextView::markdown(eid("agent-text", ix), text.clone()).selectable(true))
                 .when(item.streaming, |this| {
                     this.child(
                         div()
                             .id(eid("caret", ix))
                             .w(size(theme::CARET_WIDTH))
-                            .h(size(theme::TEXT_MESSAGE))
+                            .h(size(font))
                             .bg(color(theme::FOREGROUND))
                             .test_support(),
                     )
@@ -2604,7 +2653,7 @@ fn selection_overlay(
     side_offered: bool,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let (close, quote, copy) = (sid.clone(), sid.clone(), sid.clone());
+    let (close, copy) = (sid.clone(), sid.clone());
     let text = menu.text.clone();
     let mut frame = div()
         .id("selection-menu")
@@ -2654,11 +2703,13 @@ fn selection_overlay(
         );
     }
     if menu.quotable && !side {
+        let (sid, text) = (sid.clone(), menu.text.clone());
         frame = frame.child(
             crate::graph_view::menu_item("selection-quote".into(), "Quote".into(), false)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.agents
-                        .update(cx, |a, cx| a.quote_selection(&quote, cx));
+                        .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
+                    this.quote_into(&sid, &text, window, cx);
                 }))
                 .test_support(),
         );

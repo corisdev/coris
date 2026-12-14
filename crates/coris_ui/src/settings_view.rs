@@ -37,8 +37,8 @@ pub fn init(cx: &mut App) {
 /// The entries of the navigation, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
-    General,
     #[default]
+    General,
     Agents,
     Permissions,
     Git,
@@ -69,8 +69,12 @@ impl SettingsSection {
 }
 
 impl Shell {
-    /// Opens the Settings tab, or brings it to the front.
+    /// Opens the Settings tab on General, or brings it to the front as it
+    /// was (`037`).
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.settings_tab {
+            self.settings_section = SettingsSection::General;
+        }
         self.settings_tab = true;
         self.select_center(CenterTab::Settings, cx);
     }
@@ -486,19 +490,19 @@ mod tests {
                 px(theme::SETTINGS_NAV_ROW_HEIGHT)
             );
         }
-        // Agents is the page that opens first.
+        // General is the page that opens first (`037`), with its page (`014`).
         assert_eq!(
-            label(cx, o.window, "settings-nav-agents"),
-            "Agents (current)"
+            label(cx, o.window, "settings-nav-general"),
+            "General (current)"
         );
-        assert_eq!(label(cx, o.window, "settings-nav-general"), "General");
-        assert!(present(cx, o.window, "settings-agents"));
-
-        // General has its page (`014`).
-        click(cx, o.window, "settings-nav-general");
-        assert!(label(cx, o.window, "settings-nav-general").ends_with("(current)"));
+        assert_eq!(label(cx, o.window, "settings-nav-agents"), "Agents");
         assert!(present(cx, o.window, "general-page"));
         assert!(!present(cx, o.window, "settings-agents"));
+        // Reopened after closing, it is on General again.
+        click(cx, o.window, "settings-nav-agents");
+        click(cx, o.window, "center-tab-Settings-close");
+        click(cx, o.window, "title-settings");
+        assert!(present(cx, o.window, "general-page"));
         // Permissions has its page (`015`).
         click(cx, o.window, "settings-nav-permissions");
         assert!(present(cx, o.window, "perm-page"));
@@ -529,6 +533,7 @@ mod tests {
         let (o, _) = open(cx, AGENTS);
         assert!(!present(cx, o.window, "status-settings"));
         click(cx, o.window, "title-settings");
+        click(cx, o.window, "settings-nav-agents");
         assert!(present(cx, o.window, "status-settings"));
         assert!(!present(cx, o.window, "status-saved"));
         assert!(!present(cx, o.window, "status-branch"));
@@ -558,6 +563,7 @@ mod tests {
     fn the_agents_table_lists_the_registry(cx: &mut TestAppContext) {
         let (o, started) = open(cx, AGENTS);
         click(cx, o.window, "title-settings");
+        click(cx, o.window, "settings-nav-agents");
         assert_eq!(label(cx, o.window, "settings-agent-fake-state"), "Found");
         assert_eq!(label(cx, o.window, "settings-agent-fake-chat"), "/bin/sh");
         assert_eq!(
@@ -597,6 +603,7 @@ mod tests {
     fn the_table_follows_a_change_to_the_user_settings(cx: &mut TestAppContext) {
         let (o, _) = open(cx, AGENTS);
         click(cx, o.window, "title-settings");
+        click(cx, o.window, "settings-nav-agents");
         assert!(present(cx, o.window, "settings-agent-gone"));
         let file = cx.update(|cx| o.shell.read(cx).settings.watched_files()[0].clone());
         std::fs::write(

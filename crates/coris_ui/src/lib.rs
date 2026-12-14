@@ -278,7 +278,8 @@ pub struct Shell {
     /// Agent sessions (`027`).
     agents: Entity<agent_sessions::AgentSessions>,
     /// The session whose row menu is open.
-    session_menu: Option<coris_agent::SessionId>,
+    /// The session whose row menu is open, and where (`037`).
+    session_menu: Option<(coris_agent::SessionId, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Git blame of the open files (`018` US8).
     pub(crate) blame: blame_view::BlameState,
     /// The file tab whose right-click menu is open, and where.
@@ -372,8 +373,15 @@ impl Shell {
             window,
             |this, _, event: &FilesEvent, window, cx| match event {
                 FilesEvent::AddFolder => this.pick_folder_to_add(window, cx),
-                FilesEvent::SaveWorkspace => this.save_as_dialog(window, cx),
                 FilesEvent::RemoveFolder(id) => this.request_remove_folder(*id, window, cx),
+                FilesEvent::OpenToSide(path) => this.open_to_side(path.clone(), window, cx),
+                FilesEvent::Reveal(path) => this.reveal_in_os(path.clone(), window, cx),
+                FilesEvent::Terminal(dir) => this.new_terminal_in(dir.clone(), window, cx),
+                FilesEvent::FindInFolder(id) => this.find_in_folder(*id, window, cx),
+                FilesEvent::Delete { root, rel } => {
+                    this.request_delete_entry(root.clone(), rel.clone(), window, cx)
+                }
+                FilesEvent::Renamed { from, to } => this.entry_renamed(from, to, window, cx),
                 FilesEvent::Changed => this.save_layout(cx),
                 // From the Explorer a Markdown file opens rendered.
                 FilesEvent::Open(path) => this.open_file_preview(path.clone(), window, cx),
@@ -936,6 +944,7 @@ impl Render for Shell {
                         this.request_close(id, window, cx);
                     } else if let CenterTab::Diff(id) = this.center {
                         this.close_diff(id, cx);
+                        this.focus_center(window, cx);
                     } else if let CenterTab::Merge(id) = this.center {
                         this.request_close_merges(vec![id], window, cx);
                     }
@@ -1035,6 +1044,10 @@ impl Render for Shell {
                 let pinned = self.editors.read(cx).doc(id).is_some_and(|d| d.pinned);
                 tab_menu::render(id, at, pinned, cx)
             }))
+            .children(self.session_menu.clone().and_then(|(id, at)| {
+                let info = self.agents.read(cx).session(&id)?.info.clone();
+                Some(sessions::row_menu(&info, at, cx))
+            }))
             .children(self.picker_overlay(cx))
             .children(self.palette_overlay(cx))
     }
@@ -1085,6 +1098,7 @@ impl Shell {
             counter: editors.match_counter(id, cx),
             blame: self.blame_view(id),
             blame_reason: self.blame_unavailable(id),
+            font_size: editors.font_size(),
         })
     }
 

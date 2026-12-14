@@ -126,8 +126,6 @@ pub struct SessionView {
     pub copied: Option<usize>,
     /// Finished turns whose steps are folded, by their first tool call.
     pub folded: BTreeSet<usize>,
-    /// Passages quoted into the next message, in the order they were added.
-    pub quotes: Vec<coris_agent::Quote>,
     /// The Quote and Copy menu over a selection, when open.
     pub selection_menu: Option<SelectionMenu>,
     /// Files and images attached to the draft.
@@ -189,7 +187,6 @@ impl SessionView {
             command_pick: 0,
             copied: None,
             folded: BTreeSet::new(),
-            quotes: Vec::new(),
             selection_menu: None,
             attachments: Vec::new(),
             next_attachment: 0,
@@ -212,7 +209,6 @@ impl SessionView {
         self.groups.clear();
         self.folded.clear();
         self.copied = None;
-        self.quotes.clear();
         self.attachments.clear();
         self.selection_menu = None;
         self.review_outcome.clear();
@@ -367,6 +363,8 @@ pub struct AgentSessions {
     hidden_forks: BTreeSet<String>,
     /// Hidden read-only forks resolving a merge, by their own id (`032` R10).
     resolvers: HashMap<SessionId, side_chat::Resolver>,
+    /// `chat.font_size`, in pixels: the messages of every chat.
+    pub(crate) chat_font_size: f32,
 }
 
 impl EventEmitter<AgentSessionsEvent> for AgentSessions {}
@@ -399,6 +397,7 @@ impl AgentSessions {
             side: HashMap::new(),
             hidden_forks: BTreeSet::new(),
             resolvers: HashMap::new(),
+            chat_font_size: crate::theme::TEXT_MESSAGE,
         };
         this.rebuild_registry();
         this
@@ -416,6 +415,18 @@ impl AgentSessions {
         let (registry, errors) = Registry::new(builtin_agents(), user, &lookup);
         self.registry = registry;
         self.registry_errors = errors.iter().map(|e| e.to_string()).collect();
+    }
+
+    /// Draws the messages at `px`; the transcripts measure their rows again.
+    pub(crate) fn set_chat_font_size(&mut self, px: f32) {
+        if self.chat_font_size == px {
+            return;
+        }
+        self.chat_font_size = px;
+        let side = self.side.values().map(|s| &s.view);
+        for view in self.sessions.iter().chain(side) {
+            view.list.remeasure();
+        }
     }
 
     pub fn set_user_agents(&mut self, agents: BTreeMap<String, AgentSettings>) {
@@ -1138,26 +1149,6 @@ impl AgentSessions {
         if let Some(session) = self.session_mut(id)
             && session.selection_menu.take().is_some()
         {
-            cx.notify();
-        }
-    }
-
-    /// Quote: the selection joins the draft's quotes.
-    pub fn quote_selection(&mut self, id: &SessionId, cx: &mut Context<Self>) {
-        if let Some(session) = self.session_mut(id)
-            && let Some(menu) = session.selection_menu.take()
-            && menu.quotable
-        {
-            session.quotes.push(coris_agent::Quote { text: menu.text });
-            cx.notify();
-        }
-    }
-
-    pub fn remove_quote(&mut self, id: &SessionId, ix: usize, cx: &mut Context<Self>) {
-        if let Some(session) = self.session_mut(id)
-            && ix < session.quotes.len()
-        {
-            session.quotes.remove(ix);
             cx.notify();
         }
     }
@@ -2129,7 +2120,11 @@ impl crate::Shell {
                 InputEvent::PressEnter { shift: false, .. } => {
                     this.send_from(composer, window, cx);
                 }
-                InputEvent::Change => this.composer_changed(composer, cx),
+                InputEvent::Change => {
+                    // "- " typed at the start of a line becomes a bullet (`037`).
+                    crate::composer::edit_list(composer, coris_agent::lists::on_space, window, cx);
+                    this.composer_changed(composer, cx)
+                }
                 _ => {}
             },
         )
@@ -2171,13 +2166,13 @@ impl crate::Shell {
             .agents
             .read(cx)
             .by_composer(composer)
-            .map(|s| (s.info.id.clone(), s.quotes.clone(), s.attachments.clone()));
-        let Some((id, quotes, mut attachments)) = found else {
+            .map(|s| (s.info.id.clone(), s.attachments.clone()));
+        let Some((id, mut attachments)) = found else {
             return;
         };
         // "/clear" alone is Coris's own command; with other text it is sent
         // as typed (FR-015).
-        if text == "/clear" && quotes.is_empty() && attachments.is_empty() {
+        if text == "/clear" && attachments.is_empty() {
             // Not clearable (a turn is running, still starting): keep the
             // text and say why instead of dropping it.
             if !self.agents.read(cx).can_clear(&id) {
@@ -2191,8 +2186,8 @@ impl crate::Shell {
             self.confirm_clear(&id, window, cx);
             return;
         }
-        // Quotes and attachments alone are a message too (US3.5).
-        if text.is_empty() && quotes.is_empty() && attachments.is_empty() {
+        // Attachments alone are a message too (US3.5).
+        if text.is_empty() && attachments.is_empty() {
             return;
         }
         // Files are read now, not when attached (spec Edge Cases); any item
@@ -2246,7 +2241,8 @@ impl crate::Shell {
         };
         let message = OutgoingMessage {
             text,
-            quotes,
+            // A quote is typed into the text as a block quote (`037`).
+            quotes: Vec::new(),
             attachments,
             mentions: mentions.into_iter().map(|(_, m)| m).collect(),
             resolved,
@@ -2258,7 +2254,6 @@ impl crate::Shell {
             Ok(()) => {
                 self.agents.update(cx, |agents, _| {
                     if let Some(s) = agents.session_mut(&id) {
-                        s.quotes.clear();
                         s.attachments.clear();
                         s.token_kinds.clear();
                         s.gone.clear();
@@ -2439,11 +2434,20 @@ impl crate::Shell {
         }
     }
 
-    pub(crate) fn toggle_session_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {
-        self.session_menu = if self.session_menu.as_ref() == Some(id) {
+    pub(crate) fn toggle_session_menu(
+        &mut self,
+        id: &SessionId,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_menu = if self
+            .session_menu
+            .as_ref()
+            .is_some_and(|(open, _)| open == id)
+        {
             None
         } else {
-            Some(id.clone())
+            Some((id.clone(), at))
         };
         cx.notify();
     }
@@ -4096,6 +4100,34 @@ pub(crate) mod window_tests {
         assert!(present(cx, o.window, "composer-hint"));
     }
 
+    /// The row menu floats at the pointer: the rows under it stay where
+    /// they were, and a click outside closes it (`037`).
+    #[gpui_kit::test]
+    fn the_row_menu_floats_over_the_rows_below(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let first = start(cx, &o, "");
+        wait_idle(cx, &o, &first);
+        let second = start(cx, &o, "");
+        wait_idle(cx, &o, &second);
+        let top = |cx: &mut TestAppContext, id: &SessionId| {
+            let row = format!("session-{}", id.0);
+            with(cx, o.window, move |w, _| w.find(row).bounds().top())
+        };
+        let (a, b) = (top(cx, &first), top(cx, &second));
+        let upper = if a < b { first.clone() } else { second.clone() };
+        let lower = if a < b { second.clone() } else { first.clone() };
+        let before = top(cx, &lower);
+        with(cx, o.window, |w, cx| {
+            w.right_click(format!("session-{}", upper.0), cx)
+        });
+        cx.run_until_parked();
+        let menu = format!("session-menu-{}", upper.0);
+        assert!(present(cx, o.window, &menu));
+        assert_eq!(top(cx, &lower), before, "the row below did not move");
+        click(cx, o.window, "session-menu-backdrop");
+        assert!(!present(cx, o.window, &menu));
+    }
+
     /// A fake agent that forks, closes and deletes sessions (`029`).
     fn side_script() -> Script {
         let mut script = Script::new()
@@ -4260,26 +4292,25 @@ pub(crate) mod window_tests {
         select(cx, "402 when the provider declines");
         click(cx, o.window, "selection-side-chat");
         assert!(present(cx, o.window, "side-chat"));
-        let quotes = |cx: &mut TestAppContext| {
+        // The selection is quoted into the side chat's composer (`037`).
+        let draft = |cx: &mut TestAppContext| {
             let (agents, main) = (agents_entity.clone(), main.clone());
             cx.update(|cx| {
                 agents
                     .read(cx)
                     .side_chat(&main)
-                    .map(|s| {
-                        s.view
-                            .quotes
-                            .iter()
-                            .map(|q| q.text.clone())
-                            .collect::<Vec<_>>()
-                    })
+                    .map(|s| s.view.composer.read(cx).value().to_string())
                     .unwrap_or_default()
             })
         };
-        assert_eq!(quotes(cx), ["402 when the provider declines"]);
+        assert_eq!(draft(cx), "> 402 when the provider declines\n\n");
         select(cx, "404 for an unknown order");
         click(cx, o.window, "selection-side-chat");
-        assert_eq!(quotes(cx).len(), 2, "one side chat per session");
+        assert_eq!(
+            draft(cx),
+            "> 402 when the provider declines\n\n> 404 for an unknown order\n\n",
+            "one side chat per session"
+        );
 
         let width = |cx: &mut TestAppContext| {
             with(cx, o.window, |w, cx| {
@@ -4364,17 +4395,11 @@ pub(crate) mod window_tests {
             .count();
         click(cx, o.window, &format!("side-chat-insert-{reply}"));
         let agents = agents(cx, &o);
-        let quotes = cx.update(|cx| {
-            agents
-                .read(cx)
-                .session(&main)
-                .unwrap()
-                .quotes
-                .iter()
-                .map(|q| q.text.clone())
-                .collect::<Vec<_>>()
+        let draft = cx.update(|cx| {
+            let composer = agents.read(cx).session(&main).unwrap().composer.clone();
+            composer.read(cx).value().to_string()
         });
-        assert_eq!(quotes, ["Because 402"]);
+        assert_eq!(draft, "> Because 402\n\n");
         assert_eq!(
             log.calls()
                 .iter()
@@ -6122,6 +6147,17 @@ pub(crate) mod window_tests {
         cx.run_until_parked();
     }
 
+    /// The draft's text, as the composer holds it.
+    fn draft(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> String {
+        let agents = agents(cx, o);
+        cx.update(|cx| {
+            let composer = agents.read(cx).session(id).unwrap().composer.clone();
+            composer.read(cx).value().to_string()
+        })
+    }
+
+    /// Quote types the selection into the composer as a block quote, and
+    /// the reply is typed under it (`037`).
     #[gpui_kit::test]
     fn a_quoted_selection_is_sent_as_a_block_quote_before_the_text(cx: &mut TestAppContext) {
         let script = slow();
@@ -6132,17 +6168,18 @@ pub(crate) mod window_tests {
         open_menu(cx, &o, &id, "picked line", true);
         click(cx, o.window, "selection-quote");
         assert!(!present(cx, o.window, "selection-menu"));
-        assert!(present(cx, o.window, "draft-quote-0"));
+        assert!(
+            !present(cx, o.window, "draft-quotes"),
+            "nothing above the composer"
+        );
+        assert_eq!(draft(cx, &o, &id), "> picked line\n\n");
         send(cx, &o, &id, "why");
         turn_done(cx, &o, &id);
         assert!(
             log.calls()
                 .contains(&"session/prompt:> picked line\n\nwhy".to_owned())
         );
-        // Cleared after Send, and shown as a quote in the sent bubble.
-        assert!(!present(cx, o.window, "draft-quote-0"));
-        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
-        assert!(present(cx, o.window, &format!("sent-quote-{user}-0")));
+        assert_eq!(draft(cx, &o, &id), "");
     }
 
     /// Double-clicks the word at `at` in `id` (selecting it), then
@@ -6174,7 +6211,7 @@ pub(crate) mod window_tests {
         select_and_right_click(cx, &o, &format!("entry-{reply}"), (4., 8.));
         assert!(present(cx, o.window, "selection-quote"));
         click(cx, o.window, "selection-quote");
-        assert!(present(cx, o.window, "draft-quote-0"));
+        assert!(draft(cx, &o, &id).starts_with("> "));
     }
 
     #[gpui_kit::test]
@@ -6208,7 +6245,44 @@ pub(crate) mod window_tests {
         // Picking Quote closes the menu; releasing on it does not reopen it.
         click(cx, o.window, "selection-quote");
         assert!(!present(cx, o.window, "selection-menu"));
-        assert!(present(cx, o.window, "draft-quote-0"));
+        assert!(draft(cx, &o, &id).starts_with("> "));
+    }
+
+    #[gpui_kit::test]
+    fn messages_and_the_composer_follow_chat_font_size(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "first");
+        turn_done(cx, &o, &id);
+        let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
+        let reply = index_of(cx, &o, &id, |e| matches!(e, Entry::Agent { .. }));
+        let composer = {
+            let agents = agents(cx, &o);
+            cx.update(|cx| agents.read(cx).session(&id).unwrap().composer.clone())
+        };
+        let heights = |cx: &mut TestAppContext| {
+            let [sent, reply] = [format!("entry-{user}"), format!("entry-{reply}")]
+                .map(|id| with(cx, o.window, move |w, _| w.find(id).bounds().size.height));
+            let input = cx.update(|cx| composer.read(cx).line_height().unwrap());
+            [sent, reply, input]
+        };
+        let before = heights(cx);
+        // The default keeps the composer's rows as they were.
+        assert_eq!(before[2], gpui_kit::px(16.));
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                s.settings
+                    .write(coris_settings::Scope::User, "chat.font_size", 28.into())
+                    .unwrap();
+                s.apply_settings_change(cx);
+            })
+        });
+        cx.run_until_parked();
+        let after = heights(cx);
+        for (i, what) in ["sent message", "reply", "composer"].iter().enumerate() {
+            assert!(after[i] > before[i], "{what}: {before:?} -> {after:?}");
+        }
     }
 
     #[gpui_kit::test]
@@ -6250,30 +6324,98 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "selection-menu"));
     }
 
+    /// "- " becomes a bullet, ⇧⏎ starts the next item, ⇥ moves it in, and
+    /// the bullets are sent as markdown (`037`).
     #[gpui_kit::test]
-    fn two_quotes_stack_in_order_and_one_can_be_removed(cx: &mut TestAppContext) {
+    fn the_composer_makes_lists_as_they_are_typed(cx: &mut TestAppContext) {
+        let script = slow();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        focus_composer(cx, &o, &id);
+        for text in ["-", " ", "a"] {
+            type_task(cx, o.window, text);
+        }
+        assert_eq!(draft(cx, &o, &id), "\u{2022} a");
+        with(cx, o.window, |w, cx| w.press("shift-enter", cx));
+        type_task(cx, o.window, "b");
+        with(cx, o.window, |w, cx| w.press("tab", cx));
+        assert_eq!(draft(cx, &o, &id), "\u{2022} a\n  \u{2022} b");
+        // An empty item ends the list.
+        with(cx, o.window, |w, cx| w.press("shift-enter", cx));
+        with(cx, o.window, |w, cx| w.press("shift-enter", cx));
+        assert_eq!(draft(cx, &o, &id), "\u{2022} a\n  \u{2022} b\n");
+        type_task(cx, o.window, "1. x");
+        with(cx, o.window, |w, cx| w.press("shift-enter", cx));
+        assert_eq!(draft(cx, &o, &id), "\u{2022} a\n  \u{2022} b\n1. x\n2. ");
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        turn_done(cx, &o, &id);
+        assert!(
+            log.calls()
+                .contains(&"session/prompt:- a\n  - b\n1. x\n2.".to_owned()),
+            "{:?}",
+            log.calls()
+        );
+    }
+
+    /// A running sub-agent shows beside the commands button; its popover
+    /// says what it was asked and what it did (`037`).
+    #[gpui_kit::test]
+    fn running_sub_agents_show_in_the_composer(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt(
+            "go",
+            vec![
+                Step::tool("a1", ToolKind::Think, "Map the parser", ToolStatus::Running)
+                    .subagent("Explore", "Find where tokens are read"),
+                Step::tool("r1", ToolKind::Read, "Read lexer.rs", ToolStatus::Completed)
+                    .parent("a1"),
+                Step::WaitCancel,
+            ],
+        );
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "composer-subagents"));
+        send(cx, &o, &id, "go");
+        wait_until(cx, "the sub-agent", |cx| {
+            present(cx, o.window, "composer-subagents")
+        });
+        assert_eq!(
+            label(cx, o.window, "composer-subagents"),
+            "1 sub-agent running"
+        );
+        click(cx, o.window, "composer-subagents");
+        assert!(present(cx, o.window, "subagents-menu"));
+        assert!(present(cx, o.window, "subagent-0"));
+        let agents = agents(cx, &o);
+        let row = cx.update(|cx| {
+            let s = agents.read(cx).session(&id).unwrap();
+            let running = s.conversation.running_subagents();
+            crate::composer::SubagentRow::of(running[0], &s.conversation)
+        });
+        assert_eq!(row.kind, "Explore");
+        assert_eq!(row.prompt, "Find where tokens are read");
+        assert_eq!(row.calls, [("Read lexer.rs".to_owned(), true)]);
+        // Stopping the turn ends it, and the button goes.
+        click(cx, o.window, "composer-send");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "composer-subagents"));
+    }
+
+    /// Each quote goes in at the caret, so several can be answered in one
+    /// message (`037`).
+    #[gpui_kit::test]
+    fn quotes_go_in_at_the_caret_in_order(cx: &mut TestAppContext) {
         let o = open_with(cx, slow(), "", |_| {});
         let id = start(cx, &o, "");
         wait_idle(cx, &o, &id);
-        for text in ["first", "second"] {
-            open_menu(cx, &o, &id, text, true);
-            click(cx, o.window, "selection-quote");
-        }
-        assert!(present(cx, o.window, "draft-quote-1"));
-        click(cx, o.window, "draft-quote-remove-0");
-        let agents = agents(cx, &o);
-        let left: Vec<String> = cx.update(|cx| {
-            agents
-                .read(cx)
-                .session(&id)
-                .unwrap()
-                .quotes
-                .iter()
-                .map(|q| q.text.clone())
-                .collect()
-        });
-        assert_eq!(left, ["second"]);
-        assert!(!present(cx, o.window, "draft-quote-1"));
+        open_menu(cx, &o, &id, "first", true);
+        click(cx, o.window, "selection-quote");
+        type_task(cx, o.window, "yes");
+        open_menu(cx, &o, &id, "second", true);
+        click(cx, o.window, "selection-quote");
+        assert_eq!(draft(cx, &o, &id), "> first\n\nyes\n\n> second\n\n");
     }
 
     #[gpui_kit::test]

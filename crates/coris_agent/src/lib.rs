@@ -16,6 +16,7 @@ mod acp;
 pub mod compose;
 mod conversation;
 mod driver;
+pub mod lists;
 pub mod permissions;
 mod process;
 pub mod queue;
@@ -39,13 +40,13 @@ pub use compose::{
     Mention, MentionInput, MentionKind, MentionSources, MentionTarget, OutgoingMessage, PromptCaps,
     PromptPart, Quote, ResolvedContext, TERMINAL_LINES, TokenKind, Trigger, TriggerKind,
     attachment_state, changes_base, check_file, check_image, compose_prompt, filter_skills, freeze,
-    mention_kinds, read_attachment, resolve_mention, trigger_at,
+    mention_kinds, quote_insertion, read_attachment, resolve_mention, trigger_at,
 };
 pub use conversation::{
     Change, CompactionStatus, Conversation, CursorAnchor, EntityRef, Entry, LoginMethod, Notice,
     PermissionKind, PermissionOption, PermissionOptionKind, PermissionRequest, PermissionState,
-    PlanItem, PlanStatus, ProposedDiff, SendState, ToolCall, ToolCallFields, ToolGroup, ToolKind,
-    ToolStatus, TurnRecord, Update,
+    PlanItem, PlanStatus, ProposedDiff, SendState, Subagent, ToolCall, ToolCallFields, ToolGroup,
+    ToolKind, ToolStatus, TurnRecord, Update,
 };
 pub use driver::{AgentEvent, AgentProcess, ProcessEvent, SessionEvent};
 pub use process::{Spawn, TrafficLog, redact};

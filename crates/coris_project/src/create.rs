@@ -34,19 +34,7 @@ pub fn create_entry(
     kind: NewEntry,
 ) -> Result<PathBuf, CreateError> {
     let name = name.trim();
-    if name.is_empty() {
-        return Err(CreateError::Empty);
-    }
-    let rel_name = Path::new(name.trim_end_matches(['/', '\\']));
-    let valid = !rel_name.as_os_str().is_empty()
-        && !name.contains('\0')
-        && rel_name
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)));
-    if !valid {
-        return Err(CreateError::Invalid(name.to_owned()));
-    }
-    let rel = parent.join(rel_name);
+    let rel = parent.join(valid_name(name)?);
     let abs = root.join(&rel);
     if abs.symlink_metadata().is_ok() {
         return Err(CreateError::Exists(name.to_owned()));
@@ -66,6 +54,25 @@ pub fn create_entry(
         }
     }
     Ok(rel)
+}
+
+/// `name` as a path below a folder: not empty, and only plain parts, so it
+/// cannot climb out of the folder it is joined to.
+pub(crate) fn valid_name(name: &str) -> Result<&Path, CreateError> {
+    if name.is_empty() {
+        return Err(CreateError::Empty);
+    }
+    let rel_name = Path::new(name.trim_end_matches(['/', '\\']));
+    let valid = !rel_name.as_os_str().is_empty()
+        && !name.contains('\0')
+        && rel_name
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+    if valid {
+        Ok(rel_name)
+    } else {
+        Err(CreateError::Invalid(name.to_owned()))
+    }
 }
 
 #[cfg(test)]

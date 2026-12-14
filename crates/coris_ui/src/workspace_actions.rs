@@ -13,6 +13,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{Context, PathPromptOptions, SharedString, Window};
 
+use crate::dialog;
 use crate::startup::{self, open_path};
 use crate::{CenterTab, RightTab, Shell};
 
@@ -261,14 +262,15 @@ impl Shell {
 
     // The pickers: each hands its result to a method above.
 
+    /// Several folders can be picked at once; each is added (`037`).
     pub(crate) fn pick_folder_to_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_directory(window, cx, |this, path, window, cx| {
+        self.pick_directory(true, window, cx, |this, path, window, cx| {
             this.add_folder(path, window, cx)
         });
     }
 
     pub(crate) fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_directory(window, cx, |this, path, window, cx| {
+        self.pick_directory(false, window, cx, |this, path, window, cx| {
             this.open_path_or_notify(&path, window, cx)
         });
     }
@@ -319,8 +321,10 @@ impl Shell {
         .detach();
     }
 
+    /// Runs `then` on each folder picked.
     fn pick_directory(
         &mut self,
+        multiple: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: fn(&mut Shell, PathBuf, &mut Window, &mut Context<Shell>),
@@ -328,15 +332,17 @@ impl Shell {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
-            multiple: false,
+            multiple,
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                this.update_in(cx, |this, window, cx| then(this, path, window, cx))
-                    .ok();
+            if let Ok(Ok(Some(paths))) = rx.await {
+                this.update_in(cx, |this, window, cx| {
+                    for path in paths {
+                        then(this, path, window, cx);
+                    }
+                })
+                .ok();
             }
         })
         .detach();
@@ -490,6 +496,139 @@ impl Shell {
             cx,
         );
     }
+
+    /// The Explorer's Open to the Side: the file in the next editor group,
+    /// or in a new one on the right.
+    pub(crate) fn open_to_side(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_preview(path, window, cx);
+        if let Some(id) = self.active_doc() {
+            self.move_tab_to_other_group(CenterTab::File(id), window, cx);
+        }
+    }
+
+    /// Reveal in Finder / Open Containing Folder, off the UI thread; a
+    /// failure is reported.
+    pub(crate) fn reveal_in_os(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { coris_project::reveal(&path) });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(e) = task.await {
+                cx.update(|window, cx| {
+                    window.push_notification(Notification::warning(e.to_string()), cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Find in Folder…: the Search tab, scoped to the folder.
+    pub(crate) fn find_in_folder(
+        &mut self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search
+            .update(cx, |search, cx| search.set_scope(Some(id), cx));
+        self.select_right(RightTab::Search, cx);
+        self.focus_search(window, cx);
+    }
+
+    /// Asks before the Explorer's Delete moves an entry to the Trash.
+    pub(crate) fn request_delete_entry(
+        &mut self,
+        root: PathBuf,
+        rel: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = rel
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let what = if root.join(&rel).is_dir() {
+            "folder"
+        } else {
+            "file"
+        };
+        let handle = cx.entity().downgrade();
+        dialog::destructive(
+            dialog::Destructive {
+                title: format!("Delete {what}?").into(),
+                names: vec![name.into()],
+                consequence: "will be moved to the Trash.".into(),
+                confirm: "Move to Trash".into(),
+                on_confirm: Rc::new(move |window, cx| {
+                    handle
+                        .update(cx, |this, cx| this.delete_entry(&root, &rel, window, cx))
+                        .ok();
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Moves an entry to the Trash. Its tabs without unsaved changes close;
+    /// a tab with changes stays open, so nothing typed is lost.
+    pub(crate) fn delete_entry(
+        &mut self,
+        root: &Path,
+        rel: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(e) = coris_project::trash_entry(root, rel) {
+            window.push_notification(Notification::warning(e.to_string()), cx);
+            return;
+        }
+        let abs = root.join(rel);
+        let closing: Vec<_> = {
+            let editors = self.editors.read(cx);
+            self.docs_under(&abs, cx)
+                .into_iter()
+                .filter(|id| !editors.is_modified(*id))
+                .collect()
+        };
+        for id in closing {
+            self.close_doc(id, cx);
+        }
+        let parent = abs
+            .parent()
+            .map_or_else(|| root.to_path_buf(), Path::to_path_buf);
+        self.on_fs_event(FsEvent::DirChanged(parent), window, cx);
+    }
+
+    /// An entry was renamed in the Explorer: the tabs of what it held follow
+    /// it to the new path.
+    pub(crate) fn entry_renamed(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editors
+            .update(cx, |editors, cx| editors.retarget(from, to, cx));
+        self.sync_doc_watches(cx);
+        self.save_layout(cx);
+        if let Some(parent) = to.parent() {
+            self.editors
+                .update(cx, |editors, cx| editors.on_dir_changed(parent, window, cx));
+        }
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
@@ -499,7 +638,7 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::*;
-    use crate::files::tests::{open_proj, write};
+    use crate::files::tests::{open_proj, right_click, write};
     use crate::git_panel::tests::{click, present, with};
     use crate::startup::Boot;
     use crate::tests::open_boot;
@@ -545,6 +684,21 @@ mod tests {
         cx.update(|cx| assert_eq!(o.shell.read(cx).workspace.projects.len(), 2));
     }
 
+    /// The picker takes several folders and adds each (`037`).
+    #[gpui_kit::test]
+    fn several_folders_picked_at_once_are_all_added(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let (one, two) = (folder(o.dir.path(), "one"), folder(o.dir.path(), "two"));
+        with_shell(cx, &o, |s, w, cx| s.pick_folder_to_add(w, cx));
+        let picked = vec![one.clone(), two.clone()];
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.multiple && options.directories);
+            Some(picked)
+        });
+        cx.run_until_parked();
+        assert_eq!(names(cx, &o), ["proj", "one", "two"]);
+    }
+
     #[gpui_kit::test]
     fn removing_a_folder_hides_its_root_and_keeps_it_on_disk(cx: &mut TestAppContext) {
         let o = open_proj(cx, |_| {});
@@ -573,26 +727,31 @@ mod tests {
         );
         let (window, _) = open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
         assert!(present(cx, window, "files-root-gone"));
-        assert!(
-            !present(cx, window, "lsp-gone"),
-            "no chip on a missing folder"
-        );
-        assert!(present(cx, window, "lsp-here"));
+        // The language server is not shown on a folder's row (`037`).
+        assert!(!present(cx, window, "lsp-here"));
     }
 
     #[gpui_kit::test]
     fn remove_folder_in_the_explorer_menu_removes_it_when_there_are_two(cx: &mut TestAppContext) {
         let o = open_proj(cx, |_| {});
-        click(cx, o.window, "files-more");
-        click(cx, o.window, "files-menu-remove-proj");
+        right_click(cx, o.window, "files-root-proj");
+        click(cx, o.window, "files-menu-remove-folder");
         assert_eq!(names(cx, &o), ["proj"], "the last folder stays");
-        assert!(!present(cx, o.window, "files-menu"));
+        assert!(
+            present(cx, o.window, "files-context-menu"),
+            "a disabled item does nothing"
+        );
+        click(cx, o.window, "files-context-menu-backdrop");
+        assert!(!present(cx, o.window, "files-context-menu"));
         let other = folder(o.dir.path(), "other");
         with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
-        click(cx, o.window, "files-more");
-        click(cx, o.window, "files-menu-remove-other");
+        right_click(cx, o.window, "files-root-other");
+        click(cx, o.window, "files-menu-remove-folder");
         assert_eq!(names(cx, &o), ["proj"]);
-        assert!(!present(cx, o.window, "files-menu"), "the menu closes");
+        assert!(
+            !present(cx, o.window, "files-context-menu"),
+            "the menu closes"
+        );
     }
 
     #[gpui_kit::test]
@@ -681,11 +840,22 @@ mod tests {
         workspace.add_folder(other).unwrap();
         let boot = Boot::for_test(workspace, &dir.path().join("user"));
         let (window, shell) = open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
-        let lsp = |cx: &mut TestAppContext, name: &str| {
-            cx.update(|cx| shell.read(cx).files.read(cx).lsp_on(name))
+        let roots = cx.update(|cx| {
+            let shell = shell.read(cx);
+            [0, 1].map(|ix| shell.workspace.projects[ix].root.clone())
+        });
+        let lsp = |cx: &mut TestAppContext, ix: usize| {
+            cx.update(|cx| {
+                shell
+                    .read(cx)
+                    .settings
+                    .resolve(Some(&roots[ix]))
+                    .lsp
+                    .enabled
+            })
         };
-        assert_eq!(lsp(cx, "proj"), Some(true));
-        assert_eq!(lsp(cx, "other"), Some(false));
+        assert!(lsp(cx, 0));
+        assert!(!lsp(cx, 1));
 
         // A syntax error keeps the last valid values and shows the banner.
         let coris_dir = std::fs::canonicalize(&proj).unwrap().join(".coris");
@@ -697,7 +867,7 @@ mod tests {
         let event = FsEvent::DirChanged(coris_dir.clone());
         crate::tests::deliver(cx, window, &shell, event);
         assert!(present(cx, window, "banner-settings"));
-        assert_eq!(lsp(cx, "proj"), Some(true));
+        assert!(lsp(cx, 0));
 
         // Fixing it applies the new value and removes the banner.
         write(
@@ -708,7 +878,7 @@ mod tests {
         let event = FsEvent::DirChanged(coris_dir);
         crate::tests::deliver(cx, window, &shell, event);
         assert!(!present(cx, window, "banner-settings"));
-        assert_eq!(lsp(cx, "proj"), Some(false));
+        assert!(!lsp(cx, 0));
         with(cx, window, |_, _| {});
     }
 

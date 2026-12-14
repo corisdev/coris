@@ -55,6 +55,9 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SHOW_KEY, ShowTerminal, Some(editing::CONTEXT)),
         KeyBinding::new(NEW_KEY, NewTerminal, Some(editing::CONTEXT)),
+        // Tab completes in the shell; it does not move focus out (`037`).
+        KeyBinding::new("tab", NoAction, Some(terminal_view::CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(terminal_view::CONTEXT)),
     ]);
     if cfg!(target_os = "macos") {
         // Open Recent is ⌃R on every platform (`008`), and a shell uses ⌃R for
@@ -174,6 +177,27 @@ impl Shell {
         self.open_terminal_with(command, window, cx);
     }
 
+    /// The Explorer's Open in Integrated Terminal: a new terminal starting
+    /// in `dir`.
+    pub(crate) fn new_terminal_in(
+        &mut self,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let roots: Vec<PathBuf> = self
+            .workspace
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
+        let root = start_folder(&roots, Some(&dir));
+        let settings = self.settings.resolve(root.as_deref()).terminal;
+        let mut command = spawn_command(&settings, &[], None);
+        command.cwd = Some(dir);
+        self.open_terminal_with(command, window, cx);
+    }
+
     /// Opens a terminal tab running `command` and shows it; `None` when the
     /// program could not start (the user was told).
     pub(crate) fn open_terminal_with(
@@ -193,6 +217,8 @@ impl Shell {
                 return None;
             }
         };
+        let font_size = f32::from(self.settings.resolve(None).terminal.font_size.px());
+        pane.update(cx, |p, cx| p.set_font_size(font_size, cx));
         let (id, label) = {
             let p = pane.read(cx);
             (p.terminal.id(), p.terminal.foreground().name)
@@ -638,6 +664,17 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn open_in_integrated_terminal_starts_in_the_explorer_folder(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| write(proj, "nested-dir/main.rs", ""));
+        use_program(cx, &o, "/bin/sh", &["-c", "pwd; exec cat"]);
+        crate::files::tests::right_click(cx, o.window, "files-row-proj-nested-dir");
+        click(cx, o.window, "files-menu-terminal");
+        assert_eq!(tab_count(cx, &o), 1);
+        let p = pane(cx, &o);
+        wait_text(cx, &p, "nested-dir");
+    }
+
+    #[gpui_kit::test]
     fn typed_text_and_keys_reach_the_program(cx: &mut TestAppContext) {
         let o = start(cx);
         open_terminal(cx, o.window);
@@ -653,6 +690,23 @@ mod tests {
             cx.update(|cx| p2.read(cx).terminal.exit().is_some())
         });
         assert!(cx.update(|cx| p.read(cx).exit_line()).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn tab_reaches_the_program_and_keeps_focus(cx: &mut TestAppContext) {
+        let o = start(cx);
+        open_terminal(cx, o.window);
+        let p = pane(cx, &o);
+        cx.simulate_keystrokes(o.window.into(), "a tab b shift-tab c");
+        wait_text(cx, &p, "c");
+        let text = screen_text(cx, &p);
+        assert!(!text.contains("abc"), "tab reached the program: {text:?}");
+        with(cx, o.window, |window, cx| {
+            assert!(
+                p.read(cx).focus.is_focused(window),
+                "focus stays in the terminal"
+            );
+        });
     }
 
     #[gpui_kit::test]
@@ -851,6 +905,39 @@ mod tests {
         // The program is told the size it has now.
         p.update(cx, |p, _| p.terminal.text("\r"));
         wait_text(cx, &p, &format!("{} {}", size.rows, size.cols));
+    }
+
+    #[gpui_kit::test]
+    fn the_cells_follow_terminal_font_size(cx: &mut TestAppContext) {
+        let o = start(cx);
+        use_program(cx, &o, "/bin/sh", &["-c", "exec cat"]);
+        open_terminal(cx, o.window);
+        let p = pane(cx, &o);
+        with(cx, o.window, |_, _| {});
+        let before = cx.update(|cx| p.read(cx).terminal.size());
+        assert_eq!(before.cell_height, theme::LINE_HEIGHT_CODE as u16);
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                s.settings
+                    .write(coris_settings::Scope::User, "terminal.font_size", 26.into())
+                    .unwrap();
+                s.apply_settings_change(cx);
+            })
+        });
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        // Twice the size: twice the rows' height, so about half the rows
+        // and columns, and the program is told.
+        let after = cx.update(|cx| p.read(cx).terminal.size());
+        assert_eq!(after.cell_height, 2 * before.cell_height);
+        assert!(after.cell_width > before.cell_width, "{after:?}");
+        assert!(after.rows < before.rows && after.cols < before.cols);
+        // A terminal opened now starts at the size too.
+        click(cx, o.window, "terminal-new");
+        with(cx, o.window, |_, _| {});
+        let second = pane(cx, &o);
+        let size = cx.update(|cx| second.read(cx).terminal.size());
+        assert_eq!(size.cell_height, after.cell_height);
     }
 
     #[gpui_kit::test]

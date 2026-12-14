@@ -63,6 +63,161 @@ pub fn init(cx: &mut gpui_kit::App) {
     ]);
 }
 
+/// A sub-agent running in the session, as its popover shows it (`037`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubagentRow {
+    pub title: String,
+    /// Its type (`Explore`, `general-purpose`, …), empty when not given.
+    pub kind: String,
+    pub prompt: String,
+    /// Unix milliseconds.
+    pub started_at: u64,
+    /// The titles of the tool calls it made, oldest first, with whether
+    /// each has finished.
+    pub calls: Vec<(String, bool)>,
+}
+
+impl SubagentRow {
+    pub fn of(call: &coris_agent::ToolCall, conversation: &coris_agent::Conversation) -> Self {
+        let agent = call.subagent.clone().unwrap_or_default();
+        SubagentRow {
+            title: call.title.clone(),
+            kind: agent.kind,
+            prompt: agent.prompt,
+            started_at: call.started_at,
+            calls: conversation
+                .calls_of(&call.id)
+                .iter()
+                .map(|c| (c.title.clone(), c.status.is_finished()))
+                .collect(),
+        }
+    }
+}
+
+/// The last calls a sub-agent's row lists.
+const SUBAGENT_CALLS_SHOWN: usize = 5;
+
+/// The popover of the running sub-agents, over the composer: what each was
+/// asked, how long it has run, and its latest tool calls.
+fn subagents_popup(rows: &[SubagentRow]) -> impl IntoElement + use<> {
+    let now = coris_agent::now_millis();
+    let items = rows.iter().enumerate().map(|(ix, row)| {
+        let secs = now.saturating_sub(row.started_at) / 1000;
+        let hidden = row.calls.len().saturating_sub(SUBAGENT_CALLS_SHOWN);
+        div()
+            .id(eid("subagent", ix))
+            .px(size(theme::SPACE_12))
+            .py(size(theme::SPACE_8))
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_4))
+            .when(ix > 0, |d| {
+                d.border_t_1().border_color(color(theme::BORDER))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_8))
+                    .child(icon(
+                        IconName::LoaderCircle,
+                        theme::ICON_SIZE_SMALL,
+                        theme::AGENT,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                            .child(row.title.clone()),
+                    )
+                    .when(!row.kind.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(size(theme::TEXT_SM))
+                                .text_color(color(theme::MUTED))
+                                .child(row.kind.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child(crate::agent_sessions::duration_text(secs)),
+                    ),
+            )
+            .when(!row.prompt.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .line_clamp(3)
+                        .child(row.prompt.clone()),
+                )
+            })
+            .when(hidden > 0, |d| {
+                d.child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::SUBTLE))
+                        .child(format!("{hidden} earlier tool calls")),
+                )
+            })
+            .children(row.calls.iter().skip(hidden).map(|(title, done)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_6))
+                    .text_size(size(theme::TEXT_SM))
+                    .child(dot(
+                        if *done { theme::SUBTLE } else { theme::AGENT },
+                        theme::DOT_SIZE_SMALL,
+                    ))
+                    .child(div().min_w_0().truncate().child(title.clone()))
+            }))
+            .test_support()
+    });
+    deferred(
+        popup("subagents-menu", theme::COMMANDS_MENU_WIDTH)
+            .left_0()
+            .bottom_full()
+            .mb(size(theme::COMPOSER_MENU_GAP))
+            .max_h(size(theme::SUBAGENTS_MENU_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .children(items)
+            .test_support(),
+    )
+}
+
+/// Applies a list edit (`coris_agent::lists`) at the composer's caret, when
+/// the composer has the focus and `edit` has one to make there.
+pub(crate) fn edit_list(
+    composer: &Entity<TextareaState>,
+    edit: fn(&str, usize) -> Option<coris_agent::lists::DraftEdit>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> bool {
+    use gpui_kit::Focusable as _;
+    if !composer.read(cx).focus_handle(cx).is_focused(window) {
+        return false;
+    }
+    let found = {
+        let c = composer.read(cx);
+        edit(&c.value(), c.cursor())
+    };
+    let Some(found) = found else {
+        return false;
+    };
+    composer.update(cx, |c, cx| {
+        c.set_selected_range(found.range, cx);
+        c.replace(found.text, window, cx);
+        c.set_selected_range(found.caret..found.caret, cx);
+    });
+    true
+}
+
 /// The commands the menu lists: those the slash being typed matches, else
 /// all of them.
 pub(crate) fn listed_commands<'a>(info: &'a SessionInfo, text: &str) -> Vec<&'a SlashCommand> {
@@ -94,6 +249,8 @@ pub enum ComposerMenu {
     Commands,
     /// The "@" menu: files, sessions, changes, terminals, a URL.
     Mention,
+    /// The sub-agents running in the session (`037`).
+    Subagents,
 }
 
 /// A size for a chip: "480 B", "12.3 KB", "1.5 MB".
@@ -238,67 +395,6 @@ pub fn attachments(
                     .child(reason)
                     .test_support()
             }))
-            .test_support(),
-    )
-}
-
-/// The passages quoted into the draft, above it, each with a blue bar and a
-/// way to remove it (US3).
-pub fn quotes(
-    id: &SessionId,
-    quotes: &[coris_agent::Quote],
-    cx: &mut Context<Shell>,
-) -> Option<impl IntoElement + use<>> {
-    if quotes.is_empty() {
-        return None;
-    }
-    let rows: Vec<_> = quotes
-        .iter()
-        .enumerate()
-        .map(|(ix, quote)| {
-            let id = id.clone();
-            div()
-                .id(eid("draft-quote", ix))
-                .flex()
-                .items_center()
-                .gap(size(theme::SPACE_8))
-                .pl(size(theme::SPACE_8))
-                .border_l(size(theme::QUOTE_BAR_WIDTH))
-                .border_color(color(theme::PRIMARY))
-                .text_size(size(theme::TEXT_SM))
-                .text_color(color(theme::MUTED))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(quote.text.clone()),
-                )
-                .child(
-                    div()
-                        .id(eid("draft-quote-remove", ix))
-                        .aria_label("Remove quote")
-                        .cursor_pointer()
-                        .child(icon(IconName::X, theme::ICON_SIZE_SMALL, theme::MUTED))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.agents.update(cx, |a, cx| a.remove_quote(&id, ix, cx));
-                        }))
-                        .test_support(),
-                )
-                .test_support()
-        })
-        .collect();
-    Some(
-        div()
-            .id("draft-quotes")
-            .w_full()
-            .max_w(size(theme::CHAT_MAX_WIDTH))
-            .px(size(theme::SPACE_24))
-            .pb(size(theme::SPACE_8))
-            .flex()
-            .flex_col()
-            .gap(size(theme::SPACE_4))
-            .children(rows)
             .test_support(),
     )
 }
@@ -472,10 +568,11 @@ fn eid(prefix: &str, ix: usize) -> ElementId {
 pub fn render(
     info: &SessionInfo,
     input: &Entity<TextareaState>,
-    menu: Option<ComposerMenu>,
+    (menu, subagents): (Option<ComposerMenu>, &[SubagentRow]),
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
-    side: bool,
+    // Whether it is a side chat, and `chat.font_size`.
+    (side, chat_font_size): (bool, f32),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let id = info.id.clone();
@@ -651,6 +748,39 @@ pub fn render(
             }),
         ))
     });
+    // The running sub-agents, between the commands and the agent (`037`).
+    let subagents_control = (!subagents.is_empty()).then(|| {
+        let toggle = id.clone();
+        let n = subagents.len();
+        control()
+            .id("composer-subagents")
+            .cursor_pointer()
+            .aria_label(if n == 1 {
+                "1 sub-agent running".to_owned()
+            } else {
+                format!("{n} sub-agents running")
+            })
+            .when(menu == Some(ComposerMenu::Subagents), |c| {
+                c.bg(color(theme::ELEVATED))
+            })
+            .hover(|c| c.bg(color(theme::ELEVATED)))
+            .child(icon(
+                IconName::LoaderCircle,
+                theme::ICON_SIZE_SMALL,
+                theme::AGENT,
+            ))
+            .child(if n == 1 {
+                "1 agent".to_owned()
+            } else {
+                format!("{n} agents")
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_composer_menu(&toggle, ComposerMenu::Subagents, cx)
+            }))
+            .test_support()
+    });
+    let subagents_popup = (menu == Some(ComposerMenu::Subagents) && !subagents.is_empty())
+        .then(|| subagents_popup(subagents));
     let mention_popup = mention.filter(|_| mention_open).map(|m| {
         deferred(
             popup("mention-menu", theme::COMMANDS_MENU_WIDTH)
@@ -679,6 +809,7 @@ pub fn render(
                 .rounded(size(theme::RADIUS_COMPOSER))
                 .bg(color(theme::SUNKEN))
                 .children(commands_popup)
+                .children(subagents_popup)
                 .children(mention_popup)
                 .child(
                     div()
@@ -702,7 +833,13 @@ pub fn render(
                                 .on_paste(paste_handler(&id, cx))
                                 .appearance(false)
                                 .disabled(reason.is_some())
-                                .text_size(size(theme::TEXT_INPUT)),
+                                // One pixel over the messages, as designed;
+                                // the rows keep the library's 1.25 rem at
+                                // 15 px in proportion at any size.
+                                .text_size(size(chat_font_size + 1.))
+                                .line_height(gpui_kit::relative(
+                                    1.25 * theme::TEXT_BASE / theme::TEXT_INPUT,
+                                )),
                         ),
                 )
                 .child(
@@ -717,6 +854,7 @@ pub fn render(
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(attach_control)
                         .children(commands_control)
+                        .children(subagents_control)
                         // A side chat reads only, in the session's agent and
                         // model (`029` US1.3).
                         .when(side, |b| {
@@ -1358,7 +1496,7 @@ impl Shell {
         let Some(s) = self.agents.read(cx).session(id) else {
             return false;
         };
-        if s.menu != Some(ComposerMenu::Commands) || !s.quotes.is_empty() {
+        if s.menu != Some(ComposerMenu::Commands) {
             return false;
         }
         let value = s.composer.read(cx).value().to_string();

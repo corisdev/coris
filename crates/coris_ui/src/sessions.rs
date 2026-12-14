@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div,
+    TestSupportExt as _, anchored, deferred, div,
 };
 
 use crate::Shell;
@@ -204,11 +204,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             if folded && !selected && session.pending == 0 {
                 continue;
             }
-            let menu = shell.session_menu.as_ref() == Some(&session.info.id);
             rows.push(session_row(session, selected, &mono, cx));
-            if menu {
-                rows.push(row_menu(session, cx));
-            }
         }
     }
     if !done.is_empty() {
@@ -403,7 +399,9 @@ fn session_row(
             }))
             .on_mouse_down(
                 gpui_kit::MouseButton::Right,
-                cx.listener(move |this, _, _, cx| this.toggle_session_menu(&menu_id, cx)),
+                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                    this.toggle_session_menu(&menu_id, event.position, cx)
+                }),
             )
             .child(
                 div()
@@ -730,13 +728,18 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
     row
 }
 
-/// The row's menu, under the row: what applies to the session's state.
-fn row_menu(session: &Row, cx: &mut Context<Shell>) -> AnyElement {
-    let id = session.info.id.clone();
-    let state = &session.info.state;
+/// The row's menu, floating at the pointer over the list so the rows under
+/// it stay in place (`037`): what applies to the session's state.
+pub(crate) fn row_menu(
+    session: &SessionInfo,
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let id = session.id.clone();
+    let state = &session.state;
     let ended = state.is_ended();
     let mut items: Vec<(&'static str, &'static str, MenuAction)> = Vec::new();
-    if session.info.run_mode == RunMode::Chat {
+    if session.run_mode == RunMode::Chat {
         items.push((
             "menu-terminal",
             "Open in terminal",
@@ -747,13 +750,13 @@ fn row_menu(session: &Row, cx: &mut Context<Shell>) -> AnyElement {
     if !ended {
         items.push(("menu-end", "End session", MenuAction::End));
     }
-    if !session.info.connected && !ended && session.info.run_mode == RunMode::Chat {
+    if !session.connected && !ended && session.run_mode == RunMode::Chat {
         items.push(("menu-reconnect", "Reconnect", MenuAction::Reconnect));
     }
     if matches!(state, SessionState::Failed { .. }) {
         items.push(("menu-retry", "Retry", MenuAction::Reconnect));
     }
-    if ended && matches!(session.info.workdir, SessionWorkdir::Worktree { .. }) {
+    if ended && matches!(session.workdir, SessionWorkdir::Worktree { .. }) {
         items.push((
             "menu-remove-worktree",
             "Remove worktree",
@@ -768,7 +771,8 @@ fn row_menu(session: &Row, cx: &mut Context<Shell>) -> AnyElement {
     }
     let mut menu = div()
         .id(row_id("session-menu", &id))
-        .mx(size(theme::SPACE_6))
+        .occlude()
+        .min_w(size(theme::SESSION_MENU_WIDTH))
         .py(size(theme::SPACE_4))
         .flex()
         .flex_col()
@@ -776,6 +780,7 @@ fn row_menu(session: &Row, cx: &mut Context<Shell>) -> AnyElement {
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
         .bg(color(theme::ELEVATED))
+        .shadow_lg()
         .text_size(size(theme::TEXT_SM));
     for (element, label, action) in items {
         let id = id.clone();
@@ -796,7 +801,29 @@ fn row_menu(session: &Row, cx: &mut Context<Shell>) -> AnyElement {
                 .test_support(),
         );
     }
-    menu.test_support().into_any_element()
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .id("session-menu-backdrop")
+                .absolute()
+                .inset_0()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.session_menu = None;
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.session_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .test_support(),
+        )
+        .child(deferred(anchored().position(at).child(menu.test_support())))
+        .into_any_element()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -75,6 +75,12 @@ pub enum Step {
         output: Vec<String>,
         /// `(path, old text, new text)`.
         diff: Option<(PathBuf, Option<String>, String)>,
+        /// `(type, prompt)`: sent as Claude Code sends its Agent tool.
+        #[serde(default)]
+        subagent: Option<(String, String)>,
+        /// The Agent call that made this one, in Claude Code's `_meta`.
+        #[serde(default)]
+        parent: Option<String>,
     },
     /// A `tool_call_update`.
     Update {
@@ -181,7 +187,25 @@ impl Step {
             command: None,
             output: Vec::new(),
             diff: None,
+            subagent: None,
+            parent: None,
         }
+    }
+
+    /// A tool step that runs a sub-agent of `kind` with `prompt`.
+    pub fn subagent(mut self, kind: &str, prompt: &str) -> Step {
+        if let Step::Tool { subagent, .. } = &mut self {
+            *subagent = Some((kind.to_owned(), prompt.to_owned()));
+        }
+        self
+    }
+
+    /// A tool step made by the sub-agent of call `id`.
+    pub fn parent(mut self, id: &str) -> Step {
+        if let Step::Tool { parent, .. } = &mut self {
+            *parent = Some(id.to_owned());
+        }
+        self
     }
 
     /// A tool step's locations.
@@ -1418,6 +1442,8 @@ impl Fake {
                 command,
                 output,
                 diff,
+                subagent,
+                parent,
             } => {
                 let mut content: Vec<ToolCallContent> = output
                     .iter()
@@ -1435,6 +1461,23 @@ impl Fake {
                     .locations(locations.iter().map(ToolCallLocation::new).collect());
                 if let Some(command) = command {
                     call = call.raw_input(serde_json::json!({ "command": command }));
+                }
+                let mut code = serde_json::Map::new();
+                if let Some((kind, prompt)) = subagent {
+                    call = call.raw_input(serde_json::json!({
+                        "description": title,
+                        "prompt": prompt,
+                        "subagent_type": kind,
+                    }));
+                    code.insert("toolName".into(), "Agent".into());
+                }
+                if let Some(parent) = parent {
+                    code.insert("parentToolUseId".into(), parent.clone().into());
+                }
+                if !code.is_empty() {
+                    let mut meta = serde_json::Map::new();
+                    meta.insert("claudeCode".into(), code.into());
+                    call = call.meta(meta);
                 }
                 self.notify(cx, session, SessionUpdate::ToolCall(call));
             }
