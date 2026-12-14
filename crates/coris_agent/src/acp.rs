@@ -14,11 +14,12 @@ use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthenticateRequest, AvailableCommandInput, CancelNotification,
     ClientCapabilities, ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities,
     CompactionStatus as AcpCompactionStatus, ContentBlock, CursorAnchor as AcpCursorAnchor,
-    CursorAnchorPosition, EmbeddedResource, EmbeddedResourceResource, FileSystemCapabilities,
-    ForkSessionRequest, ImageContent, InitializeRequest, ListSessionsRequest, LoadSessionRequest,
-    NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus,
-    PlanUpdateContent, PromptRequest, QuotaStatusRequest, QuotaStatusUpdateNotification,
-    ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    CursorAnchorPosition, DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource,
+    FileSystemCapabilities, ForkSessionRequest, ImageContent, InitializeRequest,
+    ListSessionsRequest, LoadSessionRequest, NewSessionRequest,
+    PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus, PlanUpdateContent,
+    PromptRequest, QuotaStatusRequest, QuotaStatusUpdateNotification, ReadTextFileRequest,
+    ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, ResourceLink, ResumeSessionRequest, SelectedPermissionOutcome,
     SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
     SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
@@ -58,6 +59,8 @@ pub(crate) struct AgentInfo {
     pub fork: bool,
     /// `session/close`.
     pub close: bool,
+    /// `session/delete`.
+    pub delete: bool,
     /// The steering extension: `_meta.steering.supported`.
     pub steering: bool,
 }
@@ -407,6 +410,7 @@ impl Conn {
             },
             fork: caps.session_capabilities.fork.is_some(),
             close: caps.session_capabilities.close.is_some(),
+            delete: caps.session_capabilities.delete.is_some(),
             steering,
             load_session: caps.load_session,
             resume_session: caps.session_capabilities.resume.is_some(),
@@ -467,27 +471,74 @@ impl Conn {
     }
 
     /// `session/fork` at a cursor: a new agent session whose history is the
-    /// source's before the cursor.
+    /// source's before the cursor. Without one the agent forks at the latest
+    /// position it can (`029` R1). With `mode`, the fork is switched to it
+    /// before it counts as open; a fork whose mode cannot be set is closed
+    /// and fails (`029` R4).
     pub fn fork_session(
         &self,
         session: String,
-        cursor: String,
+        cursor: Option<String>,
         cwd: PathBuf,
+        mode: Option<String>,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
-        let sent = self
-            .cx
-            .send_request(
-                ForkSessionRequest::new(session, cwd)
-                    .cursor_id(agent_client_protocol::v1::schema::CursorId::new(cursor)),
-            )
-            .block_task();
+        let cx = self.cx.clone();
+        let mut request = ForkSessionRequest::new(session, cwd);
+        if let Some(cursor) = cursor {
+            request = request.cursor_id(agent_client_protocol::v1::schema::CursorId::new(cursor));
+        }
+        let sent = self.cx.send_request(request).block_task();
         async move {
             let r = sent.await.map_err(acp_error)?;
+            let id = r.session_id.0.to_string();
+            let mut modes = r.modes.map(modes);
+            if let Some(mode) = mode {
+                let set = cx
+                    .send_request(SetSessionModeRequest::new(id.clone(), mode.clone()))
+                    .block_task()
+                    .await;
+                if let Err(e) = set {
+                    let _ = cx
+                        .send_request(CloseSessionRequest::new(id))
+                        .block_task()
+                        .await;
+                    return Err(acp_error(e));
+                }
+                if let Some(modes) = &mut modes {
+                    modes.current = Some(mode);
+                }
+            }
             Ok(Opened {
-                session_id: r.session_id.0.to_string(),
-                modes: r.modes.map(modes),
+                session_id: id,
+                modes,
                 config: r.config_options.map(config),
             })
+        }
+        .boxed()
+    }
+
+    /// `session/close` when the agent has it, then `session/delete` when it
+    /// has that; failures are ignored, the session is forgotten either way.
+    pub fn close_and_delete(
+        &self,
+        session: String,
+        close: bool,
+        delete: bool,
+    ) -> BoxFuture<'static, ()> {
+        let cx = self.cx.clone();
+        async move {
+            if close {
+                let _ = cx
+                    .send_request(CloseSessionRequest::new(session.clone()))
+                    .block_task()
+                    .await;
+            }
+            if delete {
+                let _ = cx
+                    .send_request(DeleteSessionRequest::new(session))
+                    .block_task()
+                    .await;
+            }
         }
         .boxed()
     }

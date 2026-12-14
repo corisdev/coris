@@ -1813,3 +1813,200 @@ fn a_compaction_without_usage_reports_has_no_counts() {
     h.turn(&id, "go");
     assert_eq!(compaction_of(&h, &id), (None, None));
 }
+
+/// A permission step of `kind` with allow and deny options.
+fn ask(tool_call: &str, kind: ToolKind) -> Step {
+    match Step::ask_command(tool_call, "x") {
+        Step::AskPermission {
+            tool_call,
+            title,
+            options,
+            branches,
+            ..
+        } => Step::AskPermission {
+            tool_call,
+            title,
+            kind,
+            command: None,
+            diff: None,
+            options,
+            branches,
+        },
+        _ => unreachable!(),
+    }
+}
+
+fn side_script() -> Script {
+    let mut script = forking()
+        .on_prompt(
+            "edit",
+            vec![
+                ask("e1", ToolKind::Edit).then_on(
+                    Some(PermissionOptionKind::RejectOnce),
+                    vec![Step::say("", &["edit refused"])],
+                ),
+                ask("c1", ToolKind::Run).then_on(
+                    Some(PermissionOptionKind::RejectOnce),
+                    vec![Step::say("", &["command refused"])],
+                ),
+            ],
+        )
+        .on_prompt("read", vec![ask("r1", ToolKind::Read)]);
+    script.modes = vec![
+        ("default".into(), "Default".into()),
+        ("plan".into(), "Plan Mode".into()),
+    ];
+    script.delete = true;
+    script
+}
+
+/// A side chat of `source`, open and idle.
+fn side(h: &mut Harness, source: &SessionId, dir: &Path, mode: Option<&str>) -> SessionId {
+    let fork = SessionId::new();
+    h.process.fork_side(
+        source,
+        fork.clone(),
+        dir.to_path_buf(),
+        mode.map(Into::into),
+    );
+    h.until_state(&fork, SessionState::Idle);
+    fork
+}
+
+#[test]
+fn a_side_chat_forks_at_the_latest_position_in_its_mode_before_any_question() {
+    let tmp = dir();
+    let script = side_script();
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let source = h.open(tmp.path());
+    h.turn(&source, "one");
+    let fork = side(&mut h, &source, tmp.path(), Some("plan"));
+    assert!(saw(
+        &h,
+        &fork,
+        |e| matches!(e, SessionEvent::Forked { from } if *from == source)
+    ));
+    h.turn(&fork, "why");
+    let calls = log.calls();
+    let at = |prefix: &str| calls.iter().position(|c| c.starts_with(prefix));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("session/fork:") && c.ends_with(':'))
+    );
+    let (Some(mode), Some(prompt)) = (at("session/set_mode:plan"), at("session/prompt:why")) else {
+        panic!("{calls:#?}");
+    };
+    assert!(mode < prompt, "the mode is set before the question");
+}
+
+#[test]
+fn a_side_chat_refuses_edits_and_commands_and_asks_for_reads() {
+    let tmp = dir();
+    let mut h = Harness::new(side_script());
+    h.ready();
+    let source = h.open(tmp.path());
+    let fork = side(&mut h, &source, tmp.path(), None);
+    h.turn(&fork, "edit");
+    let refused: Vec<_> = h
+        .entries(&fork)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Permission(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refused.len(), 2);
+    assert!(refused.iter().all(|p| {
+        p.reason.as_deref() == Some(crate::READ_ONLY_REASON)
+            && matches!(
+                p.state,
+                PermissionState::Decided {
+                    kind: PermissionOptionKind::RejectOnce,
+                    ..
+                }
+            )
+    }));
+    assert_eq!(h.agent_text(&fork).concat(), "edit refusedcommand refused");
+
+    h.process.prompt(&fork, "read".into());
+    let read = h.pending_request(&fork);
+    assert_eq!(read.state, PermissionState::Pending);
+    h.process.cancel(&fork);
+    h.until_state(&fork, SessionState::Idle);
+
+    // Keep as a session lifts the rule: an edit asks again.
+    h.process.set_read_only(&fork, false);
+    h.process.prompt(&fork, "edit".into());
+    assert_eq!(h.pending_request(&fork).state, PermissionState::Pending);
+}
+
+#[test]
+fn a_side_chat_cannot_write_files() {
+    let tmp = dir();
+    let path = tmp.path().join("new.txt");
+    let mut script = forking().on_prompt(
+        "write",
+        vec![Step::Write {
+            path: path.clone(),
+            text: "x".into(),
+        }],
+    );
+    script.delete = true;
+    let mut h = Harness::new(script);
+    h.ready();
+    let source = h.open(tmp.path());
+    let fork = side(&mut h, &source, tmp.path(), None);
+    h.turn(&fork, "write");
+    assert!(!path.exists());
+    assert!(h.agent_text(&fork).concat().starts_with("write error"));
+}
+
+#[test]
+fn closing_a_side_chat_cancels_closes_and_deletes_its_fork() {
+    let tmp = dir();
+    let mut script = side_script().on_prompt("hold", vec![Step::say("", &["…"]), Step::WaitCancel]);
+    script.delete = true;
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let source = h.open(tmp.path());
+    let fork = side(&mut h, &source, tmp.path(), None);
+    h.process.prompt(&fork, "hold".into());
+    h.until_state(&fork, SessionState::Running);
+    h.process.close_side(&fork);
+    h.until("ended", |e| {
+        matches!(e, AgentEvent::Session { session, event: SessionEvent::Ended { .. } } if *session == fork)
+    });
+    // The source still works.
+    h.turn(&source, "one");
+    let calls = log.calls();
+    for call in ["session/cancel:", "session/close:", "session/delete:"] {
+        assert!(
+            calls.iter().any(|c| c.starts_with(call)),
+            "{call} in {calls:#?}"
+        );
+    }
+}
+
+#[test]
+fn the_main_session_streams_while_its_side_chat_answers() {
+    let tmp = dir();
+    let script = side_script().on_prompt("long", vec![Step::say("m", &["main"]), Step::WaitCancel]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let source = h.open(tmp.path());
+    h.process.prompt(&source, "long".into());
+    h.until_state(&source, SessionState::Running);
+    let fork = side(&mut h, &source, tmp.path(), None);
+    h.turn(&fork, "why");
+    assert_eq!(h.agent_text(&fork), ["ok"]);
+    assert_eq!(h.states[&source], SessionState::Running);
+    assert!(
+        !h.entries(&source)
+            .iter()
+            .any(|e| matches!(e, Entry::User { message, .. } if message.text == "why"))
+    );
+}

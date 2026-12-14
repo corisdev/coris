@@ -160,8 +160,17 @@ enum AgentCommand {
     Fork {
         source: SessionId,
         session: SessionId,
-        cursor: String,
+        cursor: Option<String>,
         workdir: PathBuf,
+        /// A side chat's fork (`029`): read only, switched to this mode.
+        side: Option<Option<String>>,
+    },
+    CloseSide {
+        session: SessionId,
+    },
+    SetReadOnly {
+        session: SessionId,
+        read_only: bool,
     },
     Clear {
         session: SessionId,
@@ -418,8 +427,44 @@ impl AgentProcess {
         self.send(AgentCommand::Fork {
             source: source.clone(),
             session,
-            cursor,
+            cursor: Some(cursor),
             workdir,
+            side: None,
+        });
+    }
+
+    /// Opens `session` as a side chat of `source` (`029`): a fork at the
+    /// latest position the agent can, read only, switched to `mode` before
+    /// it counts as open. Emits `Forked { from }`, or fails with the reason.
+    pub fn fork_side(
+        &self,
+        source: &SessionId,
+        session: SessionId,
+        workdir: PathBuf,
+        mode: Option<String>,
+    ) {
+        self.send(AgentCommand::Fork {
+            source: source.clone(),
+            session,
+            cursor: None,
+            workdir,
+            side: Some(mode),
+        });
+    }
+
+    /// Ends a side chat's fork: its turn cancelled, then closed and deleted
+    /// with the agent as far as it supports (`029` R5).
+    pub fn close_side(&self, session: &SessionId) {
+        self.send(AgentCommand::CloseSide {
+            session: session.clone(),
+        });
+    }
+
+    /// Keep as a session lifts a side chat's read-only rule (`029` R7).
+    pub fn set_read_only(&self, session: &SessionId, read_only: bool) {
+        self.send(AgentCommand::SetReadOnly {
+            session: session.clone(),
+            read_only,
         });
     }
 
@@ -719,6 +764,8 @@ struct Session {
     modes: SessionModes,
     /// Decides requests before they reach the user (`015` R1).
     policy: Policy,
+    /// A side chat's fork: edits, commands and writes are refused (`029` R3).
+    read_only: bool,
 }
 
 struct PendingPermission {
@@ -957,7 +1004,14 @@ impl Driver {
                 session,
                 cursor,
                 workdir,
-            } => self.fork(&source, session, cursor, workdir),
+                side,
+            } => self.fork(&source, session, cursor, workdir, side),
+            AgentCommand::CloseSide { session } => self.close_side(&session),
+            AgentCommand::SetReadOnly { session, read_only } => {
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.read_only = read_only;
+                }
+            }
             AgentCommand::Clear { session } => self.clear(&session),
             AgentCommand::Cancel { session } => self.cancel(&session),
             AgentCommand::Decide {
@@ -1123,6 +1177,7 @@ impl Driver {
                 snapshots: HashMap::new(),
                 modes: SessionModes::default(),
                 policy: Policy::default(),
+                read_only: false,
             },
         );
     }
@@ -1162,9 +1217,20 @@ impl Driver {
         );
     }
 
-    /// `session/fork` at a cursor, as a new session of this agent.
-    fn fork(&mut self, source: &SessionId, id: SessionId, cursor: String, workdir: PathBuf) {
+    /// `session/fork`, at a cursor or the latest position, as a new session
+    /// of this agent; a side chat's is read only from the start.
+    fn fork(
+        &mut self,
+        source: &SessionId,
+        id: SessionId,
+        cursor: Option<String>,
+        workdir: PathBuf,
+        side: Option<Option<String>>,
+    ) {
         self.insert_session(&id, &workdir, 0, false);
+        if let Some(s) = self.sessions.get_mut(&id) {
+            s.read_only = side.is_some();
+        }
         let source_acp = self.sessions.get(source).and_then(|s| s.acp.clone());
         let Some(source_acp) = source_acp.filter(|_| self.info.fork) else {
             self.apply(
@@ -1185,7 +1251,7 @@ impl Driver {
         self.forks.insert(id.clone(), source.clone());
         self.pending.push(
             self.conn
-                .fork_session(source_acp, cursor, workdir)
+                .fork_session(source_acp, cursor, workdir, side.flatten())
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Fork,
@@ -1216,6 +1282,7 @@ impl Driver {
                     prompt: self.info.prompt,
                     fork: self.info.fork,
                     close: self.info.close,
+                    delete: self.info.delete,
                     steering: self.info.steering,
                 };
                 self.emit(&id, SessionEvent::Caps(caps));
@@ -1725,6 +1792,20 @@ impl Driver {
         self.idle.set_live(live);
     }
 
+    /// Closes a side chat's fork here and with the agent (`029` R5).
+    fn close_side(&mut self, id: &SessionId) {
+        let acp = self.sessions.get(id).and_then(|s| s.acp.clone());
+        self.close(id);
+        if let Some(acp) = acp {
+            self.pending.push(
+                self.conn
+                    .close_and_delete(acp, self.info.close, self.info.delete)
+                    .map(|()| Done::Nothing)
+                    .boxed(),
+            );
+        }
+    }
+
     fn shutdown(&mut self, idle: bool) {
         let ids: Vec<SessionId> = self.sessions.keys().cloned().collect();
         for id in &ids {
@@ -1948,6 +2029,9 @@ impl Driver {
                     reply(Err(FsError::InvalidParams("unknown session".into())));
                     return;
                 };
+                if self.sessions.get(&id).is_some_and(|s| s.read_only) {
+                    return reply(Err(FsError::InvalidParams(crate::READ_ONLY_REASON.into())));
+                }
                 let path = match self.contained(&id, &path) {
                     Ok(path) => path,
                     Err(e) => return reply(Err(e)),
@@ -2206,6 +2290,36 @@ impl Driver {
             state,
             reason,
         };
+        // A side chat edits nothing and runs nothing (`029` R3): refused
+        // before the user's settings, which might allow it.
+        if self.sessions.get(&id).is_some_and(|s| s.read_only)
+            && matches!(
+                kind,
+                PermissionKind::Edit | PermissionKind::Command | PermissionKind::Other
+            )
+        {
+            let reject = [
+                PermissionOptionKind::RejectOnce,
+                PermissionOptionKind::RejectAlways,
+            ]
+            .iter()
+            .find_map(|k| options.iter().find(|o| o.kind == *k))
+            .map(|o| (o.id.clone(), o.kind));
+            let state = match &reject {
+                Some((option, kind)) => PermissionState::Decided {
+                    option: option.clone(),
+                    kind: *kind,
+                },
+                None => PermissionState::Cancelled,
+            };
+            reply(reject.map(|(option, _)| option));
+            self.apply(
+                &id,
+                Update::Permission(entry(state, Some(crate::READ_ONLY_REASON.to_owned()))),
+            );
+            self.refresh_state(&id);
+            return;
+        }
         // The user's standing settings answer first (`015` R1).
         if let Some(session) = self.sessions.get(&id) {
             let paths = call
