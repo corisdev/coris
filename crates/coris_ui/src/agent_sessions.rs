@@ -4342,10 +4342,19 @@ pub(crate) mod window_tests {
             .on_prompt("wait", vec![Step::say("w", &["Waiting"]), Step::WaitCancel])
             .on_prompt("ask", vec![Step::ask_command("t", "ls"), Step::WaitCancel]);
         let o = open_with(cx, script, "", |_| {});
-        // The title bar has no counters or mark any more (`003` FR-009).
-        assert!(present(cx, o.window, "title-settings"));
-        assert!(!present(cx, o.window, "running-counter"));
-        assert!(!present(cx, o.window, "approval-counter"));
+        // The title bar has no workspace chip, counters or mark any more
+        // (`003` FR-009, T031).
+        for id in [
+            "command-center-box",
+            "toggle-sessions-sidebar",
+            "toggle-right-sidebar",
+            "title-settings",
+        ] {
+            assert!(present(cx, o.window, id), "{id}");
+        }
+        for id in ["workspace-chip", "running-counter", "approval-counter"] {
+            assert!(!present(cx, o.window, id), "{id}");
+        }
         // Nothing runs, nothing waits: both counts are hidden.
         assert!(!present(cx, o.window, "sessions-running"));
         assert!(!present(cx, o.window, "sessions-needs-you"));

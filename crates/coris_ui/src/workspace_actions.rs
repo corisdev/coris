@@ -32,16 +32,6 @@ fn tab_from_layout(tab: LayoutTab) -> RightTab {
 }
 
 impl Shell {
-    pub(crate) fn toggle_menu(&mut self, cx: &mut Context<Self>) {
-        self.menu_open = !self.menu_open;
-        cx.notify();
-    }
-
-    pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
-        self.menu_open = false;
-        cx.notify();
-    }
-
     /// Adds `folder` to the workspace, or says why it cannot be.
     pub(crate) fn add_folder(
         &mut self,
@@ -454,34 +444,18 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_workspace_menu_opens_from_the_chip_and_closes_on_an_outside_click(
-        cx: &mut TestAppContext,
-    ) {
+    fn remove_folder_in_the_explorer_menu_removes_it_when_there_are_two(cx: &mut TestAppContext) {
         let o = open_proj(cx, |_| {});
-        assert!(!present(cx, o.window, "workspace-menu"));
-        click(cx, o.window, "workspace-chip");
-        for id in [
-            "menu-open-folder",
-            "menu-open-workspace",
-            "menu-add-folder",
-            "menu-remove-proj",
-            "menu-save-as",
-        ] {
-            assert!(present(cx, o.window, id), "{id}");
-        }
-        click(cx, o.window, "workspace-menu-backdrop");
-        assert!(!present(cx, o.window, "workspace-menu"));
-    }
-
-    #[gpui_kit::test]
-    fn remove_folder_in_the_menu_removes_it_when_there_are_two(cx: &mut TestAppContext) {
-        let o = open_proj(cx, |_| {});
+        click(cx, o.window, "files-more");
+        click(cx, o.window, "files-menu-remove-proj");
+        assert_eq!(names(cx, &o), ["proj"], "the last folder stays");
+        assert!(!present(cx, o.window, "files-menu"));
         let other = folder(o.dir.path(), "other");
         with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
-        click(cx, o.window, "workspace-chip");
-        click(cx, o.window, "menu-remove-other");
+        click(cx, o.window, "files-more");
+        click(cx, o.window, "files-menu-remove-other");
         assert_eq!(names(cx, &o), ["proj"]);
-        assert!(!present(cx, o.window, "workspace-menu"), "the menu closes");
+        assert!(!present(cx, o.window, "files-menu"), "the menu closes");
     }
 
     #[gpui_kit::test]

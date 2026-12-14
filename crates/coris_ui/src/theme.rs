@@ -489,8 +489,6 @@ pub const TAB_MENU_WIDTH: f32 = 280.;
 pub const MENU_PADDING: f32 = 5.;
 /// Not in the design: the height of a menu row.
 pub const MENU_ITEM_HEIGHT: f32 = 28.;
-/// Not in the design: where the workspace menu opens, below the chip.
-pub const WORKSPACE_MENU_LEFT: f32 = 96.;
 
 /// The diff tab (`SourceControl.dc.html` @ `fc62caf`): its header, the
 /// Split column headers, the line number column, the inset of hunk headers,

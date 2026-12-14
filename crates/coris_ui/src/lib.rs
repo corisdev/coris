@@ -278,7 +278,6 @@ pub struct Shell {
     /// Directories watched for changes to settings files.
     settings_watched: BTreeSet<PathBuf>,
     notices: Vec<String>,
-    menu_open: bool,
     /// Holds the keys when nothing inside has focus, so window-wide
     /// bindings (Ctrl K, Ctrl ,) work from the start (`008`).
     focus: gpui_kit::FocusHandle,
@@ -335,6 +334,7 @@ impl Shell {
             |this, _, event: &FilesEvent, window, cx| match event {
                 FilesEvent::AddFolder => this.pick_folder_to_add(window, cx),
                 FilesEvent::SaveWorkspace => this.save_as_dialog(window, cx),
+                FilesEvent::RemoveFolder(id) => this.request_remove_folder(*id, window, cx),
                 FilesEvent::Changed => this.save_layout(cx),
                 // From the Explorer a Markdown file opens rendered.
                 FilesEvent::Open(path) => this.open_file_preview(path.clone(), window, cx),
@@ -435,7 +435,6 @@ impl Shell {
             watcher,
             settings_watched: BTreeSet::new(),
             notices: boot.notices,
-            menu_open: false,
             focus: cx.focus_handle(),
             palette: None,
             file_index: Vec::new(),
@@ -901,10 +900,6 @@ impl Render for Shell {
                 &self.agents,
                 cx,
             ))
-            .when(self.menu_open, |this| {
-                let names = self.menu_names();
-                this.child(workspace_menu::render(&self.workspace, &names, cx))
-            })
             .when(self.history.is_some(), |this| {
                 this.child(history::backdrop(cx))
             })
@@ -1034,11 +1029,6 @@ impl Shell {
             id: "banner-state",
             text: text.clone(),
         })
-    }
-
-    /// Folder names as Files shows them, for the menu's Remove items.
-    fn menu_names(&self) -> Vec<String> {
-        crate::git_panel::unique_names(self.workspace.projects.iter().map(|p| p.name.as_str()))
     }
 }
 
@@ -1238,6 +1228,17 @@ pub(crate) mod tests {
             assert!(window.try_find("changes-view").is_none());
 
             window.click("right-tab-Files", cx);
+            assert!(window.try_find("files-view").is_some());
+
+            // Tasks and Timeline follow Source Control, and do nothing yet
+            // (`003` US5 scenario 5).
+            let xs: Vec<_> = ["right-tab-Changes", "right-tab-Tasks", "right-tab-Timeline"]
+                .into_iter()
+                .map(|id| window.find(id).bounds().origin.x)
+                .collect();
+            assert!(xs.is_sorted(), "{xs:?}");
+            window.click("right-tab-Tasks", cx);
+            window.click("right-tab-Timeline", cx);
             assert!(window.try_find("files-view").is_some());
         })
         .unwrap();

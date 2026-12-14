@@ -46,6 +46,8 @@ pub enum FilesEvent {
     AddFolder,
     /// "Save workspace as…" was chosen in the "…" menu.
     SaveWorkspace,
+    /// A folder was chosen under "Remove folder" in the "…" menu.
+    RemoveFolder(ProjectId),
     /// The user opened, closed or selected something: the layout changed.
     Changed,
     /// A file was double-clicked, or Enter was pressed on it.
@@ -985,7 +987,7 @@ impl FilesPanel {
             this.menu_open = false;
             cx.notify();
         };
-        let menu = div()
+        let mut menu = div()
             .id("files-menu")
             .absolute()
             .top(size(theme::SIDEBAR_TITLE_HEIGHT))
@@ -1017,7 +1019,33 @@ impl FilesPanel {
                     close(this, cx);
                     cx.emit(FilesEvent::SaveWorkspace);
                 }),
+            ))
+            .child(workspace_menu::separator())
+            .child(
+                div()
+                    .h(size(theme::MENU_ITEM_HEIGHT))
+                    .px(size(theme::SPACE_12))
+                    .flex()
+                    .items_center()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child("Remove folder"),
+            );
+        // The last folder stays: a workspace is never left empty this way.
+        let can_remove = self.projects.len() > 1;
+        let names = unique_names(self.projects.iter().map(|p| p.name.as_str()));
+        for (project, name) in self.projects.iter().zip(names) {
+            let id = project.id;
+            menu = menu.child(workspace_menu::item(
+                &format!("files-menu-remove-{name}"),
+                &name,
+                can_remove,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    close(this, cx);
+                    cx.emit(FilesEvent::RemoveFolder(id));
+                }),
             ));
+        }
         div()
             .id("files-menu-backdrop")
             .absolute()
@@ -1341,6 +1369,7 @@ pub(crate) mod tests {
         click(cx, o.window, "files-more");
         assert!(present(cx, o.window, "files-menu-add-folder"));
         assert!(present(cx, o.window, "files-menu-save-as"));
+        assert!(present(cx, o.window, "files-menu-remove-proj"));
         click(cx, o.window, "files-more");
         assert!(!present(cx, o.window, "files-menu"));
     }

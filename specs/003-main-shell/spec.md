@@ -4,13 +4,11 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented (the visual check against the design and the quickstart walk are still to do, T028 and T029); design `b0b3d17` specified; User Story 6 built (FR-010, FR-011), User Story 5 and FR-009 not built
+**Status**: Implemented (the visual check against the design and the quickstart walk are still to do, T028 and T029); design `b0b3d17` specified; User Stories 5 and 6 built (FR-009, FR-010, FR-011); Tasks and Timeline are dimmed until `033-tasks` and `034-timeline`
 
 **Input**: Build the main window to the layout of the design's `Main` screen, with placeholder data. Depends on `002-rebrand-coris`.
 
-**Design reference**: `corisdev/coris-design` @ `0a29a70`
-
-**Design sync pending**: `dae88b2` (title bar after `de6c5d2`, `b0b3d17`, `2a56330`, `10401d7` and `dae88b2`: no logo, no menu labels, no counters; Tasks and Timeline icons `51bedab`; panel resizing `EditorDetails.dc.html` card 3 from `e26a2e6`); the Design reference moves there once User Story 5 is built
+**Design reference**: `corisdev/coris-design` @ `dae88b2` (moved from `0a29a70` on 2026-12-14 once User Story 5 was built: the title bar after `de6c5d2`, `b0b3d17`, `2a56330`, `10401d7` and `dae88b2`, no logo, menu labels, counters or workspace chip; Tasks and Timeline icons `51bedab`; panel resizing `EditorDetails.dc.html` card 3 from `e26a2e6`)
 
 **Screens**: `screens/Main.dc.html`, `screens/Tokens.dc.html`; from `b0b3d17` also `screens/EditorDetails.dc.html` (card 3, resizing the panels)
 

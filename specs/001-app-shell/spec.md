@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented; design `b0b3d17` removes the workspace chip (see Clarifications, Session 2026-12-13), not built yet
+**Status**: Implemented; the workspace chip is gone (design `b0b3d17`, Clarifications, Session 2026-12-13): its items are in the File menu and the palette (`035-menu-bar`), Remove folder in the Explorer's More Actions menu
 
 **Input**: Milestone M1 of `docs/ARCHITECTURE.md`: multi-folder workspace, file tree, layered settings and the saved window layout, fed into the Files tab of the right sidebar that `003-main-shell` drew with sample data. Rewritten on 2026-12-12 against the design: the first draft (written before the design) asked for a generic left/bottom/right dock with the explorer on the left and for settings edited only as files; the design instead fixes the columns of `003-main-shell`, puts Files in the right sidebar, opens workspaces from Welcome (`009-welcome`) and edits settings in Settings (`007-settings`, `014-settings-general`).
 
@@ -32,7 +32,7 @@ What other specs build on top of it, and so is not part of this feature:
 | File watcher | Git panel refresh on file changes (`004-git-panel`, Part B) |
 | Trusted folders saved in user data | First git write in an untrusted folder (`004-git-panel`, FR-019; `015-settings-permissions`) |
 
-Until `009-welcome` Part B lands, a workspace is opened from the command line (`coris <folder or .coris-workspace file>`) or from the workspace chip menu in the title bar.
+Until `009-welcome` Part B lands, a workspace is opened from the command line (`coris <folder or .coris-workspace file>`) or from File › Open Folder… and Open Workspace from File… (`035-menu-bar`), which are palette commands too.
 
 ## Clarifications
 
@@ -45,7 +45,7 @@ Until `009-welcome` Part B lands, a workspace is opened from the command line (`
 
 ### Session 2026-12-13 (design `de6c5d2`, `b0b3d17`: command center and menu bar)
 
-- Q: The title bar no longer has the workspace chip. Where do its items go? → A: The workspace name moves into the command center (`008-command-palette`, FR-015). "Open Folder…", "Open Workspace from File…", "Open Recent ›", "Add Folder to Workspace…", "Save Workspace As…" and "Close Folder" are File menu items (`035-menu-bar`), and "Workspaces: Add Folder to Workspace…" / "Workspaces: Remove Folder from Workspace…" are palette commands. Open Recent is also the quick pick's Recent mode (Ctrl R, `008-command-palette` User Story 6). The behavior of User Story 2 and FR-002 is unchanged; only the place of the controls moves, so User Story 2, scenarios 2, 3 and 5, read "the File menu or the palette" in place of "the workspace chip menu" once `035-menu-bar` lands, and the chip is removed then.
+- Q: The title bar no longer has the workspace chip. Where do its items go? → A: The workspace name moves into the command center (`008-command-palette`, FR-015). "Open Folder…", "Open Workspace from File…", "Open Recent ›", "Add Folder to Workspace…", "Save Workspace As…" and "Close Folder" are File menu items (`035-menu-bar`), each also a palette command; removing one folder stays in the Explorer's More Actions menu (2026-12-14: no palette command, as `035-menu-bar` puts it). Open Recent is also the quick pick's Recent mode (Ctrl R, `008-command-palette` User Story 6). The behavior of User Story 2 and FR-002 is unchanged; only the place of the controls moves, so User Story 2, scenarios 2, 3 and 5, read "the File menu or the palette" in place of "the workspace chip menu" once `035-menu-bar` lands, and the chip is removed then.
 - Q: Can the sidebars be resized now? → A: Yes, from design `e26a2e6` (`EditorDetails.dc.html` card 3); widths are saved per workspace with the layout built here. The rule is `003-main-shell` User Story 6; this answers the 2026-12-12 question above anew.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -83,11 +83,11 @@ A developer whose work spans several repositories adds them all to one workspace
 
 **Acceptance Scenarios**:
 
-1. **Given** a workspace with one folder, **When** the user picks "Add folder to workspace…" in the More Actions (…) menu of the Explorer title row and picks a second folder in the system folder picker, **Then** Files shows both as separate root rows, in the order added, and the title bar chip reads "<workspace name> workspace · 2 folders ▾".
-2. **Given** a workspace with two folders, **When** the user picks it under "Remove folder" in the workspace chip menu, **Then** its root row disappears and nothing on disk is deleted.
-3. **Given** a workspace with folders, **When** the user picks "Save workspace as…" in the workspace chip menu and chooses a file, **Then** a `.coris-workspace` file is written with the folders in order, paths relative to the file where the folder lies under the file's directory and absolute otherwise; opening that file later restores the same folders in the same order.
+1. **Given** a workspace with one folder, **When** the user picks "Add folder to workspace…" in the More Actions (…) menu of the Explorer title row and picks a second folder in the system folder picker, **Then** Files shows both as separate root rows, in the order added
+2. **Given** a workspace with two folders, **When** the user picks it under "Remove folder" in the Explorer's More Actions menu, **Then** its root row disappears and nothing on disk is deleted.
+3. **Given** a workspace with folders, **When** the user picks "Save workspace as…" in the Explorer's More Actions menu, File › Save Workspace As… or the palette, and chooses a file, **Then** a `.coris-workspace` file is written with the folders in order, paths relative to the file where the folder lies under the file's directory and absolute otherwise; opening that file later restores the same folders in the same order.
 4. **Given** a workspace file that lists a folder which no longer exists, **When** it is opened, **Then** the other folders load and the missing one shows as a root row in `muted` with "Folder not found" and no children.
-5. **Given** the title bar workspace chip, **When** the user clicks it, **Then** it opens the workspace menu (see Clarifications); "Open folder…" and "Open workspace file…" replace the current workspace after saving its layout.
+5. **Given** File › Open Folder… or Open Workspace from File…, or the same palette command, **When** the user picks a folder or file, **Then** it replaces the current workspace after saving its layout.
 6. **Given** the user picks a folder that is already in the workspace, **When** they confirm, **Then** no duplicate is added and a toast says "<folder> is already in this workspace" (`013-dialogs`).
 7. **Given** any workspace was opened, **When** it is opened, **Then** it moves to the top of the recent workspaces list (name, path, number of folders, time opened), which `009-welcome` shows.
 
@@ -141,7 +141,7 @@ A developer sets a preference for themselves, and a folder overrides it for that
 ### Functional Requirements
 
 - **FR-001**: Users MUST be able to open a folder as a new workspace (from the command line in this feature; from Welcome in `009-welcome`).
-- **FR-002**: Users MUST be able to add folders to and remove folders from the open workspace, from the Explorer's More Actions menu and from the workspace chip menu; adding a folder already in it MUST be refused with a message.
+- **FR-002**: Users MUST be able to add folders to and remove folders from the open workspace, from the Explorer's More Actions menu, and add them from File › Add Folder to Workspace… and the palette; adding a folder already in it MUST be refused with a message.
 - **FR-003**: The system MUST save a workspace to a `.coris-workspace` file and reopen it from that file, keeping folder order and display names.
 - **FR-004**: The system MUST keep a list of recently opened workspaces and single folders, newest first, in SQLite in the user data directory, and offer it to `009-welcome`.
 - **FR-005**: Files MUST show each workspace folder as a root row with its tree below, reading a directory's children only when it is expanded.
@@ -190,8 +190,7 @@ Filled in during implementation.
 
 | Where | Design | Built | Why |
 |---|---|---|---|
-| Title bar workspace chip | Chip with ▾, no menu drawn | Opens the workspace menu (Clarifications 2026-12-12): 240 wide, `elevated`, `border-strong`, radius 8 as `Menus.dc.html`; rows 28 high and its position under the chip are ours | Remove folder and Save workspace as… need a place; ask the design to draw it. |
-| Explorer, More Actions (…) | No menu drawn | A menu with "Add folder to workspace…" and "Save workspace as…", styled as the workspace menu | The design moves Add folder to this button (`fc62caf`) without drawing the menu. |
+| Explorer, More Actions (…) | No menu drawn | A menu with "Add folder to workspace…", "Save workspace as…" and "Remove folder" with one row per folder (dimmed while there is one), 240 wide, `elevated`, `border-strong`, radius 8 as `Menus.dc.html`, rows 28 high | The design moves Add folder to this button (`fc62caf`) without drawing the menu. |
 | Explorer, New File and New Folder field | Not drawn | A 20-high field in the tree with a `primary` outline (`danger` with an error), the reason on the row below | VS Code's inline field; the design has the buttons only. |
 | Icons | Lucide-style SVG paths | VS Code's codicons for actions and twisties, the Material Icon Theme for files and folders (`assets/icons/README.md`) | The user asked for these icon sets. |
 | Files, agent chip on file rows, LSP chip action | "agent" chip on agent-created files; chip toggles the server | Not drawn; chip shows the state only | Agents are M6, the switch is M2 (spec Scope). |
