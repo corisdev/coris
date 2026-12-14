@@ -393,9 +393,9 @@ The work starts from `feat/027-agent-sessions`, branched from `main` at `b10fd9d
 - [X] T094 [US1b] The shell keeps `Shell.draft`: "+", Ctrl N and a folder's own "+" open it in the Chat tab ("New session", italic, hollow dot, close mark); the sidebar's "New session · Draft" row under its folder; the first message creates the session, worktree or branch switch first, and focuses its composer; a failure keeps the draft; closing it creates nothing (FR-025, US1b.10–12)
 - [X] T095 [US1b] Window tests: the test helper `start` goes through the draft; `no_agent_means_no_start_and_a_closed_draft_leaves_nothing`, `a_folder_plus_opens_the_draft_there_and_the_row_follows`, `enter_starts_the_session_on_the_branch_picked_for_the_folder`; the worktree, terminal and split tests use the pickers
 - [X] T096 [US5] Esc no longer stops a turn (asked by the user): `chat_key` drops the cancel; `stop_ends_the_turn_and_end_session_disables_the_composer` checks that Esc in an empty composer leaves the turn running
-- [ ] T097 [US9] `crates/coris_ui/src/sessions.rs`: the running count (`sessions-running`, dot and number, tooltip with the titles) and the "N needs you" pill (`sessions-needs-you`) after "SESSIONS", each hidden at zero; remove `running-counter` and `approval-counter` from `title_bar.rs` (`003` T030)
-- [ ] T098 [US9] `coris_agent`: the next waiting session after a given one, oldest request first, wrapping (unit test); the pill and the new command "Session: Go to Next Waiting Session" (Ctrl Shift A / ⌘⇧A) select it
-- [ ] T099 [US9] Window tests: counts show and hide with the sessions' states; the pill cycles through two waiting sessions; the title bar has no counters
+- [X] T097 [US9] `crates/coris_ui/src/sessions.rs`: the running count (`sessions-running`, dot and number, tooltip with the titles) and the "N needs you" pill (`sessions-needs-you`) after "SESSIONS", each hidden at zero; remove `running-counter` and `approval-counter` from `title_bar.rs` (`003` T030)
+- [X] T098 [US9] `AgentSessions::waiting` and `next_waiting` (beside the former `oldest_waiting`): the next waiting session after a given one, oldest request first, wrapping; the pill and the new command "Session: Go to Next Waiting Session" (Ctrl Shift A / ⌘⇧A) select it
+- [X] T099 [US9] Window test `the_sessions_header_counts_and_the_pill_cycles_through_waiting_sessions`: counts hidden at zero, shown with the sessions' states; the pill and the key cycle through two waiting sessions; the title bar has no counters
 
 ---
 

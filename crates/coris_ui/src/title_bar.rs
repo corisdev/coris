@@ -1,41 +1,31 @@
-//! Title bar: the Coris mark, the workspace, the command center (Back,
-//! Forward and the box that opens the quick pick) and the counters of
-//! running agents and pending approvals.
-
-use std::sync::Arc;
+//! Title bar: the workspace, the command center (Back, Forward and the box
+//! that opens the quick pick), the sidebar toggles and Settings. The mark
+//! and the session counters left it with design `dae88b2` (`003` FR-009).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Entity, Image, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
-    img,
+    AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
 use coris_workspace::Workspace;
 use coris_workspace::palette::binding_label;
 
 use crate::Shell;
-use crate::agent_sessions::AgentSessions;
 use crate::icons::{Codicon, codicon};
 use crate::palette::{BACK_KEY, FORWARD_KEY};
 use crate::theme::{self, color, size};
-use crate::widgets::{chip, dot, icon};
+use crate::widgets::{chip, icon};
 
 pub fn render(
-    mark: &Arc<Image>,
     workspace: &Workspace,
-    agents: &Entity<AgentSessions>,
     (can_back, can_forward): (bool, bool),
     (sessions_shown, right_shown): (bool, bool),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
-    let (running, approvals) = {
-        let agents = agents.read(cx);
-        (agents.running_count(), agents.approval_count())
-    };
     TitleBar::new()
         .h(size(theme::TITLE_BAR_HEIGHT))
         .bg(color(theme::PANEL))
@@ -48,11 +38,6 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_12))
-                .child(
-                    img(mark.clone())
-                        .flex_shrink_0()
-                        .size(size(theme::MARK_SIZE)),
-                )
                 .child(
                     chip()
                         .h(size(theme::FIELD_HEIGHT))
@@ -96,29 +81,6 @@ pub fn render(
                             ))
                             .child(command_box(workspace, cx)),
                     ),
-                )
-                .child(
-                    chip()
-                        .id("running-counter")
-                        .child(dot(theme::AGENT, theme::DOT_SIZE))
-                        .child(if running == 1 {
-                            "1 agent running".to_owned()
-                        } else {
-                            format!("{running} agents running")
-                        })
-                        .test_support(),
-                )
-                .child(
-                    chip()
-                        .id("approval-counter")
-                        .cursor_pointer()
-                        .border_color(color(theme::APPROVAL_BORDER))
-                        .text_color(color(theme::AGENT))
-                        .child(format!("{approvals} needs approval"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.select_oldest_waiting(window, cx)
-                        }))
-                        .test_support(),
                 )
                 .child(
                     div()

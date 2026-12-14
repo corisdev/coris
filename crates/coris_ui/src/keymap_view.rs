@@ -117,6 +117,11 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("shell::ToggleRightSidebar", "Toggle right sidebar", General),
         entry("split::SplitRight", "Split right", General),
         entry("agent::NewSession", "New session", Sessions),
+        entry(
+            "agent::NextWaitingSession",
+            "Go to next waiting session",
+            Sessions,
+        ),
         entry("composer::NextMode", "Next mode", Sessions),
         entry("composer::SteerSend", "Steer the running turn", Sessions),
         entry("agent::KeepAgentHunk", "Keep agent change", Sessions),

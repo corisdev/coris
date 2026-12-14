@@ -162,6 +162,20 @@ const COMMANDS: &[PaletteCommand] = &[
         },
     },
     PaletteCommand {
+        id: "session.next_waiting",
+        category: "Session",
+        name: "Go to Next Waiting Session",
+        action: Some(|| Box::new(crate::agent_sessions::NextWaitingSession)),
+        available: |shell, cx| {
+            if shell.agents.read(cx).waiting().is_empty() {
+                Err("no session needs you")
+            } else {
+                Ok(())
+            }
+        },
+        run: |shell, window, cx| shell.select_next_waiting(window, cx),
+    },
+    PaletteCommand {
         id: "app.open_settings",
         category: "Preferences",
         name: "Open Settings",
