@@ -114,6 +114,26 @@ pub fn render(
         )
 }
 
+/// The title bar of the welcome screen (`009` R3): only "No workspace
+/// open", muted. The mark stays out, as on every other screen (`10401d7`).
+pub fn welcome() -> impl IntoElement {
+    TitleBar::new()
+        .h(size(theme::TITLE_BAR_HEIGHT))
+        .bg(color(theme::PANEL))
+        .border_color(color(theme::BORDER))
+        .pr(size(theme::SPACE_12))
+        .child(
+            div().flex_1().flex().justify_center().child(
+                div()
+                    .id("command-center")
+                    .text_color(color(theme::MUTED))
+                    .aria_label(command_center_name(&Workspace::default()))
+                    .child(command_center_name(&Workspace::default()))
+                    .test_support(),
+            ),
+        )
+}
+
 /// A button that hides or shows a sidebar, drawn filled while it shows, as
 /// VS Code's layout controls are; for a sidebar dragged closed (`003` US6).
 fn layout_button(

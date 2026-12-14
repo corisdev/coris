@@ -680,3 +680,31 @@ pub const MERGE_LINE_HEIGHT: f32 = 20.;
 /// The tab row's toolbar buttons and separators (`MergeEditor.dc.html` `.tb`).
 pub const MERGE_TOOL_SIZE: f32 = 26.;
 pub const MERGE_TOOL_SEPARATOR: f32 = 16.;
+
+// Welcome screen (`009`, `Welcome.dc.html`).
+/// The column, centered, padded 40 × 24 with 28 between blocks.
+pub const WELCOME_MAX_WIDTH: f32 = 720.;
+pub const WELCOME_PAD_Y: f32 = 40.;
+pub const WELCOME_PAD_X: f32 = 24.;
+pub const WELCOME_GAP: f32 = 28.;
+/// The lockup: the mark and "coris" in the code font.
+pub const WELCOME_MARK_SIZE: f32 = 52.;
+pub const TEXT_WELCOME_LOCKUP: f32 = 34.;
+/// "Open a workspace" and the line under it.
+pub const TEXT_WELCOME_TITLE: f32 = 26.;
+pub const WELCOME_TITLE_LINE: f32 = 32.;
+pub const WELCOME_TITLE_GAP: f32 = 8.;
+pub const WELCOME_LINE_HEIGHT: f32 = 22.;
+/// Open folder, Open workspace file, Clone repository.
+pub const WELCOME_BUTTON_HEIGHT: f32 = 36.;
+/// The RECENT and AGENTS ON THIS COMPUTER labels, 8 above their card.
+pub const WELCOME_LABEL_HEIGHT: f32 = 14.;
+pub const WELCOME_LABEL_GAP: f32 = 8.;
+pub const WELCOME_RECENT_ROW: f32 = 52.;
+pub const WELCOME_AGENT_ROW: f32 = 40.;
+pub const WELCOME_AGENT_NAME_WIDTH: f32 = 110.;
+/// The note under the agents card: 8 above, one 12 px line of 16.
+pub const WELCOME_NOTE_GAP: f32 = 8.;
+pub const WELCOME_NOTE_LINE: f32 = 16.;
+/// The link color on hover (`a:hover`).
+pub const LINK_HOVER: u32 = 0x8cc7f5;

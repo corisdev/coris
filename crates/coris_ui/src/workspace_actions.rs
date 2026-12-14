@@ -4,13 +4,14 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use coris_git::GitError;
 use coris_project::FsEvent;
 use coris_workspace::{
     Layout, LayoutTab, ProjectId, WORKSPACE_FILE_EXTENSION, Workspace, WorkspaceError,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{Context, PathPromptOptions, Window};
+use gpui_kit::{Context, PathPromptOptions, SharedString, Window};
 
 use crate::startup::{self, open_path};
 use crate::{CenterTab, RightTab, Shell};
@@ -330,6 +331,94 @@ impl Shell {
                 this.update_in(cx, |this, window, cx| then(this, path, window, cx))
                     .ok();
             }
+        })
+        .detach();
+    }
+
+    /// Clone repository, after the URL: asks where to clone it (`009` R6).
+    pub(crate) fn clone_dialog(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = coris_git::repo_name_from_url(&url) else {
+            return;
+        };
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Clone here".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(parent) = paths.into_iter().next()
+            {
+                this.update_in(cx, |this, window, cx| {
+                    this.clone_into(url, parent.join(&name), window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Clones `url` into `dest` off the foreground, then opens it; a
+    /// failure is shown and the welcome screen stays. One clone at a time.
+    pub(crate) fn clone_into(
+        &mut self,
+        url: String,
+        dest: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.welcome.cloning.is_some() {
+            return;
+        }
+        let name: SharedString = dest
+            .file_name()
+            .map_or_else(|| url.clone(), |n| n.to_string_lossy().into_owned())
+            .into();
+        self.welcome.cloning = Some(name.clone());
+        cx.notify();
+        let task = cx.background_executor().spawn({
+            let dest = dest.clone();
+            async move { coris_git::clone_repository(Path::new("git"), &url, &dest) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.welcome.cloning = None;
+                cx.notify();
+                match result {
+                    Ok(()) => this.open_path_or_notify(&dest, window, cx),
+                    Err(e) => {
+                        let message = match e {
+                            GitError::GitMissing => {
+                                "Install git and make sure it is on PATH, then try again."
+                            }
+                            GitError::DestinationExists(_) => {
+                                "Choose another folder, or empty this one, then try again."
+                            }
+                            _ => {
+                                "Git stopped with the output below. Fix the cause, then try again."
+                            }
+                        };
+                        crate::dialog::failure(
+                            crate::dialog::Failure {
+                                title: format!("Could not clone {name}").into(),
+                                message: message.into(),
+                                details: e.to_string().into(),
+                                next: None,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            })
+            .ok();
         })
         .detach();
     }

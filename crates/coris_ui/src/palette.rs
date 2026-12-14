@@ -288,6 +288,8 @@ enum Highlight {
     Recent(WorkspaceKey),
     /// The `%` row: search the text in files.
     Text,
+    /// The clone prompt's row: clone the URL typed (`009` R6).
+    Clone,
 }
 
 /// A recently opened folder or workspace, as Recent mode lists it (US6).
@@ -319,6 +321,8 @@ pub enum PaletteEvent {
     Choose(ItemKey),
     /// `%` and Enter: search this text in the files.
     SearchText(String),
+    /// Clone repository: the URL typed in the clone prompt (`009` R6).
+    Clone(String),
     /// A recent folder or workspace was chosen.
     OpenRecent {
         path: PathBuf,
@@ -338,6 +342,9 @@ pub struct Palette {
     /// Recent mode: the input filters recent folders and workspaces and has
     /// no prefixes. Otherwise the input's first character picks the scope.
     recent_mode: bool,
+    /// The clone prompt (`009` R6): the input is a repository URL; there is
+    /// no list to search.
+    clone_mode: bool,
     /// The mode the placeholder was last written for.
     placeholder_for: Option<Mode>,
     sessions: Arc<Vec<Candidate>>,
@@ -436,6 +443,7 @@ impl Palette {
             seen: None,
             typed: false,
             recent_mode: false,
+            clone_mode: false,
             placeholder_for: None,
             sessions,
             commands,
@@ -483,6 +491,13 @@ impl Palette {
     }
 
     fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clone_mode {
+            self.placeholder_for = None;
+            self.query.update(cx, |query, cx| {
+                query.set_placeholder("Repository URL", window, cx)
+            });
+            return;
+        }
         let mode = self.mode(cx);
         if self.placeholder_for == Some(mode) {
             return;
@@ -496,12 +511,21 @@ impl Palette {
     /// Replaces the input's text, in Files mode (or Commands, with `>`).
     pub(crate) fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.recent_mode = false;
+        self.clone_mode = false;
         self.write_input(text, window, cx);
     }
 
     /// Switches to Recent mode with an empty input.
     pub(crate) fn show_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recent_mode = true;
+        self.clone_mode = false;
+        self.write_input("", window, cx);
+    }
+
+    /// Switches to the clone prompt with an empty input (`009` R6).
+    pub(crate) fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recent_mode = false;
+        self.clone_mode = true;
         self.write_input("", window, cx);
     }
 
@@ -540,6 +564,12 @@ impl Palette {
     /// The lines of the list, in order: mode rows, then items, or the `%`
     /// row.
     fn entries(&self, cx: &App) -> Vec<Highlight> {
+        if self.clone_mode {
+            return coris_git::repo_name_from_url(&self.text(cx))
+                .map(|_| Highlight::Clone)
+                .into_iter()
+                .collect();
+        }
         let query = self.query_of(cx);
         let mut out: Vec<Highlight> = self
             .visible_modes(&query)
@@ -604,6 +634,11 @@ impl Palette {
             self.typed = true;
         }
         self.seen = Some(text);
+        if self.clone_mode {
+            self.generation += 1;
+            self.set_results(Vec::new(), cx);
+            return;
+        }
         let query = self.query_of(cx);
         match query.scope {
             Scope::Text | Scope::Help | Scope::Recent => {
@@ -762,6 +797,7 @@ impl Palette {
                 let text = self.query_of(cx).text;
                 cx.emit(PaletteEvent::SearchText(text));
             }
+            Highlight::Clone => cx.emit(PaletteEvent::Clone(self.text(cx).trim().to_owned())),
         }
     }
 
@@ -1089,6 +1125,26 @@ impl Palette {
             .into_any_element()
     }
 
+    /// The clone prompt's one row: "Clone from URL <text>".
+    fn clone_element(&self, cx: &mut Context<Self>) -> AnyElement {
+        let highlighted = self.highlighted == Some(Highlight::Clone);
+        let label = format!("Clone from URL {}", self.text(cx).trim());
+        Self::line("palette-clone-url".into(), highlighted)
+            .aria_label(label.clone())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(label),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.choose(Highlight::Clone, false, window, cx)
+            }))
+            .test_support()
+            .into_any_element()
+    }
+
     /// One of the footer's buttons: its key, and what it opens.
     fn footer_button(
         &self,
@@ -1173,6 +1229,7 @@ impl Render for Palette {
                     }
                 }
                 Highlight::Text => self.text_element(&query.text, cx),
+                Highlight::Clone => self.clone_element(cx),
             });
         }
         let searching = !query.text.is_empty()
@@ -1180,7 +1237,9 @@ impl Render for Palette {
                 query.scope,
                 Scope::Commands | Scope::Sessions | Scope::Symbols
             );
-        let empty = entries.is_empty() && searching && query.scope != Scope::Text;
+        let empty =
+            entries.is_empty() && searching && query.scope != Scope::Text && !self.clone_mode;
+        let clone_hint = entries.is_empty() && self.clone_mode;
         div()
             .id("quick-pick")
             // Clicks in the panel must not reach the layer under it.
@@ -1230,6 +1289,18 @@ impl Render for Palette {
                     ),
             )
             .when(!entries.is_empty(), |this| this.child(list.test_support()))
+            .when(clone_hint, |this| {
+                this.child(
+                    div()
+                        .id("palette-clone-hint")
+                        .px(size(theme::SPACE_14))
+                        .py(size(theme::SPACE_6))
+                        .pb(size(theme::SPACE_8))
+                        .text_color(color(theme::MUTED))
+                        .child("Type a repository URL")
+                        .test_support(),
+                )
+            })
             .when(empty, |this| {
                 this.child(
                     div()
@@ -1382,6 +1453,16 @@ impl Shell {
     /// Ctrl R: Recent mode.
     pub(crate) fn open_palette_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_quick_pick(Mode::Recent, "", window, cx);
+    }
+
+    /// Clone repository: the quick pick as a prompt for the URL (`009` R6).
+    pub(crate) fn open_palette_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() {
+            self.open_palette("", window, cx);
+        }
+        if let Some(palette) = self.palette.clone() {
+            palette.update(cx, |p, cx| p.show_clone(window, cx));
+        }
     }
 
     /// Ctrl Shift O: Files mode on `@`, the symbols of the active editor.
@@ -1609,6 +1690,10 @@ impl Shell {
                 PaletteEvent::Close => this.close_palette(window, cx),
                 PaletteEvent::Choose(key) => this.choose_palette_item(key.clone(), window, cx),
                 PaletteEvent::SearchText(text) => this.search_text(text, window, cx),
+                PaletteEvent::Clone(url) => {
+                    this.close_palette(window, cx);
+                    this.clone_dialog(url.clone(), window, cx);
+                }
                 PaletteEvent::OpenRecent { path, new_window } => {
                     this.open_recent(path.clone(), *new_window, window, cx)
                 }
@@ -2193,10 +2278,7 @@ mod tests {
         let boot = Boot::for_test(Workspace::default(), &dir.path().join("user"));
         let (window, shell) = open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
         let o = Opened { window, shell, dir };
-        assert_eq!(
-            label(cx, o.window, "command-center-box"),
-            "No workspace open"
-        );
+        assert_eq!(label(cx, o.window, "command-center"), "No workspace open");
 
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("shop");

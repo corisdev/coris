@@ -2,8 +2,11 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome]
 //! ```
+//!
+//! `welcome` ignores the folder: no workspace, with the sample rows of
+//! `009` R9.
 //!
 //! `chat` and `new-session` run `coris-fake-agent` from the same target
 //! directory, built first with
@@ -55,7 +58,11 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         crate::menus::init(cx);
         crate::keymap_view::init(cx);
     });
-    let workspace = open_path(&folder.canonicalize().expect("the folder exists")).expect("opens");
+    let workspace = if view == "welcome" {
+        coris_workspace::Workspace::default()
+    } else {
+        open_path(&folder.canonicalize().expect("the folder exists")).expect("opens")
+    };
     let user_dir = std::env::temp_dir().join("coris-shot");
     // The fake agent, for the agent views only.
     std::fs::create_dir_all(&user_dir).expect("the shot's user folder");
@@ -120,6 +127,14 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     }
     if view == "settings" {
         cx.update(|cx| shell.update(cx, |shell, cx| shell.open_settings(cx)));
+    }
+    if view == "welcome" {
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.welcome.sample = true;
+                cx.notify();
+            })
+        });
     }
     // `general` shows the first folder's scope: inherited values and the
     // locked user-only sections; `general=user` the user's own (`014`).

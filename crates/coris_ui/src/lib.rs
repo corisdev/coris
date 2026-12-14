@@ -59,6 +59,7 @@ mod theme;
 mod title_bar;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
 pub mod visual;
+mod welcome;
 mod widgets;
 mod workspace_actions;
 mod workspace_menu;
@@ -320,6 +321,8 @@ pub struct Shell {
     general: general_view::GeneralPage,
     git_page: git_settings_view::GitPage,
     permissions_page: permissions_view::PermissionsPage,
+    /// The welcome screen's state (`009`).
+    welcome: welcome::Welcome,
 }
 
 impl Shell {
@@ -462,6 +465,7 @@ impl Shell {
             general: general_view::GeneralPage::default(),
             git_page: git_settings_view::GitPage::default(),
             permissions_page: permissions_view::PermissionsPage::default(),
+            welcome: welcome::Welcome::default(),
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {
             // Saved in the user's data, never in the folder (FR-019).
@@ -689,10 +693,13 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_menus(cx);
+        // No workspace: the welcome screen, and none of the actions that
+        // need one (`009` R2).
+        let welcome = self.shows_welcome();
+        let has_workspace = !self.workspace.projects.is_empty();
         let fonts = cx.global::<Fonts>().clone();
-        let center = self.render_groups(cx);
         let graph_status = matches!(self.center, CenterTab::Graph | CenterTab::Rebase)
             .then(|| self.graph_status(cx))
             .flatten();
@@ -731,8 +738,9 @@ impl Render for Shell {
         let (can_back, can_forward) = (self.nav.can_back(), self.nav.can_forward());
         // A file, diff or the graph moves to a new group; anything else
         // splits the chat, once (`011`).
-        let can_split =
-            self.split.is_none() || groups_view::movable(self.group_active(self.groups.focused()));
+        let can_split = has_workspace
+            && (self.split.is_none()
+                || groups_view::movable(self.group_active(self.groups.focused())));
         div()
             .id("shell")
             .key_context(editing::CONTEXT)
@@ -760,14 +768,16 @@ impl Render for Shell {
                     this.toggle_markdown_preview(window, cx)
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &terminals::ShowTerminal, window, cx| {
-                    this.show_terminal(window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &terminals::NewTerminal, window, cx| {
-                this.new_terminal(window, cx)
-            }))
+            .when(has_workspace, |el| {
+                el.on_action(
+                    cx.listener(|this, _: &terminals::ShowTerminal, window, cx| {
+                        this.show_terminal(window, cx)
+                    }),
+                )
+                .on_action(cx.listener(
+                    |this, _: &terminals::NewTerminal, window, cx| this.new_terminal(window, cx),
+                ))
+            })
             .when(has_repo, |el| {
                 el.on_action(cx.listener(|this, _: &graph_view::ShowGraph, window, cx| {
                     this.show_graph(window, cx)
@@ -803,11 +813,13 @@ impl Render for Shell {
                     this.go_forward(window, cx)
                 }))
             })
-            .on_action(
-                cx.listener(|this, _: &agent_sessions::NewSession, window, cx| {
-                    this.open_new_session(window, cx)
-                }),
-            )
+            .when(has_workspace, |el| {
+                el.on_action(
+                    cx.listener(|this, _: &agent_sessions::NewSession, window, cx| {
+                        this.open_new_session(window, cx)
+                    }),
+                )
+            })
             .on_action(
                 cx.listener(|this, _: &agent_sessions::NextWaitingSession, window, cx| {
                     this.select_next_waiting(window, cx)
@@ -841,9 +853,11 @@ impl Render for Shell {
                     }
                 }))
             })
-            .on_action(cx.listener(Self::find_in_workspace))
-            .on_action(cx.listener(Self::next_match))
-            .on_action(cx.listener(Self::previous_match))
+            .when(has_workspace, |el| {
+                el.on_action(cx.listener(Self::find_in_workspace))
+                    .on_action(cx.listener(Self::next_match))
+                    .on_action(cx.listener(Self::previous_match))
+            })
             .when(merge_active, |el| {
                 el.on_action(cx.listener(|this, _: &editing::Save, _, cx| {
                     if let CenterTab::Merge(id) = this.center
@@ -876,63 +890,78 @@ impl Render for Shell {
             // An empty child holds the shell's focus, so a click elsewhere
             // in the shell does not take it.
             .child(div().track_focus(&self.focus))
-            .child(title_bar::render(
-                &self.workspace,
-                (self.nav.can_back(), self.nav.can_forward()),
-                (
-                    !self.sessions_hidden,
-                    self.split
-                        .as_ref()
-                        .map_or(!self.right_hidden, |s| s.sidebar),
-                ),
-                cx,
-            ))
+            .map(|el| {
+                if welcome {
+                    el.child(title_bar::welcome())
+                } else {
+                    el.child(title_bar::render(
+                        &self.workspace,
+                        (self.nav.can_back(), self.nav.can_forward()),
+                        (
+                            !self.sessions_hidden,
+                            self.split
+                                .as_ref()
+                                .map_or(!self.right_hidden, |s| s.sidebar),
+                        ),
+                        cx,
+                    ))
+                }
+            })
             .children(self.banner(cx).as_ref().map(banner::render))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .on_drag_move(cx.listener(|this, event, _, cx| this.drag_panel(event, cx)))
-                    // Wherever the button is let go, even over a handle.
-                    .when(self.panel_drag.is_some(), |row| {
-                        row.capture_any_mouse_up(
-                            cx.listener(|this, _, _, cx| this.end_panel_drag(cx)),
-                        )
-                    })
-                    .when(!self.sessions_hidden, |row| {
-                        row.child(sessions::render(self, cx))
-                    })
-                    .child(center)
-                    .when(self.right_shown(cx), |row| {
-                        row.child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_shrink_0()
-                                .child(right_sidebar::render(
-                                    self.right,
-                                    self.right_width,
-                                    &self.git,
-                                    &self.files,
-                                    &self.search,
-                                    cx,
-                                ))
-                                .child(panels::handle(panels::Side::Right, cx))
-                                .children(panels::width_label(self, panels::Side::Right, cx)),
-                        )
-                    }),
-            )
-            .child(status_bar::render(
-                self.cursor_position(cx),
-                graph_status,
-                rebase_status,
-                merge_status,
-                pane_branches,
-                settings_status,
-                &self.agents,
-                cx,
-            ))
+            .when(welcome, |el| el.child(welcome::render(self, window, cx)))
+            .when(!welcome, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .on_drag_move(cx.listener(|this, event, _, cx| this.drag_panel(event, cx)))
+                        // Wherever the button is let go, even over a handle.
+                        .when(self.panel_drag.is_some(), |row| {
+                            row.capture_any_mouse_up(
+                                cx.listener(|this, _, _, cx| this.end_panel_drag(cx)),
+                            )
+                        })
+                        .when(!self.sessions_hidden && has_workspace, |row| {
+                            row.child(sessions::render(self, cx))
+                        })
+                        .child(self.render_groups(cx))
+                        .when(self.right_shown(cx), |row| {
+                            row.child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .child(right_sidebar::render(
+                                        self.right,
+                                        self.right_width,
+                                        &self.git,
+                                        &self.files,
+                                        &self.search,
+                                        cx,
+                                    ))
+                                    .child(panels::handle(panels::Side::Right, cx))
+                                    .children(panels::width_label(self, panels::Side::Right, cx)),
+                            )
+                        }),
+                )
+            })
+            .map(|el| {
+                if welcome {
+                    el.child(status_bar::welcome(self.welcome.cloning.clone()))
+                } else {
+                    el.child(status_bar::render(
+                        self.cursor_position(cx),
+                        graph_status,
+                        rebase_status,
+                        merge_status,
+                        pane_branches,
+                        settings_status,
+                        &self.agents,
+                        cx,
+                    ))
+                }
+            })
             .when(self.history.is_some(), |this| {
                 this.child(history::backdrop(cx))
             })
@@ -1101,7 +1130,10 @@ pub(crate) mod tests {
         width: f32,
         height: f32,
     ) -> (WindowHandle<Root>, Entity<Shell>) {
-        let boot = Boot::for_test(Workspace::default(), &std::env::temp_dir());
+        // One empty folder: with none, the window shows the welcome screen.
+        let folder = std::env::temp_dir().join("coris-ui-test-shell");
+        std::fs::create_dir_all(&folder).unwrap();
+        let boot = Boot::for_test(Workspace::single(folder), &std::env::temp_dir());
         open_boot(cx, width, height, boot)
     }
 

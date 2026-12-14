@@ -203,6 +203,26 @@ pub fn render(
 }
 
 /// The bar itself, before its items.
+/// The status bar of the welcome screen (`009` R3): "Ready", or the clone
+/// that runs.
+pub fn welcome(cloning: Option<gpui_kit::SharedString>) -> AnyElement {
+    let text = match cloning {
+        Some(name) => format!("Cloning {name}\u{2026}"),
+        None => "Ready".to_owned(),
+    };
+    bar()
+        .child(
+            div()
+                .id("status-welcome")
+                .text_color(color(theme::MUTED))
+                .aria_label(text.clone())
+                .child(text)
+                .test_support(),
+        )
+        .test_support()
+        .into_any_element()
+}
+
 fn bar() -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id("status-bar")
