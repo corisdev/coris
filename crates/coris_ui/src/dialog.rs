@@ -199,6 +199,33 @@ pub fn quit_with_agents(count: usize, on_confirm: Action, window: &mut Window, c
     );
 }
 
+/// "Open <workspace>? N agent sessions are running and will be stopped."
+/// (`027` US5.6): opening another workspace stops them as quitting does.
+pub fn open_with_agents(
+    workspace: &str,
+    count: usize,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let consequence = if count == 1 {
+        "1 agent session is running and will be stopped.".to_string()
+    } else {
+        format!("{count} agent sessions are running and will be stopped.")
+    };
+    destructive(
+        Destructive {
+            title: format!("Open {workspace}?").into(),
+            names: Vec::new(),
+            consequence: consequence.into(),
+            confirm: "Open".into(),
+            on_confirm,
+        },
+        window,
+        cx,
+    );
+}
+
 /// An agent's permission request for a session no pane shows (`013`,
 /// `027` US3.6): Open session, Deny, Allow once.
 pub struct AgentPermission {

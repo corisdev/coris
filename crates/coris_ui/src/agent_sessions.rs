@@ -1748,6 +1748,17 @@ impl AgentSessions {
         (saved, removed)
     }
 
+    /// Another workspace opens: the sessions, already saved and stopped,
+    /// leave the list with their workspace.
+    pub fn forget_sessions(&mut self) {
+        self.sessions.clear();
+        self.selected = None;
+        self.dirty.clear();
+        self.removed.clear();
+        self.resolvers.clear();
+        self.still_starting.clear();
+    }
+
     /// Marks every session for saving (at quit).
     pub fn mark_all_dirty(&mut self) {
         self.dirty = self.sessions.iter().map(|s| s.info.id.clone()).collect();
@@ -4988,6 +4999,74 @@ pub(crate) mod window_tests {
             .filter(|c| c.starts_with("session/prompt"))
             .collect();
         assert_eq!(prompts, ["session/prompt:hello", "session/prompt:more"]);
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_workspace_lists_its_sessions_and_only_them(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let (proj, other) = (o.proj(), o.dir.path().join("other"));
+        std::fs::create_dir_all(&other).unwrap();
+        let shell = o.shell.clone();
+        let open = |cx: &mut TestAppContext, folder: PathBuf| {
+            with(cx, o.window, |w, cx| {
+                shell.update(cx, |s, cx| {
+                    s.open_workspace(coris_workspace::Workspace::single(folder), w, cx)
+                })
+            });
+            cx.run_until_parked();
+        };
+        let ids = |cx: &mut TestAppContext| {
+            let agents = agents(cx, &o);
+            cx.update(|cx| {
+                agents
+                    .read(cx)
+                    .sessions()
+                    .iter()
+                    .map(|s| s.info.id.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Another workspace: none of this one's sessions.
+        open(cx, other);
+        assert!(ids(cx).is_empty());
+        // Back again, as from the welcome screen: its session, as Done.
+        open(cx, proj);
+        assert_eq!(ids(cx), std::slice::from_ref(&id));
+        assert_eq!(state(cx, &o, &id), SessionState::Done);
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_workspace_with_a_live_session_asks_then_stops_it(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let key = cx.update(|cx| o.shell.read(cx).workspace.key().unwrap());
+        let other = o.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let shell = o.shell.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_path_or_notify(&other, w, cx))
+        });
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog-confirm"));
+        // Nothing changes until the user confirms.
+        assert_eq!(state(cx, &o, &id), SessionState::Idle);
+        cx.update(|cx| assert_eq!(shell.read(cx).workspace.projects[0].root, o.proj()));
+        click(cx, o.window, "dialog-confirm");
+        cx.update(|cx| {
+            assert_eq!(
+                shell.read(cx).workspace.projects[0].root,
+                other.canonicalize().unwrap()
+            )
+        });
+        let agents = agents(cx, &o);
+        cx.update(|cx| assert!(agents.read(cx).sessions().is_empty()));
+        assert!(!cx.update(|cx| agents.read(cx).is_running("fake")));
+        let saved = cx.update(|cx| shell.read(cx).state.load_sessions(&key).unwrap());
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, id.0);
     }
 
     #[gpui_kit::test]
