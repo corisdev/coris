@@ -7,6 +7,10 @@ a file explorer, code editor, source control and commit graph alongside.
 Built on [GPUI](https://github.com/zed-industries/gpui) through
 [GPUI Kit](https://github.com/longbridge/gpui-kit).
 
+<p align="center">
+  <img src="assets/brand/coris-social-preview.png" alt="Coris: run agents in parallel, review what they changed, merge it.">
+</p>
+
 **Status:** early alpha. The app opens the main window shell with placeholder
 data; features arrive by milestone, see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Builds for macOS and Linux are on
