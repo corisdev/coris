@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: The window shown when no workspace is open: open a folder, a workspace file or clone a repository; recent workspaces; agents found on this computer. Depends on `003-main-shell`; the open and recent behavior builds on `001-app-shell` (FR-001, FR-003, FR-004).
 
@@ -13,6 +13,15 @@
 **Screens**: `screens/Welcome.dc.html`; `screens/SettingsGeneral.dc.html` ("When Coris starts")
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
+
+## Clarifications
+
+### Session 2026-12-14
+
+- Q: Clone repository: how does the user give the repository URL and the destination folder? → A: As VS Code does: the command palette opens as a one-line prompt for the repository URL; Enter opens the system folder dialog to choose the folder to clone into; the repository is cloned into a new folder named after it there, and opens as a one-folder workspace.
+- Q: Where does Install guide lead? → A: To a help page inside Coris: the welcome column shows that agent's install guide (how to install its CLI and sign in through it), with a way back to the welcome screen.
+- Q: SC-004 says showing the welcome screen starts no child process, but Coris reads the user's login environment once at start (`027` R13) to find agents installed through version managers. → A: SC-004 is reworded: showing the welcome screen runs no program from any workspace folder and never runs an agent; agent detection only looks commands up. The login shell runs in the home directory and stays.
+- Q: What does Coris open when it starts with no path? → A: The welcome screen, always by default. "When Coris starts" defaults to "Welcome"; "Reopen last workspace" stays available for whoever picks it (2026-12-14, after use).
 
 ## Two parts
 
@@ -34,7 +43,7 @@ A developer starts Coris with no workspace and sees how to begin.
 1. **Given** no workspace is open, **When** the window shows, **Then** the title bar shows only the Coris mark and "No workspace open" in `muted`, there are no sidebars, and the status bar reads "Ready".
 2. **Given** the welcome content, **When** it renders, **Then** it is a column at most 720 wide, centered, with a padding of 40 by 24 and 28 between blocks: the Coris lockup (mark and "coris" in the code font at 34, weight 600, `foreground-bright`), the heading "Open a workspace" (26, weight 600), and the line "A workspace is one or more folders. Agents, files and git all work inside it." (14, `muted`).
 3. **Given** the actions row, **When** it renders, **Then** it shows three 36-high buttons: "Open folder" on `primary`, then "Open workspace file" and "Clone repository".
-4. **Given** a workspace was open when Coris last quit, **When** Coris starts again, **Then** Settings › General "When Coris starts" decides (`014-settings-general`): "Reopen last workspace" (the default) opens it, "Welcome" shows this screen; with no last workspace, or when it can no longer be opened, Welcome shows either way.
+4. **Given** a workspace was open when Coris last quit, **When** Coris starts again, **Then** Settings › General "When Coris starts" decides (`014-settings-general`): "Welcome" (the default) shows this screen, "Reopen last workspace" opens it; with no last workspace, or when it can no longer be opened, Welcome shows either way.
 
 ---
 
@@ -53,7 +62,7 @@ The developer opens a folder, a `.coris-workspace` file, or one of the recent wo
 3. **Given** a recent row, **When** the user clicks it, **Then** that workspace opens in the window.
 4. **Given** Open folder, **When** the user picks a directory in the system dialog, **Then** it opens as a one-folder workspace.
 5. **Given** Open workspace file, **When** the user picks a `.coris-workspace` file, **Then** that workspace opens.
-6. **Given** Clone repository, **When** the user presses it, **Then** [NEEDS CLARIFICATION: how does the user give the repository URL and the destination folder? No dialog is designed.]
+6. **Given** Clone repository, **When** the user presses it, **Then** the command palette asks for the repository URL; on Enter the system folder dialog asks where to clone it; the repository is cloned into a new folder named after it there and opens as a one-folder workspace. If cloning fails, the user is told why and the welcome screen stays.
 7. **Given** a recent workspace whose file or folder no longer exists, **When** the user clicks it, **Then** the user is told the path is missing and the welcome screen stays.
 
 ---
@@ -69,7 +78,7 @@ Before opening anything, the developer sees which agent CLIs Coris found and how
 **Acceptance Scenarios**:
 
 1. **Given** the AGENTS ON THIS COMPUTER heading, **When** the card renders, **Then** each known agent has a 40-high row: name (110 wide), its CLI command in the code font in `muted`, and "Found" in `success` or "Not found" in `muted`.
-2. **Given** an agent that was not found, **When** its row renders, **Then** it ends with an "Install guide" link in `primary`, which [NEEDS CLARIFICATION: where does Install guide lead: the agent's own website in the browser, or a help page inside Coris?]
+2. **Given** an agent that was not found, **When** its row renders, **Then** it ends with an "Install guide" link in `primary`, which shows that agent's install guide inside Coris, in place of the welcome content, with a way back. Agents Coris has no guide for (ones the user added) show no link.
 3. **Given** the card, **When** it renders, **Then** a line under it reads "Each agent signs in through its own CLI. Coris stores no API keys." in `muted` at 12.
 4. **Given** real data, **When** the card renders, **Then** found or not found is decided by looking for the command, without running it.
 
@@ -110,10 +119,15 @@ Removing entries from the recent list, pinning, a "what's new" section, signing 
 
 ## Deviations from the design
 
-To be filled in during implementation.
-
 | Where | Design | Built | Why |
 |---|---|---|---|
+| Title bar | Coris mark, then "No workspace open" on the left | "No workspace open" only, centered where the command center is | Design `10401d7` removed the mark from every title bar; `Welcome.dc.html` was not touched by that pass (research R3) |
+| Install guide | A link to `#agents`, no page | The guide shows in the welcome column with "← Back" | Q2 settled on a page inside Coris; it has no design (research R7) |
+| Agents card | Claude Code, Codex, Gemini CLI | The registry's agents: built-in Claude Code and Codex, plus the user's | Coris has no Gemini CLI built-in; the design's list is illustrative (research R8). The visual check uses the design's rows from `sample.rs` |
+| Section labels | 0.06em letter spacing | No extra letter spacing | GPUI text has no letter-spacing style; the same holds for the lockup's −1.1 px |
+| Clone repository | Goes to the main window | Palette prompt for the URL, then the system folder dialog | Q1 (research R6); no dialog is designed |
+| Settings › General "When Coris starts" | "Reopen last workspace" selected at first | "Welcome" is the default | Coris should always start on the welcome screen unless the user asks otherwise (Clarifications 2026-12-14) |
+| "agents running" chip | Shown on a recent workspace | Shown only with sample data | One window, and no session runs without its workspace's window (spec assumption, research R9) |
 
 ## Success Criteria *(mandatory)*
 
@@ -122,7 +136,7 @@ To be filled in during implementation.
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
 - **SC-002**: At 1440×900 the column is 720 wide, buttons 36, recent rows 52 and agent rows 40, matching `Welcome.dc.html` within 1 px.
 - **SC-003** (Part B): From a cold start, a user reopens a recent workspace with one click in under 3 seconds.
-- **SC-004** (Part B): Showing the welcome screen starts no child process; agent detection only looks commands up.
+- **SC-004** (Part B): Showing the welcome screen runs no program from any workspace folder and never runs an agent; agent detection only looks commands up.
 
 ## Assumptions
 

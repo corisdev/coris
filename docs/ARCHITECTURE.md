@@ -32,9 +32,9 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list for the update check (`updates`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
-| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`). | no |
+| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks. | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`). | no |
 
 ## Dependencies
 
@@ -53,7 +53,7 @@ added by the milestone that first uses it.
 | Text buffer | the `gpui-component` editor's own rope | M2 |
 | LSP | `lsp-types` 0.97 (the version `gpui-component` uses), own stdio client | M2 |
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
-| Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push | in use |
+| Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push, clone | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
 | Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, for the usage popover) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
@@ -88,6 +88,13 @@ Story 4). Which tab is in which group, the focused group, the direction and
 the sizes are `coris_workspace::groups::Groups`, generic over the tab type;
 `coris_ui` renders each group with its own tab bar and forwards drops, menu
 items and border drags to it.
+
+With no folder open the window shows the welcome screen (`009-welcome`,
+`coris_ui::welcome`) in place of the sidebars and the center: the recent list
+from `StateStore::recent`, the agent registry's entries and the bundled
+install guides (`coris_agent::install_guide`). Clone repository asks for the
+URL in the palette, then a folder, and runs `coris_git::clone_repository`
+(the `git` CLI, no prompt) before opening the clone like any folder.
 
 ### Command palette
 

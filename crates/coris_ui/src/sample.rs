@@ -223,3 +223,65 @@ pub const SYMBOLS: &[SampleSymbol] = &[
         line: 10,
     },
 ];
+
+/// A recent workspace of the welcome screen (`009`): name, `~` path,
+/// folders, sessions running.
+pub struct SampleRecent {
+    pub name: &'static str,
+    pub path: &'static str,
+    pub folders: u32,
+    pub running: u32,
+}
+
+/// The welcome screen's recent workspaces, as `Welcome.dc.html` shows them.
+pub const WELCOME_RECENT: &[SampleRecent] = &[
+    SampleRecent {
+        name: "shop-platform",
+        path: "~/code/shop-platform.coris-workspace",
+        folders: 3,
+        running: 2,
+    },
+    SampleRecent {
+        name: "billing-service",
+        path: "~/code/billing-service",
+        folders: 1,
+        running: 0,
+    },
+    SampleRecent {
+        name: "docs-site",
+        path: "~/code/docs-site",
+        folders: 1,
+        running: 0,
+    },
+];
+
+/// An agent of the welcome screen: id, name, command, found.
+pub struct SampleAgent {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub command: &'static str,
+    pub found: bool,
+}
+
+/// The welcome screen's agents, as `Welcome.dc.html` shows them; one not
+/// found shows the Install guide link, as the design does.
+pub const WELCOME_AGENTS: &[SampleAgent] = &[
+    SampleAgent {
+        id: "claude-code",
+        name: "Claude Code",
+        command: "claude",
+        found: true,
+    },
+    SampleAgent {
+        id: "codex",
+        name: "Codex",
+        command: "codex",
+        found: true,
+    },
+    SampleAgent {
+        id: "gemini",
+        name: "Gemini CLI",
+        command: "gemini",
+        found: false,
+    },
+];

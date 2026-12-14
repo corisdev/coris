@@ -341,7 +341,7 @@ pub struct AgentSessions {
     user_agents: BTreeMap<String, AgentSettings>,
     env: Vec<(OsString, OsString)>,
     agents_dir: PathBuf,
-    processes: HashMap<String, (AgentProcess, u64)>,
+    pub(crate) processes: HashMap<String, (AgentProcess, u64)>,
     generation: u64,
     /// Agents whose process has been starting for more than 20 s.
     pub still_starting: BTreeSet<String>,
