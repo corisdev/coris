@@ -94,7 +94,6 @@ pub const WINDOW_MIN_HEIGHT: f32 = 720.;
 /// Size the window opens at, the design canvas.
 pub const WINDOW_WIDTH: f32 = 1440.;
 pub const WINDOW_HEIGHT: f32 = 900.;
-pub const MARK_SIZE: f32 = 22.;
 
 // Spacing: gaps, paddings and margins. The design puts them on a 2 px step
 // (`Tokens.dc.html`); the few off-step values are the ones `Main.dc.html` draws.
@@ -464,6 +463,8 @@ pub const TEXT_PLAN_TICK: f32 = 10.;
 /// bottom), its tab bar, rows and age column, and the usage popover with
 /// its button and context bar.
 pub const SESSIONS_ICON_BUTTON: f32 = 24.;
+/// The Sessions header's "N needs you" pill (`Main.dc.html` @ `dae88b2`).
+pub const NEEDS_YOU_HEIGHT: f32 = 18.;
 pub const HISTORY_WIDTH: f32 = 400.;
 pub const HISTORY_TOP: f32 = 34.;
 pub const HISTORY_TABS_HEIGHT: f32 = 38.;

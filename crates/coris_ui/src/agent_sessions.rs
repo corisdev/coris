@@ -493,20 +493,14 @@ impl AgentSessions {
             .map(|s| s.info.id.clone())
     }
 
-    /// Sessions with a turn in progress or still starting (title bar).
-    pub fn running_count(&self) -> usize {
+    /// Titles of the sessions with a turn in progress or still starting,
+    /// for the Sessions header's running count (`027` US9).
+    pub fn running_titles(&self) -> Vec<&str> {
         self.sessions
             .iter()
             .filter(|s| s.info.state.is_live_turn() || s.info.state == SessionState::Starting)
-            .count()
-    }
-
-    /// Pending permission requests across the sessions (title bar).
-    pub fn approval_count(&self) -> usize {
-        self.sessions
-            .iter()
-            .map(|s| s.conversation.pending_permissions())
-            .sum()
+            .map(|s| s.info.title.as_str())
+            .collect()
     }
 
     /// Sessions whose agent process runs and has not ended, for the quit
@@ -519,13 +513,25 @@ impl AgentSessions {
             .count()
     }
 
-    /// The oldest session waiting for a decision.
-    pub fn oldest_waiting(&self) -> Option<&SessionId> {
-        self.sessions
+    /// Sessions waiting for the user, oldest request first (`027` US9).
+    pub fn waiting(&self) -> Vec<&SessionId> {
+        let mut waiting: Vec<_> = self
+            .sessions
             .iter()
             .filter_map(|s| s.pending_request().map(|r| (r.id, &s.info.id)))
-            .min_by_key(|(request, _)| *request)
-            .map(|(_, id)| id)
+            .collect();
+        waiting.sort_by_key(|(request, _)| *request);
+        waiting.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// The waiting session after `current` in [`Self::waiting`] order,
+    /// wrapping; the first one when `current` is not waiting.
+    pub fn next_waiting(&self, current: Option<&SessionId>) -> Option<&SessionId> {
+        let waiting = self.waiting();
+        let next = current
+            .and_then(|c| waiting.iter().position(|id| *id == c))
+            .map_or(0, |i| (i + 1) % waiting.len());
+        waiting.get(next).copied()
     }
 
     /// Starts a session: its agent's process on first use, then
@@ -2315,12 +2321,15 @@ impl crate::Shell {
     }
 
     /// The approval counter: the oldest session waiting for a decision.
-    pub(crate) fn select_oldest_waiting(
+    /// The "needs you" pill and Ctrl Shift A: the next waiting session
+    /// after the selected one (`027` US9).
+    pub(crate) fn select_next_waiting(
         &mut self,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.agents.read(cx).oldest_waiting().cloned() {
+        let agents = self.agents.read(cx);
+        if let Some(id) = agents.next_waiting(agents.selected_id()).cloned() {
             self.select_session(&id, window, cx);
         }
     }
@@ -3003,7 +3012,15 @@ impl crate::Shell {
     }
 }
 
-gpui_kit::actions!(agent, [KeepAgentHunk, RejectAgentHunk, NewSession]);
+gpui_kit::actions!(
+    agent,
+    [
+        KeepAgentHunk,
+        RejectAgentHunk,
+        NewSession,
+        NextWaitingSession
+    ]
+);
 
 /// Keep / Reject the agent's hunk at the editor's cursor (US3a.4).
 #[cfg(target_os = "macos")]
@@ -3023,10 +3040,18 @@ pub(crate) const KEEP_HINT: &str = "Ctrl+Shift+Y";
 #[cfg(not(target_os = "macos"))]
 pub(crate) const REJECT_HINT: &str = "Ctrl+Shift+N";
 
+/// ⌘⇧A / Ctrl Shift A: go to the next session that needs you (`027` US9).
+pub(crate) const NEXT_WAITING_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-a"
+} else {
+    "ctrl-shift-a"
+};
+
 pub fn init(cx: &mut gpui_kit::App) {
     cx.bind_keys([
         gpui_kit::KeyBinding::new(KEEP_KEY, KeepAgentHunk, Some(crate::editing::CONTEXT)),
         gpui_kit::KeyBinding::new(REJECT_KEY, RejectAgentHunk, Some(crate::editing::CONTEXT)),
+        gpui_kit::KeyBinding::new(NEXT_WAITING_KEY, NextWaitingSession, None),
     ]);
 }
 
@@ -3351,7 +3376,10 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, &format!("thought-text-{thought}")));
         click(cx, o.window, &format!("thought-{thought}"));
         assert!(present(cx, o.window, &format!("thought-text-{thought}")));
-        assert_eq!(cx.update(|cx| agents_entity.read(cx).running_count()), 0);
+        assert_eq!(
+            cx.update(|cx| agents_entity.read(cx).running_titles().len()),
+            0
+        );
     }
 
     /// US1b.1, US1b.11, FR-025: without an agent nothing starts; a draft
@@ -3517,7 +3545,7 @@ pub(crate) mod window_tests {
                 .any(|e| matches!(e, Entry::Permission(_)))
         });
         let agents_entity = agents(cx, &o);
-        assert_eq!(cx.update(|cx| agents_entity.read(cx).approval_count()), 1);
+        assert_eq!(cx.update(|cx| agents_entity.read(cx).waiting().len()), 1);
         assert!(present(cx, o.window, &format!("session-approve-{}", id.0)));
         let tool = index_of(cx, &o, &id, |e| matches!(e, Entry::Tool(_)));
         assert!(
@@ -3543,7 +3571,7 @@ pub(crate) mod window_tests {
             log.calls()
         );
         assert!(present(cx, o.window, &format!("permission-outcome-{ask}")));
-        assert_eq!(cx.update(|cx| agents_entity.read(cx).approval_count()), 0);
+        assert_eq!(cx.update(|cx| agents_entity.read(cx).waiting().len()), 0);
     }
 
     fn decided(
@@ -3575,7 +3603,7 @@ pub(crate) mod window_tests {
         assert!(present(cx, o.window, &format!("permission-outcome-{ask}")));
         assert!(!present(cx, o.window, &format!("permission-{ask}-1")));
         let agents_entity = agents(cx, &o);
-        assert_eq!(cx.update(|cx| agents_entity.read(cx).approval_count()), 0);
+        assert_eq!(cx.update(|cx| agents_entity.read(cx).waiting().len()), 0);
     }
 
     #[gpui_kit::test]
@@ -3922,7 +3950,10 @@ pub(crate) mod window_tests {
         let id = start(cx, &o, "wait");
         wait_until(cx, "the turn", |cx| state(cx, &o, &id).is_live_turn());
         let agents_entity = agents(cx, &o);
-        assert_eq!(cx.update(|cx| agents_entity.read(cx).running_count()), 1);
+        assert_eq!(
+            cx.update(|cx| agents_entity.read(cx).running_titles().len()),
+            1
+        );
         click(cx, o.window, "composer-send");
         wait_idle(cx, &o, &id);
         assert!(
@@ -4253,6 +4284,58 @@ pub(crate) mod window_tests {
                 .any(|e| matches!(e, Entry::User { message, .. } if message.text == "/zz"))
         });
         assert_eq!(text(cx), "");
+    }
+
+    #[gpui_kit::test]
+    fn the_sessions_header_counts_and_the_pill_cycles_through_waiting_sessions(
+        cx: &mut TestAppContext,
+    ) {
+        let script = Script::new()
+            .on_prompt("wait", vec![Step::say("w", &["Waiting"]), Step::WaitCancel])
+            .on_prompt("ask", vec![Step::ask_command("t", "ls"), Step::WaitCancel]);
+        let o = open_with(cx, script, "", |_| {});
+        // The title bar has no counters or mark any more (`003` FR-009).
+        assert!(present(cx, o.window, "title-settings"));
+        assert!(!present(cx, o.window, "running-counter"));
+        assert!(!present(cx, o.window, "approval-counter"));
+        // Nothing runs, nothing waits: both counts are hidden.
+        assert!(!present(cx, o.window, "sessions-running"));
+        assert!(!present(cx, o.window, "sessions-needs-you"));
+
+        let running = start(cx, &o, "wait");
+        wait_until(cx, "the turn", |cx| state(cx, &o, &running).is_live_turn());
+        assert!(present(cx, o.window, "sessions-running"));
+        assert_eq!(
+            label(cx, o.window, "sessions-running"),
+            "1 session running: wait"
+        );
+        assert!(!present(cx, o.window, "sessions-needs-you"));
+
+        let first = start(cx, &o, "ask");
+        wait_until(cx, "the first request", |cx| {
+            state(cx, &o, &first) == SessionState::NeedsApproval
+        });
+        let second = start(cx, &o, "ask");
+        wait_until(cx, "the second request", |cx| {
+            state(cx, &o, &second) == SessionState::NeedsApproval
+        });
+        assert!(
+            label(cx, o.window, "sessions-needs-you")
+                .starts_with("2 sessions need you: go to the next ("),
+        );
+
+        // From the running session, the oldest waiting one first; then the
+        // pill cycles, and the key does the same.
+        click(cx, o.window, &format!("session-{}", running.0));
+        assert_eq!(selected(cx, &o), running);
+        click(cx, o.window, "sessions-needs-you");
+        assert_eq!(selected(cx, &o), first);
+        click(cx, o.window, "sessions-needs-you");
+        assert_eq!(selected(cx, &o), second);
+        focus_composer(cx, &o, &second);
+        with(cx, o.window, |w, cx| w.press(NEXT_WAITING_KEY, cx));
+        cx.run_until_parked();
+        assert_eq!(selected(cx, &o), first);
     }
 
     #[gpui_kit::test]

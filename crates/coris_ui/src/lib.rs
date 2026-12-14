@@ -78,8 +78,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, TaskExt as _,
+    App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, TaskExt as _,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
 };
 
@@ -269,7 +269,6 @@ pub struct Shell {
     git: Entity<GitPanel>,
     files: Entity<FilesPanel>,
     search: Entity<SearchPanel>,
-    mark: Arc<Image>,
     workspace: Workspace,
     settings: SettingsStore,
     state: StateStore,
@@ -426,10 +425,6 @@ impl Shell {
             git: cx.new(|cx| GitPanel::new(Vec::new(), window, cx)),
             files,
             search,
-            mark: Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                assets::MARK_SVG.to_vec(),
-            )),
             workspace: boot.workspace,
             settings: boot.settings,
             state: boot.state,
@@ -767,6 +762,11 @@ impl Render for Shell {
                     this.open_new_session(window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &agent_sessions::NextWaitingSession, window, cx| {
+                    this.select_next_waiting(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleSessionsSidebar, _, cx| {
                 this.toggle_sessions_sidebar(cx)
             }))
@@ -818,9 +818,7 @@ impl Render for Shell {
             // in the shell does not take it.
             .child(div().track_focus(&self.focus))
             .child(title_bar::render(
-                &self.mark,
                 &self.workspace,
-                &self.agents,
                 (self.nav.can_back(), self.nav.can_forward()),
                 (
                     !self.sessions_hidden,

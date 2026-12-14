@@ -16,6 +16,7 @@ use crate::agent_sessions::elapsed;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, heading, icon};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
 
 /// The hover group of a session row, for its close button.
 const ROW_GROUP: &str = "session-row";
@@ -244,7 +245,9 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_2))
-                .child(div().flex_1().child(heading("SESSIONS")))
+                .child(heading("SESSIONS"))
+                .children(header_counts(shell, cx))
+                .child(div().flex_1())
                 .child(crate::history::button(shell, cx))
                 .child(
                     div()
@@ -273,6 +276,81 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             cx,
         ))
         .test_support()
+}
+
+/// After "SESSIONS": the running count and the "N needs you" pill, each
+/// hidden at zero (`027` US9, `Main.dc.html` @ `dae88b2`).
+fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
+    let agents = shell.agents.read(cx);
+    let running: Vec<String> = agents
+        .running_titles()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let waiting = agents.waiting().len();
+    let mut out = Vec::new();
+    if !running.is_empty() {
+        let tip = format!(
+            "{} {} running: {}",
+            running.len(),
+            if running.len() == 1 {
+                "session"
+            } else {
+                "sessions"
+            },
+            running.join(", ")
+        );
+        out.push(
+            div()
+                .id("sessions-running")
+                .ml(size(theme::SPACE_8))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_4))
+                .text_size(size(theme::TEXT_XS))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(theme::FOREGROUND))
+                .child(dot(theme::AGENT, theme::DOT_SIZE))
+                .child(running.len().to_string())
+                .aria_label(tip.clone())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .test_support()
+                .into_any_element(),
+        );
+    }
+    if waiting > 0 {
+        let key = coris_workspace::palette::binding_label(crate::agent_sessions::NEXT_WAITING_KEY);
+        let tip = if waiting == 1 {
+            format!("1 session needs you: go to it ({key})")
+        } else {
+            format!("{waiting} sessions need you: go to the next ({key})")
+        };
+        out.push(
+            div()
+                .id("sessions-needs-you")
+                .ml(size(theme::SPACE_6))
+                .h(size(theme::NEEDS_YOU_HEIGHT))
+                .px(size(theme::SPACE_6))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(color(theme::APPROVAL_BORDER))
+                .text_size(size(theme::TEXT_XS))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(theme::AGENT))
+                .cursor_pointer()
+                .child(format!("{waiting} needs you"))
+                .aria_label(tip.clone())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.select_next_waiting(window, cx)
+                }))
+                .test_support()
+                .into_any_element(),
+        );
+    }
+    out
 }
 
 /// Folder headers after the first sit 8 px lower.
