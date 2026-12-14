@@ -596,6 +596,7 @@ impl Shell {
         if was_active {
             self.center = self.live_tab(self.previous, cx);
         }
+        self.groups_follow(cx);
         cx.notify();
     }
 

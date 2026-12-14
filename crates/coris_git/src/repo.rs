@@ -636,6 +636,11 @@ impl Repository for GitRepository {
         crate::GraphWalker::open(&mut self.repo()?, &self.root, options)
     }
 
+    fn blame(&self, path: &Path, buffer: Option<&str>) -> Result<crate::Blame, GitError> {
+        inside(path)?;
+        crate::blame::read(&self.repo()?, path, buffer)
+    }
+
     fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError> {
         diff::commit(&self.repo()?, &self.root, id)
     }

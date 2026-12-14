@@ -10,6 +10,7 @@
 //! is run.
 
 mod file;
+pub mod groups;
 pub mod nav;
 pub mod palette;
 mod paths;
@@ -201,6 +202,11 @@ pub struct OpenTab {
     pub path: PathBuf,
     /// Zero-based line of the cursor.
     pub line: u32,
+    /// Its editor group (`011` FR-014) and whether the group showed it.
+    #[serde(default)]
+    pub group: usize,
+    #[serde(default)]
+    pub shown: bool,
 }
 
 /// What the window looked like when a workspace was last closed. Fields of
@@ -220,6 +226,10 @@ pub struct Layout {
     pub active_tab: Option<usize>,
     /// The split of the center column (`011-split-view`), when open.
     pub split: Option<SplitLayout>,
+    /// The editor groups, when there is more than one (`011` FR-014).
+    pub groups: Option<groups::GroupsLayout>,
+    /// The blame gutter is shown (`018` FR-022).
+    pub blame: bool,
     /// Session groups folded in the sidebar, by folder root; "" is "Other".
     pub collapsed_sessions: Vec<String>,
     /// Dragged widths of the sessions and right sidebars (`003` US6).
@@ -441,6 +451,8 @@ mod tests {
                 root: "/p".into(),
                 path: "src/main.rs".into(),
                 line: 7,
+                group: 0,
+                shown: false,
             }],
             active_tab: Some(0),
             ..Layout::default()
@@ -483,6 +495,8 @@ mod tests {
                 root: "/p".into(),
                 path: "a.rs".into(),
                 line: 1,
+                group: 0,
+                shown: false,
             }],
             active_tab: Some(0),
             ..Layout::default()

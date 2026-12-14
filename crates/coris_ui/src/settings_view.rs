@@ -83,6 +83,7 @@ impl Shell {
                 other => self.live_tab(other, cx),
             };
         }
+        self.groups_follow(cx);
         cx.notify();
     }
 

@@ -1,9 +1,10 @@
 //! The menu a right-click on a file tab opens (`018` User Story 7): close
-//! items, the path items and Reveal in Explorer. Pin and the split items wait
-//! for editor groups.
+//! items, the path items, Reveal in Explorer and the editor group items
+//! (`011` US4). Pin is not built.
 
 use std::rc::Rc;
 
+use coris_workspace::groups::Side;
 use coris_workspace::palette::binding_label;
 use gpui_kit::{
     AnyElement, ClickEvent, ClipboardItem, Context, InteractiveElement as _, IntoElement as _,
@@ -26,10 +27,14 @@ pub(crate) enum Item {
     CopyPath,
     CopyRelativePath,
     Reveal,
+    SplitRight,
+    SplitLeft,
+    SplitDown,
+    MoveToOtherGroup,
 }
 
 /// The items in the design's order, by group.
-const ITEMS: [&[Item]; 2] = [
+const ITEMS: [&[Item]; 3] = [
     &[
         Item::Close,
         Item::CloseOthers,
@@ -38,6 +43,12 @@ const ITEMS: [&[Item]; 2] = [
         Item::CloseAll,
     ],
     &[Item::CopyPath, Item::CopyRelativePath, Item::Reveal],
+    &[
+        Item::SplitRight,
+        Item::SplitLeft,
+        Item::SplitDown,
+        Item::MoveToOtherGroup,
+    ],
 ];
 
 impl Item {
@@ -51,6 +62,10 @@ impl Item {
             Item::CopyPath => "Copy Path",
             Item::CopyRelativePath => "Copy Relative Path",
             Item::Reveal => "Reveal in Explorer",
+            Item::SplitRight => "Split Right",
+            Item::SplitLeft => "Split Left",
+            Item::SplitDown => "Split Down",
+            Item::MoveToOtherGroup => "Move to Other Group",
         }
     }
 
@@ -64,6 +79,10 @@ impl Item {
             Item::CopyPath => "tab-menu-copy-path",
             Item::CopyRelativePath => "tab-menu-copy-relative-path",
             Item::Reveal => "tab-menu-reveal",
+            Item::SplitRight => "tab-menu-split-right",
+            Item::SplitLeft => "tab-menu-split-left",
+            Item::SplitDown => "tab-menu-split-down",
+            Item::MoveToOtherGroup => "tab-menu-move-to-other-group",
         }
     }
 }
@@ -96,6 +115,7 @@ pub(crate) fn render(id: DocId, at: Point<Pixels>, cx: &mut Context<Shell>) -> A
         for &item in group.iter() {
             let keys = match item {
                 Item::Close => binding_label(crate::editing::CLOSE_KEY),
+                Item::SplitRight => binding_label(crate::split::SPLIT_KEY),
                 _ => String::new(),
             };
             list = list.child(
@@ -156,7 +176,14 @@ impl Shell {
     ) {
         let (docs, path) = {
             let editors = self.editors.read(cx);
-            let docs: Vec<DocId> = editors.docs().iter().map(|d| d.id).collect();
+            // The close items act on the tabs of the menu's group.
+            let group = self.groups.owner(&CenterTab::File(id));
+            let docs: Vec<DocId> = editors
+                .docs()
+                .iter()
+                .map(|d| d.id)
+                .filter(|d| self.group_owns(group, CenterTab::File(*d)))
+                .collect();
             (docs, editors.doc(id).map(|d| d.path.clone()))
         };
         let Some(path) = path else {
@@ -181,6 +208,19 @@ impl Shell {
             Item::CopyRelativePath => {
                 let rel = self.workspace.relative_path(&path).unwrap_or(&path);
                 cx.write_to_clipboard(ClipboardItem::new_string(rel.display().to_string()));
+                return;
+            }
+            Item::SplitRight | Item::SplitLeft | Item::SplitDown => {
+                let side = match item {
+                    Item::SplitLeft => Side::Left,
+                    Item::SplitDown => Side::Down,
+                    _ => Side::Right,
+                };
+                self.split_tab(CenterTab::File(id), side, window, cx);
+                return;
+            }
+            Item::MoveToOtherGroup => {
+                self.move_tab_to_other_group(CenterTab::File(id), window, cx);
                 return;
             }
             Item::Reveal => {

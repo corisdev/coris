@@ -296,6 +296,20 @@ const COMMANDS: &[PaletteCommand] = &[
         run: |shell, window, cx| shell.toggle_word_wrap(window, cx),
     },
     PaletteCommand {
+        id: "file.toggle_blame",
+        category: "File",
+        name: "Toggle File Blame",
+        action: Some(|| Box::new(crate::editing::ToggleFileBlame)),
+        available: |shell, _| match shell.active_doc() {
+            None => Err("no file is open"),
+            Some(id) if !shell.blame.gutter && shell.blame_unavailable(id).is_some() => {
+                Err("the file has no blame: outside git, or not committed yet")
+            }
+            Some(_) => Ok(()),
+        },
+        run: |shell, window, cx| shell.toggle_file_blame(window, cx),
+    },
+    PaletteCommand {
         id: "markdown.toggle_preview",
         category: "Markdown",
         name: "Toggle Preview",

@@ -4,13 +4,13 @@
 
 **Created**: 2026-12-11
 
-**Status**: Implemented; design `e26a2e6` (`EditorDetails.dc.html` card 2) specified, not built: User Story 4, FR-011 to FR-014
+**Status**: Implemented; User Story 4 (design `e26a2e6`, `EditorDetails.dc.html` card 2, FR-011 to FR-014) built, with the deviations below
 
 **Input**: Split the center column in two so one session's chat sits beside another session's terminal. Depends on `003-main-shell`.
 
 **Design reference**: `corisdev/coris-design` @ `ec65498` (Split screen changed since `c6021cd` only in the sessions sidebar, built by `027`)
 
-**Design sync pending**: `b0b3d17`; `Split.dc.html` changed only in the shared chrome (`de6c5d2`, `f8046e5`, `b0b3d17`); the new rules come from `EditorDetails.dc.html` cards 1 to 3. The Design reference moves there once User Story 4 is built
+**Design sync pending**: `b0b3d17`; `Split.dc.html` changed only in the shared chrome (`de6c5d2`, `f8046e5`, `b0b3d17`); the new rules come from `EditorDetails.dc.html` cards 1 to 3. User Story 4 is built from `e26a2e6`; the shared chrome stays pending
 
 **Screens**: `screens/Split.dc.html`; `screens/SettingsKeymap.dc.html` ("Split right"); from `e26a2e6` also `screens/EditorDetails.dc.html` (card 2, split by dragging a tab; card 3, the shared resize handle)
 
@@ -93,7 +93,7 @@ Part B. Each pane runs its own session: the chat streams and asks for approvals,
 
 ### User Story 4 - Editor groups: drag a tab to split, up to three (Priority: P2)
 
-*`EditorDetails.dc.html` card 2. Not built yet.*
+*`EditorDetails.dc.html` card 2. Built; see Deviations from the design.*
 
 The developer drags a file tab beside the chat to read both, or moves a tab into another group; each group has its own tab bar.
 
@@ -116,6 +116,7 @@ The developer drags a file tab beside the chat to read both, or moves a tab into
 - The session shown in a pane ends or is closed: the pane keeps showing its conversation, read-only once Done; the split stays.
 - The session shown in a pane is deleted: the pane reads "This session was removed."; the split stays. A terminal session whose terminal is gone reads "The session has ended."
 - Both panes on the same session: allowed; both show the same state.
+- A file opened from the Explorer, the palette or a link while another group shows it: it opens in the focused group too, as in VS Code; both tabs have their own caret and scroll over one text, an edit in either shows in both, saving either saves the file, and a changed tab closes without asking while the other stays open (US4).
 
 ## Requirements *(mandatory)*
 
@@ -163,6 +164,11 @@ To be filled in during implementation.
 | Key | Ctrl \ | Ctrl \ on macOS and Linux; a focused terminal keeps it on both (SIGQUIT) | Same rule as the other Ctrl chords (`020` R13) |
 | Pane chat | Conversation and composer | The chat's title row and chips (agent, folder, usage) are left out; the pane header shows the title, agent, folder and branch | As the design |
 | Same terminal in both panes | — | The focused pane shows the terminal, the other reads "Shown in the other pane." | A terminal view draws in one place |
+| Editor groups: which tabs move (US4, FR-012) | Any tab | Files, diffs and Git Graph move between groups; Chat, Terminal, Interactive Rebase and Settings stay in the main group | Chat and Terminal already split by session (User Story 1) and carry a session when dragged; a second place for them would show one session twice |
+| "Split right" in the tab bar (US4.5) | Opens a group | On a file, diff or Git Graph it opens a group on the right; on Chat, Terminal and the rest it opens the session split of User Story 1, as before; Ctrl \ does the same for the focused group | Both features use the one button and key |
+| Splitting down then right (US4) | A grid | The first split decides whether groups stand side by side or one above the other; later splits add along that direction | Three groups do not need a grid |
+| Middle drop zone (US4.1) | Says the tab moves into the group | "Drop to move here"; dropping on a group's tab bar does the same | — |
+| Saved groups (FR-014) | Groups, tabs and sizes | File tabs keep their group, the shown tab of each group, the direction, sizes and focus; diffs and Git Graph are not saved as open tabs, so a group holding only them is not restored | Open diffs are not saved today either |
 
 ## Success Criteria *(mandatory)*
 

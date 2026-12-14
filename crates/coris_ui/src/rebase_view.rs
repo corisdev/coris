@@ -1322,6 +1322,7 @@ impl Shell {
             };
             self.center = back;
         }
+        self.groups_follow(cx);
         cx.notify();
     }
 

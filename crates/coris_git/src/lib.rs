@@ -8,6 +8,7 @@
 //!
 //! No `git2` type appears in this crate's public API (constitution V).
 
+mod blame;
 mod branch;
 mod diff;
 mod graph;
@@ -24,6 +25,7 @@ mod worktree;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+pub use blame::{Blame, BlameCommit, age_ago, compact_age};
 pub use branch::{is_valid_branch_name, is_valid_tag_name};
 pub use diff::{diff_texts, hunk_patch, patch_text};
 pub use graph::GraphWalker;
@@ -446,6 +448,9 @@ pub enum GitError {
     /// The implementation does not offer this call (test doubles).
     #[error("not supported by this repository")]
     Unsupported,
+    /// Blame of a file the last commit does not have.
+    #[error("{} is not committed yet", .0.display())]
+    NotCommitted(PathBuf),
 }
 
 /// One repository in the workspace, as the git panel uses it.
@@ -564,6 +569,12 @@ pub trait Repository: Send + Sync {
     /// from `branch`'s. A fresh branch still at `into`'s tip is not merged;
     /// a name that does not resolve gives `false` (`014` R10).
     fn is_merged(&self, branch: &str, into: &str) -> Result<bool, GitError>;
+    /// Which commit last changed each line of `path` (relative to the
+    /// root); with `buffer`, of that unsaved text (`018` US8).
+    fn blame(&self, path: &Path, buffer: Option<&str>) -> Result<Blame, GitError> {
+        let _ = (path, buffer);
+        Err(GitError::Unsupported)
+    }
     /// `user.name` and `user.email` as Git would use them, and whether the
     /// repository sets them itself (`026`).
     fn identity(&self) -> Result<Identity, GitError> {
