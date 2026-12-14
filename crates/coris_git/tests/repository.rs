@@ -376,6 +376,63 @@ fn discard_restores_the_index_version() {
 }
 
 #[test]
+fn a_directory_stages_unstages_and_discards_as_a_whole() {
+    let f = Fixture::new();
+    f.write("src/a.txt", "1");
+    f.write("src/deep/b.txt", "1");
+    f.write("srcs.txt", "1");
+    f.commit_all("init");
+    f.write("src/a.txt", "2");
+    f.write("src/deep/b.txt", "2");
+    f.write("src/n.txt", "n");
+    f.write("srcs.txt", "2");
+
+    f.repo.stage(Path::new("src")).unwrap();
+    assert_eq!(
+        f.changes(),
+        vec![
+            change("src/a.txt", ChangeKind::Modified, true),
+            change("src/deep/b.txt", ChangeKind::Modified, true),
+            change("src/n.txt", ChangeKind::Added, true),
+            change("srcs.txt", ChangeKind::Modified, false),
+        ]
+    );
+
+    f.repo.unstage(Path::new("src")).unwrap();
+    assert_eq!(
+        f.changes(),
+        vec![
+            change("src/a.txt", ChangeKind::Modified, false),
+            change("src/deep/b.txt", ChangeKind::Modified, false),
+            change("src/n.txt", ChangeKind::Untracked, false),
+            change("srcs.txt", ChangeKind::Modified, false),
+        ]
+    );
+
+    // A sibling whose name only starts the same stays.
+    f.repo.discard(Path::new("src")).unwrap();
+    assert_eq!(f.read("src/a.txt"), "1");
+    assert_eq!(f.read("src/deep/b.txt"), "1");
+    assert!(!f.work.join("src/n.txt").exists());
+    assert_eq!(
+        f.changes(),
+        vec![change("srcs.txt", ChangeKind::Modified, false)]
+    );
+}
+
+#[test]
+fn a_directory_unstages_before_the_first_commit() {
+    let f = Fixture::new();
+    f.write("src/a.txt", "1");
+    f.repo.stage(Path::new("src")).unwrap();
+    f.repo.unstage(Path::new("src")).unwrap();
+    assert_eq!(
+        f.changes(),
+        vec![change("src/a.txt", ChangeKind::Untracked, false)]
+    );
+}
+
+#[test]
 fn unstage_all_and_discard_all_act_on_their_group() {
     let f = Fixture::new();
     f.write("a.txt", "1");

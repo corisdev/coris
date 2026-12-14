@@ -1165,8 +1165,15 @@ impl GitPanel {
         );
     }
 
-    /// Discard All Changes: asks first, naming every file of the Changes group.
-    fn discard_all(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Discard All Changes, or a folder's Discard Changes (`under`): asks
+    /// first, naming every file of the Changes group it reaches.
+    fn discard_all(
+        &mut self,
+        ix: usize,
+        under: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(status) = &self.repos[ix].status else {
             return;
         };
@@ -1174,6 +1181,7 @@ impl GitPanel {
             .changes
             .iter()
             .filter(|c| coris_git::group(c) == Group::Unstaged)
+            .filter(|c| under.as_ref().is_none_or(|dir| c.path.starts_with(dir)))
             .map(|c| file_name(&c.path).into())
             .collect();
         if names.is_empty() {
@@ -1183,7 +1191,8 @@ impl GitPanel {
         let files = if count == 1 { "file" } else { "files" };
         let this = cx.entity().downgrade();
         let on_confirm = Rc::new(move |window: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| this.run(ix, Op::DiscardAll, window, cx))
+            let op = under.clone().map_or(Op::DiscardAll, Op::Discard);
+            this.update(cx, |this, cx| this.run(ix, op, window, cx))
                 .ok();
         });
         dialog::destructive(
@@ -1807,6 +1816,7 @@ impl GitPanel {
             }
             Row::Dir { label, path, depth } => {
                 let last = label.rsplit(" / ").next().unwrap_or(&label).to_owned();
+                let actions = self.dir_actions(ix, name, group, &path, cx);
                 let key = path;
                 compact()
                     .id(id(format!("dir-{name}-{}-{label}", group_slug(group))))
@@ -1816,6 +1826,7 @@ impl GitPanel {
                     .hover(|style| style.bg(color(theme::ELEVATED)))
                     .role(Role::TreeItem)
                     .aria_label(label.clone())
+                    .group(CHANGE_ROW)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.toggle_collapsed(ix, group, key.clone(), cx)
                     }))
@@ -1823,6 +1834,7 @@ impl GitPanel {
                     .child(icons::material(icons::folder_icon(&last, open)))
                     .child(div().min_w_0().truncate().child(label))
                     .child(div().flex_1())
+                    .child(actions)
                     // A folder holding changes: a dot in the letters' column.
                     .child(
                         div()
@@ -1898,7 +1910,7 @@ impl GitPanel {
                         Codicon::Discard,
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.discard_all(ix, window, cx)
+                        this.discard_all(ix, None, window, cx)
                     }))
                     .test_support(),
                 )
@@ -1954,6 +1966,65 @@ impl GitPanel {
                     }))
                     .test_support(),
                 ),
+        }
+    }
+
+    /// A folder's actions in tree view, shown while the pointer is on it:
+    /// Discard Changes and Stage Changes under Changes, Unstage Changes
+    /// under Staged Changes, for every file below it.
+    fn dir_actions(
+        &self,
+        ix: usize,
+        name: &str,
+        group: Group,
+        dir: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let path: PathBuf = dir.split('/').collect();
+        let slug = format!("{name}-{dir}");
+        let button = |element: &str, label: &'static str, glyph: Codicon| {
+            icon_button(
+                id(format!("{element}-dir-{slug}")),
+                label,
+                small_icon(glyph, theme::MUTED),
+            )
+        };
+        let actions = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .opacity(0.)
+            .group_hover(CHANGE_ROW, |style| style.opacity(1.));
+        match group {
+            Group::Merge => actions,
+            Group::Unstaged => {
+                let target = path.clone();
+                actions
+                    .child(
+                        button("discard", "Discard Changes", Codicon::Discard)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.discard_all(ix, Some(target.clone()), window, cx);
+                            }))
+                            .test_support(),
+                    )
+                    .child(
+                        button("stage", "Stage Changes", Codicon::Add)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.run(ix, Op::Stage(path.clone()), window, cx);
+                            }))
+                            .test_support(),
+                    )
+            }
+            Group::Staged => actions.child(
+                button("unstage", "Unstage Changes", Codicon::Remove)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.run(ix, Op::Unstage(path.clone()), window, cx);
+                    }))
+                    .test_support(),
+            ),
         }
     }
 
@@ -2465,6 +2536,38 @@ pub(crate) mod tests {
         assert_eq!(label(cx, window, "group-api-staged"), "Staged Changes 5");
         assert_eq!(label(cx, window, "group-api-merge"), "Merge Changes 1");
         assert!(present(cx, window, "file-api-merge-src/routes/mod.rs"));
+    }
+
+    /// A folder of the tree view stages, unstages and discards every file
+    /// below it; Discard asks first.
+    #[gpui_kit::test]
+    fn folders_stage_unstage_and_discard_their_files(cx: &mut TestAppContext) {
+        let (window, _) = open_sample(cx);
+        assert_eq!(label(cx, window, "stage-dir-api-src"), "Stage Changes");
+        // Staged Changes holds `src / routes`; it only unstages.
+        assert!(present(cx, window, "unstage-dir-api-src/routes"));
+        assert!(!present(cx, window, "discard-dir-api-src/routes"));
+
+        click(cx, window, "unstage-dir-api-src/routes");
+        assert!(!present(cx, window, "group-api-staged"));
+        assert!(present(cx, window, "file-api-changes-src/routes/orders.rs"));
+        assert!(present(
+            cx,
+            window,
+            "file-api-changes-src/routes/payments.rs"
+        ));
+
+        click(cx, window, "stage-dir-api-src");
+        assert_eq!(label(cx, window, "group-api-staged"), "Staged Changes 3");
+        assert_eq!(label(cx, window, "group-api-changes"), "Changes 2");
+        // The conflicted file below it stays in Merge Changes.
+        assert!(present(cx, window, "file-api-merge-src/routes/mod.rs"));
+
+        click(cx, window, "discard-dir-api-tests");
+        assert!(present(cx, window, "dialog"));
+        click(cx, window, "dialog-confirm");
+        assert!(!present(cx, window, "file-api-changes-tests/refund.rs"));
+        assert_eq!(label(cx, window, "group-api-changes"), "Changes 1");
     }
 
     #[gpui_kit::test]

@@ -471,8 +471,9 @@ pub trait Repository: Send + Sync {
     fn unstage(&self, path: &Path) -> Result<(), GitError>;
     /// Stages every unstaged and untracked change; conflicted files are left alone.
     fn stage_all(&self) -> Result<(), GitError>;
-    /// Discards the unstaged side of `path`: a tracked file goes back to its
-    /// index version, an untracked file is deleted. Staged changes are kept.
+    /// Discards the unstaged side of `path`, a file or a directory of the
+    /// tree view: tracked files go back to their index version, untracked
+    /// files are deleted. Staged changes are kept.
     fn discard(&self, path: &Path) -> Result<(), GitError>;
     /// Unstages every staged change (Unstage All Changes).
     fn unstage_all(&self) -> Result<(), GitError> {

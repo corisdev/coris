@@ -157,11 +157,20 @@ impl GitRepository {
 
     /// The paths of one group, NUL-separated for `--pathspec-from-file`, and
     /// the untracked ones among them.
-    fn group_paths(&self, wanted: Group) -> Result<(Vec<u8>, Vec<PathBuf>), GitError> {
+    /// The changes of group `wanted` (under directory or file `under` when
+    /// given): the tracked ones NUL-separated for `--pathspec-from-file`,
+    /// the untracked ones apart.
+    fn group_paths(
+        &self,
+        wanted: Group,
+        under: Option<&Path>,
+    ) -> Result<(Vec<u8>, Vec<PathBuf>), GitError> {
         let mut paths: Vec<u8> = Vec::new();
         let mut untracked = Vec::new();
         for change in self.status()?.changes {
-            if crate::group(&change) != wanted {
+            if crate::group(&change) != wanted
+                || under.is_some_and(|under| !change.path.starts_with(under))
+            {
                 continue;
             }
             if change.kind == ChangeKind::Untracked {
@@ -172,6 +181,26 @@ impl GitRepository {
             }
         }
         Ok((paths, untracked))
+    }
+
+    /// Tracked files go back to their index version; untracked ones are
+    /// deleted. Staged changes are kept.
+    fn discard_paths(&self, tracked: Vec<u8>, untracked: Vec<PathBuf>) -> Result<(), GitError> {
+        if !tracked.is_empty() {
+            self.run_git(
+                &["restore", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                Some(&tracked),
+            )?;
+        }
+        if !untracked.is_empty() {
+            let mut args: Vec<OsString> = ["clean", "-f", "-q", "--"]
+                .iter()
+                .map(OsString::from)
+                .collect();
+            args.extend(untracked.into_iter().map(PathBuf::into_os_string));
+            self.run_git(&args, None)?;
+        }
+        Ok(())
     }
 
     fn head_is_unborn(&self) -> Result<bool, GitError> {
@@ -411,7 +440,8 @@ impl Repository for GitRepository {
 
     fn unstage(&self, path: &Path) -> Result<(), GitError> {
         if self.head_is_unborn()? {
-            self.run_on_path(&["rm", "--cached", "-q"], path)
+            // `-r`: the path may be a directory of the tree view.
+            self.run_on_path(&["rm", "--cached", "-r", "-q"], path)
         } else {
             self.run_on_path(&["restore", "--staged"], path)
         }
@@ -438,20 +468,12 @@ impl Repository for GitRepository {
 
     fn discard(&self, path: &Path) -> Result<(), GitError> {
         inside(path)?;
-        let untracked = self
-            .status()?
-            .changes
-            .iter()
-            .any(|c| c.path == path && c.kind == ChangeKind::Untracked);
-        if untracked {
-            self.run_on_path(&["clean", "-f", "-q"], path)
-        } else {
-            self.run_on_path(&["restore"], path)
-        }
+        let (tracked, untracked) = self.group_paths(Group::Unstaged, Some(path))?;
+        self.discard_paths(tracked, untracked)
     }
 
     fn unstage_all(&self) -> Result<(), GitError> {
-        let (paths, _) = self.group_paths(Group::Staged)?;
+        let (paths, _) = self.group_paths(Group::Staged, None)?;
         if paths.is_empty() {
             return Ok(());
         }
@@ -475,22 +497,8 @@ impl Repository for GitRepository {
     }
 
     fn discard_all(&self) -> Result<(), GitError> {
-        let (tracked, untracked) = self.group_paths(Group::Unstaged)?;
-        if !tracked.is_empty() {
-            self.run_git(
-                &["restore", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                Some(&tracked),
-            )?;
-        }
-        if !untracked.is_empty() {
-            let mut args: Vec<OsString> = ["clean", "-f", "-q", "--"]
-                .iter()
-                .map(OsString::from)
-                .collect();
-            args.extend(untracked.into_iter().map(PathBuf::into_os_string));
-            self.run_git(&args, None)?;
-        }
-        Ok(())
+        let (tracked, untracked) = self.group_paths(Group::Unstaged, None)?;
+        self.discard_paths(tracked, untracked)
     }
 
     fn stash(&self, scope: StashScope, message: Option<&str>) -> Result<(), GitError> {
