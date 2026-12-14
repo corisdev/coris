@@ -8,7 +8,7 @@
 
 **Input**: Cards 5 (Draft the commit message) and 6 (Draft the pull request) of the AgentFlow board. Depends on `027-agent-sessions` (agent registry, adapter processes, sessions and worktrees), `004-git-panel` and `021-source-control-review` (the commit box, the trust check, the error dialog), `005-git-graph` and `023-graph-git-operations` (the commit menu), `026-settings-git` (Pull request creation), `007-settings` (the Agents section) and `008-command-palette`.
 
-**Design reference**: `corisdev/coris-design` @ `b0b3d17`
+**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/AgentFlow.dc.html` (cards 5, 6), plus `screens/SourceControl.dc.html` (commit box), `screens/Settings.dc.html` (Agents), `screens/SettingsGit.dc.html` (Pull request creation) and `screens/MenuBar.dc.html` (Git › Draft Commit Message, Create Pull Request…)
 

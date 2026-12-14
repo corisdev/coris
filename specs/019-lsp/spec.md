@@ -8,9 +8,9 @@
 
 **Input**: User description: "Lãy lập spec cho tính năng tích hợp LSP để view file - hãy học Zed" (write the spec for integrating language servers into the file view, learning from Zed). Milestone M2 of `docs/ARCHITECTURE.md`, part 3 of 3, after the editor (`018-editor`) and workspace search (`010-search`).
 
-**Design reference**: `corisdev/coris-design` @ `caee77e`
+**Design reference**: `corisdev/coris-design` @ `dae88b2` (synced 2026-12-14 from `caee77e`: `2a56330` replaces the status bar's "rust-analyzer on for api" text with a language server item and its menu, User Story 1 scenarios 4, 5, 7 and 10–14)
 
-**Screens**: `screens/Main.dc.html` (error line and inline message in the code, PROBLEMS panel, LSP chips on Files roots, status bar counts and server label, path bar symbol), `screens/Notifications.dc.html` (the "rust-analyzer on for api" status), `screens/Dialogs.dc.html` (the warning before turning on language servers for a folder that is not trusted), `screens/CommandPalette.dc.html` (the "Language servers: turn off for api" command)
+**Screens**: `screens/Main.dc.html` (error line and inline message in the code, PROBLEMS panel, LSP chips on Files roots, status bar counts, the language server item and its menu, path bar symbol), `screens/Notifications.dc.html` and `screens/Search.dc.html` (the same item, static), `screens/Dialogs.dc.html` (the warning before turning on language servers for a folder that is not trusted), `screens/CommandPalette.dc.html` (the "Language servers: turn off for api" command)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -34,7 +34,7 @@ What Coris takes from Zed (behaviour, not code):
 | Find all references (Shift F12) as one list of excerpts | User Story 5 |
 | Go back / go forward through jumps (Ctrl - / Ctrl Shift -) | User Story 5 |
 | Breadcrumbs ending with the symbol at the cursor | User Story 6 |
-| Status bar language server status, progress messages ("indexing"), restart command | User Story 1 |
+| Status bar language server status, progress messages ("indexing"), restart command; the language server menu (per server: logs, restart, stop) | User Story 1 |
 | Servers fetched from their releases on first use and kept up to date; a program already installed by the user is preferred | User Story 7 |
 | Custom language servers declared in settings | User Story 7 |
 | Completion menu as you type, with docs beside it | User Story 8 |
@@ -63,23 +63,29 @@ Not part of this feature:
 
 ### User Story 1 - Turn language servers on for a folder (Priority: P1)
 
-The developer trusts the `api` folder and wants rust-analyzer to help them read it. They press the "LSP off" chip on the `api` root in Files (or the status bar entry, or "Turn on for api" in the PROBLEMS panel). The chip turns to "LSP on", the status bar reads "rust-analyzer on for api", and while the server indexes it shows its progress.
+The developer trusts the `api` folder and wants rust-analyzer to help them read it. They press the "LSP off" chip on the `api` root in Files (or Start beside `api` in the status bar's language server menu, or "Turn on for api" in the PROBLEMS panel). The chip turns to "LSP on", the status bar shows "Starting rust-analyzer…" with a spinner, then a green lightning icon and "1".
 
 **Why this priority**: A language server runs code from the folder (build scripts, proc macros), so nothing else in this feature may happen until the user opts in (constitution III). Every other story needs a running server.
 
-**Independent Test**: Open a Rust folder with servers off; check that no server process exists. Press the chip, accept the warning, and see the server start, its progress, and "rust-analyzer on for api". Press it again; the process is gone.
+**Independent Test**: Open a Rust folder with servers off; check that no server process exists. Press the chip, accept the warning, and see the server start, its progress, and the status bar item count it. Press it again; the process is gone.
 
 **Acceptance Scenarios**:
 
 1. **Given** a folder whose resolved settings turn language servers off (the default), **When** it is opened and files in it are opened, **Then** no server process is started for it.
-2. **Given** the Files chip, the status bar entry, the "Turn on for api" link in the PROBLEMS panel or the palette command "Language servers: turn on/off for <folder>", **When** the user uses any of them, **Then** that folder's master switch flips, `<folder>/.coris/settings.toml` is written with `[lsp] enabled = true|false` (other content of the file kept), and every place that shows the state follows.
+2. **Given** the Files chip, the folder's Start / Stop button in the status bar's language server menu, the "Turn on for api" link in the PROBLEMS panel or the palette command "Language servers: turn on/off for <folder>", **When** the user uses any of them, **Then** that folder's master switch flips, `<folder>/.coris/settings.toml` is written with `[lsp] enabled = true|false` (other content of the file kept), and every place that shows the state follows.
 3. **Given** a folder that is not trusted, **When** the user turns its servers on, **Then** the warning dialog of `Dialogs.dc.html` asks first; Cancel leaves everything off and writes nothing, confirming turns them on and does not by itself mark the folder trusted.
-4. **Given** servers turned on, **When** a file of a language with a known server is open in that folder (or opens later), **Then** that server starts for the folder, at most one per folder and server, and the status bar shows "<server> on for <folder>" for the folder of the active file with a `success` dot.
-5. **Given** a starting server that reports progress, **When** the status bar renders, **Then** it shows the server's own progress message (for example "rust-analyzer: indexing 34/120") until the work ends.
+4. **Given** servers turned on, **When** a file of a language with a known server is open in that folder (or opens later), **Then** that server starts for the folder, at most one per folder and server, and the status bar's language server item (design `2a56330`) shows a lightning icon (14 px) and the number of running servers in the workspace: `success` when some run, `muted` grey when none run; its tooltip reads "N language servers running in <workspace>".
+5. **Given** a starting server, **When** the status bar renders, **Then** a spinner and "Starting <server>…" (`muted`) stand before the icon, which turns `warning` yellow; once the server reports progress, its own message replaces the text (for example "rust-analyzer: indexing 34/120") until the work ends.
 6. **Given** servers turned off, or `[lsp.servers.<name>] enabled = false` written by hand, **When** the setting changes on disk or from a switch, **Then** the affected servers stop within 2 seconds, their diagnostics disappear, and no restart of the app is needed.
-7. **Given** a server program that cannot be found or fetched (User Story 7), or exits at start, **When** it fails, **Then** the status bar shows "<server> failed for <folder>" with a `danger` dot, and pressing it shows the reason and a Restart action; nothing is retried in a loop.
+7. **Given** a server program that cannot be found or fetched (User Story 7), or exits at start, **When** it fails, **Then** its row in the language server menu (scenario 11) has a `danger` dot and "Failed", its submenu shows the reason and Restart Server, and the status bar icon is `danger` until no server has failed; nothing is retried in a loop.
 8. **Given** a running server that crashes, **When** it exits unexpectedly, **Then** it is restarted once automatically with the open buffers sent again; a second crash within 1 minute leaves it in the failed state of scenario 7.
 9. **Given** the palette, **When** the user runs "Language servers: restart for <folder>", **Then** that folder's servers stop and start again and their diagnostics are rebuilt.
+
+10. **Given** the status bar's language server item, **When** the user presses it, **Then** a menu (380 wide, `elevated` background, `border` outline, radius 8) opens above the status bar, right-aligned with the item, headed "LANGUAGE SERVERS · <workspace>"; a click outside or Escape closes it.
+11. **Given** the menu, **When** it renders, **Then** each workspace folder has a 28-high row: its name (600 weight), its language in `muted`, then on the right "N of M running" (" · 1 starting" while one starts) or "Stopped", and a Stop / Start button (20 high, `border` outline, tooltip "Stop the language servers of <folder>"); under it, one 26-high row per server the folder would run, indented 22, with a 7 px status dot (`success` running, `warning` starting, grey stopped), the server name, "Starting…" or "Stopped" when not running, and a "›".
+12. **Given** a folder's Stop / Start button, **When** pressed, **Then** it does what the folder's Files chip and its switch in Settings › Language servers do (scenario 2): the three always show the same state.
+13. **Given** a server row, **When** pressed, **Then** a 210-wide submenu opens to its left: its state ("Running · 4 min", "Starting…", "Stopped", "Failed: <reason>"), a separator, View Logs (the server's stderr and protocol log in a read-only editor tab), Restart Server, and Stop Server (Start Server when stopped). Stopping one server lasts until it is started again or Coris restarts; it does not write settings. Starting a server of a stopped folder turns the folder on first (scenario 2, with scenario 3's warning when not trusted).
+14. **Given** the end of the menu, **When** it renders, **Then** after a separator come Restart All Servers and Stop All Servers (every folder of the workspace, as scenario 9 and scenario 12 per folder), and after another separator "Language Server Settings…", which opens Settings at Language servers (`007-settings`).
 
 ---
 
@@ -220,7 +226,7 @@ The developer types `order.` and a menu lists the fields and methods of `Order`;
 ### Edge Cases
 
 - A file that belongs to two workspace folders (nested roots) is handled by the server of the innermost folder only, so its diagnostics are not doubled.
-- A folder with no known server for its files: its chip still switches the setting, the status bar reads "No language server for <folder>", and nothing starts.
+- A folder with no known server for its files: its chip still switches the setting, its row in the language server menu reads "No language server" with no server rows, and nothing starts.
 - Two folders in one workspace that both turn servers on get two separate server processes, one per folder, as `docs/ARCHITECTURE.md` keys them.
 - A file opened, edited and closed without saving: the server is told the file is closed and goes back to the disk text, so its diagnostics follow the disk again.
 - A file that an agent or another tool changes on disk while it is open and clean: the reloaded text (`018-editor`, User Story 4) is sent to the server like an edit; files not open that change on disk are reported to the server as changed, created or deleted.
@@ -236,11 +242,11 @@ The developer types `order.` and a menu lists the fields and methods of `Order`;
 ### Functional Requirements
 
 - **FR-001**: A language server MUST start only for a folder whose resolved settings turn it on (`[lsp] enabled` and the server not disabled); the default is off, and opening a folder, a file, the palette or the PROBLEMS panel MUST NOT start one (constitution III).
-- **FR-002**: The Files chip, the status bar entry, the PROBLEMS panel link and a palette command MUST each switch a folder's language servers, writing only the `[lsp] enabled` key of `<folder>/.coris/settings.toml` and keeping the rest of the file.
+- **FR-002**: The Files chip, the folder's button in the status bar's language server menu, the PROBLEMS panel link and a palette command MUST each switch a folder's language servers, writing only the `[lsp] enabled` key of `<folder>/.coris/settings.toml` and keeping the rest of the file.
 - **FR-003**: Turning servers on for a folder that is not trusted MUST show the warning dialog first and MUST do nothing on Cancel.
 - **FR-004**: Settings changes (from a switch or from the file on disk) MUST start or stop the affected servers within 2 seconds without restarting the app.
 - **FR-005**: There MUST be at most one process per (folder, server); a file MUST be served by the server of the innermost folder that holds it.
-- **FR-006**: Each server's state (off, starting with progress, running, failed with a reason) MUST be shown in the status bar for the folder of the active file; a failed server MUST offer Restart, a crashed server MUST be restarted once automatically, and no server MUST be restarted more than once per minute without the user asking.
+- **FR-006**: Each server's state (off, starting with progress, running, failed with a reason) MUST be shown in the status bar's language server item and its menu, for every folder of the workspace (User Story 1, scenarios 4, 5, 10–14); a failed server MUST offer Restart, a crashed server MUST be restarted once automatically, and no server MUST be restarted more than once per minute without the user asking.
 - **FR-007**: Open buffers MUST be kept in step with the server as the user types, saves, reloads and closes, and files that change on disk MUST be reported, so every answer reflects the text on screen.
 - **FR-008**: Diagnostics MUST be drawn in the editor (underline by severity, error tint and bar, end-of-line message, gutter mark) and MUST move with edits until replaced.
 - **FR-009**: F8 and Shift F8 MUST move to the next and previous diagnostic in the file.
@@ -283,7 +289,7 @@ The developer types `order.` and a menu lists the fields and methods of `Order`;
 - **SC-005**: A hover popover appears within 100 ms after the server answers, and never for a position the mouse has left.
 - **SC-006**: In a Rust test folder, F12 lands on the correct definition and Shift F12 lists every reference for 100% of a fixed set of symbols covering functions, types, methods and modules across files.
 - **SC-007**: A server that crashes, hangs or is missing never freezes the window; the user can keep editing and saving in every such test.
-- **SC-008**: Compared with `Main.dc.html` @ `caee77e` at 1440×900 with servers on, the error line, inline message, PROBLEMS panel, status bar counts and path bar symbol match in position, size and colour.
+- **SC-008**: Compared with `Main.dc.html` @ `dae88b2` at 1440×900 with servers on, the error line, inline message, PROBLEMS panel, status bar counts, language server item and menu, and path bar symbol match in position, size and colour.
 - **SC-009**: On a machine with no server installed, turning servers on for a Rust folder leads to a running server with no other step from the user, and later starts need no download, in every test run.
 - **SC-010**: A downloaded file whose checksum does not match is never run, in 100% of test runs.
 - **SC-011**: The completion menu appears within 100 ms after the server answers, and filtering it as the user types takes under 16 ms for 1,000 items.
@@ -306,6 +312,5 @@ The developer types `order.` and a menu lists the fields and methods of `Order`;
 |---|---|---|
 | "Send to agent" on a problem row | Drawn, does nothing | Agent sessions are M3/M6. |
 | Green bar of agent-added lines and its legend | Not drawn | Needs agent edits (M6); not a language server feature. |
-| Toast "rust-analyzer on for api" in Notifications | The status bar shows it; no toast | Toasts are `013-dialogs`; this feature uses the status bar the design also shows. |
 | Settings › Language servers section | Not built here | `007-settings`, Part B; it uses the same switch and server state. |
 | Hover popover, definition list, references title, failure state, download progress, completion menu | Not in the design | Reuse earlier popover, menu, Search tab and banner styles (FR-020). |

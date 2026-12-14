@@ -10,7 +10,7 @@
 
 **Design reference**: `corisdev/coris-design` @ `0a29a70`
 
-**Design sync pending**: `b0b3d17` (title bar after `de6c5d2` and `b0b3d17`, Tasks and Timeline icons `51bedab`, panel resizing `EditorDetails.dc.html` card 3 from `e26a2e6`); the Design reference moves there once User Stories 5 and 6 are built
+**Design sync pending**: `dae88b2` (title bar after `de6c5d2`, `b0b3d17`, `2a56330`, `10401d7` and `dae88b2`: no logo, no menu labels, no counters; Tasks and Timeline icons `51bedab`; panel resizing `EditorDetails.dc.html` card 3 from `e26a2e6`); the Design reference moves there once User Story 5 is built
 
 **Screens**: `screens/Main.dc.html`, `screens/Tokens.dc.html`; from `b0b3d17` also `screens/EditorDetails.dc.html` (card 3, resizing the panels)
 
@@ -30,7 +30,7 @@ A developer starts Coris and sees the three-column workspace: sessions on the le
 
 1. **Given** the application starts, **When** the window appears, **Then** it shows a title bar 40 high, a left sidebar 264 wide, a center column, a right sidebar 320 wide and a status bar 26 high.
 2. **Given** the window, **When** its colors are compared with the token table, **Then** the center uses `background`, the sidebars, title bar and status bar use `panel`, and dividers use `border`.
-3. **Given** the title bar, **When** the user looks at its left edge, **Then** it shows the Coris mark at 22 px followed by the workspace name.
+3. ~~**Given** the title bar, **When** the user looks at its left edge, **Then** it shows the Coris mark at 22 px followed by the workspace name.~~ Replaced by design `10401d7`: the title bar starts with empty space (room for the window controls on macOS); the mark stays on Welcome and the Brand boards, and the workspace name is in the command center (User Story 5).
 4. **Given** the window is resized wider or narrower, **When** the width changes, **Then** the sidebars keep their widths and the center column takes the difference.
 
 ---
@@ -82,21 +82,21 @@ The right sidebar has three tabs. Files shows a tree, Changes shows the git pane
 2. **Given** the Files tab, **When** it renders, **Then** it shows the placeholder tree with folders before files.
 3. **Given** the Changes tab, **When** it renders, **Then** it shows the placeholder change list. The per-repository blocks and the Branches / Remotes / Stashes / Tags panel are a later feature.
 
-### User Story 5 - The title bar and the right icon bar of design `b0b3d17` (Priority: P2)
+### User Story 5 - The title bar and the right icon bar of design `dae88b2` (Priority: P2)
 
 *Not built yet. This story places the regions; what they do belongs to the specs named in each scenario.*
 
-The title bar drops the workspace chip and the "Jump to…" field: from left to right it holds the mark, the menu labels, the command center in the middle and the counters on the right. The right sidebar's icon bar gains Tasks and Timeline.
+The title bar drops the workspace chip, the "Jump to…" field, the mark (`10401d7`), the menu labels (`2a56330`, the menus are the operating system's, `035-menu-bar`) and the counters (`dae88b2`, now in the Sessions header, `012-main-window-controls`): it holds only the command center in the middle and the Settings button on the right, after the two sidebar buttons of User Story 6. The right sidebar's icon bar gains Tasks and Timeline.
 
 **Why this priority**: Every screen of the design now has this frame; the specs that fill it need their slots.
 
-**Independent Test**: At 1440×900 on Linux, the title bar shows the mark, nine menu labels, the command center centred in the window, and the counters; at 1000 wide the labels fold into one ☰ button; the right icon bar has five icons in the design's order.
+**Independent Test**: At 1440×900 on Linux and macOS, the title bar shows empty space on the left, the command center centred in the window, the two sidebar buttons and Settings on the right, and nothing else; the right icon bar has five icons in the design's order.
 
 **Acceptance Scenarios**:
 
-1. **Given** the title bar on Windows or Linux, **When** it renders, **Then** it shows the mark, then the labels File, Edit, Selection, View, Go, Session, Git, Terminal, Help (12.5 px, `foreground`, padding 4 × 7, radius 5), then the command center centred in the window, then the counters of `012-main-window-controls`; the menus themselves are `035-menu-bar`'s.
-2. **Given** a window narrower than 1100 px on Windows or Linux, **When** the title bar renders, **Then** the labels fold into one ☰ button (`035-menu-bar`).
-3. **Given** macOS, **When** the title bar renders, **Then** it has no menu labels (the menus are in the system menu bar) and keeps the system window buttons as today.
+1. **Given** the title bar on any platform, **When** it renders, **Then** it shows no mark, no menu labels and no counters: empty space on the left, the command center centred in the window, then the sidebar buttons (User Story 6) and the Settings button on the right.
+2. ~~**Given** a window narrower than 1100 px on Windows or Linux, **When** the title bar renders, **Then** the labels fold into one ☰ button (`035-menu-bar`).~~ Removed by design `2a56330`: no menus are drawn in the title bar.
+3. **Given** macOS, **When** the title bar renders, **Then** it keeps the system window buttons in the empty space on the left (the menus are in the system menu bar, `035-menu-bar`).
 4. **Given** the command center, **When** it renders, **Then** it is Go Back and Go Forward (26 × 26 icon buttons) and a 420-wide, 26-high box with a search icon and the name of the open folder or workspace ("<name> (Workspace)"), centred; its behavior is `008-command-palette`'s. The workspace chip and the "Ctrl K" hint are gone.
 5. **Given** the right sidebar's icon bar, **When** it renders, **Then** it holds Explorer, Search, Source Control, Tasks (play in a square) and Timeline (clock with an arrow), in that order; Tasks opens `033-tasks` and Timeline `034-timeline`.
 
@@ -139,7 +139,7 @@ The developer drags the border between the sessions sidebar and the center, or b
 - **FR-006**: Tab selection in the center column and in the right sidebar MUST work. Every other control renders but has no effect.
 - **FR-007**: No agent, git, language server, terminal or file-system work is started by this feature.
 - **FR-008**: No new dependency is added. A design detail that the current component library cannot express is built as the nearest equivalent and recorded under "Deviations from the design".
-- **FR-009**: (design `b0b3d17`) The title bar MUST NOT show the workspace chip; the workspace name lives in the command center.
+- **FR-009**: (design `b0b3d17`, `2a56330`, `10401d7`, `dae88b2`) The title bar MUST NOT show the workspace chip, the mark, menu labels or the running and needs-you counters; the workspace name lives in the command center and the counters in the Sessions header (`012-main-window-controls`).
 - **FR-010**: (design `b0b3d17`) Panel widths MUST be saved per workspace with the workspace's state, not in a settings layer.
 - **FR-011**: (design `b0b3d17`) A sidebar closed by dragging MUST reopen at its last width from its toggle or its view's command.
 

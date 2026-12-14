@@ -8,7 +8,7 @@
 
 **Input**: The chat details of `ChatDetails.dc.html` cards 1–7 and 9 (message toolbar and time, the finished turn's header and footer, Edit in a new session, Quote from a selection, long sent messages collapsed, attachments, skills anywhere in the message, sending at once with Retry, the session "⋯" menu) and three cards of `AgentFlow.dc.html`: 1 (queue and steer), 8 (context compacted) and 9 (mentions beyond files). Builds on `027-agent-sessions` (sessions, transcript, composer, commands menu, status line, usage popover, Done flag). Card 8 of `ChatDetails.dc.html` (the status line follows the tool) is already a requirement of `027-agent-sessions` (User Story 2, scenario 7) and is not repeated here.
 
-**Design reference**: `corisdev/coris-design` @ `b0b3d17`
+**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/ChatDetails.dc.html` (cards 1–7, 9); `screens/AgentFlow.dc.html` (cards 1, 8, 9)
 

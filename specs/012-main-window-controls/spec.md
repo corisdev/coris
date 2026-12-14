@@ -35,7 +35,7 @@ A developer reads a pending request in the chat, sees the exact command, and all
 2. **Given** the card, **When** the user presses Allow once or Always allow, **Then** the card is replaced by a 32-high result row with a `success` check, "Run", the command in `muted` and its outcome on the right, followed by the agent's next message.
 3. **Given** the card, **When** the user presses Deny, **Then** it is replaced by a row with a `danger` cross, "Denied", the command and an Undo button, followed by the agent's reply.
 4. **Given** a denied request in Part A, **When** the user presses Undo, **Then** the card returns to pending.
-5. **Given** the sessions sidebar and the title bar, **When** a request is pending, **Then** the session row shows the "Approve" chip and the title bar's "N needs approval" counter includes it; when it is decided, both update.
+5. **Given** the sessions sidebar and the title bar, **When** a request is pending, **Then** the session row shows the "Approve" chip and the Sessions header's "N needs you" pill includes it (`027` User Story 9; the title bar until `dae88b2`); when it is decided, both update.
 6. **Given** Always allow, **When** the user presses it, **Then** an Allow command rule for the command's prefix (`<prefix> *`) is added to Settings › Permissions › Command rules (`015-settings-permissions`), scoped to the session's folder as the design's rules show ("cargo test *" · api), where the user can see and remove it.
 7. **Given** a pending request that has focus, **When** the user presses Ctrl Enter or Ctrl Backspace (default keymap, `017-settings-keymap`), **Then** the request is allowed once or denied.
 
@@ -108,7 +108,7 @@ The developer sees the workspace's name and size, how many agents run and how ma
 **Acceptance Scenarios**:
 
 1. ~~**Given** the title bar, **When** it renders, **Then** the workspace chip (26 high) shows the workspace name in `foreground-bright` and "workspace · N folders ▾" in `muted`.~~ Removed by design `de6c5d2`: the workspace name is in the command center (`008-command-palette`, User Story 4) and the workspace actions in the File menu (`035-menu-bar`).
-2. **Given** sessions running and waiting, **When** the title bar renders, **Then** it shows "N agents running" with an `agent` dot and "N needs approval" with `approval-border` and `agent` text.
+2. ~~**Given** sessions running and waiting, **When** the title bar renders, **Then** it shows "N agents running" with an `agent` dot and "N needs approval" with `approval-border` and `agent` text.~~ Moved by design `dae88b2` to the Sessions header ("● N" and "N needs you"), `027-agent-sessions` User Story 9.
 3. **Given** the AGENTS block at the bottom of the sessions sidebar, **When** the user presses "+ Add", **Then** Settings opens at the Agents section.
 4. **Given** the Files tab, **When** the user presses "+ Add folder to workspace", **Then** the system folder dialog opens, and the chosen folder is added to the workspace as `001-app-shell` User Story 2 requires: it appears in the Files tab, the sessions sidebar and the Changes tab.
 
@@ -148,10 +148,10 @@ Part B. The file tab edits the file and marks the lines the agent added.
 
 ### Edge Cases
 
-- A workspace with no sessions: both title bar counters are hidden.
+- A workspace with no sessions: both Sessions header counts are hidden.
 - A folder whose language has no known server: its Files chip reads "LSP off" and the switch explains there is nothing to start.
 - A permission request that arrives while the user types: the card appears in the conversation; focus stays in the composer.
-- A permission request for a session not on screen: the session row's Approve chip and the title bar counter show it, and the "agent permission from another session" dialog of `Dialogs.dc.html` opens (agent-colored frame, the session and folder, the command, "Open session", Deny, Allow once as the default). When Coris is in the background, Settings › General "An agent needs approval" decides whether a system notification is sent (`014-settings-general`).
+- A permission request for a session not on screen: the session row's Approve chip and the Sessions header's "needs you" pill show it, and the "agent permission from another session" dialog of `Dialogs.dc.html` opens (agent-colored frame, the session and folder, the command, "Open session", Deny, Allow once as the default). When Coris is in the background, Settings › General "An agent needs approval" decides whether a system notification is sent (`014-settings-general`).
 - An attached file that is deleted before sending: its chip says it is missing and the message sends without it.
 - Long commands in the permission card wrap inside the code block rather than widening the card.
 
@@ -175,7 +175,7 @@ Part B. The file tab edits the file and marks the lines the agent added.
 - **FR-009**: The agent menu MUST list the agent registry with each agent's installed state, found without running it.
 - **FR-010**: The language server switches MUST write the folder setting through `coris_settings`, and `coris_lsp` MUST start or stop that folder's servers without restarting Coris.
 - **FR-011**: Diagnostics, their counts and the error tint MUST come from `coris_lsp` for the open file's folder only.
-- **FR-012**: The title bar counters MUST count the workspace's running sessions and pending permission requests.
+- **FR-012**: The Sessions header counts (title bar until design `dae88b2`) MUST count the workspace's running sessions and pending permission requests.
 - **FR-013**: The Terminal tab MUST run the session's agent CLI in the session's directory through `coris_terminal`; Coris passes no credential to it (constitution IV).
 - **FR-014**: The editor MUST mark lines added by the current session's agent, as recorded by `coris_agent`, not guessed from git authorship.
 
@@ -229,5 +229,5 @@ To be filled in during implementation.
 
 - The status bar's language server entry follows the folder of the active file tab, or of the selected session when no file tab is active.
 - "chat + terminal" in the agent menu says the agent can run either way; an agent with only one mode would say so.
-- The title bar counters are hidden when they are 0; the design shows only non-zero values.
+- The Sessions header counts are hidden when they are 0; the design shows only non-zero values.
 - Sample commands, agents, models, diagnostics and terminal output in the design are illustrative.

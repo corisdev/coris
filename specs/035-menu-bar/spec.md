@@ -6,17 +6,17 @@
 
 **Status**: Draft
 
-**Input**: The application menu bar of the design: nine menus, File, Edit, Selection, View, Go, Session, Git, Terminal, Help, with every item, separator, submenu and shortcut of the board. On Windows and Linux the menus sit in the title bar between the logo and the command center, Alt shows access keys, Alt plus a letter opens a menu, and below 1100 px of width they fold into one ☰ button; on macOS they go to the system menu bar after a "Coris" menu. Items that cannot act are disabled, never hidden; every item is also a palette command named "<Menu>: <Item>". Many items belong to features not built yet; this spec places them, disables them until their feature lands, and names the spec that owns each. The workspace items of the former title-bar workspace chip (`001-app-shell`) move to the File menu. Depends on `003-main-shell` (title bar), `008-command-palette` and `017-settings-keymap`.
+**Input**: The application menu bar of the design: nine menus, File, Edit, Selection, View, Go, Session, Git, Terminal, Help, with every item, separator, submenu and shortcut of the board. From design `2a56330` the menus are the operating system's own and are never drawn in Coris's title bar: on macOS the system menu bar after a "Coris" menu; on Windows and Linux the native menu of the window, where the platform gives one. Items that cannot act are disabled, never hidden; every item is also a palette command named "<Menu>: <Item>". Many items belong to features not built yet; this spec places them, disables them until their feature lands, and names the spec that owns each. The workspace items of the former title-bar workspace chip (`001-app-shell`) move to the File menu. Depends on `003-main-shell` (title bar), `008-command-palette` and `017-settings-keymap`.
 
-**Design reference**: `corisdev/coris-design` @ `b0b3d17`
+**Design reference**: `corisdev/coris-design` @ `dae88b2` (synced 2026-12-14 from `b0b3d17`: `2a56330` moves the menus out of the title bar to the operating system's menu; the menu contents are unchanged)
 
-**Screens**: `screens/MenuBar.dc.html` (every menu open, the rules); the title bar of every screen that has one, e.g. `screens/Main.dc.html` (menu labels between the logo and the command center)
+**Screens**: `screens/MenuBar.dc.html` (every menu open, the macOS menu bar, the rules)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 ## Relation to other specs
 
-- `003-main-shell`: the title bar. This spec adds the menu labels after the logo; the command center (Back, Forward, the 420 px box) that replaces the workspace chip and the "Ctrl K" hint is `008-command-palette`'s update to the same design change.
+- `003-main-shell`: the title bar. This spec draws nothing in it (design `2a56330`); the command center (Back, Forward, the 420 px box) that replaces the workspace chip and the "Ctrl K" hint is `008-command-palette`'s update to the same design change.
 - `001-app-shell`: the workspace chip menu (Open folder…, Open workspace file…, Add folder to workspace…, Remove folder, Save workspace as…) is gone from the design; its items are File › Open Folder…, Open Workspace from File…, Add Folder to Workspace…, Save Workspace As… and Close Folder. Removing a single folder of a multi-folder workspace stays in the Explorer's root-row menu (`001`).
 - `008-command-palette`: every menu item is registered as a palette command; the pickers several items open (Go to File…, Open Recent, Go to Session…) are its quick pick modes.
 - `017-settings-keymap`: the shortcuts shown in menus are read from the active keymap; rebinding a command changes its menu.
@@ -24,23 +24,21 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 ## User Scenarios & Testing *(mandatory)*
 
-### User Story 1 - Menus in the title bar on Windows and Linux (Priority: P1)
+### User Story 1 - Menus on Windows and Linux (Priority: P2)
 
-A developer on Linux clicks File in the title bar and picks Open Folder…; with the keyboard, Alt F opens File and the arrows move through it.
+*Replaced by design `2a56330`. The menus were drawn in the title bar with Alt access keys and a ☰ fold below 1100 px; the design now gives Windows and Linux "the native menu of the window, where the platform gives one". GPUI keeps the menus it is given on Windows and Linux but draws none, so Coris draws no menu there.*
 
-**Why this priority**: The menu bar is how users of VS Code-like tools discover commands; on Linux it is the only menu Coris has.
+A developer on Linux has no menu bar; every item is reached through its palette command (User Story 4) or its shortcut.
 
-**Independent Test**: On Linux, at 1440 px wide, the title bar reads logo, File … Help, then the command center; clicking Git opens its items; Alt shows the access keys; Alt F opens File; at 1000 px wide a ☰ replaces the labels and opens the same menus.
+**Why this priority**: The items stay reachable on every platform; no menu is drawn where the platform draws none.
+
+**Independent Test**: On Linux, the title bar has no menu labels and no ☰; ">" in the palette lists "File: Open Folder", and running it opens the folder dialog as the menu item would on macOS.
 
 **Acceptance Scenarios**:
 
-1. **Given** the main window on Windows or Linux, **When** it renders, **Then** the title bar shows, after the logo, the labels File, Edit, Selection, View, Go, Session, Git, Terminal, Help, then the command center.
-2. **Given** a label, **When** clicked, **Then** its menu opens under it with the items, separators, submenus and shortcuts of `MenuBar.dc.html`; while one menu is open, pointing at another label opens that one instead.
-3. **Given** Alt pressed and released, **When** the title bar has no open menu, **Then** each label underlines its access key and the first label is focused; Left / Right move between labels, Down or Enter opens one, Escape leaves.
-4. **Given** Alt plus a menu's access key, **When** pressed outside a terminal, **Then** that menu opens with its first enabled item highlighted.
-5. **Given** an open menu, **When** the user presses Up / Down, Right on a "›" item, Left in a submenu, Enter or Escape, **Then** the highlight moves, the submenu opens or closes, the item runs, or the menu closes; disabled items are skipped.
-6. **Given** a window narrower than 1100 px, **When** it renders, **Then** the labels fold into one ☰ button whose menu lists the nine menus as submenus; widening the window brings the labels back.
-7. **Given** a menu item, **When** chosen, **Then** the menu closes and the item's action runs as its palette command would.
+1. **Given** the main window on Windows or Linux, **When** it renders, **Then** the title bar shows no menu labels, no ☰ and no access keys.
+2. **Given** the menus, **When** Coris starts on any platform, **Then** it hands the same menu model to the platform (GPUI `set_menus`), so a platform that draws a window menu shows it without a change here.
+3. **Given** any menu item, **When** the user runs its palette command or presses its shortcut, **Then** the item's action runs, as on macOS.
 
 ---
 
@@ -93,13 +91,11 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 
 ### Edge Cases
 
-- A terminal has focus: Alt and Alt plus a letter go to the terminal program (shells use Alt B, Alt F), as `020` FR-005 does for Ctrl letters; the menus stay reachable by mouse and the palette.
 - A shortcut of a menu item that the focused view uses differently (Ctrl L in a terminal, ⌘Y in an editor with an agent hunk bar): the narrower context wins, as the keymap's When column says (`017`); the menu still shows the item's own binding.
 - New Session (Ctrl N / ⌘N) and New Window (Ctrl Shift N) collide with Reject agent hunk (⌘N on macOS, Ctrl Shift N on Linux, `027` deviation table) [NEEDS CLARIFICATION: keep Reject on those keys only while the agent hunk bar is in the focused editor, or move Reject to another key? Proposed: move Reject to ⌘⌥N / Ctrl Alt N so New Session works everywhere].
-- A modal dialog is open: menus do not open on Windows and Linux; on macOS their items are disabled.
+- A modal dialog is open: on macOS the menu items are disabled.
 - The command an item runs fails (Pull with no upstream): the failure is shown by the owning feature as it is from its own button.
 - A user binding removed in the keymap: the item shows no shortcut and still runs from the menu.
-- The window is resized across 1100 px while a menu is open: the menu closes.
 
 ## Requirements *(mandatory)*
 
@@ -114,7 +110,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 
 **Platforms**
 
-- **FR-005**: On Windows and Linux the menus MUST be drawn in the title bar between the logo and the command center, with access keys shown on Alt, opened by Alt plus the key, navigable by keyboard as User Story 1, and folded into one ☰ button below 1100 px of window width.
+- **FR-005**: The menus MUST NOT be drawn in Coris's title bar on any platform (design `2a56330`). On Windows and Linux Coris MUST hand the menu model to the platform as on macOS, and every item MUST stay reachable through its palette command and shortcut (User Story 1).
 - **FR-006**: On macOS the menus MUST be the system menu bar's, after a "Coris" menu holding About Coris, Settings…, Check for Updates… and Quit Coris; the title bar MUST NOT draw them; items moved to the Coris menu MUST NOT be repeated in File or Help.
 
 **State**
@@ -186,7 +182,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 
 ### Key Entities
 
-- **Menu**: name, access key, items in order.
+- **Menu**: name, items in order.
 - **Menu item**: label, command, kind (action, toggle, submenu, separator), opens a dialog ("…"), required context (editor, session, running turn, repository), owning spec, enabled, checked.
 - **Command**: palette name "<Menu>: <Item>", action, shortcut from the keymap.
 
@@ -194,7 +190,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 
 - A Run menu and debugging.
 - Menu customisation by the user.
-- Access keys inside menus (only the nine menus have them); items are reached by arrows.
+- Menus drawn by Coris itself on Windows and Linux (labels, ☰, Alt access keys); the design removed them in `2a56330`.
 - The actions of items owned by other specs (FR-012).
 - The command center itself (`008-command-palette`).
 
@@ -202,7 +198,6 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 
 | Area | Design | This spec | Why |
 |---|---|---|---|
-| Access keys | Not marked on the board | F File, E Edit, S Selection, V View, G Go, N Session, I Git, T Terminal, H Help | Session and Git would clash with Selection and Go on their first letters |
 | "Coris" chips | Session and Git carry a "Coris" chip on the board | Not shown in the app | The chip marks menus new compared with VS Code; a note for the board's reader |
 | macOS shortcuts | "Ctrl reads ⌘" for every item | Close Window ⇧⌘W, Redo ⇧⌘Z, Quit ⌘Q in the Coris menu | Platform conventions; Alt F4 and Ctrl Y do not exist on macOS |
 
@@ -213,12 +208,12 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass; a test checks every item of the board is present in order with its default shortcut and owner.
 - **SC-002**: A menu opens within one frame of the click or key on the reference machine.
 - **SC-003**: Every enabled item runs the same action from the menu, its shortcut and its palette command (tested per item through the command layer).
-- **SC-004**: Window tests cover opening, pointing across labels, keyboard navigation, Alt access keys, the ☰ fold below 1100 px, and disabled items with no editor, no session and no repository.
+- **SC-004**: Tests of the menu model cover disabled items with no editor, no session and no repository; a window test checks the title bar draws no menu on any platform.
 - **SC-005**: On macOS the system menu bar shows the Coris menu and the nine menus with ⌘ shortcuts, checked by walking through the app.
 
 ## Assumptions
 
 - Open Recent lists the same recent folders and workspaces as Welcome (`009`) and the palette's Recent mode, newest first, with "More…" opening that mode.
 - The contents of submenus not drawn on the board come from their owning spec (Appearance: sessions sidebar, right sidebar, status bar, full screen; Editor Layout: split right, left and down; Mode, Model and Agent: the selected session's choices as the composer offers them).
-- GPUI provides native menus on macOS and none on Linux, so Linux and Windows use the menus drawn in the title bar.
-- Sample names in the title bar of the board ("shop-platform (Workspace)", "2 agents running") are illustrative.
+- GPUI draws native menus on macOS only; on Windows and Linux it keeps the menus (`get_menus`) without drawing them, so there Coris has no visible menu and relies on the palette (User Story 1).
+- Sample names in the title bar of the board ("shop-platform (Workspace)") are illustrative.

@@ -8,7 +8,7 @@
 
 **Input**: A Tasks view in the right sidebar, after Source Control: the tasks each workspace folder already defines (Cargo, npm scripts, justfile, Makefile and other build tools), listed by reading their files, run in a terminal on the user's click, with the running and recent runs on top and a way to send a failed run's output to the session's agent. Nothing from the folder runs until the user presses Run; the only exception, listing tasks of tools that cannot be read without running them (Gradle, Maven, Rake, Mix), happens on Refresh. Depends on `003-main-shell` (the right sidebar's icon bar), `020-terminal` (where tasks run) and `027-agent-sessions` (sending failures to an agent).
 
-**Design reference**: `corisdev/coris-design` @ `b0b3d17`
+**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/Tasks.dc.html` (`Main` opened on the Tasks view: header, RUNNING AND RECENT, the folder › source › task tree, the footer line, the Tasks icon in the right sidebar's bottom bar); `screens/MenuBar.dc.html` (the Terminal menu's task items)
 

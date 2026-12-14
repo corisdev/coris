@@ -4,11 +4,11 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented (the side-by-side check with the real Claude Code and Codex adapters is still to be walked through); design `b0b3d17` built: User Stories 1b and 8 (FR-025 to FR-028), with the deviations noted under each
+**Status**: Implemented (the side-by-side check with the real Claude Code and Codex adapters is still to be walked through); design `b0b3d17` built: User Stories 1b and 8 (FR-025 to FR-028), with the deviations noted under each; design `dae88b2` specified, User Story 9 not built
 
 **Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
 
-**Design reference**: `corisdev/coris-design` @ `b0b3d17` (new session as a draft chat `4b72b43`, Done group and Mark as done `f8046e5`; was `ec65498`, `ab12363`, `33b7fe5`, `4ec2942`, `c31c1b2`, before that `26e4c8c`)
+**Design reference**: `corisdev/coris-design` @ `dae88b2` (counts in the Sessions header `dae88b2`, User Story 9; new session as a draft chat `4b72b43`, Done group and Mark as done `f8046e5`; was `ec65498`, `ab12363`, `33b7fe5`, `4ec2942`, `c31c1b2`, before that `26e4c8c`)
 
 **Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog up to `ec65498`; from `4b72b43` the draft chat of User Story 1b); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
 
@@ -42,6 +42,10 @@ Direction from the user: take whichever of Zed's and Athas's ACP clients does it
 - Q: The status line rule of `ChatDetails.dc.html` card 8 (text replaced on every tool call, rotating verbs only when no tool runs) contradicts User Story 2 scenario 7 (one verb per turn, kept while tools run), which the user asked for. Which wins? → A: Neither as written (user, 2026-12-13, revised the same day): the line never names the tool call, since its group line already does and the two lines repeat each other; it always shows a verb, which changes on every tool call instead of staying for the whole turn. User Story 2 scenario 7 is updated.
 - Message actions, the time under a message, the turn header and footer, quotes, attachments, mentions, queueing, the session "⋯" menu and compaction are specified in `028-chat-details`; the side chat in `029-side-chat`; following the agent, line comments and Keep / Reject per change in `030-agent-review`.
 
+### Session 2026-12-14 (design `dae88b2`: counts in the Sessions header)
+
+- Q: Where do "N agents running" and "N needs approval" go now that the title bar loses them? → A: Into the Sessions sidebar header after "SESSIONS": a running count (agent dot and the number) and an orange "N needs you" pill that opens the next waiting session and cycles through several; each hidden at zero (User Story 9). The title bar drops both (`003-main-shell` FR-009).
+
 ## Relation to other specs
 
 This spec is the Part B of several earlier specs, as far as they concern agents, and replaces their sample data with real sessions:
@@ -49,7 +53,7 @@ This spec is the Part B of several earlier specs, as far as they concern agents,
 - `003-main-shell`: the sessions sidebar, the Chat tab and the composer.
 - `006-new-session`: the whole dialog. Its Part A is not built yet; this spec builds it with real data directly, and answers its two open questions (User Story 1, scenarios 8 and 9). From design `4b72b43` the dialog is replaced by the draft chat of User Story 1b.
 - `028-chat-details`, `029-side-chat`, `030-agent-review`: later specs that extend the chat, the composer and the review built here.
-- `012-main-window-controls`: User Story 1 (the permission card), the agent selector and the title bar counters. Its other stories (language servers, problems, terminal, file tab) stay with that spec.
+- `012-main-window-controls`: User Story 1 (the permission card), the agent selector and the counters (in the title bar up to `b0b3d17`, in the Sessions header from `dae88b2`, User Story 9). Its other stories (language servers, problems, terminal, file tab) stay with that spec.
 - `011-split-view`: only so far as two chat sessions can be shown side by side; the split itself is that spec's.
 
 Layout, sizes, colors and wording follow those specs and the screens above; this spec adds behavior and only names a size where none of them does.
@@ -298,6 +302,27 @@ The developer marks a finished session as done; it leaves its folder group and w
 5. **Given** a session in Done, **When** the user sends it a message or resumes it, **Then** it returns to its folder group.
 6. **Given** the Done flag, **When** Coris restarts, **Then** the flag is kept with the saved session; it is never sent to the agent.
 
+
+---
+
+### User Story 9 - See what runs and what needs you from the Sessions header (Priority: P2)
+
+*Design `dae88b2` (`Main.dc.html`, the Sessions header). Not built yet; until then the counters are in the title bar.*
+
+The developer glances at the Sessions header to see how many agents work and presses "1 needs you" to jump to the session that waits for them.
+
+**Why this priority**: Orientation across sessions; each session row already shows its own state.
+
+**Independent Test**: With two running sessions and one waiting for approval, the header reads "SESSIONS ● 2  1 needs you"; pressing the pill selects the waiting session; with two waiting, pressing it again selects the other; with none, both are gone.
+
+**Acceptance Scenarios**:
+
+1. **Given** running sessions, **When** the Sessions header renders, **Then** after "SESSIONS" (8 px apart) it shows an `agent` dot (7 px) and the number of running sessions in 500 weight, `foreground`, no letter spacing; its tooltip reads "N sessions running: <title>, <title>" ("1 session running: …").
+2. **Given** sessions waiting for the user (a permission request, or a question once `028-chat-details` adds them), **When** the header renders, **Then** an "N needs you" pill follows (6 px apart): 18 high, padding 0 × 6, radius 9, `approval-border` border, `agent` text in 500 weight; tooltip "N session needs you: go to it (Ctrl Shift A)" ("sessions need" for several), the key read from the keymap.
+3. **Given** the pill, **When** the user presses it or Ctrl Shift A (⌘⇧A on macOS, command "Session: Go to Next Waiting Session"), **Then** the waiting session after the selected one, oldest request first, is selected and its chat shown; with one waiting it is that one; with several, pressing again cycles through them.
+4. **Given** no running session or no waiting session, **When** the header renders, **Then** that count is hidden; the history button stays at the right end.
+5. **Given** the per-session marks (Approve chip, running dot), **When** the counts show, **Then** the marks stay as they are.
+
 ### Edge Cases
 
 - The agent sends a message, tool call or plan update for a session that has ended: it is ignored.
@@ -328,7 +353,7 @@ The developer marks a finished session as done; it leaves its folder group and w
 
 - **FR-003**: A session MUST be bound to one agent, one workspace folder and one working directory (the folder, or a worktree of it) for its whole life.
 - **FR-004**: All chat sessions of one agent MUST share that agent's adapter process; sessions MUST NOT share conversation state or decisions, and requests from the agent MUST be routed to the session they name. A failing agent process MUST NOT affect sessions of other agents.
-- **FR-005**: A session's state MUST be one of Starting, Idle, Running, Needs approval, Done, Failed, and the sidebar and title bar counters MUST follow it within one second.
+- **FR-005**: A session's state MUST be one of Starting, Idle, Running, Needs approval, Done, Failed, and the session rows and the Sessions header counts (User Story 9) MUST follow it within one second.
 - **FR-006**: Messages, thoughts, plans and tool calls MUST appear in the chat as they arrive, in order.
 - **FR-007**: The user MUST be able to cancel a running turn and to end a session at any time. Ending a session MUST NOT end other sessions of the same agent.
 - **FR-008**: Quitting Coris MUST stop every adapter it started, after confirmation when any session is running.

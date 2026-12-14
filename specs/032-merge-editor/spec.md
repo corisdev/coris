@@ -8,7 +8,7 @@
 
 **Input**: The merge editor of `MergeEditor.dc.html`, after the VS Code merge editor: a center tab "Merging: <file> !" that opens on a conflicted file and shows Incoming (left) and Current (right) over the Result. Each conflict is resolved with Accept Incoming / Accept Current (Remove once accepted), Accept Combination when both sides only add lines, or Ignore; the Result names each decision and can be reset to base; "Complete Merge" writes the Result and stages the file. A toolbar adds conflict navigation, collapse of unchanged regions, revision navigation, file annotations, layouts and resolution by the session's agent. It replaces the 3-way view that `005-git-graph` User Story 4 split off into its own spec, and the simpler merge pane drawn inside `SourceControl` (opened by "Resolve"), which the design now marks as superseded. Depends on `004-git-panel` (Merge Changes and its Resolve action), `018-editor` (text view, tabs, Save changes) and `013-dialogs`.
 
-**Design reference**: `corisdev/coris-design` @ `b0b3d17`
+**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/MergeEditor.dc.html`; `screens/SourceControl.dc.html` (the "Resolve" entry point; its simple merge pane is superseded)
 
