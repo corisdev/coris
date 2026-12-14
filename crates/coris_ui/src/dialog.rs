@@ -54,7 +54,10 @@ pub struct Destructive {
 /// "Save changes to <file>?": Save is the default; Cancel and Escape leave
 /// everything as it is.
 pub struct SaveChanges {
-    pub name: SharedString,
+    pub title: SharedString,
+    pub body: SharedString,
+    /// The default button's label.
+    pub save: SharedString,
     pub on_save: Action,
     pub on_discard: Action,
 }
@@ -320,14 +323,15 @@ pub fn trust_git(folder: SharedString, on_confirm: Action, window: &mut Window, 
 
 pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
     let SaveChanges {
-        name,
+        title,
+        body,
+        save,
         on_save,
         on_discard,
     } = d;
     window.open_dialog(cx, move |dialog, _, _| {
-        let body = div().child(
-            "You have unsaved edits in this tab. They are lost if you close it without saving.",
-        );
+        let body = div().child(body.clone());
+        let save_label = save.clone();
         let discard = on_discard.clone();
         let save = on_save.clone();
         let enter = on_save.clone();
@@ -350,7 +354,7 @@ pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
                 .border_color(color(theme::BORDER_STRONG))
                 .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
                 .into_any_element(),
-            button("dialog-confirm", "Save".into(), theme::PRIMARY)
+            button("dialog-confirm", save_label, theme::PRIMARY)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     window.close_dialog(cx);
                     save(window, cx);
@@ -361,7 +365,7 @@ pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
             dialog,
             theme::DIALOG_WIDTH,
             Level::Warning,
-            format!("Save changes to {name}?").into(),
+            title.clone(),
             body.into_any_element(),
             footer,
         )

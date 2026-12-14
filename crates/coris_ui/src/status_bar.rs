@@ -17,10 +17,14 @@ use crate::widgets::{Fonts, dot};
 /// active; it replaces the sample branch. `settings` is set while the
 /// Settings tab is active: the file of the last settings write, if any; the
 /// bar then reads only "Settings" and where it was saved (`007` R7).
+/// `merge` is set while a merge tab is active: the repository's conflicted
+/// files and what is being merged (`032` US1.16).
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     position: Option<(u32, u32)>,
     graph: Option<GraphStatus>,
     rebase: Option<String>,
+    merge: Option<(usize, String)>,
     pane_branches: Option<[Option<String>; 2]>,
     settings: Option<Option<String>>,
     agents: &gpui_kit::Entity<crate::agent_sessions::AgentSessions>,
@@ -115,6 +119,19 @@ pub fn render(
                 .child(format!("{} conflicts", g.conflicts))
                 .test_support()
         }))
+        .children(merge.as_ref().filter(|(n, _)| *n > 0).map(|(n, _)| {
+            let text = if *n == 1 {
+                "1 conflict".to_owned()
+            } else {
+                format!("{n} conflicts")
+            };
+            div()
+                .id("status-conflicts")
+                .text_color(color(theme::WARNING))
+                .aria_label(text.clone())
+                .child(text)
+                .test_support()
+        }))
         .child(
             div()
                 .flex()
@@ -149,6 +166,13 @@ pub fn render(
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.show_rebase(window, cx)),
                 )
+                .test_support()
+        }))
+        .children(merge.map(|(_, text)| {
+            div()
+                .id("status-merging")
+                .aria_label(text.clone())
+                .child(text)
                 .test_support()
         }))
         .children(graph.as_ref().map(|g| {

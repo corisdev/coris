@@ -30,11 +30,11 @@ pub const CONTEXT: &str = "Shell";
 
 /// Cmd on macOS, Ctrl elsewhere.
 #[cfg(target_os = "macos")]
-const SAVE_KEY: &str = "cmd-s";
+pub(crate) const SAVE_KEY: &str = "cmd-s";
 #[cfg(target_os = "macos")]
 pub(crate) const CLOSE_KEY: &str = "cmd-w";
 #[cfg(not(target_os = "macos"))]
-const SAVE_KEY: &str = "ctrl-s";
+pub(crate) const SAVE_KEY: &str = "ctrl-s";
 #[cfg(not(target_os = "macos"))]
 pub(crate) const CLOSE_KEY: &str = "ctrl-w";
 #[cfg(target_os = "macos")]
@@ -293,7 +293,11 @@ impl Shell {
         });
         dialog::save_changes(
             SaveChanges {
-                name: name.into(),
+                title: format!("Save changes to {name}?").into(),
+                body: "You have unsaved edits in this tab. They are lost if you close it without \
+                       saving."
+                    .into(),
+                save: "Save".into(),
                 on_save,
                 on_discard,
             },

@@ -32,6 +32,7 @@ mod icons;
 mod keymap_view;
 mod mention_menu;
 mod menus;
+mod merge_view;
 mod new_session;
 mod palette;
 mod panels;
@@ -108,6 +109,8 @@ pub enum CenterTab {
     Diff(DiffId),
     /// The Interactive Rebase screen (`025-interactive-rebase`).
     Rebase,
+    /// A merge editor tab (`032-merge-editor`).
+    Merge(merge_view::MergeId),
     /// The Settings screen (`007-settings`).
     Settings,
 }
@@ -165,6 +168,7 @@ pub fn run(path: Option<PathBuf>) {
             init_shell_keys(cx);
             menus::init(cx);
             keymap_view::init(cx);
+            merge_view::init(cx);
             open_main_window(Boot::open(path), cx);
         });
 }
@@ -227,6 +231,9 @@ pub struct Shell {
     previous: CenterTab,
     editors: Entity<Editors>,
     diffs: Entity<Diffs>,
+    /// The open merge editor tabs (`032`), and the next id.
+    merges: Vec<(merge_view::MergeId, Entity<merge_view::MergeView>)>,
+    next_merge: usize,
     graph: Entity<graph_view::Graph>,
     /// The Interactive Rebase tab, while open.
     rebase: Option<(Entity<rebase_view::RebaseScreen>, Subscription)>,
@@ -404,6 +411,8 @@ impl Shell {
             previous: CenterTab::Chat,
             editors,
             diffs,
+            merges: Vec::new(),
+            next_merge: 0,
             graph,
             rebase: None,
             picker: None,
@@ -470,6 +479,14 @@ impl Shell {
         cx.subscribe_in(
             &shell.git,
             window,
+            |this, _, event: &git_panel::OpenMerge, window, cx| {
+                this.open_merge(event.clone(), window, cx)
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &shell.git,
+            window,
             |this, _, event: &git_panel::OpenFile, window, cx| {
                 this.open_file_preview(event.0.clone(), window, cx)
             },
@@ -485,6 +502,7 @@ impl Shell {
                 // A save or a new HEAD changes the blame (FR-020).
                 this.blame_active(true, cx);
                 this.rebase_status_changed(event.0, cx);
+                this.merges_status_changed(event.0, cx);
                 // A refresh or a fetch may have merged a session's branch.
                 this.sweep_merged_worktrees(cx);
             },
@@ -679,6 +697,7 @@ impl Render for Shell {
             .then(|| self.graph_status(cx))
             .flatten();
         let rebase_status = self.rebase_status(cx);
+        let merge_status = self.merge_status(cx);
         let in_settings = self.center == CenterTab::Settings;
         let keymap_written = self
             .keymap
@@ -705,7 +724,9 @@ impl Render for Shell {
         let pane_branches = self.pane_branches(cx);
         // A menu item is enabled while its handler is registered (`035` R2).
         let has_file = self.active_doc().is_some();
-        let can_close_tab = has_file || matches!(self.center, CenterTab::Diff(_));
+        let can_close_tab =
+            has_file || matches!(self.center, CenterTab::Diff(_) | CenterTab::Merge(_));
+        let merge_active = matches!(self.center, CenterTab::Merge(_));
         let has_repo = !self.git.read(cx).repos.is_empty();
         let (can_back, can_forward) = (self.nav.can_back(), self.nav.can_forward());
         // A file, diff or the graph moves to a new group; anything else
@@ -823,12 +844,23 @@ impl Render for Shell {
             .on_action(cx.listener(Self::find_in_workspace))
             .on_action(cx.listener(Self::next_match))
             .on_action(cx.listener(Self::previous_match))
+            .when(merge_active, |el| {
+                el.on_action(cx.listener(|this, _: &editing::Save, _, cx| {
+                    if let CenterTab::Merge(id) = this.center
+                        && let Some(merge) = this.merge(id)
+                    {
+                        merge.update(cx, |merge, cx| merge.save(cx));
+                    }
+                }))
+            })
             .when(can_close_tab, |el| {
                 el.on_action(cx.listener(|this, _: &editing::CloseTab, window, cx| {
                     if let Some(id) = this.active_doc() {
                         this.request_close(id, window, cx);
                     } else if let CenterTab::Diff(id) = this.center {
                         this.close_diff(id, cx);
+                    } else if let CenterTab::Merge(id) = this.center {
+                        this.request_close_merges(vec![id], window, cx);
                     }
                 }))
             })
@@ -895,6 +927,7 @@ impl Render for Shell {
                 self.cursor_position(cx),
                 graph_status,
                 rebase_status,
+                merge_status,
                 pane_branches,
                 settings_status,
                 &self.agents,
@@ -1058,6 +1091,7 @@ pub(crate) mod tests {
             init_shell_keys(cx);
             menus::init(cx);
             keymap_view::init(cx);
+            merge_view::init(cx);
         });
     }
 

@@ -30,7 +30,12 @@ gpui_kit::assets::icon_assets!(
         X,
         MessagesSquare,
         ArrowUpRight,
-        CornerDownLeft
+        CornerDownLeft,
+        GitMerge,
+        FoldVertical,
+        CheckCheck,
+        GitCompare,
+        Sparkles
     ]
 );
 

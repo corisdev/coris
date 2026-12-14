@@ -271,6 +271,19 @@ impl Shell {
         // stays, that tab is shown next.
         let active_closes = matches!(self.center, CenterTab::File(d) if closing.contains(&d));
         let keep = (active_closes && !closing.contains(&id)).then_some(id);
+        // Close All and Close Saved take the group's merge tabs too (`032`).
+        let group = self.groups.owner(&CenterTab::File(id));
+        let merges: Vec<_> = self
+            .merge_tabs(cx)
+            .into_iter()
+            .filter(|m| self.group_owns(group, CenterTab::Merge(m.id)))
+            .filter(|m| match item {
+                Item::CloseAll => true,
+                Item::CloseSaved => !m.dirty,
+                _ => false,
+            })
+            .map(|m| m.id)
+            .collect();
         self.resolve_unsaved(
             closing.clone(),
             Rc::new(move |this, window, cx| {
@@ -280,6 +293,7 @@ impl Shell {
                 if let Some(id) = keep {
                     this.select_doc(id, window, cx);
                 }
+                this.request_close_merges(merges.clone(), window, cx);
             }),
             window,
             cx,

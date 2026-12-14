@@ -14,6 +14,18 @@ use gpui_kit::{Context, Entity, FollowMode, Window};
 use super::{AgentSessions, SessionView};
 use crate::theme;
 
+/// A hidden read-only fork asked to resolve a merge (`032` US5, R10): never
+/// shown, closed and deleted once it answers.
+pub struct Resolver {
+    pub(super) main: SessionId,
+    pub(super) view: SessionView,
+    /// The merge tab that asked.
+    tag: u64,
+    /// The prompt, while the main session is being reopened.
+    pending: Option<OutgoingMessage>,
+    forked: bool,
+}
+
 /// A side chat: its view and what the panel needs besides (data-model.md).
 pub struct SideChat {
     pub view: SessionView,
@@ -50,8 +62,9 @@ impl AgentSessions {
             .find(|s| s.composer == *composer)
     }
 
+    /// A side chat or a merge resolver: out of alerts and saving.
     pub(super) fn is_side(&self, id: &SessionId) -> bool {
-        self.side.values().any(|s| s.view.info.id == *id)
+        self.side.values().any(|s| s.view.info.id == *id) || self.resolvers.contains_key(id)
     }
 
     /// The main session of the side chat `id`.
@@ -189,10 +202,19 @@ impl AgentSessions {
     /// A main session reopened for its side chat's first question forks it
     /// once idle (R11). Never consumes the event.
     pub(super) fn side_event(&mut self, id: &SessionId, event: &SessionEvent) -> bool {
-        if matches!(event, SessionEvent::State(SessionState::Idle))
-            && let Some(message) = self.side.get_mut(id).and_then(|s| s.pending.take())
-        {
-            self.fork_side(id, message);
+        if matches!(event, SessionEvent::State(SessionState::Idle)) {
+            if let Some(message) = self.side.get_mut(id).and_then(|s| s.pending.take()) {
+                self.fork_side(id, message);
+            }
+            let waiting: Vec<SessionId> = self
+                .resolvers
+                .iter()
+                .filter(|(_, r)| r.main == *id && r.pending.is_some())
+                .map(|(fork, _)| fork.clone())
+                .collect();
+            for fork in waiting {
+                self.fork_resolver(&fork);
+            }
         }
         false
     }
@@ -306,6 +328,168 @@ impl AgentSessions {
         if self.side.contains_key(main) {
             self.close_side_chat(main, cx);
         }
+    }
+}
+
+impl AgentSessions {
+    /// The session that would resolve a merge in `file` (US5.1): the most
+    /// recent one whose worktree or folder holds it; or why none can.
+    pub fn resolver_for(&self, file: &std::path::Path) -> Result<SessionId, &'static str> {
+        let main = self
+            .sessions
+            .iter()
+            .filter(|s| !s.info.closed && s.info.run_mode == coris_agent::RunMode::Chat)
+            .filter(|s| file.starts_with(s.info.workdir.dir()) || file.starts_with(&s.info.folder))
+            .max_by_key(|s| s.info.created_at)
+            .ok_or("No agent session works in this folder")?;
+        if !main.info.caps.fork {
+            return Err("This session\u{2019}s agent cannot fork a session");
+        }
+        if main.info.modes.side_mode() == SideMode::Unavailable {
+            return Err("This session\u{2019}s agent has no mode that asks before acting");
+        }
+        Ok(main.info.id.clone())
+    }
+
+    /// Asks the session of `file` to resolve a merge, in a hidden read-only
+    /// fork (US5.1); its answer comes back as `Resolved { tag }`.
+    pub fn resolve_with_agent(
+        &mut self,
+        file: &std::path::Path,
+        prompt: String,
+        tag: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let main = self.resolver_for(file).map_err(str::to_owned)?;
+        let source = self.session(&main).ok_or("The session is gone")?;
+        let mut info = source.info.clone();
+        info.id = SessionId::new();
+        info.title = "Resolve conflicts".into();
+        info.state = SessionState::Starting;
+        info.connected = false;
+        info.agent_session_id = None;
+        info.queue = Default::default();
+        info.changes = Default::default();
+        info.usage = Default::default();
+        let main_open = source.info.connected
+            && !source.info.state.is_ended()
+            && source.info.agent_session_id.is_some();
+        let composer = source.composer.clone();
+        let id = info.id.clone();
+        self.resolvers.insert(
+            id.clone(),
+            Resolver {
+                main: main.clone(),
+                view: SessionView::new(info, Vec::new(), composer),
+                tag,
+                pending: Some(OutgoingMessage::text(prompt)),
+                forked: false,
+            },
+        );
+        if main_open {
+            self.fork_resolver(&id);
+        } else {
+            self.reconnect(&main, false, cx)?;
+        }
+        Ok(())
+    }
+
+    fn fork_resolver(&mut self, id: &SessionId) {
+        let Some(resolver) = self.resolvers.get(id) else {
+            return;
+        };
+        let Some(source) = self.session(&resolver.main) else {
+            return;
+        };
+        let mode = match source.info.modes.side_mode() {
+            SideMode::Set(mode) => Some(mode),
+            SideMode::Keep | SideMode::Unavailable => None,
+        };
+        let agent = source.info.agent_id.clone();
+        let main = resolver.main.clone();
+        let workdir = resolver.view.info.workdir.dir().to_path_buf();
+        let Some(resolver) = self.resolvers.get_mut(id) else {
+            return;
+        };
+        let Some(message) = resolver.pending.take() else {
+            return;
+        };
+        resolver.forked = true;
+        resolver.view.info.connected = true;
+        let Some((process, _)) = self.processes.get(&agent) else {
+            return;
+        };
+        process.fork_side(&main, id.clone(), workdir, mode);
+        process.prompt(id, message);
+        if let Some(view) = self.session(id) {
+            self.send_policy(&view.info);
+        }
+    }
+
+    /// The end of a resolver's turn, or its failure: its answer goes back
+    /// and the fork is closed and deleted. Consumes only those events.
+    pub(super) fn resolver_event(
+        &mut self,
+        id: &SessionId,
+        event: &SessionEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.resolvers.contains_key(id) {
+            return false;
+        }
+        let reply = match event {
+            SessionEvent::TurnEnded(_) => {
+                let view = &self.resolvers[id].view;
+                Ok(view
+                    .conversation
+                    .entries()
+                    .iter()
+                    .filter(|e| matches!(e, Entry::Agent { .. }))
+                    .filter_map(coris_agent::entry_markdown)
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+            SessionEvent::State(SessionState::Failed { .. }) => {
+                Err("The agent could not answer".to_owned())
+            }
+            SessionEvent::State(state) if state.is_ended() => {
+                Err("The agent stopped before answering".to_owned())
+            }
+            _ => return false,
+        };
+        let tag = self.resolvers[id].tag;
+        self.end_resolver(id, cx);
+        cx.emit(super::AgentSessionsEvent::Resolved { tag, reply });
+        true
+    }
+
+    /// Stops the merge tab `tag`'s resolver, if one runs.
+    pub fn cancel_resolve(&mut self, tag: u64, cx: &mut Context<Self>) {
+        let ids: Vec<SessionId> = self
+            .resolvers
+            .iter()
+            .filter(|(_, r)| r.tag == tag)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.end_resolver(&id, cx);
+        }
+    }
+
+    fn end_resolver(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(resolver) = self.resolvers.remove(id) else {
+            return;
+        };
+        let info = resolver.view.info;
+        if resolver.forked
+            && let Some((process, _)) = self.processes.get(&info.agent_id)
+        {
+            process.close_side(&info.id);
+        }
+        if let Some(acp) = info.agent_session_id {
+            self.hidden_forks.insert(acp);
+        }
+        cx.notify();
     }
 }
 

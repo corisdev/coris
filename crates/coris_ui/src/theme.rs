@@ -649,3 +649,29 @@ pub const PERM_PATTERN_HEIGHT: f32 = 24.;
 pub const PERM_PATTERN_RADIUS: f32 = 5.;
 pub const PERM_REMOVE_SIZE: f32 = 15.;
 pub const PERM_REMOVE_WIDTH: f32 = 18.;
+
+// Merge editor (`032`, `MergeEditor.dc.html`).
+/// The path bar under the tab row.
+pub const MERGE_PATH_HEIGHT: f32 = 24.;
+/// The Incoming, Current and Result headers.
+pub const MERGE_PANE_HEADER_HEIGHT: f32 = 28.;
+/// The action and label rows of a conflict.
+pub const TEXT_MERGE_ACTION: f32 = 11.5;
+pub const TEXT_MERGE_CODE: f32 = 12.5;
+/// A conflict box starts this far right of the line numbers.
+pub const MERGE_BOX_INSET: f32 = 0.;
+/// And ends this far from the pane's right edge.
+pub const MERGE_BOX_RIGHT: f32 = 12.;
+/// An unhandled conflict's border away from focus.
+pub const MERGE_BORDER_ALPHA: f32 = 0.45;
+/// Accepted lines, tinted `SUCCESS`.
+pub const MERGE_ACCEPTED_ALPHA: f32 = 0.10;
+/// An unhandled conflict in Incoming and Current, tinted `WARNING`.
+pub const MERGE_UNHANDLED_ALPHA: f32 = 0.08;
+/// An unhandled conflict in the Result, tinted `WARNING`.
+pub const MERGE_RESULT_ALPHA: f32 = 0.05;
+/// A pane line, and the scroll step of Previous/Next conflict.
+pub const MERGE_LINE_HEIGHT: f32 = 20.;
+/// The tab row's toolbar buttons and separators (`MergeEditor.dc.html` `.tb`).
+pub const MERGE_TOOL_SIZE: f32 = 26.;
+pub const MERGE_TOOL_SEPARATOR: f32 = 16.;

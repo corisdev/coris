@@ -69,6 +69,15 @@ pub enum DiffKey {
         id: CommitId,
         path: PathBuf,
     },
+    /// A conflicted file's base against one side, from the merge editor
+    /// (`032` US4.2); the texts come with it.
+    Compare {
+        root: PathBuf,
+        path: PathBuf,
+        side: coris_git::Side,
+        base: String,
+        other: String,
+    },
 }
 
 impl DiffKey {
@@ -77,20 +86,26 @@ impl DiffKey {
             DiffKey::File { root, .. }
             | DiffKey::Group { root, .. }
             | DiffKey::Commit { root, .. }
-            | DiffKey::CommitFile { root, .. } => root,
+            | DiffKey::CommitFile { root, .. }
+            | DiffKey::Compare { root, .. } => root,
         }
     }
 
     pub fn side(&self) -> DiffSide {
         match self {
             DiffKey::File { side, .. } | DiffKey::Group { side, .. } => *side,
-            DiffKey::Commit { .. } | DiffKey::CommitFile { .. } => DiffSide::Commit,
+            DiffKey::Commit { .. } | DiffKey::CommitFile { .. } | DiffKey::Compare { .. } => {
+                DiffSide::Commit
+            }
         }
     }
 
     /// Shown as a list of files, each under its name.
     fn grouped(&self) -> bool {
-        !matches!(self, DiffKey::File { .. } | DiffKey::CommitFile { .. })
+        !matches!(
+            self,
+            DiffKey::File { .. } | DiffKey::CommitFile { .. } | DiffKey::Compare { .. }
+        )
     }
 }
 
@@ -212,7 +227,20 @@ impl DiffTab {
                     .map_or_else(|| path_id(path), |n| n.to_string_lossy().into_owned());
                 format!("{name} ({})", short(id))
             }
+            DiffKey::Compare { path, side, .. } => {
+                let name = path
+                    .file_name()
+                    .map_or_else(|| path_id(path), |n| n.to_string_lossy().into_owned());
+                format!("{name} (Base \u{2194} {})", side_name(*side))
+            }
         }
+    }
+}
+
+fn side_name(side: coris_git::Side) -> &'static str {
+    match side {
+        coris_git::Side::Incoming => "Incoming",
+        coris_git::Side::Current => "Current",
     }
 }
 
@@ -386,6 +414,12 @@ fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<(Vec<FileDiff>, us
             let more = read.total_files.saturating_sub(read.files.len());
             Ok((read.files, more))
         }
+        DiffKey::Compare {
+            path, base, other, ..
+        } => Ok((
+            vec![coris_git::diff_texts(path, Some(base), Some(other))],
+            0,
+        )),
         DiffKey::CommitFile { id, path, .. } => {
             let mut files = repo.commit_diffs(id)?.files;
             files.retain(|f| f.path == *path);
@@ -605,6 +639,7 @@ impl Shell {
         let open = match tab {
             CenterTab::File(id) => self.editors.read(cx).doc(id).is_some(),
             CenterTab::Diff(id) => self.diffs.read(cx).tab(id).is_some(),
+            CenterTab::Merge(id) => self.merge(id).is_some(),
             CenterTab::Settings => self.settings_tab,
             _ => true,
         };
@@ -683,13 +718,14 @@ impl Shell {
         let mono = Fonts::mono(cx);
         let title = match &key {
             DiffKey::File { path, .. } => path_id(path),
-            DiffKey::CommitFile { path, .. } => path_id(path),
+            DiffKey::CommitFile { path, .. } | DiffKey::Compare { path, .. } => path_id(path),
             DiffKey::Group { .. } | DiffKey::Commit { .. } => label,
         };
         let compared = match &key {
             DiffKey::Commit { id, .. } | DiffKey::CommitFile { id, .. } => {
                 format!("{} compared with its parent", short(id))
             }
+            DiffKey::Compare { side, .. } => format!("Base compared with {}", side_name(*side)),
             _ => match side {
                 DiffSide::Unstaged => "Index compared with working tree".to_owned(),
                 _ => "HEAD compared with index".to_owned(),

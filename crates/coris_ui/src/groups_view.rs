@@ -51,7 +51,7 @@ pub(crate) struct GroupBorder(pub usize);
 pub(crate) fn movable(tab: CenterTab) -> bool {
     matches!(
         tab,
-        CenterTab::File(_) | CenterTab::Diff(_) | CenterTab::Graph
+        CenterTab::File(_) | CenterTab::Diff(_) | CenterTab::Graph | CenterTab::Merge(_)
     )
 }
 
@@ -408,6 +408,22 @@ impl Shell {
             .into_iter()
             .filter(|t| self.group_owns(ix, CenterTab::Diff(t.id)))
             .collect();
+        let merge_tabs: Vec<crate::merge_view::MergeTabInfo> = self
+            .merge_tabs(cx)
+            .into_iter()
+            .filter(|t| self.group_owns(ix, CenterTab::Merge(t.id)))
+            .collect();
+        let merge_toolbar = match active {
+            CenterTab::Merge(id) => self.merge(id).cloned().map(|m| {
+                let file = {
+                    let m = m.read(cx);
+                    m.root.join(&m.file.path)
+                };
+                let agent = self.agents.read(cx).resolver_for(&file).map(|_| ());
+                m.update(cx, |m, cx| m.toolbar(agent, cx))
+            }),
+            _ => None,
+        };
         let content = self.tab_body(active, cx);
         let bar = chat::GroupBar {
             ix,
@@ -416,6 +432,8 @@ impl Shell {
             focused,
             tabs: &tabs,
             diff_tabs: &diff_tabs,
+            merge_tabs: &merge_tabs,
+            merge_toolbar,
             draft: main && self.draft_shown(cx),
             graph: self.group_owns(ix, CenterTab::Graph),
             rebase: main && self.rebase.is_some(),
@@ -438,6 +456,7 @@ impl Shell {
                 Some(crate::terminals::render(&self.terminals, cx).into_any_element())
             }
             CenterTab::Diff(id) => Some(self.diff_body(id, cx)),
+            CenterTab::Merge(id) => self.merge(id).map(|m| m.clone().into_any_element()),
             CenterTab::File(id) => self
                 .file_view_of(id, cx)
                 .map(|view| crate::editor::file_view(&view, cx)),

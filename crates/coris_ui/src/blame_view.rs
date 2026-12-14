@@ -173,79 +173,7 @@ pub fn gutter(
         .flex_shrink_0()
         .border_r_1()
         .border_color(color(theme::BORDER))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, cx| {
-                    let Some(blame) = &blame else {
-                        return;
-                    };
-                    let line_height = paint_state.read(cx).line_height().unwrap_or(px(21.));
-                    let now = now();
-                    for (row, row_bounds) in rows(&paint_state, cx) {
-                        let top = row_bounds.top();
-                        let strength = blame.strength(row);
-                        if strength > 0. {
-                            let mut bar = hsla(theme::PRIMARY);
-                            bar.a = strength;
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(bounds.left(), top),
-                                    gsize(px(BAR_WIDTH), row_bounds.size.height),
-                                ),
-                                bar,
-                            ));
-                        }
-                        if !blame.starts_run(row) {
-                            continue;
-                        }
-                        let x = bounds.left() + px(BAR_WIDTH + COLUMN_GAP);
-                        match blame.commit(row) {
-                            Some(commit) => {
-                                paint_text(
-                                    clip(&commit.author, 12),
-                                    true,
-                                    theme::MUTED,
-                                    point(x, top),
-                                    line_height,
-                                    window,
-                                    cx,
-                                );
-                                let x = x + px(AUTHOR_WIDTH + COLUMN_GAP);
-                                paint_text(
-                                    compact_age(commit.time, now),
-                                    true,
-                                    theme::SUBTLE,
-                                    point(x, top),
-                                    line_height,
-                                    window,
-                                    cx,
-                                );
-                                paint_text(
-                                    commit.short_id.clone(),
-                                    true,
-                                    theme::SUBTLE,
-                                    point(x + px(AGE_WIDTH + COLUMN_GAP), top),
-                                    line_height,
-                                    window,
-                                    cx,
-                                );
-                            }
-                            None => paint_text(
-                                "Not committed yet",
-                                true,
-                                theme::SUBTLE,
-                                point(x, top),
-                                line_height,
-                                window,
-                                cx,
-                            ),
-                        }
-                    }
-                },
-            )
-            .size_full(),
-        )
+        .child(painted_rows(paint_state, blame))
         .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
             let row = rows(&hover_state, cx)
                 .into_iter()
@@ -262,6 +190,86 @@ pub fn gutter(
         }))
         .test_support()
         .into_any_element()
+}
+
+/// The gutter's rows: each line's age bar, and its author, age and commit
+/// where a run of lines of one commit starts. Also the merge editor's
+/// Incoming and Current panes (`032` US6.6).
+pub(crate) fn painted_rows(
+    paint_state: Entity<EditorState>,
+    blame: Option<Arc<Blame>>,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let Some(blame) = &blame else {
+                return;
+            };
+            let line_height = paint_state.read(cx).line_height().unwrap_or(px(21.));
+            let now = now();
+            for (row, row_bounds) in rows(&paint_state, cx) {
+                let top = row_bounds.top();
+                let strength = blame.strength(row);
+                if strength > 0. {
+                    let mut bar = hsla(theme::PRIMARY);
+                    bar.a = strength;
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(bounds.left(), top),
+                            gsize(px(BAR_WIDTH), row_bounds.size.height),
+                        ),
+                        bar,
+                    ));
+                }
+                if !blame.starts_run(row) {
+                    continue;
+                }
+                let x = bounds.left() + px(BAR_WIDTH + COLUMN_GAP);
+                match blame.commit(row) {
+                    Some(commit) => {
+                        paint_text(
+                            clip(&commit.author, 12),
+                            true,
+                            theme::MUTED,
+                            point(x, top),
+                            line_height,
+                            window,
+                            cx,
+                        );
+                        let x = x + px(AUTHOR_WIDTH + COLUMN_GAP);
+                        paint_text(
+                            compact_age(commit.time, now),
+                            true,
+                            theme::SUBTLE,
+                            point(x, top),
+                            line_height,
+                            window,
+                            cx,
+                        );
+                        paint_text(
+                            commit.short_id.clone(),
+                            true,
+                            theme::SUBTLE,
+                            point(x + px(AGE_WIDTH + COLUMN_GAP), top),
+                            line_height,
+                            window,
+                            cx,
+                        );
+                    }
+                    None => paint_text(
+                        "Not committed yet",
+                        true,
+                        theme::SUBTLE,
+                        point(x, top),
+                        line_height,
+                        window,
+                        cx,
+                    ),
+                }
+            }
+        },
+    )
+    .size_full()
 }
 
 /// The blame of the caret's line, after its code in subtle text.
