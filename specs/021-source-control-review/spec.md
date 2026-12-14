@@ -183,3 +183,8 @@ Before reviewing an agent's work, or before committing their own, the developer 
 | Comment to agent chip | Not shown | M6. |
 | No branch picker drawn | A popup like the command palette | The design has no picker yet. |
 | Not in the design | Branch age as "3 days ago"; the picker's list scrolls after `PICKER_LIST_HEIGHT` (320) | The design has no picker yet. |
+| Not in the design | Split is the default mode; a tab narrower than `DIFF_SPLIT_MIN_WIDTH` (900) shows Unified whatever the choice, its chip marking what shows | User request 2026-12-14; VS Code's `renderSideBySideInlineBreakpoint` is 900. |
+| Lines one row high, cut at the edge | Long lines wrap when `editor.word_wrap` is on, number and sign on the first row | User request 2026-12-14: the diff follows the editor's setting. |
+| Not in the design | The code of a line can be selected (drag, double click) and copied with Cmd/Ctrl C; a selection reaches only the lines in view | User request 2026-12-14. |
+| Only the hunks, 3 lines of context each | The unchanged lines before, between and after the hunks fold into a row "N hidden lines" (↕), on both columns in Split; a click shows them with "Hide N lines" to fold them again, and they stay open when the diff is read again | User request 2026-12-14, as in VS Code. |
+| Not in the design | Read only: the code shows the I-beam and can be selected, not edited | Editing the working tree side as in VS Code is deferred (2026-12-14) to a spec of its own: a two-editor diff for Changes files, reusing the merge editor's padding and overlay. |

@@ -35,7 +35,9 @@ gpui_kit::assets::icon_assets!(
         FoldVertical,
         CheckCheck,
         GitCompare,
-        Sparkles
+        Sparkles,
+        ChevronsUpDown,
+        ChevronsDownUp
     ]
 );
 
