@@ -167,6 +167,45 @@ fn stage_path(changes: &mut Vec<FileChange>, path: &Path) -> Result<(), GitError
     Ok(())
 }
 
+/// Moves the staged side of `path` back to the working tree.
+fn unstage_path(changes: &mut Vec<FileChange>, path: &Path) -> Result<(), GitError> {
+    let ix = changes
+        .iter()
+        .position(|c| c.path == path && c.staged)
+        .ok_or_else(|| not_changed(path))?;
+    let change = changes.remove(ix);
+    if !changes.iter().any(|c| c.path == path && !c.staged) {
+        let kind = match change.kind {
+            ChangeKind::Added => ChangeKind::Untracked,
+            kind => kind,
+        };
+        changes.insert(ix, FileChange::new(change.path, kind, false));
+    }
+    Ok(())
+}
+
+/// Runs `op` on every file at or under `path` that `wanted` picks, as git
+/// does with a directory pathspec; nothing picked is git's pathspec error.
+fn for_each_under(
+    changes: &mut Vec<FileChange>,
+    path: &Path,
+    wanted: impl Fn(&FileChange) -> bool,
+    op: impl Fn(&mut Vec<FileChange>, &Path) -> Result<(), GitError>,
+) -> Result<(), GitError> {
+    let files: Vec<PathBuf> = changes
+        .iter()
+        .filter(|c| c.path.starts_with(path) && wanted(c))
+        .map(|c| c.path.clone())
+        .collect();
+    if files.is_empty() {
+        return Err(not_changed(path));
+    }
+    for file in files {
+        op(changes, &file)?;
+    }
+    Ok(())
+}
+
 impl Repository for SampleRepository {
     fn status(&self) -> Result<RepoStatus, GitError> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -174,25 +213,19 @@ impl Repository for SampleRepository {
     }
 
     fn stage(&self, path: &Path) -> Result<(), GitError> {
-        self.write(Some(path), |s| stage_path(&mut s.status.changes, path))
+        self.write(Some(path), |s| {
+            for_each_under(
+                &mut s.status.changes,
+                path,
+                |c| !c.staged && c.kind != ChangeKind::Conflicted,
+                stage_path,
+            )
+        })
     }
 
     fn unstage(&self, path: &Path) -> Result<(), GitError> {
         self.write(Some(path), |s| {
-            let changes = &mut s.status.changes;
-            let ix = changes
-                .iter()
-                .position(|c| c.path == path && c.staged)
-                .ok_or_else(|| not_changed(path))?;
-            let change = changes.remove(ix);
-            if !changes.iter().any(|c| c.path == path && !c.staged) {
-                let kind = match change.kind {
-                    ChangeKind::Added => ChangeKind::Untracked,
-                    kind => kind,
-                };
-                changes.insert(ix, FileChange::new(change.path, kind, false));
-            }
-            Ok(())
+            for_each_under(&mut s.status.changes, path, |c| c.staged, unstage_path)
         })
     }
 
@@ -214,13 +247,15 @@ impl Repository for SampleRepository {
 
     fn discard(&self, path: &Path) -> Result<(), GitError> {
         self.write(Some(path), |s| {
-            let changes = &mut s.status.changes;
-            let ix = changes
-                .iter()
-                .position(|c| c.path == path && !c.staged && c.kind != ChangeKind::Conflicted)
-                .ok_or_else(|| not_changed(path))?;
-            changes.remove(ix);
-            Ok(())
+            for_each_under(
+                &mut s.status.changes,
+                path,
+                |c| !c.staged && c.kind != ChangeKind::Conflicted,
+                |changes, file| {
+                    changes.retain(|c| c.path != file || c.staged);
+                    Ok(())
+                },
+            )
         })
     }
 
