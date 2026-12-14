@@ -8,7 +8,7 @@
 
 **Input**: A Timeline view in the right sidebar, after Tasks: the history of the active file, newest first, merged from three sources: Git commits that touched it, edits agents made to it, and the user's own saves kept as local history. Each entry can be compared with the one before it or with the current file, restored, or followed to its commit or session. Depends on `003-main-shell` (the right sidebar's icon bar), `018-editor` (the active file, saves, restoring into a buffer), `021-source-control-review` (the diff view), `027-agent-sessions` (agent edits and their pre-edit text) and `coris_git` reads.
 
-**Design reference**: `corisdev/coris-design` @ `b0b3d17`
+**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/Timeline.dc.html` (`Main` opened on the Timeline view with `orders.rs` active: header, file line, entries, "Load more", footer line, the Timeline icon in the right sidebar's bottom bar); `screens/MenuBar.dc.html` (View › Timeline)
 

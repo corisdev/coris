@@ -10,7 +10,7 @@
 
 **Design reference**: `corisdev/coris-design` @ `8ccec54` (synced 2026-12-13 from `c6021cd`: the scope chips now switch scope, with set-here dots, "From …" labels, Reset and locked user-only sections)
 
-**Screens**: `screens/SettingsGeneral.dc.html` (unchanged at `b0b3d17` but for the menu labels of the title bar); `screens/AgentFlow.dc.html` card 7 (system notification and sound)
+**Screens**: `screens/SettingsGeneral.dc.html` (unchanged up to `dae88b2` but for the shared chrome: title bar and status bar, owned by `003`, `035` and `019`); `screens/AgentFlow.dc.html` card 7 (system notification and sound)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 

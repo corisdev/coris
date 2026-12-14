@@ -143,6 +143,14 @@ region task below includes replacing that region's literals with the tokens adde
 
 ---
 
+## Phase 8: User Story 5 - Title bar of design `dae88b2`
+
+- [ ] T030 [US5] In `crates/coris_ui/src/title_bar.rs` remove the mark, the workspace chip and the `running-counter` / `approval-counter` chips; keep the command center centred, the sidebar buttons and Settings (FR-009); drop what becomes unused (`MARK_SIZE`, the mark image passed from `lib.rs`, `chip_text`, the workspace menu toggle if nothing else opens it). The workspace chip goes only once `035-menu-bar` gives its items (Open Folder…, Add Folder to Workspace…, Save Workspace As…, Close Folder) a menu and palette commands, so nothing is lost on Linux
+- [ ] T031 [US5] Window test: the title bar has no `workspace-chip`, `running-counter` or `approval-counter`, and `command-center`, the two sidebar buttons and `title-settings` are present
+- [ ] T032 [US5] Right icon bar: Tasks and Timeline icons after Source Control, opening `033-tasks` and `034-timeline` once they exist (disabled until then)
+
+---
+
 ## Dependencies & Execution Order
 
 ### Phase Dependencies
