@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: The Permissions page of Settings: the default permission mode for new sessions (Ask, Accept edits, Auto), six agent actions each set to Allow / Ask / Deny, command rules with a scope, trusted folders, and a preview of what is saved. Depends on `007-settings` (the Settings tab, navigation and scope chips); feeds the permission card and mode control of `012-main-window-controls`, the permission dialog of `013-dialogs` and the language server warning of `007-settings`.
 
