@@ -371,6 +371,17 @@ pub struct Hunk {
     pub lines: Vec<DiffLine>,
 }
 
+/// Unchanged lines the hunks leave out, which a diff view folds into one
+/// "N hidden lines" row (see [`FileDiff::gaps`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    /// The hunk the lines come before; the number of hunks for the lines
+    /// after the last one.
+    pub before: usize,
+    /// Context lines, with both line numbers and their byte ranges.
+    pub lines: Vec<DiffLine>,
+}
+
 /// One file's diff on one side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiff {

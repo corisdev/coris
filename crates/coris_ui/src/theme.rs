@@ -504,6 +504,11 @@ pub const SPLIT_HEADER_HEIGHT: f32 = 28.;
 pub const LINE_NUMBER_WIDTH: f32 = 34.;
 pub const DIFF_HUNK_INSET: f32 = 52.;
 pub const DIFF_CHIP_HEIGHT: f32 = 24.;
+/// Not in the design: the narrowest a diff tab shows Split, as VS Code's
+/// `diffEditor.renderSideBySideInlineBreakpoint`; how far past the view
+/// its list lays out rows.
+pub const DIFF_SPLIT_MIN_WIDTH: f32 = 900.;
+pub const DIFF_LIST_OVERDRAW: f32 = 200.;
 pub const PICKER_WIDTH: f32 = 520.;
 /// Not in the design: the tallest the picker's list grows before it scrolls.
 pub const PICKER_LIST_HEIGHT: f32 = 320.;

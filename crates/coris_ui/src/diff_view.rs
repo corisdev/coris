@@ -1,6 +1,9 @@
 //! The diff tab (`specs/021-source-control-review`): one file's change, or
 //! every file of a group, in Unified or Split mode, with syntax colors and a
-//! hover action bar on each hunk.
+//! hover action bar on each hunk. The unchanged lines between hunks fold
+//! into a "N hidden lines" row that opens and closes them. Split shows when the view is wide enough
+//! for it, long lines wrap as `editor.word_wrap` says, and the code can be
+//! selected and copied.
 //!
 //! [`Diffs`] owns the open tabs, like `Editors` does for files. A tab reads
 //! its diff on the background executor ([`coris_git::Repository::diff`]),
@@ -8,21 +11,25 @@
 //! done. [`Shell`] draws the tab and routes the hunk actions through the git
 //! panel, so they share its trust check, busy state and error dialog.
 
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use coris_git::{CommitId, DiffSide, FileDiff, GitError, Group, LineKind, Repository};
+use coris_git::{CommitId, DiffSide, FileDiff, Gap, GitError, Group, LineKind, Repository};
 use coris_project::doc::language_for;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::SelectableText;
 use gpui_kit::base::input::Rope;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _, Window, div,
-    uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    canvas, div, list, px,
 };
 
 use crate::dialog::{self, Destructive};
@@ -30,18 +37,20 @@ use crate::git_panel::{HunkOp, OpenDiff, RepoId, icon_button, path_id};
 use crate::icons::{Codicon, codicon};
 use crate::syntax;
 use crate::theme::{self, color, size};
-use crate::widgets::Fonts;
+use crate::widgets::{Fonts, icon};
 use crate::{CenterTab, Shell};
 
 /// Identifies an open diff tab while it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DiffId(pub usize);
 
-/// Unified or Split, one choice for every tab for the session.
+/// Unified or Split, one choice for every tab for the session. Split is
+/// the default; a tab narrower than [`theme::DIFF_SPLIT_MIN_WIDTH`] shows
+/// Unified whatever the choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffMode {
-    #[default]
     Unified,
+    #[default]
     Split,
 }
 
@@ -124,6 +133,18 @@ pub enum DisplayRow {
         file: usize,
         hunk: usize,
     },
+    /// "N hidden lines": gap `gap` of [`DiffData::gaps`], open or not.
+    Gap {
+        file: usize,
+        gap: usize,
+        open: bool,
+    },
+    /// A line of an open gap, in both columns in Split.
+    Hidden {
+        file: usize,
+        gap: usize,
+        line: usize,
+    },
     Unified {
         file: usize,
         hunk: usize,
@@ -141,6 +162,19 @@ pub enum DisplayRow {
     Empty,
 }
 
+/// The open gaps of a tab, by file path and the gap's first new line, so
+/// they stay open when the diff is read again.
+type OpenGaps = HashSet<(PathBuf, u32)>;
+
+fn gap_key(diffs: &[FileDiff], gaps: &[Vec<Gap>], file: usize, gap: usize) -> (PathBuf, u32) {
+    let first = gaps[file][gap]
+        .lines
+        .first()
+        .and_then(|l| l.new_no)
+        .unwrap_or_default();
+    (diffs[file].path.clone(), first)
+}
+
 /// Highlight colors of both sides of one file, as byte ranges of its texts.
 #[derive(Debug, Clone, Default)]
 pub struct FileStyles {
@@ -148,25 +182,55 @@ pub struct FileStyles {
     new: Vec<(Range<usize>, Hsla)>,
 }
 
-/// What a tab draws; replaced as a whole when a read or the colors arrive.
+/// What a tab draws; replaced as a whole when a read, the colors or an
+/// opened gap arrive.
 #[derive(Debug, Default)]
 pub struct DiffData {
     pub diffs: Vec<FileDiff>,
     styles: Vec<FileStyles>,
+    /// Per file, the unchanged lines its hunks leave out.
+    gaps: Vec<Vec<Gap>>,
     unified: Vec<DisplayRow>,
     split: Vec<DisplayRow>,
     grouped: bool,
+    /// Files left out of `diffs`; a last row says so.
+    more: usize,
 }
 
 impl DiffData {
     fn new(diffs: Vec<FileDiff>, grouped: bool) -> Self {
-        Self::with_more(diffs, grouped, 0)
+        Self::with_more(diffs, grouped, 0, &OpenGaps::new())
     }
 
-    /// `more` files were left out of `diffs`; a last row says so.
-    fn with_more(diffs: Vec<FileDiff>, grouped: bool, more: usize) -> Self {
-        let mut unified = unified_rows(&diffs, grouped);
-        let mut split = split_rows(&diffs, grouped);
+    /// `more` files were left out of `diffs`; the gaps in `open` show.
+    fn with_more(diffs: Vec<FileDiff>, grouped: bool, more: usize, open: &OpenGaps) -> Self {
+        let gaps = diffs.iter().map(FileDiff::gaps).collect();
+        Self::build(diffs, Vec::new(), gaps, grouped, more, open)
+    }
+
+    /// The same diffs with the gaps in `open` shown.
+    fn reopened(&self, open: &OpenGaps) -> Self {
+        Self::build(
+            self.diffs.clone(),
+            self.styles.clone(),
+            self.gaps.clone(),
+            self.grouped,
+            self.more,
+            open,
+        )
+    }
+
+    fn build(
+        diffs: Vec<FileDiff>,
+        styles: Vec<FileStyles>,
+        gaps: Vec<Vec<Gap>>,
+        grouped: bool,
+        more: usize,
+        open: &OpenGaps,
+    ) -> Self {
+        let is_open = |file: usize, gap: usize| open.contains(&gap_key(&diffs, &gaps, file, gap));
+        let mut unified = unified_rows(&diffs, &gaps, grouped, &is_open);
+        let mut split = split_rows(&diffs, &gaps, grouped, &is_open);
         if more > 0 {
             for rows in [&mut unified, &mut split] {
                 rows.retain(|r| *r != DisplayRow::Empty);
@@ -176,9 +240,11 @@ impl DiffData {
         Self {
             unified,
             split,
-            styles: Vec::new(),
+            styles,
+            gaps,
             diffs,
             grouped,
+            more,
         }
     }
 
@@ -198,6 +264,14 @@ pub struct DiffTab {
     pub busy: bool,
     pub error: Option<String>,
     generation: u64,
+    /// The rows' list; rows wrap, so they differ in height.
+    list: ListState,
+    /// What the list was last sized for: the data, the mode and the wrap.
+    shown: Cell<Option<(usize, DiffMode, bool)>>,
+    /// Narrower than Split needs, as last painted.
+    narrow: bool,
+    /// The gaps the user opened.
+    opened: OpenGaps,
 }
 
 impl DiffTab {
@@ -291,6 +365,10 @@ impl Diffs {
                     busy: false,
                     error: None,
                     generation: 0,
+                    list: ListState::new(0, ListAlignment::Top, px(theme::DIFF_LIST_OVERDRAW)),
+                    shown: Cell::new(None),
+                    narrow: false,
+                    opened: OpenGaps::new(),
                 });
                 id
             }
@@ -307,6 +385,32 @@ impl Diffs {
     pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         self.mode = mode;
         cx.notify();
+    }
+
+    /// Opens or closes gap `gap` of file `file`.
+    fn toggle_gap(&mut self, id: DiffId, file: usize, gap: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        if tab.data.gaps.get(file).is_none_or(|g| gap >= g.len()) {
+            return;
+        }
+        let key = gap_key(&tab.data.diffs, &tab.data.gaps, file, gap);
+        if !tab.opened.remove(&key) {
+            tab.opened.insert(key);
+        }
+        tab.data = Arc::new(tab.data.reopened(&tab.opened));
+        cx.notify();
+    }
+
+    /// The tab was painted `narrow`er than Split needs, or not.
+    fn set_narrow(&mut self, id: DiffId, narrow: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
+            && tab.narrow != narrow
+        {
+            tab.narrow = narrow;
+            cx.notify();
+        }
     }
 
     /// Reads again every tab of the repository at `root`.
@@ -370,7 +474,7 @@ impl Diffs {
                 tab.error = None;
                 let grouped = tab.key.grouped();
                 let to_color = diffs.clone();
-                tab.data = Arc::new(DiffData::with_more(diffs, grouped, more));
+                tab.data = Arc::new(DiffData::with_more(diffs, grouped, more, &tab.opened));
                 Some(to_color)
             }
             Err(error) => {
@@ -397,9 +501,11 @@ impl Diffs {
         tab.data = Arc::new(DiffData {
             diffs: old.diffs.clone(),
             styles,
+            gaps: old.gaps.clone(),
             unified: old.unified.clone(),
             split: old.split.clone(),
             grouped: old.grouped,
+            more: old.more,
         });
         cx.notify();
     }
@@ -490,10 +596,15 @@ fn line_styles(
         .collect()
 }
 
-/// Unified rows: per file its header (group tabs), then per hunk its header
-/// and every line.
-pub fn unified_rows(diffs: &[FileDiff], grouped: bool) -> Vec<DisplayRow> {
-    rows_with(diffs, grouped, |file, hunk, h, out| {
+/// Unified rows: per file its header (group tabs), then per hunk its
+/// header and every line, each gap of unchanged lines folded into one row.
+pub fn unified_rows(
+    diffs: &[FileDiff],
+    gaps: &[Vec<Gap>],
+    grouped: bool,
+    open: &dyn Fn(usize, usize) -> bool,
+) -> Vec<DisplayRow> {
+    rows_with(diffs, gaps, grouped, open, |file, hunk, h, out| {
         for line in 0..h.lines.len() {
             out.push(DisplayRow::Unified { file, hunk, line });
         }
@@ -502,8 +613,13 @@ pub fn unified_rows(diffs: &[FileDiff], grouped: bool) -> Vec<DisplayRow> {
 
 /// Split rows: a block of removed lines and the added lines after it are
 /// paired side by side, the shorter side padded with empty rows.
-pub fn split_rows(diffs: &[FileDiff], grouped: bool) -> Vec<DisplayRow> {
-    rows_with(diffs, grouped, |file, hunk, h, out| {
+pub fn split_rows(
+    diffs: &[FileDiff],
+    gaps: &[Vec<Gap>],
+    grouped: bool,
+    open: &dyn Fn(usize, usize) -> bool,
+) -> Vec<DisplayRow> {
+    rows_with(diffs, gaps, grouped, open, |file, hunk, h, out| {
         let lines = &h.lines;
         let mut at = 0;
         while at < lines.len() {
@@ -540,7 +656,9 @@ pub fn split_rows(diffs: &[FileDiff], grouped: bool) -> Vec<DisplayRow> {
 
 fn rows_with(
     diffs: &[FileDiff],
+    gaps: &[Vec<Gap>],
     grouped: bool,
+    open: &dyn Fn(usize, usize) -> bool,
     mut lines: impl FnMut(usize, usize, &coris_git::Hunk, &mut Vec<DisplayRow>),
 ) -> Vec<DisplayRow> {
     let mut out = Vec::new();
@@ -554,10 +672,34 @@ fn rows_with(
         if diff.binary {
             out.push(DisplayRow::Binary { file });
         }
+        let file_gaps = gaps.get(file).map_or(&[][..], Vec::as_slice);
+        let gap_rows = |before: usize, out: &mut Vec<DisplayRow>| {
+            for (gap, g) in file_gaps
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.before == before)
+            {
+                let is_open = open(file, gap);
+                out.push(DisplayRow::Gap {
+                    file,
+                    gap,
+                    open: is_open,
+                });
+                if is_open {
+                    out.extend((0..g.lines.len()).map(|line| DisplayRow::Hidden {
+                        file,
+                        gap,
+                        line,
+                    }));
+                }
+            }
+        };
         for (hunk, h) in diff.hunks.iter().enumerate() {
+            gap_rows(hunk, &mut out);
             out.push(DisplayRow::HunkHeader { file, hunk });
             lines(file, hunk, h, &mut out);
         }
+        gap_rows(diff.hunks.len(), &mut out);
     }
     if out.is_empty() {
         out.push(DisplayRow::Empty);
@@ -582,6 +724,8 @@ struct RowContext {
     grouped: bool,
     data: Arc<DiffData>,
     mono: SharedString,
+    /// Long lines wrap (`editor.word_wrap`).
+    wrap: bool,
 }
 
 impl Shell {
@@ -705,15 +849,38 @@ impl Shell {
 
     /// The body of a diff tab.
     pub(crate) fn diff_body(&mut self, id: DiffId, cx: &mut Context<Self>) -> AnyElement {
-        let mode = self.diffs.read(cx).mode;
-        let Some((key, data, error, label)) = self
-            .diffs
-            .read(cx)
-            .tab(id)
-            .map(|t| (t.key.clone(), t.data.clone(), t.error.clone(), t.label()))
-        else {
+        let wrap = self.editors.read(cx).word_wrap();
+        let diffs = self.diffs.read(cx);
+        let Some(tab) = diffs.tab(id) else {
             return div().id("diff-view").flex_1().into_any_element();
         };
+        let mode = if tab.narrow {
+            DiffMode::Unified
+        } else {
+            diffs.mode
+        };
+        let (key, data, error, label) = (
+            tab.key.clone(),
+            tab.data.clone(),
+            tab.error.clone(),
+            tab.label(),
+        );
+        let state = tab.list.clone();
+        let rows = data.rows(mode).len();
+        // New rows, another mode or wrap: measure again, keeping the place.
+        let shown = Some((Arc::as_ptr(&data) as usize, mode, wrap));
+        if tab.shown.replace(shown) != shown {
+            if state.item_count() == rows {
+                state.remeasure();
+            } else {
+                let top = state.logical_scroll_top();
+                state.reset(rows);
+                state.scroll_to(ListOffset {
+                    item_ix: top.item_ix.min(rows.saturating_sub(1)),
+                    offset_in_item: top.offset_in_item,
+                });
+            }
+        }
         let side = key.side();
         let mono = Fonts::mono(cx);
         let title = match &key {
@@ -794,22 +961,17 @@ impl Shell {
             .child(chip("diff-mode-split", "Split", DiffMode::Split))
             .test_support();
 
-        let rows = data.rows(mode).len();
         let context = Rc::new(RowContext {
             tab: id,
             side,
             grouped: data.grouped,
             data: data.clone(),
             mono,
+            wrap,
         });
-        let list = uniform_list(
-            "diff-lines",
-            rows,
-            cx.processor(move |_, range: Range<usize>, _, cx| {
-                range
-                    .map(|at| render_row(&context, mode, at, cx))
-                    .collect::<Vec<_>>()
-            }),
+        let list = list(
+            state,
+            cx.processor(move |_, at: usize, _, cx| render_row(&context, mode, at, cx)),
         )
         .flex_1()
         .min_h_0();
@@ -820,10 +982,12 @@ impl Shell {
             .fold((0, 0), |(a, r), d| (a + d.added, r + d.removed));
         div()
             .id("diff-view")
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            .child(measure_width(id, &self.diffs))
             .child(header)
             .when(mode == DiffMode::Split, |this| {
                 this.child(split_headers(side, added, removed))
@@ -851,6 +1015,28 @@ impl Shell {
             .test_support()
             .into_any_element()
     }
+}
+
+/// Measures the tab as it paints: narrower than Split needs, it shows
+/// Unified.
+fn measure_width(id: DiffId, diffs: &Entity<Diffs>) -> impl IntoElement {
+    let diffs = diffs.downgrade();
+    canvas(
+        move |bounds, _, cx| {
+            let narrow = bounds.size.width < px(theme::DIFF_SPLIT_MIN_WIDTH);
+            let Some(diffs) = diffs.upgrade() else {
+                return;
+            };
+            if diffs.read(cx).tab(id).is_none_or(|t| t.narrow == narrow) {
+                return;
+            }
+            // A notify raised while painting is lost; apply it after the frame.
+            cx.defer(move |cx| diffs.update(cx, |d, cx| d.set_narrow(id, narrow, cx)));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoElement {
@@ -914,6 +1100,20 @@ fn row_base(mono: &SharedString) -> Div {
         .overflow_hidden()
 }
 
+/// A line of code: one row high, or taller when it wraps. Number and sign
+/// stay on its first row.
+fn code_row(c: &RowContext) -> Div {
+    let row = row_base(&c.mono).line_height(size(theme::LINE_HEIGHT_CODE));
+    if c.wrap {
+        row.h_auto()
+            .min_h(size(theme::LINE_HEIGHT_CODE))
+            .items_start()
+            .whitespace_normal()
+    } else {
+        row
+    }
+}
+
 fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>) -> AnyElement {
     let rows = c.data.rows(mode);
     match rows[at].clone() {
@@ -951,39 +1151,16 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
                 .into_any_element()
         }
         DisplayRow::HunkHeader { file, hunk } => hunk_header(c, mode, file, hunk, cx),
+        DisplayRow::Gap { file, gap, open } => gap_row(c, mode, file, gap, open, cx),
+        DisplayRow::Hidden { file, gap, line } => {
+            let l = &c.data.gaps[file][gap].lines[line];
+            match mode {
+                DiffMode::Unified => unified_line(c, file, l, at),
+                DiffMode::Split => split_line(c, file, Some(l), Some(l), at, rows.len()),
+            }
+        }
         DisplayRow::Unified { file, hunk, line } => {
-            let diff = &c.data.diffs[file];
-            let l = &diff.hunks[hunk].lines[line];
-            let number = match l.kind {
-                LineKind::Removed => l.old_no,
-                _ => l.new_no,
-            };
-            let (sign, sign_color, tint) = match l.kind {
-                LineKind::Added => ("+", theme::SUCCESS, Some(theme::ADDED_BACKGROUND)),
-                LineKind::Removed => ("-", theme::DANGER, Some(theme::REMOVED_BACKGROUND)),
-                LineKind::Context => (" ", theme::MUTED, None),
-            };
-            row_base(&c.mono)
-                .when_some(tint, |this, t| this.bg(color(t)))
-                .child(
-                    div()
-                        .w(size(theme::LINE_NUMBER_WIDTH))
-                        .flex_shrink_0()
-                        .mr(size(theme::SPACE_18))
-                        .flex()
-                        .justify_end()
-                        .text_color(color(theme::LINE_NUMBER))
-                        .child(number.map(|n| n.to_string()).unwrap_or_default()),
-                )
-                .child(
-                    div()
-                        .w(size(theme::SPACE_16))
-                        .flex_shrink_0()
-                        .text_color(color(sign_color))
-                        .child(sign),
-                )
-                .child(code(c, file, l))
-                .into_any_element()
+            unified_line(c, file, &c.data.diffs[file].hunks[hunk].lines[line], at)
         }
         DisplayRow::Split {
             file,
@@ -992,39 +1169,185 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
             right,
         } => {
             let lines = &c.data.diffs[file].hunks[hunk].lines;
-            row_base(&c.mono)
-                .child(
-                    half(c, file, left.map(|i| &lines[i]), true)
-                        .id(element_id(format!("split-old-{at}")))
-                        .test_support(),
-                )
-                .child(
-                    half(c, file, right.map(|i| &lines[i]), false)
-                        .id(element_id(format!("split-new-{at}")))
-                        .test_support(),
-                )
-                .into_any_element()
+            split_line(
+                c,
+                file,
+                left.map(|i| &lines[i]),
+                right.map(|i| &lines[i]),
+                at,
+                rows.len(),
+            )
         }
     }
 }
 
-/// The styled text of a line, plain until the colors arrive.
-fn code(c: &RowContext, file: usize, line: &coris_git::DiffLine) -> StyledText {
+/// A line of Unified mode: number, sign and code.
+fn unified_line(c: &RowContext, file: usize, l: &coris_git::DiffLine, at: usize) -> AnyElement {
+    let number = match l.kind {
+        LineKind::Removed => l.old_no,
+        _ => l.new_no,
+    };
+    let (sign, sign_color, tint) = match l.kind {
+        LineKind::Added => ("+", theme::SUCCESS, Some(theme::ADDED_BACKGROUND)),
+        LineKind::Removed => ("-", theme::DANGER, Some(theme::REMOVED_BACKGROUND)),
+        LineKind::Context => (" ", theme::MUTED, None),
+    };
+    code_row(c)
+        .when_some(tint, |this, t| this.bg(color(t)))
+        .child(
+            div()
+                .w(size(theme::LINE_NUMBER_WIDTH))
+                .flex_shrink_0()
+                .mr(size(theme::SPACE_18))
+                .flex()
+                .justify_end()
+                .text_color(color(theme::LINE_NUMBER))
+                .child(number.map(|n| n.to_string()).unwrap_or_default()),
+        )
+        .child(
+            div()
+                .w(size(theme::SPACE_16))
+                .flex_shrink_0()
+                .text_color(color(sign_color))
+                .child(sign),
+        )
+        .child(code(c, file, l, at as u64))
+        .into_any_element()
+}
+
+/// A line of Split mode; `count` rows in all. Each column reads on its
+/// own: a drag down one stays in it.
+fn split_line(
+    c: &RowContext,
+    file: usize,
+    left: Option<&coris_git::DiffLine>,
+    right: Option<&coris_git::DiffLine>,
+    at: usize,
+    count: usize,
+) -> AnyElement {
+    let order = |left: bool| (if left { 0 } else { count } + at) as u64;
+    code_row(c)
+        .when(c.wrap, |this| this.items_stretch())
+        .child(
+            half(c, file, left, true, order(true))
+                .id(element_id(format!("split-old-{at}")))
+                .test_support(),
+        )
+        .child(
+            half(c, file, right, false, order(false))
+                .id(element_id(format!("split-new-{at}")))
+                .test_support(),
+        )
+        .into_any_element()
+}
+
+/// "N hidden lines" with ↕, or the open gap's row that folds it again; in
+/// Split, on each column.
+fn gap_row(
+    c: &RowContext,
+    mode: DiffMode,
+    file: usize,
+    gap: usize,
+    open: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let count = c.data.gaps[file][gap].lines.len();
+    let suffix = if c.grouped {
+        format!("{file}-{gap}")
+    } else {
+        gap.to_string()
+    };
+    let (glyph, label) = if open {
+        (IconName::ChevronsDownUp, format!("Hide {count} lines"))
+    } else {
+        (IconName::ChevronsUpDown, format!("{count} hidden lines"))
+    };
+    let tab = c.tab;
+    // The icon sits in the line numbers' column, the text where code starts.
+    let half = |side: &str| {
+        div()
+            .id(element_id(format!("diff-gap-{side}-{suffix}")))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w(size(theme::LINE_NUMBER_WIDTH))
+                    .flex_shrink_0()
+                    .mr(size(theme::SPACE_18))
+                    .flex()
+                    .justify_end()
+                    .child(icon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED)),
+            )
+            .child(div().min_w_0().truncate().child(label.clone()))
+            .test_support()
+    };
+    let row = row_base(&c.mono)
+        .id(element_id(format!("diff-gap-{suffix}")))
+        .bg(color(theme::PANEL))
+        .text_color(color(theme::MUTED))
+        .text_size(size(theme::TEXT_SM))
+        .cursor_pointer()
+        .hover(|s| s.text_color(color(theme::FOREGROUND)));
+    match mode {
+        DiffMode::Unified => row.child(half("old")),
+        DiffMode::Split => row
+            .child(half("old"))
+            .child(half("new").border_l_1().border_color(color(theme::BORDER))),
+    }
+    .aria_label(label.clone())
+    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.diffs
+            .update(cx, |diffs, cx| diffs.toggle_gap(tab, file, gap, cx))
+    }))
+    .test_support()
+    .into_any_element()
+}
+
+/// The text of a line, plain until the colors arrive, selectable; `order`
+/// places it among the lines a selection runs through.
+fn code(c: &RowContext, file: usize, line: &coris_git::DiffLine, order: u64) -> impl IntoElement {
     let styles = c.data.styles.get(file).and_then(|s| match line.kind {
         LineKind::Removed => line.old_range.as_ref().map(|r| line_styles(&s.old, r)),
         _ => line.new_range.as_ref().map(|r| line_styles(&s.new, r)),
     });
-    StyledText::new(line.text.clone()).with_highlights(styles.unwrap_or_default())
+    let text = SelectableText::new(
+        element_id(format!("diff-code-{}-{order}", c.tab.0)),
+        line.text.clone(),
+    )
+    .document_order(order)
+    .highlights(styles.unwrap_or_default());
+    div()
+        .id(element_id(format!("diff-code-{order}")))
+        .flex_1()
+        .min_w_0()
+        // The I-beam says the code can be selected.
+        .cursor_text()
+        .child(text)
+        .test_support()
 }
 
 /// One column of a Split row; a missing line is an empty row on the panel.
-fn half(c: &RowContext, file: usize, line: Option<&coris_git::DiffLine>, left: bool) -> Div {
+fn half(
+    c: &RowContext,
+    file: usize,
+    line: Option<&coris_git::DiffLine>,
+    left: bool,
+    order: u64,
+) -> Div {
     let column = div()
         .flex_1()
         .min_w_0()
-        .h_full()
         .flex()
-        .items_center()
+        .map(|this| {
+            if c.wrap {
+                this.items_start()
+            } else {
+                this.h_full().items_center()
+            }
+        })
         .overflow_hidden()
         .when(!left, |this| {
             this.border_l_1().border_color(color(theme::BORDER))
@@ -1062,7 +1385,7 @@ fn half(c: &RowContext, file: usize, line: Option<&coris_git::DiffLine>, left: b
                 .text_color(color(sign_color))
                 .child(sign),
         )
-        .child(code(c, file, l))
+        .child(code(c, file, l, order))
 }
 
 fn hunk_header(
@@ -1238,7 +1561,7 @@ mod tests {
             ],
             false,
         );
-        let rows = unified_rows(&[d], false);
+        let rows = unified_rows(&[d], &[], false, &|_, _| false);
         assert_eq!(
             rows,
             vec![
@@ -1265,12 +1588,18 @@ mod tests {
 
     #[test]
     fn binary_and_empty_files() {
-        assert_eq!(unified_rows(&[], false), vec![DisplayRow::Empty]);
+        assert_eq!(
+            unified_rows(&[], &[], false, &|_, _| false),
+            vec![DisplayRow::Empty]
+        );
         let none = diff("a.txt", vec![], false);
-        assert_eq!(unified_rows(&[none], false), vec![DisplayRow::Empty]);
+        assert_eq!(
+            unified_rows(&[none], &[], false, &|_, _| false),
+            vec![DisplayRow::Empty]
+        );
         let bin = diff("a.bin", vec![], true);
         assert_eq!(
-            unified_rows(&[bin], false),
+            unified_rows(&[bin], &[], false, &|_, _| false),
             vec![DisplayRow::Binary { file: 0 }]
         );
     }
@@ -1280,7 +1609,7 @@ mod tests {
         let a = diff("a.txt", vec![vec![line(LineKind::Added, 1)]], false);
         let skipped = diff("b.txt", vec![], false);
         let c = diff("c.txt", vec![vec![line(LineKind::Added, 1)]], false);
-        let rows = unified_rows(&[a, skipped, c], true);
+        let rows = unified_rows(&[a, skipped, c], &[], true, &|_, _| false);
         let headers: Vec<usize> = rows
             .iter()
             .filter_map(|r| match r {
@@ -1305,7 +1634,7 @@ mod tests {
             ]],
             false,
         );
-        let rows = split_rows(&[d], false);
+        let rows = split_rows(&[d], &[], false, &|_, _| false);
         let pairs: Vec<(Option<usize>, Option<usize>)> = rows
             .iter()
             .filter_map(|r| match r {
@@ -1341,7 +1670,7 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
 
     use crate::files::tests::{Opened, open_proj, write};
-    use crate::git_panel::tests::{click, present, with};
+    use crate::git_panel::tests::{click, label, present, with};
     use crate::theme;
 
     fn git(dir: &Path, args: &[&str]) {
@@ -1456,7 +1785,20 @@ mod tests {
             gpui_kit::px(theme::LINE_HEIGHT_CODE)
         );
 
-        click(cx, o.window, "diff-mode-split");
+        // Split is the choice, but the test window is too narrow for it.
+        assert_eq!(
+            cx.update(|cx| o.shell.read(cx).diffs.read(cx).mode),
+            DiffMode::Split
+        );
+        assert!(!present(cx, o.window, "diff-split-old"));
+        let resize = |cx: &mut TestAppContext, width: f32| {
+            cx.simulate_window_resize(
+                o.window.into(),
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(900.)),
+            );
+            cx.run_until_parked();
+        };
+        resize(cx, 2400.);
         assert!(present(cx, o.window, "diff-split-old"));
         assert!(present(cx, o.window, "diff-split-new"));
         assert_eq!(
@@ -1493,6 +1835,162 @@ mod tests {
         );
         click(cx, o.window, "diff-mode-unified");
         assert!(!present(cx, o.window, "diff-split-new"));
+        click(cx, o.window, "diff-mode-split");
+        assert!(present(cx, o.window, "diff-split-new"));
+        resize(cx, 800.);
+        assert!(!present(cx, o.window, "diff-split-new"));
+    }
+
+    /// The index of the first row showing `text` in Unified mode.
+    fn row_of(cx: &mut TestAppContext, o: &Opened, text: &str) -> usize {
+        let data = tab_data(cx, o, 0);
+        data.rows(DiffMode::Unified)
+            .iter()
+            .position(|r| match r {
+                DisplayRow::Unified { file, hunk, line } => data.diffs[*file].hunks[*hunk].lines
+                    [*line]
+                    .text
+                    .contains(text),
+                DisplayRow::Hidden { file, gap, line } => {
+                    data.gaps[*file][*gap].lines[*line].text == text
+                }
+                _ => false,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn gaps_fold_into_one_row_and_open_into_their_lines() {
+        let old: String = (1..=20).map(|i| format!("{i}\n")).collect();
+        let new = old.replace("\n10\n", "\nten\n");
+        let diffs = vec![coris_git::diff_texts(
+            Path::new("a.txt"),
+            Some(&old),
+            Some(&new),
+        )];
+        let gaps: Vec<Vec<Gap>> = diffs.iter().map(FileDiff::gaps).collect();
+        // Lines 1–6 before the hunk (7–13), 14–20 after it.
+        assert_eq!(gaps[0].len(), 2);
+        let shape = |rows: &[DisplayRow]| -> Vec<String> {
+            rows.iter()
+                .map(|r| match r {
+                    DisplayRow::Gap { gap, open, .. } => format!("gap {gap} {open}"),
+                    DisplayRow::Hidden { gap, line, .. } => format!("hidden {gap}.{line}"),
+                    DisplayRow::HunkHeader { .. } => "hunk".into(),
+                    _ => "line".into(),
+                })
+                .filter(|r| r != "line")
+                .collect()
+        };
+        let closed = unified_rows(&diffs, &gaps, false, &|_, _| false);
+        assert_eq!(shape(&closed), ["gap 0 false", "hunk", "gap 1 false"]);
+        let open = split_rows(&diffs, &gaps, false, &|_, gap| gap == 1);
+        let mut want = vec!["gap 0 false".to_owned(), "hunk".into(), "gap 1 true".into()];
+        want.extend((0..7).map(|l| format!("hidden 1.{l}")));
+        assert_eq!(shape(&open), want);
+    }
+
+    #[gpui_kit::test]
+    fn hidden_lines_open_and_close_and_stay_open_on_reload(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        // list.txt: hunks at 1–5 and 35–40; lines 6–34 are hidden.
+        assert_eq!(label(cx, o.window, "diff-gap-0"), "29 hidden lines");
+        let rows = tab_data(cx, &o, 0).rows(DiffMode::Unified).len();
+        click(cx, o.window, "diff-gap-0");
+        assert_eq!(label(cx, o.window, "diff-gap-0"), "Hide 29 lines");
+        assert_eq!(tab_data(cx, &o, 0).rows(DiffMode::Unified).len(), rows + 29);
+        let at = row_of(cx, &o, "line 6");
+        assert!(present(cx, o.window, &format!("diff-code-{at}")));
+
+        // A change on disk reads the diff again; the gap stays open.
+        let proj = o.proj();
+        write(
+            &proj,
+            "list.txt",
+            &numbered(40)
+                .replace("line 2\n", "line 2!\n")
+                .replace("line 38\n", "line thirty-eight\n"),
+        );
+        let shell = o.shell.clone();
+        cx.update_window(o.window.into(), |_, window, cx| {
+            shell.update(cx, |s, cx| {
+                s.on_fs_event(FsEvent::DirChanged(proj.clone()), window, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(label(cx, o.window, "diff-gap-0"), "Hide 29 lines");
+
+        click(cx, o.window, "diff-gap-0");
+        assert_eq!(label(cx, o.window, "diff-gap-0"), "29 hidden lines");
+        assert_eq!(tab_data(cx, &o, 0).rows(DiffMode::Unified).len(), rows);
+        assert!(!present(cx, o.window, "diff-gap-new-0"));
+
+        // In Split the row shows on both columns, split where they are.
+        cx.simulate_window_resize(
+            o.window.into(),
+            gpui_kit::size(gpui_kit::px(2400.), gpui_kit::px(900.)),
+        );
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "diff-split-new"));
+        let bounds = |cx: &mut TestAppContext, id: &str| {
+            let id = id.to_owned();
+            with(cx, o.window, move |w, _| w.find(id).bounds())
+        };
+        let (old, new) = (bounds(cx, "diff-gap-old-0"), bounds(cx, "diff-gap-new-0"));
+        assert_eq!(new.origin.x, bounds(cx, "diff-split-new").origin.x);
+        assert!((old.size.width - new.size.width).abs() <= gpui_kit::px(1.));
+        click(cx, o.window, "diff-gap-new-0");
+        assert_eq!(label(cx, o.window, "diff-gap-0"), "Hide 29 lines");
+    }
+
+    #[gpui_kit::test]
+    fn long_lines_wrap_as_the_editor_setting_says(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            git(proj, &["init", "-q", "-b", "main"]);
+            write(proj, "a.txt", "short\n");
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "init"]);
+            write(proj, "a.txt", &format!("short\n{}\n", "word ".repeat(80)));
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-a.txt");
+        let at = row_of(cx, &o, "word");
+        let code = format!("diff-code-{at}");
+        let line = gpui_kit::px(theme::LINE_HEIGHT_CODE);
+        assert_eq!(height(cx, &o, &code), line, "one row without wrap");
+
+        let shell = o.shell.clone();
+        cx.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.editors.update(cx, |e, _| e.set_word_wrap(true));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let wrapped = height(cx, &o, &code);
+        assert!(wrapped >= line * 2., "{wrapped:?}");
+        // The short line above it stays one row.
+        assert_eq!(height(cx, &o, &format!("diff-code-{}", at - 1)), line);
+    }
+
+    #[gpui_kit::test]
+    fn a_line_of_the_diff_can_be_selected_and_copied(cx: &mut TestAppContext) {
+        use gpui_kit::test::ClickOptions;
+        let o = open_review(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        let code = format!("diff-code-{}", row_of(cx, &o, "line two"));
+        // A double click on the first word selects it.
+        let at = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(8.));
+        with(cx, o.window, |w, cx| {
+            w.click_with_options(code, ClickOptions::new().with_offset(at).with_count(2), cx)
+        });
+        cx.run_until_parked();
+        with(cx, o.window, |w, cx| w.press("cmd-c", cx));
+        cx.run_until_parked();
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("line"));
     }
 
     #[gpui_kit::test]

@@ -7,7 +7,7 @@ use git2::{Delta, DiffOptions, Patch};
 
 use crate::repo::inside;
 use crate::status::git_error;
-use crate::{ChangeKind, DiffLine, DiffSide, FileDiff, GitError, Hunk, LineKind};
+use crate::{ChangeKind, DiffLine, DiffSide, FileDiff, Gap, GitError, Hunk, LineKind};
 
 pub(crate) fn read(
     repo: &git2::Repository,
@@ -345,6 +345,58 @@ pub fn diff_texts(path: &Path, old: Option<&str>, new: Option<&str>) -> FileDiff
     }
 }
 
+impl FileDiff {
+    /// The unchanged lines before, between and after the hunks, read from
+    /// the texts; none when the diff has no hunks or a text is missing
+    /// (binary, added or deleted files).
+    pub fn gaps(&self) -> Vec<Gap> {
+        let (Some(old), Some(new)) = (self.old_text.as_deref(), self.new_text.as_deref()) else {
+            return Vec::new();
+        };
+        if self.hunks.is_empty() {
+            return Vec::new();
+        }
+        let (old_lines, new_lines) = (line_ranges(old), line_ranges(new));
+        // The first old and new line after what each hunk covers.
+        let mut next = (1u32, 1u32);
+        let mut out = Vec::new();
+        let mut push = |before: usize, from: (u32, u32), count: u32| {
+            let lines: Vec<DiffLine> = (0..count)
+                .filter_map(|i| {
+                    let (old_no, new_no) = (from.0 + i, from.1 + i);
+                    let old_range = old_lines.get(old_no as usize - 1)?.clone();
+                    let new_range = new_lines.get(new_no as usize - 1)?.clone();
+                    Some(DiffLine {
+                        kind: LineKind::Context,
+                        old_no: Some(old_no),
+                        new_no: Some(new_no),
+                        text: new[new_range.clone()].to_owned(),
+                        no_newline: false,
+                        old_range: Some(old_range),
+                        new_range: Some(new_range),
+                    })
+                })
+                .collect();
+            if !lines.is_empty() {
+                out.push(Gap { before, lines });
+            }
+        };
+        // A hunk of 0 lines on a side starts after the line its header names.
+        let first = |start: u32, len: u32| if len == 0 { start + 1 } else { start };
+        for (ix, hunk) in self.hunks.iter().enumerate() {
+            let start = (
+                first(hunk.old_start, hunk.old_lines),
+                first(hunk.new_start, hunk.new_lines),
+            );
+            push(ix, next, start.0.saturating_sub(next.0));
+            next = (start.0 + hunk.old_lines, start.1 + hunk.new_lines);
+        }
+        let rest = (old_lines.len() as u32 + 1).saturating_sub(next.0);
+        push(self.hunks.len(), next, rest);
+        out
+    }
+}
+
 fn empty(path: &Path, side: DiffSide) -> FileDiff {
     FileDiff {
         path: path.to_path_buf(),
@@ -502,6 +554,54 @@ mod tests {
     use super::{diff_texts, line_ranges, patch_text};
     use crate::{ChangeKind, DiffSide, LineKind};
     use std::path::Path;
+
+    #[test]
+    fn gaps_hold_the_unchanged_lines_around_the_hunks() {
+        let old: String = (1..=20).map(|i| format!("{i}\n")).collect();
+        let new = old
+            .replace("\n5\n", "\nfive\n")
+            .replace("\n15\n", "\n15\nnew\n");
+        let diff = diff_texts(Path::new("a.txt"), Some(&old), Some(&new));
+        assert_eq!(diff.hunks.len(), 2);
+        let gaps = diff.gaps();
+        let shape: Vec<(usize, u32, u32, usize)> = gaps
+            .iter()
+            .map(|g| {
+                let first = &g.lines[0];
+                (
+                    g.before,
+                    first.old_no.unwrap(),
+                    first.new_no.unwrap(),
+                    g.lines.len(),
+                )
+            })
+            .collect();
+        // Hunk 1 covers 2–8, hunk 2 covers 13–18 (13–19 new): lines 1,
+        // 9–12 and 19–20 (20–21 new) are left out.
+        assert_eq!(shape, [(0, 1, 1, 1), (1, 9, 9, 4), (2, 19, 20, 2)]);
+        let last = &gaps[2].lines[1];
+        assert_eq!(last.text, "20");
+        assert_eq!(&new[last.new_range.clone().unwrap()], "20");
+        assert_eq!(&old[last.old_range.clone().unwrap()], "20");
+        assert!(
+            gaps.iter()
+                .flat_map(|g| &g.lines)
+                .all(|l| l.kind == LineKind::Context)
+        );
+
+        // A new file is one hunk with nothing around it.
+        assert!(
+            diff_texts(Path::new("b.txt"), None, Some("x\n"))
+                .gaps()
+                .is_empty()
+        );
+        // So is a file whose every line changed.
+        assert!(
+            diff_texts(Path::new("c.txt"), Some("a\n"), Some("b\n"))
+                .gaps()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn patch_text_names_each_file_once() {

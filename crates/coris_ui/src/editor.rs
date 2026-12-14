@@ -241,6 +241,11 @@ impl Editors {
         self.word_wrap = wrap;
     }
 
+    /// `editor.word_wrap`, which diff tabs follow too.
+    pub fn word_wrap(&self) -> bool {
+        self.word_wrap
+    }
+
     /// Brings every open buffer to the current wrap.
     pub fn apply_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wrap = self.word_wrap;
