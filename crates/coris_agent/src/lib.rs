@@ -591,6 +591,21 @@ pub fn matching_commands<'a>(
     Some(first)
 }
 
+/// The commands `agent_id` offered in the newest of `sessions` that works
+/// in `folder` and got any: what a new session's draft lists before its
+/// agent runs (`027` FR-024). Empty when no such session is known.
+pub fn last_commands<'a>(
+    sessions: impl IntoIterator<Item = &'a SessionInfo>,
+    agent_id: &str,
+    folder: &Path,
+) -> &'a [SlashCommand] {
+    sessions
+        .into_iter()
+        .filter(|s| s.agent_id == agent_id && s.folder == folder && !s.commands.is_empty())
+        .max_by_key(|s| s.created_at)
+        .map_or(&[], |s| s.commands.as_slice())
+}
+
 /// The composer's text after picking command `name`: it replaces a slash
 /// being typed, else goes before the text.
 pub fn insert_command(text: &str, name: &str) -> String {
@@ -761,6 +776,42 @@ mod tests {
         assert_eq!(n(&Running, &failed()), Some(NoticeKind::Failed));
         assert_eq!(n(&failed(), &failed()), None);
         assert_eq!(n(&Idle, &Running), None);
+    }
+
+    #[test]
+    fn a_draft_lists_the_commands_of_the_newest_session_of_its_agent_and_folder() {
+        let with = |agent: &str, folder: &str, created_at: u64, names: &[&str]| SessionInfo {
+            agent_id: agent.into(),
+            folder: folder.into(),
+            created_at,
+            commands: names
+                .iter()
+                .map(|n| SlashCommand {
+                    name: (*n).into(),
+                    description: String::new(),
+                    hint: None,
+                })
+                .collect(),
+            ..crate::saved::tests::info()
+        };
+        let sessions = [
+            with("claude-code", "/w", 1, &["old"]),
+            with("claude-code", "/w", 3, &["new"]),
+            // Newer, but nothing offered yet: an older list is better.
+            with("claude-code", "/w", 4, &[]),
+            with("codex", "/w", 5, &["codex"]),
+            with("claude-code", "/other", 6, &["other"]),
+        ];
+        let names = |agent: &str, folder: &str| -> Vec<String> {
+            last_commands(&sessions, agent, Path::new(folder))
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        assert_eq!(names("claude-code", "/w"), ["new"]);
+        assert_eq!(names("codex", "/w"), ["codex"]);
+        assert!(names("gemini", "/w").is_empty());
+        assert!(names("codex", "/other").is_empty());
     }
 
     #[test]
