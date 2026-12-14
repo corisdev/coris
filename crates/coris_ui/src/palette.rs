@@ -331,6 +331,10 @@ pub enum PaletteEvent {
 pub struct Palette {
     pub(crate) query: Entity<InputState>,
     seen: Option<String>,
+    /// The text changed since the shown results: the next results put the
+    /// highlight on their first line, where only late results keep it
+    /// (FR-006).
+    typed: bool,
     /// Recent mode: the input filters recent folders and workspaces and has
     /// no prefixes. Otherwise the input's first character picks the scope.
     recent_mode: bool,
@@ -430,6 +434,7 @@ impl Palette {
         let mut palette = Self {
             query,
             seen: None,
+            typed: false,
             recent_mode: false,
             placeholder_for: None,
             sessions,
@@ -595,6 +600,9 @@ impl Palette {
     /// a ranking on a worker thread otherwise.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        if self.seen.as_ref() != Some(&text) {
+            self.typed = true;
+        }
         self.seen = Some(text);
         let query = self.query_of(cx);
         match query.scope {
@@ -662,14 +670,15 @@ impl Palette {
     }
 
     /// Shows `results`, keeping the highlight on its line when it is still
-    /// listed, else on the first line (FR-006).
+    /// listed and the text is unchanged, else on the first line (FR-006).
     fn set_results(&mut self, results: Vec<Ranked>, cx: &mut Context<Self>) {
         self.results = results;
         let entries = self.entries(cx);
-        let kept = self
-            .highlighted
-            .as_ref()
-            .is_some_and(|line| entries.contains(line));
+        let kept = !std::mem::take(&mut self.typed)
+            && self
+                .highlighted
+                .as_ref()
+                .is_some_and(|line| entries.contains(line));
         if !kept {
             self.highlighted = entries.first().cloned();
         }
@@ -2846,8 +2855,19 @@ mod tests {
         let o = open(cx);
         seed_recent(cx, &o);
         press(cx, &o, RECENT_KEY);
+        // The newest row, beta, is highlighted; typing moves the highlight to
+        // the best match even though beta still matches.
+        assert_eq!(rows(cx, &o)[0], "beta");
+        type_in_mode(cx, &o, "a");
+        assert_eq!(rows(cx, &o)[0], "alpha");
+        assert_eq!(
+            highlighted(cx, &o),
+            palette(cx, &o).read_with(cx, |p, cx| p.entries(cx).first().cloned())
+        );
+        // The best match comes first; the temporary folder's random name may
+        // let the others match through their path.
         type_in_mode(cx, &o, "sho");
-        assert_eq!(rows(cx, &o), ["shop (Workspace)"]);
+        assert_eq!(rows(cx, &o)[0], "shop (Workspace)");
         assert_eq!(
             label(cx, o.window, "quick-pick-tag-0"),
             "",
