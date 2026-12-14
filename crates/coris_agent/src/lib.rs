@@ -150,6 +150,16 @@ pub fn builtin_agents() -> Vec<AgentDefinition> {
     ]
 }
 
+/// The install guide of a built-in agent, in Markdown (`009` R7): how to
+/// install its CLI and sign in through it. Agents the user adds have none.
+pub fn install_guide(id: &str) -> Option<&'static str> {
+    match id {
+        "claude-code" => Some(include_str!("../guides/claude-code.md")),
+        "codex" => Some(include_str!("../guides/codex.md")),
+        _ => None,
+    }
+}
+
 /// Coris's own id for a session, stable across restarts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SessionId(pub String);
@@ -758,6 +768,15 @@ pub(crate) fn sleep(duration: Duration) -> futures::channel::oneshot::Receiver<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_builtin_has_an_install_guide() {
+        for agent in builtin_agents() {
+            let guide = install_guide(&agent.id).expect("a guide");
+            assert!(guide.starts_with(&format!("# Install {}", agent.name)));
+        }
+        assert_eq!(install_guide("my-agent"), None);
+    }
 
     #[test]
     fn notices_follow_the_state() {
