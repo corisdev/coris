@@ -119,6 +119,31 @@ pub(crate) fn read(
         Some(text) => text.lines().count(),
         None => blame.iter().map(|h| h.lines_in_hunk()).sum(),
     };
+    collect(repo, &blame, line_count)
+}
+
+/// The blame of `path` as it is in commit `at` (`032` US6.6: the merge
+/// editor's Incoming and Current panes).
+pub(crate) fn read_at(
+    repo: &git2::Repository,
+    path: &Path,
+    at: &CommitId,
+) -> Result<Blame, GitError> {
+    let oid = git2::Oid::from_str(&at.0).map_err(git_error)?;
+    let mut options = git2::BlameOptions::new();
+    options.newest_commit(oid);
+    let blame = repo
+        .blame_file(path, Some(&mut options))
+        .map_err(git_error)?;
+    let line_count = blame.iter().map(|h| h.lines_in_hunk()).sum();
+    collect(repo, &blame, line_count)
+}
+
+fn collect(
+    repo: &git2::Repository,
+    blame: &git2::Blame,
+    line_count: usize,
+) -> Result<Blame, GitError> {
     let mut commits: Vec<BlameCommit> = Vec::new();
     let mut lines = vec![None; line_count];
     for hunk in blame.iter() {
@@ -150,6 +175,54 @@ pub(crate) fn read(
         }
     }
     Ok(Blame::new(commits, lines))
+}
+
+/// The commit that last changed `line` (zero-based) of `path` as it is in
+/// commit `at` (`032` US6.5).
+pub(crate) fn line_commit(
+    repo: &git2::Repository,
+    path: &Path,
+    at: &CommitId,
+    line: usize,
+) -> Result<Option<CommitId>, GitError> {
+    let oid = git2::Oid::from_str(&at.0).map_err(git_error)?;
+    let mut options = git2::BlameOptions::new();
+    options
+        .newest_commit(oid)
+        .min_line(line + 1)
+        .max_line(line + 1);
+    let blame = repo
+        .blame_file(path, Some(&mut options))
+        .map_err(git_error)?;
+    Ok(blame
+        .get_line(line + 1)
+        .map(|h| h.final_commit_id())
+        .filter(|id| !id.is_zero())
+        .map(|id| CommitId(id.to_string())))
+}
+
+/// The newest commit at or before `from`, on its first-parent line, that
+/// changed `path` (`032` US6.5: the side's previous revision).
+pub(crate) fn last_change(
+    repo: &git2::Repository,
+    path: &Path,
+    from: &CommitId,
+) -> Result<Option<CommitId>, GitError> {
+    let mut at = Some(
+        repo.find_commit(git2::Oid::from_str(&from.0).map_err(git_error)?)
+            .map_err(git_error)?,
+    );
+    let entry = |commit: &git2::Commit| -> Option<git2::Oid> {
+        commit.tree().ok()?.get_path(path).ok().map(|e| e.id())
+    };
+    while let Some(commit) = at {
+        let parent = commit.parent(0).ok();
+        if parent.as_ref().and_then(entry) != entry(&commit) {
+            return Ok(Some(CommitId(commit.id().to_string())));
+        }
+        at = parent;
+    }
+    Ok(None)
 }
 
 /// A blame age in the gutter's few characters: "now", "9 min", "3 h",
