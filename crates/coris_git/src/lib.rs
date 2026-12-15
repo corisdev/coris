@@ -646,6 +646,22 @@ pub trait Repository: Send + Sync {
         let _ = (path, from);
         Err(GitError::Unsupported)
     }
+    /// The commit HEAD points at; `None` on an unborn branch (`041`).
+    fn head_commit(&self) -> Result<Option<CommitId>, GitError> {
+        Err(GitError::Unsupported)
+    }
+    /// The first parent of commit `id`; `None` for a root commit (`041`).
+    fn first_parent(&self, id: &CommitId) -> Result<Option<CommitId>, GitError> {
+        let _ = id;
+        Err(GitError::Unsupported)
+    }
+    /// The oldest commit after `after`, on HEAD's first-parent line, that
+    /// changed `path`: the file's next revision (`041`). `None` when no
+    /// later commit changed it, or `after` is not on that line.
+    fn next_change(&self, path: &Path, after: &CommitId) -> Result<Option<CommitId>, GitError> {
+        let _ = (path, after);
+        Err(GitError::Unsupported)
+    }
     /// The three versions of a conflicted file, its working text and what
     /// left it in conflict (`032` R2). Refused for a file the merge editor
     /// cannot show.

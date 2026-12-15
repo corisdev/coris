@@ -25,21 +25,20 @@ use gpui_kit::component::input::{
     OverviewRulerDecorationCollection, Redo, Spacer, SpacerProvider, Undo,
 };
 use gpui_kit::component::resizable::resize_handle;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, AvailableSpace, Axis, BorderStyle, Bounds, ClickEvent,
     ContentMask, Context, DragMoveEvent, Element, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
-    KeyBinding, LayoutId, MouseButton, ParentElement as _, Pixels, Point, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Style, Styled as _, Subscription,
-    TestSupportExt as _, WeakEntity, Window, anchored, deferred, div, fill, outline, point, px,
-    relative,
+    KeyBinding, LayoutId, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Style, Styled as _, Subscription, TestSupportExt as _,
+    WeakEntity, Window, anchored, deferred, div, fill, outline, point, px, relative,
 };
 
 use crate::git_panel::RepoId;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
+use crate::title_menu::{tool, tool_separator, tool_with};
 use crate::widgets::Fonts;
 
 gpui_kit::actions!(merge, [UndoMerge, RedoMerge]);
@@ -607,60 +606,12 @@ impl MergeView {
 
     /// More actions and File annotations (US6.1, US6.6), under the button.
     fn render_menu(&self, menu: Menu, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let item = |id: &'static str, label: &'static str, checked: bool, keys: &str| {
-            crate::graph_view::menu_item(id.to_owned(), String::new(), false)
-                .gap(size(theme::SPACE_8))
-                .child(
-                    div()
-                        .w(size(theme::ICON_SIZE_SMALL))
-                        .when(checked, |d| d.child("\u{2713}")),
-                )
-                .child(label)
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::MUTED))
-                        .child(keys.to_owned()),
-                )
-                .aria_label(label)
-                .aria_selected(checked)
-        };
+        use crate::title_menu::{disabled, item, line};
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.menu = None;
             cx.notify();
         };
-        let line = || {
-            div()
-                .h(px(1.))
-                .my(size(theme::SPACE_4))
-                .bg(color(theme::BORDER_STRONG))
-        };
-        let disabled = |id: &'static str, label: &'static str| {
-            crate::graph_view::menu_item(id.to_owned(), label.to_owned(), false)
-                .pl(size(
-                    theme::SPACE_10 + theme::SPACE_8 + theme::ICON_SIZE_SMALL,
-                ))
-                .cursor_default()
-                .text_color(color(theme::SUBTLE))
-                .aria_label(label)
-                .tooltip(|window, cx| Tooltip::new("Not available yet").build(window, cx))
-                .test_support()
-        };
-        let mut list = div()
-            .id("merge-menu")
-            .w(size(theme::TAB_MENU_WIDTH))
-            .py(size(theme::SPACE_4))
-            .flex()
-            .flex_col()
-            .rounded(size(theme::RADIUS_POPOVER))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .bg(color(theme::ELEVATED))
-            .shadow_lg()
-            .occlude()
-            .text_size(size(theme::TEXT_BASE))
-            .text_color(color(theme::FOREGROUND));
+        let mut list = crate::title_menu::list("merge-menu");
         match menu {
             Menu::More => {
                 let base = self.base;
@@ -675,6 +626,20 @@ impl MergeView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             close(this, cx);
                             cx.emit(MergeEvent::SplitRight);
+                        }))
+                        .test_support(),
+                    )
+                    .child(line())
+                    .child(
+                        item(
+                            "merge-menu-collapse",
+                            "Collapse Unchanged Regions",
+                            self.collapsed,
+                            "",
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            close(this, cx);
+                            this.set_collapsed(!this.collapsed, window, cx);
                         }))
                         .test_support(),
                     )
@@ -772,13 +737,16 @@ impl MergeView {
                         }))
                         .test_support(),
                     )
-                    .child(disabled("merge-menu-heatmap", "Toggle File Heatmap"))
-                    .child(disabled("merge-menu-changes", "Toggle File Changes"))
+                    .child(disabled("merge-menu-heatmap", "Toggle File Heatmap").test_support())
+                    .child(disabled("merge-menu-changes", "Toggle File Changes").test_support())
                     .child(line())
-                    .child(disabled(
-                        "merge-menu-annotation-settings",
-                        "Open File Annotation Settings",
-                    ));
+                    .child(
+                        disabled(
+                            "merge-menu-annotation-settings",
+                            "Open File Annotation Settings",
+                        )
+                        .test_support(),
+                    );
             }
         }
         div()
@@ -1235,47 +1203,6 @@ fn hidden_row(row: usize, n: usize, view: WeakEntity<MergeView>) -> AnyElement {
         .into_any_element()
 }
 
-/// A 26-square toolbar button (`MergeEditor.dc.html` `.tb`).
-fn tool(
-    id: &str,
-    label: &'static str,
-    name: Codicon,
-    token: u32,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    tool_with(id, label, name, token)
-        .cursor_pointer()
-        .hover(|s| s.bg(color(theme::BORDER_STRONG)))
-}
-
-/// [`tool`] without the pointer and hover: a disabled one.
-fn tool_with(
-    id: &str,
-    label: &'static str,
-    name: Codicon,
-    token: u32,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(ElementId::Name(id.to_owned().into()))
-        .size(size(theme::MERGE_TOOL_SIZE))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(size(theme::RADIUS_CHIP))
-        .role(Role::Button)
-        .aria_label(label)
-        .child(codicon(name, theme::ICON_SIZE_SMALL, token))
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-}
-
-fn tool_separator() -> gpui_kit::Div {
-    div()
-        .w(px(1.))
-        .h(size(theme::MERGE_TOOL_SEPARATOR))
-        .mx(size(theme::SPACE_4))
-        .bg(color(theme::BORDER))
-}
-
 /// A clickable text action of an action row (`MergeEditor.dc.html` `.lz`).
 fn link(id: String, label: impl Into<SharedString>) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
@@ -1387,27 +1314,6 @@ impl MergeView {
                 .test_support(),
             )
             .child(tool_separator())
-            .child(
-                tool(
-                    "merge-toolbar-collapse",
-                    "Toggle Collapse Unchanged Regions",
-                    if self.collapsed {
-                        Codicon::MapFilled
-                    } else {
-                        Codicon::Map
-                    },
-                    if self.collapsed {
-                        theme::PRIMARY
-                    } else {
-                        theme::MUTED
-                    },
-                )
-                .when(self.collapsed, |b| b.bg(color(theme::ELEVATED)))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.set_collapsed(!this.collapsed, window, cx)
-                }))
-                .test_support(),
-            )
             .child(
                 tool(
                     "merge-toolbar-annotations",
@@ -1958,7 +1864,7 @@ impl Element for Overlay {
             let bottom = y_of(layout.row_of(self.pane, lines.end - 1)) + line_height;
             boxes.push(BoxPaint {
                 bounds: Bounds::from_corners(point(left, top), point(right, bottom)),
-                fill: Some(hsla(theme::PRIMARY, theme::MERGE_ACCEPTED_ALPHA)),
+                fill: Some(hsla(theme::MERGE_CHANGE, theme::MERGE_CHANGE_ALPHA)),
                 accepted: None,
                 border: Hsla::transparent_black(),
             });
@@ -1980,24 +1886,37 @@ impl Element for Overlay {
                 let box_bounds = Bounds::from_corners(point(left, top), point(right, bottom));
                 let handled = conflict.decision.handled();
                 let border = match (handled, conflict.focused) {
-                    (false, true) => hsla(theme::WARNING, 1.),
-                    (false, false) => hsla(theme::WARNING, theme::MERGE_BORDER_ALPHA),
-                    (true, true) => hsla(theme::SUBTLE, 1.),
-                    (true, false) => hsla(theme::BORDER_STRONG, 1.),
+                    (false, true) => hsla(theme::MERGE_UNHANDLED_BORDER, 1.),
+                    (false, false) => hsla(
+                        theme::MERGE_UNHANDLED_BORDER,
+                        theme::MERGE_UNHANDLED_BORDER_ALPHA,
+                    ),
+                    (true, true) => hsla(
+                        theme::MERGE_HANDLED_FOCUSED_BORDER,
+                        theme::MERGE_HANDLED_FOCUSED_BORDER_ALPHA,
+                    ),
+                    (true, false) => hsla(
+                        theme::MERGE_HANDLED_BORDER,
+                        theme::MERGE_HANDLED_BORDER_ALPHA,
+                    ),
                 };
                 let (fill_color, accepted) = match conflict.side {
                     Some(side) if conflict.decision.has(side) => (
-                        Some(hsla(theme::SUCCESS, theme::MERGE_ACCEPTED_ALPHA)),
+                        Some(hsla(theme::MERGE_CHANGE, theme::MERGE_CHANGE_ALPHA)),
                         None,
                     ),
                     Some(_) if !handled => (
-                        Some(hsla(theme::WARNING, theme::MERGE_UNHANDLED_ALPHA)),
+                        Some(hsla(theme::MERGE_CHANGE, theme::MERGE_CHANGE_ALPHA)),
                         None,
                     ),
                     Some(_) => (None, None),
-                    None if !handled => {
-                        (Some(hsla(theme::WARNING, theme::MERGE_RESULT_ALPHA)), None)
-                    }
+                    None if !handled => (
+                        Some(hsla(
+                            theme::MERGE_CONFLICTING_LINES,
+                            theme::MERGE_CONFLICTING_LINES_ALPHA,
+                        )),
+                        None,
+                    ),
                     None if conflict.decision.accepted() => (
                         None,
                         Some(Bounds::from_corners(
@@ -2048,7 +1967,7 @@ impl Element for Overlay {
                 if let Some(accepted) = b.accepted {
                     window.paint_quad(fill(
                         accepted,
-                        hsla(theme::SUCCESS, theme::MERGE_ACCEPTED_ALPHA),
+                        hsla(theme::MERGE_CHANGE, theme::MERGE_CHANGE_ALPHA),
                     ));
                 }
                 window.paint_quad(outline(b.bounds, b.border, BorderStyle::Solid));
@@ -2369,7 +2288,7 @@ impl crate::Shell {
 
     /// Close All or Close Saved from a merge tab's menu (US6.4): the group's
     /// file and merge tabs, asking about changed ones first.
-    fn close_group_tabs(
+    pub(crate) fn close_group_tabs(
         &mut self,
         group: usize,
         saved_only: bool,
@@ -3015,7 +2934,8 @@ pub(crate) mod tests {
         let o = long(cx);
         resolve(cx, &o);
         let merge = merge_of(cx, &o);
-        click(cx, o.window, "merge-toolbar-collapse");
+        assert!(!present(cx, o.window, "merge-toolbar-collapse"));
+        more(cx, &o, "merge-menu-collapse");
         assert!(cx.update(|cx| merge.read(cx).collapsed));
         // Lines 14 to 46 fold behind line 13 in every pane.
         let rows = with(cx, o.window, |w, _| {

@@ -383,3 +383,66 @@ fn diff_to_a_missing_revision_is_an_error() {
     f.commit_all("init");
     assert!(f.repo.diff_to("no-such-branch").is_err());
 }
+
+/// Without whitespace differences, a re-indented line and trailing spaces
+/// are no change; a real change stays (`041`).
+#[test]
+fn ignoring_whitespace_keeps_only_real_changes() {
+    let f = Fixture::new();
+    f.write("a.txt", "fn a() {\n  one();\n  two();\n}\n");
+    f.commit_all("init");
+    f.write(
+        "a.txt",
+        "fn a() {\n    one();\n  two();   \n  three();\n}\n",
+    );
+    let d = f.repo.diff(Path::new("a.txt"), DiffSide::Unstaged).unwrap();
+    assert_eq!((d.added, d.removed), (3, 2));
+    let quiet = d.ignoring_whitespace();
+    assert_eq!((quiet.added, quiet.removed), (1, 0));
+    let added: Vec<&str> = quiet.hunks[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind == LineKind::Added)
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(added, ["  three();"]);
+    assert_eq!(
+        (quiet.path.as_path(), quiet.side),
+        (d.path.as_path(), d.side)
+    );
+}
+
+/// Previous and next revisions of a file along HEAD's first-parent line,
+/// skipping commits that left it alone (`041`).
+#[test]
+fn head_parent_and_next_change_walk_a_files_revisions() {
+    let f = Fixture::new();
+    let path = Path::new("a.txt");
+    assert_eq!(f.repo.head_commit().unwrap(), None, "unborn");
+    f.write("a.txt", "one\n");
+    f.commit_all("first");
+    let first = coris_git::CommitId(f.head());
+    f.write("b.txt", "other\n");
+    f.commit_all("leaves a.txt alone");
+    let untouched = coris_git::CommitId(f.head());
+    f.write("a.txt", "two\n");
+    f.commit_all("second");
+    let second = coris_git::CommitId(f.head());
+
+    assert_eq!(f.repo.head_commit().unwrap(), Some(second.clone()));
+    assert_eq!(
+        f.repo.first_parent(&second).unwrap(),
+        Some(untouched.clone())
+    );
+    assert_eq!(f.repo.first_parent(&first).unwrap(), None, "root");
+    assert_eq!(
+        f.repo.next_change(path, &first).unwrap(),
+        Some(second.clone())
+    );
+    assert_eq!(
+        f.repo.next_change(path, &untouched).unwrap(),
+        Some(second.clone())
+    );
+    assert_eq!(f.repo.next_change(path, &second).unwrap(), None, "newest");
+    assert_eq!(f.repo.last_change(path, &untouched).unwrap(), Some(first));
+}

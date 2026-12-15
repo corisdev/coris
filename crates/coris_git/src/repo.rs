@@ -697,6 +697,19 @@ impl Repository for GitRepository {
         crate::blame::last_change(&self.repo()?, path, from)
     }
 
+    fn head_commit(&self) -> Result<Option<CommitId>, GitError> {
+        crate::blame::head_commit(&self.repo()?)
+    }
+
+    fn first_parent(&self, id: &CommitId) -> Result<Option<CommitId>, GitError> {
+        crate::blame::first_parent(&self.repo()?, id)
+    }
+
+    fn next_change(&self, path: &Path, after: &CommitId) -> Result<Option<CommitId>, GitError> {
+        inside(path)?;
+        crate::blame::next_change(&self.repo()?, path, after)
+    }
+
     fn commit_diffs(&self, id: &CommitId) -> Result<CommitDiffs, GitError> {
         diff::commit(&self.repo()?, &self.root, id)
     }

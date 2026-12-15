@@ -19,6 +19,7 @@ mod chat;
 mod composer;
 mod context_panel;
 mod dialog;
+mod diff_toolbar;
 mod diff_view;
 mod editing;
 mod editor;
@@ -59,6 +60,7 @@ mod terminal_view;
 mod terminals;
 mod theme;
 mod title_bar;
+mod title_menu;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
 pub mod visual;
 mod welcome;
@@ -757,6 +759,9 @@ impl Shell {
         self.recent.retain(|t| *t != tab);
         self.recent.push(tab);
         self.groups_show(tab);
+        if matches!(tab, CenterTab::Diff(_) | CenterTab::Merge(_)) {
+            self.scroll_to_tab(tab, cx);
+        }
         self.record_place(cx);
         self.blame_active(false, cx);
         cx.notify();

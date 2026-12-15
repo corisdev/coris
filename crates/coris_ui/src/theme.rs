@@ -227,6 +227,11 @@ pub const SEARCH_LINE_INSET: f32 = 48.;
 pub const CHANGE_ROW_INSET: f32 = 34.;
 pub const CHANGE_STATUS_WIDTH: f32 = 12.;
 /// The git panel: where a group header starts.
+/// The Changes tab's primary button (Commit, Sync Changes, Publish Branch),
+/// as VS Code's `button.*` colours under One Dark Pro.
+pub const BUTTON_BACKGROUND: u32 = 0x404754;
+pub const BUTTON_HOVER: u32 = 0x4d5565;
+pub const BUTTON_FOREGROUND: u32 = 0xffffff;
 pub const GIT_GROUP_INSET: f32 = 20.;
 /// Square icon buttons in the git panel's rows and headers.
 pub const ICON_BUTTON_SIZE_SMALL: f32 = 22.;
@@ -680,14 +685,21 @@ pub const TEXT_MERGE_CODE: f32 = 12.5;
 pub const MERGE_BOX_INSET: f32 = 0.;
 /// And ends this far from the pane's right edge.
 pub const MERGE_BOX_RIGHT: f32 = 12.;
-/// An unhandled conflict's border away from focus.
-pub const MERGE_BORDER_ALPHA: f32 = 0.45;
-/// Accepted lines, tinted `SUCCESS`.
-pub const MERGE_ACCEPTED_ALPHA: f32 = 0.10;
-/// An unhandled conflict in Incoming and Current, tinted `WARNING`.
-pub const MERGE_UNHANDLED_ALPHA: f32 = 0.08;
-/// An unhandled conflict in the Result, tinted `WARNING`.
-pub const MERGE_RESULT_ALPHA: f32 = 0.05;
+// The colours are VS Code's dark `mergeEditor.*` defaults.
+/// Changed lines in Incoming and Current, and accepted ones in the Result.
+pub const MERGE_CHANGE: u32 = 0x9bb955;
+pub const MERGE_CHANGE_ALPHA: f32 = 0.2;
+/// An unhandled conflict's lines in the Result.
+pub const MERGE_CONFLICTING_LINES: u32 = 0xffea00;
+pub const MERGE_CONFLICTING_LINES_ALPHA: f32 = 0.28;
+/// An unhandled conflict's border; away from focus at half strength.
+pub const MERGE_UNHANDLED_BORDER: u32 = 0xffa600;
+pub const MERGE_UNHANDLED_BORDER_ALPHA: f32 = 0.5;
+/// A handled conflict's border, focused and not.
+pub const MERGE_HANDLED_FOCUSED_BORDER: u32 = 0xc1c1c1;
+pub const MERGE_HANDLED_FOCUSED_BORDER_ALPHA: f32 = 0.8;
+pub const MERGE_HANDLED_BORDER: u32 = 0x868686;
+pub const MERGE_HANDLED_BORDER_ALPHA: f32 = 0.29;
 /// A pane line, and the scroll step of Previous/Next conflict.
 pub const MERGE_LINE_HEIGHT: f32 = 20.;
 /// The tab row's toolbar buttons and separators (`MergeEditor.dc.html` `.tb`).

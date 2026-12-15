@@ -1044,6 +1044,17 @@ impl GitPanel {
         self.run(ix, Op::Stage(path), window, cx);
     }
 
+    /// Unstage Changes from a diff tab's menu (`041`).
+    pub(crate) fn run_unstage(
+        &mut self,
+        ix: usize,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(ix, Op::Unstage(path), window, cx);
+    }
+
     /// Start, Continue or Abort from the rebase screen. The result comes
     /// back as [`RebaseFinished`].
     pub(crate) fn run_rebase(
@@ -1843,8 +1854,8 @@ impl GitPanel {
             .flex()
             .rounded(size(theme::RADIUS_CHIP))
             .overflow_hidden()
-            .bg(color(theme::PRIMARY))
-            .text_color(color(theme::PANEL))
+            .bg(color(theme::BUTTON_BACKGROUND))
+            .text_color(color(theme::BUTTON_FOREGROUND))
             .text_size(size(theme::TEXT_TAB))
             .font_weight(FontWeight::MEDIUM)
             .when(!action.enabled(), |this| {
@@ -1858,10 +1869,13 @@ impl GitPanel {
                     .items_center()
                     .justify_center()
                     .gap(size(theme::SPACE_6))
-                    .when(action.enabled(), |this| this.cursor_pointer())
+                    .when(action.enabled(), |this| {
+                        this.cursor_pointer()
+                            .hover(|s| s.bg(color(theme::BUTTON_HOVER)))
+                    })
                     .role(Role::Button)
                     .aria_label(action.label())
-                    .child(small_icon(glyph, theme::PANEL))
+                    .child(small_icon(glyph, theme::BUTTON_FOREGROUND))
                     .child(action.label())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.primary(ix, window, cx)
@@ -1881,7 +1895,7 @@ impl GitPanel {
                     .child(codicon(
                         Codicon::ChevronDown,
                         theme::TREE_CHEVRON_SIZE,
-                        theme::PANEL,
+                        theme::BUTTON_FOREGROUND,
                     ))
                     .tooltip(|window, cx| Tooltip::new("More commit actions").build(window, cx))
                     .test_support(),
