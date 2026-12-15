@@ -304,29 +304,12 @@ fn hunks(
 /// The diff between two texts of one file, as an agent proposes or made it
 /// (research R10). `None` is an absent file: a creation or a deletion.
 pub fn diff_texts(path: &Path, old: Option<&str>, new: Option<&str>) -> FileDiff {
-    let mut options = DiffOptions::new();
-    options.context_lines(3);
     let status = match (old, new) {
         (None, Some(_)) => ChangeKind::Added,
         (Some(_), None) => ChangeKind::Deleted,
         _ => ChangeKind::Modified,
     };
-    let old_bytes = old.unwrap_or_default().as_bytes();
-    let new_bytes = new.unwrap_or_default().as_bytes();
-    let patch = Patch::from_buffers(
-        old_bytes,
-        old.map(|_| path),
-        new_bytes,
-        new.map(|_| path),
-        Some(&mut options),
-    )
-    .ok();
-    let old_offsets = old.map(line_ranges).unwrap_or_default();
-    let new_offsets = new.map(line_ranges).unwrap_or_default();
-    let (hunks, added, removed) = patch
-        .as_ref()
-        .and_then(|p| hunks(p, &old_offsets, &new_offsets).ok())
-        .unwrap_or_default();
+    let (hunks, added, removed) = text_hunks(path, old, new, false);
     FileDiff {
         path: path.to_path_buf(),
         old_path: None,
@@ -345,7 +328,58 @@ pub fn diff_texts(path: &Path, old: Option<&str>, new: Option<&str>) -> FileDiff
     }
 }
 
+/// The hunks between two texts; with `ignore_whitespace`, a change of the
+/// amount of whitespace or of whitespace at a line's end is no change
+/// (`git diff -b`).
+fn text_hunks(
+    path: &Path,
+    old: Option<&str>,
+    new: Option<&str>,
+    ignore_whitespace: bool,
+) -> (Vec<Hunk>, usize, usize) {
+    let mut options = DiffOptions::new();
+    options
+        .context_lines(3)
+        .ignore_whitespace_change(ignore_whitespace)
+        .ignore_whitespace_eol(ignore_whitespace);
+    let patch = Patch::from_buffers(
+        old.unwrap_or_default().as_bytes(),
+        old.map(|_| path),
+        new.unwrap_or_default().as_bytes(),
+        new.map(|_| path),
+        Some(&mut options),
+    )
+    .ok();
+    let old_offsets = old.map(line_ranges).unwrap_or_default();
+    let new_offsets = new.map(line_ranges).unwrap_or_default();
+    patch
+        .as_ref()
+        .and_then(|p| hunks(p, &old_offsets, &new_offsets).ok())
+        .unwrap_or_default()
+}
+
 impl FileDiff {
+    /// The same diff read again from its texts with whitespace changes left
+    /// out (`041`): VS Code's diff without "Show Leading/Trailing Whitespace
+    /// Differences". A binary diff, or one without both texts read, stays.
+    pub fn ignoring_whitespace(&self) -> FileDiff {
+        if self.binary || (self.old_text.is_none() && self.new_text.is_none()) {
+            return self.clone();
+        }
+        let (hunks, added, removed) = text_hunks(
+            &self.path,
+            self.old_text.as_deref(),
+            self.new_text.as_deref(),
+            true,
+        );
+        FileDiff {
+            hunks,
+            added,
+            removed,
+            ..self.clone()
+        }
+    }
+
     /// The unchanged lines before, between and after the hunks, read from
     /// the texts; none when the diff has no hunks or a text is missing
     /// (binary, added or deleted files).

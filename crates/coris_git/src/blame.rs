@@ -225,6 +225,61 @@ pub(crate) fn last_change(
     Ok(None)
 }
 
+/// The commit HEAD points at; `None` on an unborn branch.
+pub(crate) fn head_commit(repo: &git2::Repository) -> Result<Option<CommitId>, GitError> {
+    match repo.head() {
+        Ok(head) => {
+            let commit = head.peel_to_commit().map_err(git_error)?;
+            Ok(Some(CommitId(commit.id().to_string())))
+        }
+        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => Ok(None),
+        Err(e) => Err(git_error(e)),
+    }
+}
+
+/// The first parent of `id`; `None` for a root commit.
+pub(crate) fn first_parent(
+    repo: &git2::Repository,
+    id: &CommitId,
+) -> Result<Option<CommitId>, GitError> {
+    let oid = git2::Oid::from_str(&id.0).map_err(git_error)?;
+    let commit = repo.find_commit(oid).map_err(git_error)?;
+    Ok(commit.parent_id(0).ok().map(|p| CommitId(p.to_string())))
+}
+
+/// The oldest commit after `after`, on HEAD's first-parent line, that
+/// changed `path` (`041`: the file's next revision).
+pub(crate) fn next_change(
+    repo: &git2::Repository,
+    path: &Path,
+    after: &CommitId,
+) -> Result<Option<CommitId>, GitError> {
+    let after = git2::Oid::from_str(&after.0).map_err(git_error)?;
+    let Some(head) = head_commit(repo)? else {
+        return Ok(None);
+    };
+    let entry = |commit: &git2::Commit| -> Option<git2::Oid> {
+        commit.tree().ok()?.get_path(path).ok().map(|e| e.id())
+    };
+    let mut at = Some(
+        repo.find_commit(git2::Oid::from_str(&head.0).map_err(git_error)?)
+            .map_err(git_error)?,
+    );
+    // Walking back from HEAD, the last change seen before reaching `after`.
+    let mut newer = None;
+    while let Some(commit) = at {
+        if commit.id() == after {
+            return Ok(newer);
+        }
+        let parent = commit.parent(0).ok();
+        if parent.as_ref().and_then(entry) != entry(&commit) {
+            newer = Some(CommitId(commit.id().to_string()));
+        }
+        at = parent;
+    }
+    Ok(None)
+}
+
 /// A blame age in the gutter's few characters: "now", "9 min", "3 h",
 /// "2 d", "4 mo", "1 y".
 pub fn compact_age(time: i64, now: i64) -> String {

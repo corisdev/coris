@@ -384,11 +384,15 @@ impl Shell {
     /// Brings the tab of `tab` into view in its group's tab bar.
     pub(crate) fn scroll_to_tab(&self, tab: CenterTab, cx: &App) {
         let ix = self.groups.owner(&tab);
+        // The bar's scrolled row holds the file, then diff, then merge tabs.
         let position = self
             .file_tabs(cx)
             .iter()
-            .filter(|t| self.group_owns(ix, CenterTab::File(t.id)))
-            .position(|t| CenterTab::File(t.id) == tab);
+            .map(|t| CenterTab::File(t.id))
+            .chain(self.diff_tabs(cx).iter().map(|t| CenterTab::Diff(t.id)))
+            .chain(self.merge_tabs(cx).iter().map(|t| CenterTab::Merge(t.id)))
+            .filter(|t| self.group_owns(ix, *t))
+            .position(|t| t == tab);
         if let (Some(scroll), Some(position)) = (self.tab_scrolls.get(ix), position) {
             scroll.scroll_to_item(position);
         }
@@ -413,7 +417,7 @@ impl Shell {
             .into_iter()
             .filter(|t| self.group_owns(ix, CenterTab::Merge(t.id)))
             .collect();
-        let merge_toolbar = match active {
+        let title_toolbar = match active {
             CenterTab::Merge(id) => self.merge(id).cloned().map(|m| {
                 let file = {
                     let m = m.read(cx);
@@ -422,6 +426,7 @@ impl Shell {
                 let agent = self.agents.read(cx).resolver_for(&file).map(|_| ());
                 m.update(cx, |m, cx| m.toolbar(agent, cx))
             }),
+            CenterTab::Diff(id) => self.diff_toolbar(id, cx),
             _ => None,
         };
         let content = self.tab_body(active, cx);
@@ -433,7 +438,7 @@ impl Shell {
             tabs: &tabs,
             diff_tabs: &diff_tabs,
             merge_tabs: &merge_tabs,
-            merge_toolbar,
+            title_toolbar,
             draft: main && self.draft_shown(cx),
             graph: self.group_owns(ix, CenterTab::Graph),
             rebase: main && self.rebase.is_some(),

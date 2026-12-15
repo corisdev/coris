@@ -259,7 +259,7 @@ impl DiffData {
 pub struct DiffTab {
     pub id: DiffId,
     pub key: DiffKey,
-    repo: Arc<dyn Repository>,
+    pub(crate) repo: Arc<dyn Repository>,
     pub data: Arc<DiffData>,
     pub busy: bool,
     pub error: Option<String>,
@@ -272,6 +272,13 @@ pub struct DiffTab {
     narrow: bool,
     /// The gaps the user opened.
     opened: OpenGaps,
+    /// Collapse Unchanged Regions (`041`): on, the gaps start folded; off,
+    /// every gap shows.
+    pub collapsed: bool,
+    /// The change Previous/Next Change landed on or a click chose, by file
+    /// and hunk (`041`): what Stage Selected Ranges and the line commit act
+    /// on.
+    pub current: Option<(usize, usize)>,
 }
 
 impl DiffTab {
@@ -329,6 +336,12 @@ pub struct Diffs {
     tabs: Vec<DiffTab>,
     pub mode: DiffMode,
     next: usize,
+    /// Whitespace changes are left out (`041`, Show Leading/Trailing
+    /// Whitespace Differences off); for every tab, as in VS Code.
+    pub ignore_whitespace: bool,
+    /// The More Actions menu: its tab, where it opens, and the submenu
+    /// open in it (`041`).
+    pub(crate) menu: Option<crate::diff_toolbar::OpenMenu>,
 }
 
 impl Diffs {
@@ -369,6 +382,8 @@ impl Diffs {
                     shown: Cell::new(None),
                     narrow: false,
                     opened: OpenGaps::new(),
+                    collapsed: true,
+                    current: None,
                 });
                 id
             }
@@ -403,6 +418,88 @@ impl Diffs {
         cx.notify();
     }
 
+    /// Collapse Unchanged Regions on or off for tab `id` (`041`).
+    pub fn set_collapsed(&mut self, id: DiffId, on: bool, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        tab.collapsed = on;
+        tab.opened = if on {
+            OpenGaps::new()
+        } else {
+            all_gaps(&tab.data)
+        };
+        tab.data = Arc::new(tab.data.reopened(&tab.opened));
+        cx.notify();
+    }
+
+    /// Show Leading/Trailing Whitespace Differences, for every tab: each is
+    /// read again (`041`).
+    pub fn set_ignore_whitespace(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.ignore_whitespace = on;
+        let ids: Vec<DiffId> = self.tabs.iter().map(|t| t.id).collect();
+        for id in ids {
+            self.read(id, cx);
+        }
+    }
+
+    /// The changes of tab `id` in order, by file and hunk.
+    fn changes(&self, id: DiffId) -> Vec<(usize, usize)> {
+        self.tab(id).map_or_else(Vec::new, |tab| {
+            tab.data
+                .diffs
+                .iter()
+                .enumerate()
+                .flat_map(|(file, d)| (0..d.hunks.len()).map(move |hunk| (file, hunk)))
+                .collect()
+        })
+    }
+
+    /// Previous (`step` -1) or Next (+1) Change, wrapping; the list scrolls
+    /// to its header (`041`).
+    pub fn go_to_change(&mut self, id: DiffId, step: isize, cx: &mut Context<Self>) {
+        let changes = self.changes(id);
+        let mode = self.mode;
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        if changes.is_empty() {
+            return;
+        }
+        let n = changes.len() as isize;
+        let at = match tab
+            .current
+            .and_then(|c| changes.iter().position(|x| *x == c))
+        {
+            Some(at) => (at as isize + step).rem_euclid(n),
+            None if step < 0 => n - 1,
+            None => 0,
+        };
+        let (file, hunk) = changes[at as usize];
+        tab.current = Some((file, hunk));
+        let mode = if tab.narrow { DiffMode::Unified } else { mode };
+        if let Some(row) = tab
+            .data
+            .rows(mode)
+            .iter()
+            .position(|r| *r == DisplayRow::HunkHeader { file, hunk })
+        {
+            tab.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
+    /// A click on a line of change `(file, hunk)` makes it the current one.
+    fn select_change(&mut self, id: DiffId, file: usize, hunk: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            tab.current = Some((file, hunk));
+            cx.notify();
+        }
+    }
+
     /// The tab was painted `narrow`er than Split needs, or not.
     fn set_narrow(&mut self, id: DiffId, narrow: bool, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
@@ -434,9 +531,16 @@ impl Diffs {
         tab.generation += 1;
         let generation = tab.generation;
         let (repo, key) = (tab.repo.clone(), tab.key.clone());
-        let task = cx
-            .background_executor()
-            .spawn(async move { read_diffs(&*repo, &key) });
+        let ignore_whitespace = self.ignore_whitespace;
+        let task = cx.background_executor().spawn(async move {
+            read_diffs(&*repo, &key).map(|(diffs, more)| match ignore_whitespace {
+                true => (
+                    diffs.iter().map(FileDiff::ignoring_whitespace).collect(),
+                    more,
+                ),
+                false => (diffs, more),
+            })
+        });
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -475,6 +579,17 @@ impl Diffs {
                 let grouped = tab.key.grouped();
                 let to_color = diffs.clone();
                 tab.data = Arc::new(DiffData::with_more(diffs, grouped, more, &tab.opened));
+                if !tab.collapsed {
+                    tab.opened = all_gaps(&tab.data);
+                    tab.data = Arc::new(tab.data.reopened(&tab.opened));
+                }
+                let changes = &tab.data.diffs;
+                if tab
+                    .current
+                    .is_some_and(|(f, h)| changes.get(f).is_none_or(|d| h >= d.hunks.len()))
+                {
+                    tab.current = None;
+                }
                 Some(to_color)
             }
             Err(error) => {
@@ -707,6 +822,17 @@ fn rows_with(
     out
 }
 
+/// Every gap of `data`, open.
+fn all_gaps(data: &DiffData) -> OpenGaps {
+    data.gaps
+        .iter()
+        .enumerate()
+        .flat_map(|(file, gaps)| {
+            (0..gaps.len()).map(move |gap| gap_key(&data.diffs, &data.gaps, file, gap))
+        })
+        .collect()
+}
+
 fn element_id(text: String) -> ElementId {
     ElementId::Name(text.into())
 }
@@ -726,6 +852,11 @@ struct RowContext {
     mono: SharedString,
     /// Long lines wrap (`editor.word_wrap`).
     wrap: bool,
+    /// The current change, marked at its lines' left edge (`041`).
+    current: Option<(usize, usize)>,
+    /// Hunks can be staged, unstaged or discarded: not while whitespace
+    /// changes are left out, as the hunks then are not Git's.
+    actions: bool,
 }
 
 impl Shell {
@@ -810,7 +941,7 @@ impl Shell {
     }
 
     /// Stage, Unstage or Discard on a hunk header.
-    fn hunk_action(
+    pub(crate) fn hunk_action(
         &mut self,
         tab: DiffId,
         file: usize,
@@ -875,6 +1006,7 @@ impl Shell {
             tab.error.clone(),
             tab.label(),
         );
+        let (tab_current, ignore_whitespace) = (tab.current, diffs.ignore_whitespace);
         let state = tab.list.clone();
         let rows = data.rows(mode).len();
         // New rows, another mode or wrap: measure again, keeping the place.
@@ -908,37 +1040,6 @@ impl Shell {
                 _ => "HEAD compared with index".to_owned(),
             },
         };
-        let chip = |mode_id: &'static str, text: &'static str, this: DiffMode| {
-            let active = mode == this;
-            div()
-                .id(mode_id)
-                .h(size(theme::DIFF_CHIP_HEIGHT))
-                .px(size(theme::SPACE_7))
-                .flex()
-                .items_center()
-                .rounded(size(theme::RADIUS_CHIP))
-                .bg(color(theme::ELEVATED))
-                .border_1()
-                .border_color(color(if active {
-                    theme::PRIMARY
-                } else {
-                    theme::BORDER_STRONG
-                }))
-                .text_size(size(theme::TEXT_XS))
-                .text_color(color(if active {
-                    theme::FOREGROUND_BRIGHT
-                } else {
-                    theme::FOREGROUND
-                }))
-                .cursor_pointer()
-                .child(text)
-                .on_click(cx.listener(move |this_shell, _: &ClickEvent, _, cx| {
-                    this_shell
-                        .diffs
-                        .update(cx, |diffs, cx| diffs.set_mode(this, cx))
-                }))
-                .test_support()
-        };
         let header = div()
             .id("diff-header")
             .h(size(theme::DIFF_HEADER_HEIGHT))
@@ -966,9 +1067,6 @@ impl Shell {
                     .text_color(color(theme::MUTED))
                     .child(compared),
             )
-            .child(div().flex_1())
-            .child(chip("diff-mode-unified", "Unified", DiffMode::Unified))
-            .child(chip("diff-mode-split", "Split", DiffMode::Split))
             .test_support();
 
         let context = Rc::new(RowContext {
@@ -978,6 +1076,8 @@ impl Shell {
             data: data.clone(),
             mono,
             wrap,
+            current: tab_current,
+            actions: !ignore_whitespace,
         });
         let list = list(
             state,
@@ -1022,6 +1122,7 @@ impl Shell {
                     .py(size(theme::SPACE_6))
                     .child(list),
             )
+            .children(self.diff_menu(id, cx))
             .test_support()
             .into_any_element()
     }
@@ -1169,9 +1270,14 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
                 DiffMode::Split => split_line(c, file, Some(l), Some(l), at, rows.len()),
             }
         }
-        DisplayRow::Unified { file, hunk, line } => {
-            unified_line(c, file, &c.data.diffs[file].hunks[hunk].lines[line], at)
-        }
+        DisplayRow::Unified { file, hunk, line } => change_row(
+            c,
+            file,
+            hunk,
+            at,
+            unified_line(c, file, &c.data.diffs[file].hunks[hunk].lines[line], at),
+            cx,
+        ),
         DisplayRow::Split {
             file,
             hunk,
@@ -1179,16 +1285,51 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
             right,
         } => {
             let lines = &c.data.diffs[file].hunks[hunk].lines;
-            split_line(
+            let line = split_line(
                 c,
                 file,
                 left.map(|i| &lines[i]),
                 right.map(|i| &lines[i]),
                 at,
                 rows.len(),
-            )
+            );
+            change_row(c, file, hunk, at, line, cx)
         }
     }
+}
+
+/// A line of change `(file, hunk)`: a click makes it the current change,
+/// marked at the left edge (`041`).
+fn change_row(
+    c: &RowContext,
+    file: usize,
+    hunk: usize,
+    at: usize,
+    line: AnyElement,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let tab = c.tab;
+    div()
+        .id(element_id(format!("diff-row-{at}")))
+        .relative()
+        .child(line)
+        .when(c.current == Some((file, hunk)), |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(size(theme::INDICATOR_THICKNESS))
+                    .bg(color(theme::PRIMARY)),
+            )
+        })
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.diffs
+                .update(cx, |diffs, cx| diffs.select_change(tab, file, hunk, cx))
+        }))
+        .test_support()
+        .into_any_element()
 }
 
 /// A line of Unified mode: number, sign and code.
@@ -1434,6 +1575,7 @@ fn hunk_header(
         .opacity(0.)
         .group_hover("hunk-row", |style| style.opacity(1.));
     match c.side {
+        _ if !c.actions => {}
         DiffSide::Unstaged => {
             actions = actions
                 .child(button(
@@ -1735,6 +1877,237 @@ mod tests {
         with(cx, o.window, |w, _| w.find(id).bounds().size.height)
     }
 
+    fn current(cx: &mut TestAppContext, o: &Opened) -> Option<(usize, usize)> {
+        cx.update(|cx| o.shell.read(cx).diffs.read(cx).tabs()[0].current)
+    }
+
+    fn more(cx: &mut TestAppContext, o: &Opened, item: &str) {
+        click(cx, o.window, "diff-toolbar-more");
+        assert!(present(cx, o.window, "diff-menu"));
+        click(cx, o.window, item);
+        assert!(!present(cx, o.window, "diff-menu"));
+    }
+
+    /// Previous/Next Change wrap and a click on a line picks its change;
+    /// Collapse Unchanged Regions folds and shows every gap (`041`).
+    #[gpui_kit::test]
+    fn the_toolbar_moves_between_changes_and_collapses(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        for id in [
+            "diff-toolbar-agent",
+            "diff-toolbar-open-file",
+            "diff-toolbar-collapse",
+            "diff-toolbar-prev-revision",
+            "diff-toolbar-line-commit",
+            "diff-toolbar-next-revision",
+        ] {
+            assert!(present(cx, o.window, id), "{id}");
+        }
+        assert!(!present(cx, o.window, "split-right"), "split from the menu");
+        assert_eq!(current(cx, &o), None);
+        click(cx, o.window, "diff-toolbar-next");
+        assert_eq!(current(cx, &o), Some((0, 0)));
+        click(cx, o.window, "diff-toolbar-next");
+        assert_eq!(current(cx, &o), Some((0, 1)));
+        click(cx, o.window, "diff-toolbar-next");
+        assert_eq!(current(cx, &o), Some((0, 0)), "wraps");
+        click(cx, o.window, "diff-toolbar-prev");
+        assert_eq!(current(cx, &o), Some((0, 1)));
+
+        // A line of the first change.
+        let row = tab_data(cx, &o, 0)
+            .rows(DiffMode::Split)
+            .iter()
+            .position(|r| matches!(r, DisplayRow::Split { hunk: 0, .. }))
+            .unwrap();
+        click(cx, o.window, &format!("diff-row-{row}"));
+        assert_eq!(current(cx, &o), Some((0, 0)));
+
+        let closed = |cx: &mut TestAppContext| {
+            tab_data(cx, &o, 0)
+                .rows(DiffMode::Split)
+                .iter()
+                .filter(|r| matches!(r, DisplayRow::Gap { open: false, .. }))
+                .count()
+        };
+        assert!(closed(cx) > 0);
+        click(cx, o.window, "diff-toolbar-collapse");
+        assert_eq!(closed(cx), 0, "every unchanged line shows");
+        click(cx, o.window, "diff-toolbar-collapse");
+        assert!(closed(cx) > 0);
+
+        click(cx, o.window, "diff-toolbar-open-file");
+        assert!(matches!(
+            cx.update(|cx| o.shell.read(cx).center),
+            CenterTab::File(_)
+        ));
+    }
+
+    /// The More Actions menu: whitespace, Diff View, Stage Changes and the
+    /// selected change, with what Coris lacks disabled (`041`).
+    #[gpui_kit::test]
+    fn the_more_menu_acts_as_vs_codes(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            review_repo(proj);
+            write(
+                proj,
+                "list.txt",
+                &numbered(40)
+                    .replace("line 2\n", "line two\n")
+                    .replace("line 20\n", "line 20   \n")
+                    .replace("line 38\n", "line thirty-eight\n"),
+            );
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-list.txt");
+        let hunks = |cx: &mut TestAppContext| tab_data(cx, &o, 0).diffs[0].hunks.len();
+        assert_eq!(hunks(cx), 3);
+        assert!(present(cx, o.window, "hunk-stage-0"));
+
+        more(cx, &o, "diff-menu-whitespace");
+        assert_eq!(hunks(cx), 2, "trailing spaces are no change");
+        assert!(!present(cx, o.window, "hunk-stage-0"), "not Git's hunks");
+        more(cx, &o, "diff-menu-whitespace");
+        assert_eq!(hunks(cx), 3);
+
+        // Diff View: Unified or Split, checked as chosen.
+        assert!(
+            !present(cx, o.window, "diff-mode-unified"),
+            "off the header"
+        );
+        click(cx, o.window, "diff-toolbar-more");
+        click(cx, o.window, "diff-menu-view-open");
+        assert!(present(cx, o.window, "diff-menu-view"));
+        click(cx, o.window, "diff-menu-unified");
+        assert_eq!(
+            cx.update(|cx| o.shell.read(cx).diffs.read(cx).mode),
+            DiffMode::Unified
+        );
+
+        // Checked, plain, disabled and submenu rows: their labels line up.
+        click(cx, o.window, "diff-toolbar-more");
+        let left = |cx: &mut TestAppContext, id: &str| {
+            let id = format!("{id}-label");
+            with(cx, o.window, move |w, _| w.find(id).bounds().origin.x)
+        };
+        let x = left(cx, "diff-menu-whitespace");
+        for row in [
+            "diff-menu-split-right",
+            "diff-menu-moved",
+            "diff-menu-annotations-open",
+            "diff-menu-configure",
+        ] {
+            assert_eq!(left(cx, row), x, "{row}");
+        }
+        click(cx, o.window, "diff-toolbar-more");
+
+        // Not built: shown, and they do nothing.
+        click(cx, o.window, "diff-toolbar-more");
+        click(cx, o.window, "diff-menu-lock");
+        assert!(present(cx, o.window, "diff-menu"));
+        click(cx, o.window, "diff-menu-annotations-open");
+        assert!(present(cx, o.window, "diff-menu-blame"));
+        click(cx, o.window, "diff-toolbar-more");
+        assert!(!present(cx, o.window, "diff-menu"), "the button closes it");
+
+        // Stage Selected Ranges takes the current change only.
+        click(cx, o.window, "diff-toolbar-next");
+        more(cx, &o, "diff-menu-stage-selected");
+        click(cx, o.window, "dialog-confirm");
+        assert!(present(cx, o.window, "file-proj-staged-list.txt"));
+        assert_eq!(hunks(cx), 2);
+
+        // Stage Changes takes the rest of the file.
+        more(cx, &o, "diff-menu-stage-file");
+        assert!(present(cx, o.window, "diff-empty"));
+        assert!(!present(cx, o.window, "file-proj-changes-list.txt"));
+    }
+
+    /// Previous and next revision walk the file's commits; the line commit
+    /// opens the Git Graph (`041`).
+    #[gpui_kit::test]
+    fn revisions_and_the_line_commit(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            review_repo(proj);
+            git(proj, &["commit", "-q", "-am", "second"]);
+            write(proj, "list.txt", &numbered(41));
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-list.txt");
+        let center = |cx: &mut TestAppContext| cx.update(|cx| o.shell.read(cx).center);
+        let commit_of = |cx: &mut TestAppContext| {
+            let CenterTab::Diff(id) = center(cx) else {
+                return None;
+            };
+            cx.update(|cx| match &o.shell.read(cx).diffs.read(cx).tab(id)?.key {
+                DiffKey::CommitFile { id, .. } => Some(id.0.clone()),
+                _ => None,
+            })
+        };
+        let log = std::process::Command::new("git")
+            .args(["log", "--format=%H"])
+            .current_dir(o.proj())
+            .output()
+            .unwrap();
+        let ids: Vec<String> = String::from_utf8_lossy(&log.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let (second, first) = (ids[0].clone(), ids[1].clone());
+
+        click(cx, o.window, "diff-toolbar-prev-revision");
+        crate::agent_sessions::window_tests::wait_until(cx, "the second commit", |cx| {
+            commit_of(cx).as_deref() == Some(second.as_str())
+        });
+        click(cx, o.window, "diff-toolbar-prev-revision");
+        crate::agent_sessions::window_tests::wait_until(cx, "the first commit", |cx| {
+            commit_of(cx).as_deref() == Some(first.as_str())
+        });
+        click(cx, o.window, "diff-toolbar-next-revision");
+        crate::agent_sessions::window_tests::wait_until(cx, "the second again", |cx| {
+            commit_of(cx).as_deref() == Some(second.as_str())
+        });
+        click(cx, o.window, "diff-toolbar-line-commit");
+        crate::agent_sessions::window_tests::wait_until(cx, "the graph", |cx| {
+            center(cx) == CenterTab::Graph
+        });
+    }
+
+    /// The sparkle adds the diff's file to the selected session's chat;
+    /// with no session it does nothing (`041`).
+    #[gpui_kit::test]
+    fn the_sparkle_adds_the_file_to_the_chat(cx: &mut TestAppContext) {
+        use crate::agent_sessions::window_tests::{agents, open_with, start, wait_idle};
+        let o = open_with(cx, coris_agent::testing::Script::new(), "", review_repo);
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-list.txt");
+        click(cx, o.window, "diff-toolbar-agent");
+        assert!(matches!(
+            cx.update(|cx| o.shell.read(cx).center),
+            CenterTab::Diff(_)
+        ));
+
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        click(cx, o.window, "center-tab-diff-0");
+        click(cx, o.window, "diff-toolbar-agent");
+        assert_eq!(cx.update(|cx| o.shell.read(cx).center), CenterTab::Chat);
+        let agents = agents(cx, &o);
+        let attached: Vec<PathBuf> = cx.update(|cx| {
+            let session = agents.read(cx).session(&id).unwrap();
+            session
+                .attachments
+                .iter()
+                .filter_map(|a| match &a.source {
+                    coris_agent::AttachmentSource::File { path, .. } => Some(path.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        assert_eq!(attached, [o.proj().join("list.txt")]);
+    }
+
     /// ⌘W closes the diff tab even when a file it covers kept the focus.
     #[gpui_kit::test]
     fn close_tab_closes_a_diff_opened_over_a_focused_file(cx: &mut TestAppContext) {
@@ -1885,9 +2258,14 @@ mod tests {
             present(cx, o.window, "diff-split-new"),
             "one mode for every tab"
         );
-        click(cx, o.window, "diff-mode-unified");
+        let view = |cx: &mut TestAppContext, item: &str| {
+            click(cx, o.window, "diff-toolbar-more");
+            click(cx, o.window, "diff-menu-view-open");
+            click(cx, o.window, item);
+        };
+        view(cx, "diff-menu-unified");
         assert!(!present(cx, o.window, "diff-split-new"));
-        click(cx, o.window, "diff-mode-split");
+        view(cx, "diff-menu-split");
         assert!(present(cx, o.window, "diff-split-new"));
         resize(cx, 800.);
         assert!(!present(cx, o.window, "diff-split-new"));

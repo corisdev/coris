@@ -41,8 +41,8 @@ pub struct GroupBar<'a> {
     pub tabs: &'a [TabInfo],
     pub diff_tabs: &'a [DiffTabInfo],
     pub merge_tabs: &'a [crate::merge_view::MergeTabInfo],
-    /// The active merge tab's toolbar, in place of the split controls.
-    pub merge_toolbar: Option<AnyElement>,
+    /// The active merge or diff tab's title toolbar (`032`, `041`).
+    pub title_toolbar: Option<AnyElement>,
     /// The Chat tab shows the new session draft.
     pub draft: bool,
     pub graph: bool,
@@ -108,7 +108,7 @@ fn tab_bar(
         tabs,
         diff_tabs,
         merge_tabs,
-        merge_toolbar,
+        title_toolbar,
         draft,
         graph,
         rebase,
@@ -252,10 +252,12 @@ fn tab_bar(
         })
         .child(files)
         .child(div().flex_1())
-        .children(merge_toolbar)
-        // The Settings and merge tabs have no split controls.
+        .children(title_toolbar)
+        // The Settings tab has no split controls; the merge and diff tabs
+        // split from their More Actions menu.
         .when(
-            active != CenterTab::Settings && !matches!(active, CenterTab::Merge(_)),
+            active != CenterTab::Settings
+                && !matches!(active, CenterTab::Merge(_) | CenterTab::Diff(_)),
             |bar| {
                 bar.child(
                     div()
