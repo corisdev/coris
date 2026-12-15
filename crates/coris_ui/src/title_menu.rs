@@ -5,8 +5,8 @@
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Role, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, relative,
+    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, relative,
 };
 
 use crate::icons::{Codicon, codicon};
@@ -64,9 +64,15 @@ pub(crate) fn list(id: &'static str) -> Stateful<Div> {
 
 /// Every row has the same columns, so labels and keys line up: the check
 /// mark, the label, and the keys or the submenu mark at the right.
-fn row(id: &'static str, label: &'static str, checked: bool, keys: &str) -> Stateful<Div> {
+fn row(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    keys: &str,
+) -> Stateful<Div> {
+    let (id, label): (SharedString, SharedString) = (id.into(), label.into());
     div()
-        .id(id)
+        .id(ElementId::Name(id.clone()))
         .h(size(theme::MENU_ITEM_HEIGHT))
         .flex_shrink_0()
         .px(size(theme::SPACE_10))
@@ -86,7 +92,7 @@ fn row(id: &'static str, label: &'static str, checked: bool, keys: &str) -> Stat
             div()
                 .id(ElementId::Name(format!("{id}-label").into()))
                 .flex_1()
-                .child(label)
+                .child(label.clone())
                 .test_support(),
         )
         .child(
@@ -102,8 +108,8 @@ fn row(id: &'static str, label: &'static str, checked: bool, keys: &str) -> Stat
 
 /// A row: a check mark when `checked`, the label, and its keys at the right.
 pub(crate) fn item(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     checked: bool,
     keys: &str,
 ) -> Stateful<Div> {
@@ -115,14 +121,17 @@ pub(crate) fn item(
 }
 
 /// A row that cannot act: what it would do is not built.
-pub(crate) fn disabled(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(crate) fn disabled(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     disabled_because(id, label, "Not available yet")
 }
 
 /// A row that cannot act here, with why.
 pub(crate) fn disabled_because(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     why: &'static str,
 ) -> Stateful<Div> {
     row(id, label, false, "")
@@ -131,25 +140,32 @@ pub(crate) fn disabled_because(
         .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
 }
 
-/// A row that opens `sub` beside it while `open`, on its left: the menus
-/// open from the toolbar at the window's right edge.
+/// Where a submenu opens beside its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// For menus from the toolbar at the window's right edge.
+    Left,
+    /// For the menu bar's, at its left edge.
+    Right,
+}
+
+/// A row that opens `sub` beside it, on `side`, while `open`.
 pub(crate) fn submenu<E: IntoElement>(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     open: bool,
+    side: Side,
     sub: impl FnOnce() -> E,
 ) -> Stateful<Div> {
     item(id, label, false, "\u{203a}")
         .relative()
         .when(open, |row| {
-            row.bg(color(theme::SELECTED)).child(
-                div()
-                    .absolute()
-                    .top(-size(theme::SPACE_4))
-                    .right(relative(1.))
-                    .mr(size(theme::SPACE_2))
-                    .child(sub()),
-            )
+            let holder = div().absolute().top(-size(theme::SPACE_4));
+            let holder = match side {
+                Side::Left => holder.right(relative(1.)).mr(size(theme::SPACE_2)),
+                Side::Right => holder.left(relative(1.)).ml(size(theme::SPACE_2)),
+            };
+            row.bg(color(theme::SELECTED)).child(holder.child(sub()))
         })
 }
 

@@ -89,6 +89,7 @@ pub struct Request {
     /// In the folder itself: the branch to switch its working copy to first.
     pub switch_to: Option<String>,
     pub task: String,
+    pub attachments: Vec<coris_agent::Attachment>,
 }
 
 pub struct NewSession {
@@ -113,6 +114,9 @@ pub struct NewSession {
     /// The commands menu, opened by a slash in the task: its highlighted
     /// row and its scroll.
     pub commands_open: bool,
+    /// Images and files pasted into the task (`043`).
+    pub attachments: Vec<coris_agent::Attachment>,
+    next_attachment: u32,
     command_pick: usize,
     command_scroll: ScrollHandle,
     pub error: Option<String>,
@@ -154,7 +158,8 @@ impl NewSession {
                     }
                     // The first message creates the session (US1b.10).
                     InputEvent::PressEnter { shift: false, .. }
-                        if !this.task.read(cx).value().trim().is_empty() =>
+                        if !this.task.read(cx).value().trim().is_empty()
+                            || !this.attachments.is_empty() =>
                     {
                         this.start(window, cx)
                     }
@@ -208,6 +213,8 @@ impl NewSession {
             filter,
             task,
             commands_open: false,
+            attachments: Vec::new(),
+            next_attachment: 0,
             command_pick: 0,
             command_scroll: ScrollHandle::new(),
             error: None,
@@ -233,9 +240,9 @@ impl NewSession {
         self.folders.get(self.folder)
     }
 
-    /// The commands and skills the chosen agent last offered in the chosen
-    /// folder: no agent runs before the first message, so these stand in
-    /// for the session's own (`027` FR-024).
+    /// The commands and skills the chosen agent offers in the chosen
+    /// folder: those of the agent started for the draft, else those it last
+    /// offered there (`027` FR-024, `043`).
     fn commands(&self, cx: &App) -> Vec<SlashCommand> {
         let (Some(card), Some(folder), Some(shell)) =
             (self.card(), self.current_folder(), self.shell.upgrade())
@@ -243,12 +250,111 @@ impl NewSession {
             return Vec::new();
         };
         let agents = shell.read(cx).agents.read(cx);
+        // The agent started for this draft lists them fresh (`043`).
+        let warm = agents.warm_commands(&card.id, &folder.root);
+        if !warm.is_empty() {
+            return warm.to_vec();
+        }
         last_commands(
             agents.sessions().iter().map(|s| &s.info),
             &card.id,
             &folder.root,
         )
         .to_vec()
+    }
+
+    /// Paste: images and copied files attach, as in a session's composer;
+    /// anything else stays text (`043`).
+    fn paste(&mut self, item: &gpui_kit::ClipboardItem, cx: &mut Context<Self>) -> bool {
+        use gpui_kit::ClipboardEntry;
+        let mut handled = false;
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    self.next_attachment += 1;
+                    let mime = image.format.mime_type();
+                    let ext = mime.rsplit('/').next().unwrap_or("png");
+                    let name = format!("image-{}.{ext}", self.next_attachment);
+                    self.attachments.push(coris_agent::check_image(
+                        self.next_attachment,
+                        &name,
+                        mime,
+                        image.bytes.clone().into(),
+                    ));
+                    handled = true;
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    for path in paths.paths().iter().filter(|p| p.is_file()) {
+                        self.next_attachment += 1;
+                        self.attachments
+                            .push(coris_agent::check_file(self.next_attachment, path));
+                    }
+                    handled = true;
+                }
+                _ => {}
+            }
+        }
+        if handled {
+            cx.notify();
+        }
+        handled
+    }
+
+    /// The pasted attachments, each with its size and a remove mark.
+    fn attachment_chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.attachments.is_empty() {
+            return None;
+        }
+        let chips = self.attachments.iter().enumerate().map(|(ix, a)| {
+            let id = a.id;
+            crate::widgets::chip()
+                .id(ElementId::Name(format!("draft-attachment-{ix}").into()))
+                .aria_label(format!("{} {}", a.name, crate::composer::size_text(a.size)))
+                .border_color(color(theme::BORDER_STRONG))
+                .child(a.name.clone())
+                .child(
+                    div()
+                        .text_color(color(theme::SUBTLE))
+                        .child(crate::composer::size_text(a.size)),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("draft-attachment-remove-{ix}").into(),
+                        ))
+                        .aria_label("Remove attachment")
+                        .cursor_pointer()
+                        .child(crate::widgets::icon(
+                            gpui_kit::assets::IconName::X,
+                            theme::ICON_SIZE_SMALL,
+                            theme::MUTED,
+                        ))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.attachments.retain(|a| a.id != id);
+                            cx.notify();
+                        }))
+                        .test_support(),
+                )
+                .test_support()
+        });
+        Some(
+            div()
+                .id("draft-attachments")
+                .flex()
+                .flex_wrap()
+                .gap(size(theme::SPACE_6))
+                .children(chips)
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
+    /// The agent and folder to start early, for a chat (`043`).
+    pub fn warm_target(&self) -> Option<(String, PathBuf)> {
+        let card = self
+            .card()
+            .filter(|c| c.chat && self.run_as == RunMode::Chat)?;
+        Some((card.id.clone(), self.current_folder()?.root.clone()))
     }
 
     /// The commands the slash being typed matches, else all of them.
@@ -572,6 +678,7 @@ impl NewSession {
             worktree,
             switch_to,
             task: self.task.read(cx).value().to_string(),
+            attachments: self.attachments.clone(),
         };
         self.open = None;
         self.busy = true;
@@ -1165,7 +1272,7 @@ impl Render for NewSession {
         let can_send = card.as_ref().is_some_and(|c| c.found)
             && folder.is_some()
             && !self.busy
-            && !self.task.read(cx).value().trim().is_empty();
+            && (!self.task.read(cx).value().trim().is_empty() || !self.attachments.is_empty());
         let hint = match (&card, self.run_as) {
             (Some(card), RunMode::Terminal) => format!("Opens {} in a terminal", card.name),
             _ => "Default model".into(),
@@ -1191,7 +1298,7 @@ impl Render for NewSession {
                     &refs,
                     self.command_pick,
                     &self.command_scroll,
-                    format!("Commands and skills {agent} offered in this folder last."),
+                    format!("Commands and skills {agent} offers in this folder."),
                     std::rc::Rc::new(move |i, window, cx| {
                         draft
                             .update(cx, |this, cx| this.pick_command(Some(i), window, cx))
@@ -1199,6 +1306,7 @@ impl Render for NewSession {
                     }),
                 )))
             })
+            .children(self.attachment_chips(cx))
             .child(
                 div()
                     .id("task-field")
@@ -1221,6 +1329,14 @@ impl Render for NewSession {
                     }))
                     .child(styled_input(
                         Textarea::new(&self.task)
+                            .on_paste({
+                                let draft = cx.entity().downgrade();
+                                move |item, _, cx| {
+                                    draft
+                                        .update(cx, |this, cx| this.paste(item, cx))
+                                        .unwrap_or(false)
+                                }
+                            })
                             .appearance(false)
                             .token(|ctx, _, _| {
                                 crate::mention_menu::token_element(

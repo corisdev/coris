@@ -33,6 +33,7 @@ mod history;
 mod icons;
 mod keymap_view;
 mod mention_menu;
+mod menu_bar;
 mod menus;
 mod merge_view;
 mod new_session;
@@ -262,6 +263,10 @@ pub struct Shell {
     /// The tabs shown, the latest last: where to go when a tab closes and
     /// `previous` is gone too.
     recent: Vec<CenterTab>,
+    /// The title bar draws the menus: the platform shows none (`043`).
+    pub(crate) in_window_menus: bool,
+    /// The menu bar's open menu.
+    pub(crate) menu_open: Option<menu_bar::OpenMenu>,
     editors: Entity<Editors>,
     diffs: Entity<Diffs>,
     /// The open merge editor tabs (`032`), and the next id.
@@ -461,6 +466,8 @@ impl Shell {
             center: CenterTab::Chat,
             previous: CenterTab::Chat,
             recent: Vec::new(),
+            in_window_menus: menu_bar::in_window(),
+            menu_open: None,
             editors,
             diffs,
             merges: Vec::new(),
@@ -780,6 +787,7 @@ impl Render for Shell {
         self.renders.set(self.renders.get() + 1);
         self.reclaim_hidden_focus(window, cx);
         self.sync_menus(window, cx);
+        let menu_bar = self.menu_bar(window, cx);
         // No workspace: the welcome screen, and none of the actions that
         // need one (`009` R2).
         let welcome = self.shows_welcome();
@@ -953,6 +961,16 @@ impl Render for Shell {
                     .on_action(cx.listener(Self::next_match))
                     .on_action(cx.listener(Self::previous_match))
             })
+            // Esc closes the menu bar's open menu (`043`).
+            .when(self.menu_open.is_some(), |el| {
+                el.on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.menu_open = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+            })
             .when(merge_active, |el| {
                 el.on_action(cx.listener(|this, _: &editing::Save, _, cx| {
                     if let CenterTab::Merge(id) = this.center
@@ -994,7 +1012,7 @@ impl Render for Shell {
             .child(div().track_focus(&self.focus))
             .map(|el| {
                 if welcome {
-                    el.child(title_bar::welcome())
+                    el.child(title_bar::welcome(menu_bar))
                 } else {
                     el.child(title_bar::render(
                         &self.workspace,
@@ -1005,6 +1023,7 @@ impl Render for Shell {
                                 .as_ref()
                                 .map_or(!self.right_hidden, |s| s.sidebar),
                         ),
+                        menu_bar,
                         cx,
                     ))
                 }

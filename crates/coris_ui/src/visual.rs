@@ -470,6 +470,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                         workdir: coris_agent::SessionWorkdir::Project(folder),
                         run_mode: coris_agent::RunMode::Chat,
                         task: "Tidy up the README".into(),
+                        attachments: Vec::new(),
                     };
                     shell
                         .agents

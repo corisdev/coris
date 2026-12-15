@@ -219,9 +219,6 @@ pub struct OpenTab {
 #[serde(default)]
 pub struct Layout {
     pub right_tab: LayoutTab,
-    /// Expanded directories: (folder root, directory relative to it). The
-    /// folder root itself is the empty path.
-    pub expanded: Vec<(String, PathBuf)>,
     pub selected: Option<(String, PathBuf)>,
     /// File tabs of the center column, in order.
     pub open_tabs: Vec<OpenTab>,

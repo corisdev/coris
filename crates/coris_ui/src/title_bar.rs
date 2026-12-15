@@ -25,6 +25,7 @@ pub fn render(
     workspace: &Workspace,
     (can_back, can_forward): (bool, bool),
     (sessions_shown, right_shown): (bool, bool),
+    menu_bar: Option<AnyElement>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     TitleBar::new()
@@ -32,6 +33,8 @@ pub fn render(
         .bg(color(theme::PANEL))
         .border_color(color(theme::BORDER))
         .pr(size(theme::SPACE_12))
+        // Linux and Windows: the menus, at the left (`043`).
+        .children(menu_bar)
         .child(
             div()
                 .flex_1()
@@ -116,12 +119,13 @@ pub fn render(
 
 /// The title bar of the welcome screen (`009` R3): only "No workspace
 /// open", muted. The mark stays out, as on every other screen (`10401d7`).
-pub fn welcome() -> impl IntoElement {
+pub fn welcome(menu_bar: Option<AnyElement>) -> impl IntoElement {
     TitleBar::new()
         .h(size(theme::TITLE_BAR_HEIGHT))
         .bg(color(theme::PANEL))
         .border_color(color(theme::BORDER))
         .pr(size(theme::SPACE_12))
+        .children(menu_bar)
         .child(
             div().flex_1().flex().justify_center().child(
                 div()

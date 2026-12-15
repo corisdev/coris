@@ -511,6 +511,8 @@ pub const TAB_MENU_WIDTH: f32 = 280.;
 pub const MENU_PADDING: f32 = 5.;
 /// Not in the design: the height of a menu row.
 pub const MENU_ITEM_HEIGHT: f32 = 28.;
+/// A menu name in the title bar's menu bar (Linux, Windows; `043`).
+pub const MENU_BAR_ITEM_HEIGHT: f32 = 24.;
 
 /// The diff tab (`SourceControl.dc.html` @ `fc62caf`): its header, the
 /// Split column headers, the line number column, the inset of hunk headers,
