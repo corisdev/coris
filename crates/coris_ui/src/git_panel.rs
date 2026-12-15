@@ -280,6 +280,21 @@ pub(crate) enum CommitOp {
     },
     Merge,
     Reset(ResetMode),
+    /// Drop Commit (`038-graph-branch-menu`).
+    Drop,
+}
+
+/// What an entry of the graph's branch menu writes (`038-graph-branch-menu`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RefOp {
+    Rename {
+        old: String,
+        new: String,
+    },
+    /// Delete Branch; an unmerged branch asks again before `-D`.
+    Delete(String),
+    Push(String),
+    Merge(String),
 }
 
 /// A git call of one block.
@@ -319,6 +334,17 @@ enum Op {
     },
     Merge(CommitId),
     Reset(CommitId, ResetMode),
+    DropCommit(CommitId),
+    RenameBranch {
+        old: String,
+        new: String,
+    },
+    DeleteBranch {
+        name: String,
+        force: bool,
+    },
+    PushBranch(String),
+    MergeBranch(String),
     Fetch,
     ApplyStash(StashRef),
     PopStash(StashRef),
@@ -422,6 +448,11 @@ impl Op {
             Op::AddTag { id, name, message } => repo.create_tag(id, name, message.as_deref()),
             Op::Merge(id) => repo.merge_commit(id),
             Op::Reset(id, mode) => repo.reset(id, *mode),
+            Op::DropCommit(id) => repo.drop_commit(id),
+            Op::RenameBranch { old, new } => repo.rename_branch(old, new),
+            Op::DeleteBranch { name, force } => repo.delete_branch(name, *force),
+            Op::PushBranch(name) => repo.push_branch(name),
+            Op::MergeBranch(name) => repo.merge_branch(name),
             // The toolbar leaves pruning to git's own `fetch.prune`.
             Op::Fetch => repo.fetch(false),
             Op::StageHunk(diff, hunk) => repo.stage_hunk(diff, *hunk),
@@ -479,6 +510,11 @@ impl Op {
                 | Op::AddTag { .. }
                 | Op::Merge(_)
                 | Op::Reset(..)
+                | Op::DropCommit(_)
+                | Op::RenameBranch { .. }
+                | Op::DeleteBranch { .. }
+                | Op::PushBranch(_)
+                | Op::MergeBranch(_)
                 | Op::Fetch
                 | Op::Config(
                     ConfigOp::FetchRemote(_)
@@ -826,6 +862,9 @@ impl GitPanel {
                         (Op::Switch(choice), GitError::WouldOverwrite { files }) => {
                             self.ask_switch(ix, choice.clone(), files.clone(), window, cx)
                         }
+                        (Op::DeleteBranch { name, .. }, GitError::NotFullyMerged(_)) => {
+                            self.ask_force_delete(ix, name.clone(), window, cx)
+                        }
                         // The picker shows it under its field.
                         (Op::CreateBranch { .. } | Op::StashBranch { .. }, _) => {}
                         // The rebase screen reads the list again.
@@ -905,6 +944,36 @@ impl GitPanel {
         );
     }
 
+    /// `git branch -d` refused an unmerged branch: Force Delete runs `-D`.
+    fn ask_force_delete(
+        &mut self,
+        ix: usize,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity().downgrade();
+        let branch = name.clone();
+        dialog::destructive(
+            dialog::Destructive {
+                title: format!("{name} is not fully merged. Delete it anyway?").into(),
+                names: Vec::new(),
+                consequence: "Its commits that no other branch holds can be lost.".into(),
+                confirm: "Force Delete".into(),
+                on_confirm: Rc::new(move |window, cx| {
+                    let op = Op::DeleteBranch {
+                        name: branch.clone(),
+                        force: true,
+                    };
+                    this.update(cx, |this, cx| this.run(ix, op, window, cx))
+                        .ok();
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
     /// A hunk call from a diff tab: it shares the trust check, the busy
     /// state, the error dialog and the reload of every other write.
     pub(crate) fn run_hunk(
@@ -940,6 +1009,24 @@ impl GitPanel {
             CommitOp::Tag { name, message } => Op::AddTag { id, name, message },
             CommitOp::Merge => Op::Merge(id),
             CommitOp::Reset(mode) => Op::Reset(id, mode),
+            CommitOp::Drop => Op::DropCommit(id),
+        };
+        self.run(ix, op, window, cx);
+    }
+
+    /// A write from the graph's branch menu.
+    pub(crate) fn run_ref_op(
+        &mut self,
+        ix: usize,
+        kind: RefOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = match kind {
+            RefOp::Rename { old, new } => Op::RenameBranch { old, new },
+            RefOp::Delete(name) => Op::DeleteBranch { name, force: false },
+            RefOp::Push(name) => Op::PushBranch(name),
+            RefOp::Merge(name) => Op::MergeBranch(name),
         };
         self.run(ix, op, window, cx);
     }
@@ -1278,8 +1365,12 @@ fn stash_moved() -> &'static str {
 /// The error dialog for a failed call: what failed, what to do next.
 fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Failure {
     let details: SharedString = error.to_string().into();
-    let rejected = matches!(op, Op::Sync)
+    let rejected = matches!(op, Op::Sync | Op::PushBranch(_))
         && matches!(error, GitError::Command(out) if out.contains("[rejected]"));
+    let branch = match op {
+        Op::PushBranch(name) => name.as_str(),
+        _ => branch,
+    };
     let title = match op {
         _ if rejected => "Push was rejected",
         Op::Sync if *error == GitError::Conflict => "Sync stopped on conflicts",
@@ -1303,6 +1394,11 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::AddTag { .. } => "Couldn\u{2019}t add the tag",
         Op::Merge(_) => "Couldn\u{2019}t merge the commit",
         Op::Reset(..) => "Couldn\u{2019}t reset the branch",
+        Op::DropCommit(_) => "Couldn\u{2019}t drop the commit",
+        Op::RenameBranch { .. } => "Couldn\u{2019}t rename the branch",
+        Op::DeleteBranch { .. } => "Couldn\u{2019}t delete the branch",
+        Op::PushBranch(_) => "Couldn\u{2019}t push the branch",
+        Op::MergeBranch(_) => "Couldn\u{2019}t merge the branch",
         Op::Fetch => "Fetch failed",
         Op::ApplyStash(_) => "Could not apply the stash",
         Op::PopStash(_) => "Could not pop the stash",
@@ -1330,10 +1426,17 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
             "Install git and make sure it is on PATH, then try again.".to_owned()
         }
         GitError::NothingToCommit => "Stage a change first, then commit.".to_owned(),
+        GitError::MergeConflict(_) if matches!(op, Op::DropCommit(_)) => {
+            "Replaying the later commits stopped on conflicts and was undone. Nothing changed."
+                .to_owned()
+        }
         GitError::MergeConflict(_) => {
             "The merge stopped on conflicts and was undone. Nothing changed.".to_owned()
         }
         GitError::StashMoved => stash_moved().to_owned(),
+        GitError::AlreadyMerged if matches!(op, Op::MergeBranch(_)) => {
+            format!("{branch} already contains that branch. Nothing was merged.")
+        }
         GitError::AlreadyMerged => {
             format!("{branch} already contains this commit. Nothing was merged.")
         }
@@ -1343,7 +1446,8 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         title: title.into(),
         message: message.into(),
         details,
-        next: rejected.then(|| (SharedString::from("Pull and retry"), retry)),
+        next: (rejected && matches!(op, Op::Sync))
+            .then(|| (SharedString::from("Pull and retry"), retry)),
     }
 }
 

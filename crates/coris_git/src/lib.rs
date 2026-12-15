@@ -454,6 +454,10 @@ pub enum GitError {
     /// A merge of a commit that HEAD already contains; nothing ran.
     #[error("the current branch already contains this commit")]
     AlreadyMerged,
+    /// `git branch -d` refused a branch that is not fully merged; nothing
+    /// was deleted (`038`).
+    #[error("the branch {0} is not fully merged")]
+    NotFullyMerged(String),
     /// A merge stopped on conflicts and was aborted: the repository is as it
     /// was. Holds git's output.
     #[error("{0}")]
@@ -638,6 +642,37 @@ pub trait Repository: Send + Sync {
     /// `None`; unsetting a value the repository does not set is a no-op.
     fn set_identity(&self, field: IdentityField, value: Option<&str>) -> Result<(), GitError> {
         let _ = (field, value);
+        Err(GitError::Unsupported)
+    }
+    /// `git branch -m <old> <new>` (`038`).
+    fn rename_branch(&self, old: &str, new: &str) -> Result<(), GitError> {
+        let _ = (old, new);
+        Err(GitError::Unsupported)
+    }
+    /// `git branch -d`, or `-D` with `force`. A branch that is not fully
+    /// merged is refused without `force` as `NotFullyMerged`.
+    fn delete_branch(&self, name: &str, force: bool) -> Result<(), GitError> {
+        let _ = (name, force);
+        Err(GitError::Unsupported)
+    }
+    /// Pushes local branch `name` to its upstream, or to `origin` with
+    /// `-u` when it has none.
+    fn push_branch(&self, name: &str) -> Result<(), GitError> {
+        let _ = name;
+        Err(GitError::Unsupported)
+    }
+    /// Merges branch `name` (local or remote-tracking) into HEAD, as
+    /// [`Repository::merge_commit`] does.
+    fn merge_branch(&self, name: &str) -> Result<(), GitError> {
+        let _ = name;
+        Err(GitError::Unsupported)
+    }
+    /// Removes commit `id` from the current branch: the commits after it are
+    /// replayed on its parent. Only a commit with one parent that HEAD
+    /// contains, with no merge between it and HEAD. A conflict is aborted and
+    /// returned as `MergeConflict`.
+    fn drop_commit(&self, id: &CommitId) -> Result<(), GitError> {
+        let _ = id;
         Err(GitError::Unsupported)
     }
     /// The remotes, in Git's order (`026`).

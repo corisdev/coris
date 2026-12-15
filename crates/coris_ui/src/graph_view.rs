@@ -13,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{
     AuthorKind, BranchChoice, ChangeKind, CommitId, FileDiff, GitError, GraphOptions, GraphRow,
-    GraphWalker, Head, RefEntry, RefKind, RefLabelKind, Repository, ResetMode, STASH_COLOR,
-    SegmentKind, StashMark, StashRef, TreeEntry,
+    GraphWalker, Head, RefEntry, RefKind, RefLabel, RefLabelKind, Repository, ResetMode,
+    STASH_COLOR, SegmentKind, StashMark, StashRef, TreeEntry,
 };
 use coris_settings::{GraphBranches, GraphSettings};
 use gpui_kit::AppContext as _;
@@ -34,7 +34,7 @@ use gpui_kit::{
 use crate::branch_picker::BranchStart;
 use crate::dialog;
 use crate::diff_view::{DiffId, DiffKey};
-use crate::git_panel::{CommitOp, RepoId, StashOp};
+use crate::git_panel::{BranchOp, CommitOp, RefOp, RepoId, StashOp};
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, icon};
@@ -242,6 +242,9 @@ pub struct Graph {
     pub menu: Option<GraphMenu>,
     /// The commit a right-click opened the actions menu on, and where.
     pub commit_menu: Option<(CommitId, Point<Pixels>)>,
+    /// The branch chip a right-click opened the branch menu on, its commit,
+    /// and where (`038`).
+    pub branch_menu: Option<(RefLabel, CommitId, Point<Pixels>)>,
     /// The Find bar, when open.
     pub find: Option<Find>,
     pub error: Option<String>,
@@ -312,6 +315,7 @@ impl Graph {
             diff: None,
             menu: None,
             commit_menu: None,
+            branch_menu: None,
             find: None,
             error: None,
             branches: Vec::new(),
@@ -797,19 +801,42 @@ fn cell(row: &GraphRow) -> impl IntoElement {
     .flex_shrink_0()
 }
 
-fn ref_chip(name: &str, kind: RefLabelKind, lane: u8) -> impl IntoElement {
+/// A name on a row. A right-click on a branch chip opens the branch menu
+/// instead of the commit menu (`038`).
+fn ref_chip(label: &RefLabel, lane: u8, id: &CommitId, shell: &Entity<Shell>) -> AnyElement {
+    let kind = label.kind;
     let tint = match kind {
         RefLabelKind::Head => theme::FOREGROUND_BRIGHT,
         RefLabelKind::Tag => theme::WARNING,
         RefLabelKind::Branch | RefLabelKind::Remote => lane_color(lane),
     };
-    chip()
+    let chip = chip()
         .border_color(color(tint))
         .text_color(color(tint))
         .when(kind == RefLabelKind::Tag, |this| {
             this.child(codicon(Codicon::Tag, 11., tint))
         })
-        .child(name.to_owned())
+        .child(label.name.clone());
+    if !matches!(kind, RefLabelKind::Branch | RefLabelKind::Remote) {
+        return chip.into_any_element();
+    }
+    let (label, id, shell) = (label.clone(), id.clone(), shell.clone());
+    chip.id(ElementId::Name(
+        format!("graph-branch-chip-{}", label.name).into(),
+    ))
+    .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+        cx.stop_propagation();
+        let menu = (label.clone(), id.clone(), event.position);
+        shell.update(cx, |this, cx| {
+            this.graph.update(cx, |graph, cx| {
+                graph.commit_menu = None;
+                graph.branch_menu = Some(menu);
+                graph.close_menu(cx);
+            })
+        })
+    })
+    .test_support()
+    .into_any_element()
 }
 
 /// The `stash@{n}` chip of a stash row.
@@ -954,7 +981,7 @@ fn render_row(
                 .children(
                     row.refs
                         .iter()
-                        .map(|label| ref_chip(&label.name, label.kind, row.color)),
+                        .map(|label| ref_chip(label, row.color, &row.commit.id, shell)),
                 )
                 .child(
                     div()
@@ -999,6 +1026,7 @@ fn render_row(
             menu_shell.update(cx, |this, cx| {
                 this.graph.update(cx, |graph, cx| {
                     graph.commit_menu = Some((id, at));
+                    graph.branch_menu = None;
                     graph.close_menu(cx);
                 })
             })
@@ -1479,6 +1507,23 @@ fn commit_menu_item(
     }
 }
 
+/// The box of a right-click menu on the graph.
+fn menu_frame(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .occlude()
+        .w(size(theme::GRAPH_COMMIT_MENU_WIDTH))
+        .py(size(theme::MENU_PADDING))
+        .flex()
+        .flex_col()
+        .bg(color(theme::ELEVATED))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .rounded(size(theme::RADIUS_CARD))
+        .shadow_lg()
+        .text_size(size(theme::TEXT_BASE))
+}
+
 fn menu_rule() -> impl IntoElement {
     div()
         .h(px(1.))
@@ -1635,6 +1680,7 @@ impl Shell {
             graph.folded.clear();
             graph.files_scroll.set_offset(point(px(0.), px(0.)));
             graph.commit_menu = None;
+            graph.branch_menu = None;
             for at in [old, graph.selected_index()].into_iter().flatten() {
                 graph.list.splice(at..at + 1, 1);
             }
@@ -1867,6 +1913,134 @@ impl Shell {
         self.open_rebase(repo, id, window, cx);
     }
 
+    /// Drop Commit…: asks first, then replays the later commits without it.
+    fn graph_drop_commit(&mut self, id: CommitId, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let Some((repo, short_id, summary, branch)) = self.graph_dialog_facts(&id, cx) else {
+            return;
+        };
+        let git = self.git.clone();
+        dialog::destructive(
+            dialog::Destructive {
+                title: format!("Drop {short_id} from {branch}?").into(),
+                names: vec![summary],
+                consequence: "The commits after it are rewritten without it.".into(),
+                confirm: "Drop".into(),
+                on_confirm: Rc::new(move |window, cx| {
+                    git.update(cx, |git, cx| {
+                        git.run_commit_op(repo, CommitOp::Drop, id.clone(), window, cx)
+                    })
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// A write of the branch menu, through the git panel.
+    fn graph_ref_op(&mut self, op: RefOp, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        self.git
+            .update(cx, |git, cx| git.run_ref_op(repo, op, window, cx));
+    }
+
+    /// Checkout Branch: a switch, which for a remote branch makes or uses
+    /// the local one (`012`).
+    fn graph_checkout_branch(
+        &mut self,
+        label: RefLabel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_close_menu(cx);
+        let Some(repo) = self.graph.read(cx).repo else {
+            return;
+        };
+        let choice = BranchChoice {
+            name: label.name,
+            remote: label.kind == RefLabelKind::Remote,
+            current: false,
+            upstream: None,
+            time: None,
+        };
+        self.git.update(cx, |git, cx| {
+            git.run_branch(repo, BranchOp::Switch(choice), window, cx)
+        });
+    }
+
+    /// Rename Branch…: the dialog, then `git branch -m`.
+    fn graph_rename_branch(&mut self, old: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let shell = cx.entity();
+        let name = old.clone();
+        dialog::rename_branch(
+            dialog::RenameBranch {
+                old: old.into(),
+                on_rename: Rc::new(move |new, window, cx| {
+                    let op = RefOp::Rename {
+                        old: name.clone(),
+                        new,
+                    };
+                    shell.update(cx, |this, cx| this.graph_ref_op(op, window, cx));
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Delete Branch…: asks first; an unmerged branch asks again.
+    fn graph_delete_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_close_menu(cx);
+        let shell = cx.entity();
+        dialog::destructive(
+            dialog::Destructive {
+                title: format!("Delete branch {name}?").into(),
+                names: Vec::new(),
+                consequence: "The branch on the remote is kept.".into(),
+                confirm: "Delete".into(),
+                on_confirm: Rc::new(move |window, cx| {
+                    let op = RefOp::Delete(name.clone());
+                    shell.update(cx, |this, cx| this.graph_ref_op(op, window, cx));
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Merge into current branch… from the branch menu: confirm, then
+    /// merge the branch by its name.
+    fn graph_merge_branch(
+        &mut self,
+        name: String,
+        id: CommitId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_close_menu(cx);
+        let Some((_, _, summary, branch)) = self.graph_dialog_facts(&id, cx) else {
+            return;
+        };
+        let shell = cx.entity();
+        dialog::merge(
+            dialog::Merge {
+                short_id: name.clone().into(),
+                branch,
+                summary,
+                on_merge: Rc::new(move |window, cx| {
+                    let op = RefOp::Merge(name.clone());
+                    shell.update(cx, |this, cx| this.graph_ref_op(op, window, cx));
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Reset current branch: the mode, and for Hard over local changes a
     /// second confirmation whose count comes from a fresh status read
     /// (FR-003).
@@ -2091,6 +2265,7 @@ impl Shell {
     fn graph_close_menu(&mut self, cx: &mut Context<Self>) {
         self.graph.update(cx, |graph, cx| {
             graph.commit_menu = None;
+            graph.branch_menu = None;
             cx.notify();
         });
     }
@@ -2725,7 +2900,7 @@ impl Shell {
     fn graph_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mono = Fonts::mono(cx);
         let shell = cx.entity();
-        let (rows, loading, error, menu, commit_menu, repo_ready, list_state) = {
+        let (rows, loading, error, menu, commit_menu, branch_menu, repo_ready, list_state) = {
             let graph = self.graph.read(cx);
             (
                 graph.rows.len(),
@@ -2733,6 +2908,7 @@ impl Shell {
                 graph.error.clone(),
                 graph.menu,
                 graph.commit_menu.clone(),
+                graph.branch_menu.clone(),
                 graph.repo.is_some(),
                 graph.list.clone(),
             )
@@ -2839,6 +3015,8 @@ impl Shell {
 
         let menu = menu.map(|_| self.graph_menu_backdrop(cx));
         let commit_menu = commit_menu.map(|(id, at)| self.graph_commit_menu(id, at, &shell, cx));
+        let branch_menu =
+            branch_menu.map(|(label, id, at)| self.graph_branch_menu(label, id, at, &shell, cx));
         let toolbar = self.graph_toolbar(cx);
         let find_bar = self.graph_find_bar(cx);
         div()
@@ -2858,6 +3036,7 @@ impl Shell {
             .child(list_area)
             .children(menu)
             .children(commit_menu)
+            .children(branch_menu)
             .test_support()
             .into_any_element()
     }
@@ -2872,7 +3051,7 @@ impl Shell {
         shell: &Entity<Shell>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (summary, stash, is_head) = self
+        let (summary, stash, is_head, parents) = self
             .graph
             .read(cx)
             .rows
@@ -2883,6 +3062,7 @@ impl Shell {
                     r.commit.summary.clone(),
                     r.stash.clone(),
                     r.refs.iter().any(|l| l.kind == RefLabelKind::Head),
+                    r.commit.parents.len(),
                 )
             })
             .unwrap_or_default();
@@ -2901,22 +3081,10 @@ impl Shell {
         };
         let branch_id = id.clone();
         let (tag_id, merge_id, reset_id) = (id.clone(), id.clone(), id.clone());
-        let rebase_id = id.clone();
+        let (rebase_id, drop_id) = (id.clone(), id.clone());
         let hash = id.clone();
         let text = summary;
-        let frame = div()
-            .id("graph-commit-menu")
-            .occlude()
-            .w(size(theme::GRAPH_COMMIT_MENU_WIDTH))
-            .py(size(theme::MENU_PADDING))
-            .flex()
-            .flex_col()
-            .bg(color(theme::ELEVATED))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .rounded(size(theme::RADIUS_CARD))
-            .shadow_lg()
-            .text_size(size(theme::TEXT_BASE));
+        let frame = menu_frame("graph-commit-menu");
         if let Some(mark) = stash {
             let menu = self.graph_stash_menu(frame, id, mark, text, busy, shell);
             return self.graph_menu_overlay(menu, at, cx);
@@ -2955,6 +3123,18 @@ impl Shell {
                 "graph-menu-revert",
                 "Revert\u{2026}",
                 op(CommitOp::Revert, &id),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-menu-drop",
+                "Drop Commit\u{2026}",
+                if parents == 1 {
+                    write(Box::new(move |this, window, cx| {
+                        this.graph_drop_commit(drop_id.clone(), window, cx)
+                    }))
+                } else {
+                    None
+                },
                 shell,
             ))
             .child(menu_rule())
@@ -3005,6 +3185,119 @@ impl Shell {
                 })),
                 shell,
             ));
+        self.graph_menu_overlay(menu, at, cx)
+    }
+
+    /// The menu of a right-click on a branch chip (`038`). A remote branch
+    /// shows only Checkout, Merge, Rebase and Copy.
+    fn graph_branch_menu(
+        &mut self,
+        label: RefLabel,
+        id: CommitId,
+        at: Point<Pixels>,
+        shell: &Entity<Shell>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let busy = self.graph_busy(cx);
+        let current = self
+            .graph_dialog_facts(&id, cx)
+            .map(|(_, _, _, branch)| branch);
+        let local = label.kind == RefLabelKind::Branch;
+        let is_current = local && current.as_deref() == Some(label.name.as_str());
+        let is_head = self
+            .graph
+            .read(cx)
+            .rows
+            .iter()
+            .find(|r| r.commit.id == id)
+            .is_some_and(|r| r.refs.iter().any(|l| l.kind == RefLabelKind::Head));
+        let write = |enabled: bool, action: MenuAction| (enabled && !busy).then_some(action);
+        let name = label.name.clone();
+        let (rename, delete, push, merge) = (name.clone(), name.clone(), name.clone(), name);
+        let (checkout, merge_id, rebase_id) = (label.clone(), id.clone(), id);
+        let copy = label.name.clone();
+        let mut menu = menu_frame("graph-branch-menu").child(commit_menu_item(
+            "graph-branch-menu-checkout",
+            "Checkout Branch",
+            write(
+                !is_current,
+                Box::new(move |this, window, cx| {
+                    this.graph_checkout_branch(checkout.clone(), window, cx)
+                }),
+            ),
+            shell,
+        ));
+        if local {
+            menu = menu
+                .child(commit_menu_item(
+                    "graph-branch-menu-rename",
+                    "Rename Branch\u{2026}",
+                    write(
+                        true,
+                        Box::new(move |this, window, cx| {
+                            this.graph_rename_branch(rename.clone(), window, cx)
+                        }),
+                    ),
+                    shell,
+                ))
+                .child(commit_menu_item(
+                    "graph-branch-menu-delete",
+                    "Delete Branch\u{2026}",
+                    write(
+                        !is_current,
+                        Box::new(move |this, window, cx| {
+                            this.graph_delete_branch(delete.clone(), window, cx)
+                        }),
+                    ),
+                    shell,
+                ));
+        }
+        menu = menu
+            .child(menu_rule())
+            .child(commit_menu_item(
+                "graph-branch-menu-merge",
+                "Merge into current branch\u{2026}",
+                write(
+                    !is_current,
+                    Box::new(move |this, window, cx| {
+                        this.graph_merge_branch(merge.clone(), merge_id.clone(), window, cx)
+                    }),
+                ),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-branch-menu-rebase",
+                "Rebase current branch on Branch\u{2026}",
+                write(
+                    !is_current && !is_head,
+                    Box::new(move |this, window, cx| {
+                        this.graph_rebase(rebase_id.clone(), window, cx)
+                    }),
+                ),
+                shell,
+            ));
+        if local {
+            menu = menu.child(commit_menu_item(
+                "graph-branch-menu-push",
+                "Push Branch",
+                write(
+                    true,
+                    Box::new(move |this, window, cx| {
+                        this.graph_ref_op(RefOp::Push(push.clone()), window, cx)
+                    }),
+                ),
+                shell,
+            ));
+        }
+        let menu = menu.child(menu_rule()).child(commit_menu_item(
+            "graph-branch-menu-copy-name",
+            "Copy Branch Name to Clipboard",
+            Some(Box::new(move |this, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                this.graph_close_menu(cx);
+            })),
+            shell,
+        ));
         self.graph_menu_overlay(menu, at, cx)
     }
 
@@ -4338,5 +4631,189 @@ mod tests {
         let center = cx.update(|cx| o.shell.read(cx).center);
         assert_eq!(center, crate::CenterTab::Graph);
         assert!(present(cx, o.window, "graph-settings"));
+    }
+
+    // ---- branch menu and Drop Commit (038) ----
+
+    /// A right-click on the chip of branch `name` and a click on `item`.
+    fn branch_menu(cx: &mut TestAppContext, o: &Opened, name: &str, item: &str) {
+        let id = format!("graph-branch-chip-{name}");
+        with(cx, o.window, |window, cx| window.right_click(id, cx));
+        cx.run_until_parked();
+        click(cx, o.window, item);
+        cx.run_until_parked();
+    }
+
+    fn branches(proj: &Path) -> String {
+        git(proj, &["branch", "--format=%(refname:short)"])
+    }
+
+    #[gpui_kit::test]
+    fn a_branch_chip_opens_the_branch_menu(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        let proj = o.proj();
+        let origin = o.dir.path().join("origin.git");
+        git(
+            o.dir.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        git(
+            &proj,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&proj, &["push", "-q", "origin", "topic"]);
+        git(&proj, &["fetch", "-q", "origin"]);
+        click(cx, o.window, "graph-refresh");
+        for _ in 0..100 {
+            if present(cx, o.window, "graph-branch-chip-origin/topic") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+
+        let id = "graph-branch-chip-topic".to_owned();
+        with(cx, o.window, |window, cx| window.right_click(id, cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "graph-branch-menu"));
+        assert!(!present(cx, o.window, "graph-commit-menu"));
+        for item in [
+            "checkout",
+            "rename",
+            "delete",
+            "merge",
+            "rebase",
+            "push",
+            "copy-name",
+        ] {
+            assert!(
+                present(cx, o.window, &format!("graph-branch-menu-{item}")),
+                "{item}"
+            );
+        }
+        click(cx, o.window, "graph-branch-menu-copy-name");
+        assert!(!present(cx, o.window, "graph-branch-menu"));
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("topic"));
+
+        // A remote branch has only the entries that apply to it.
+        let id = "graph-branch-chip-origin/topic".to_owned();
+        with(cx, o.window, |window, cx| window.right_click(id, cx));
+        cx.run_until_parked();
+        for item in ["checkout", "merge", "rebase", "copy-name"] {
+            assert!(
+                present(cx, o.window, &format!("graph-branch-menu-{item}")),
+                "{item}"
+            );
+        }
+        for item in ["rename", "delete", "push"] {
+            assert!(
+                !present(cx, o.window, &format!("graph-branch-menu-{item}")),
+                "{item}"
+            );
+        }
+        click(cx, o.window, "graph-commit-menu-backdrop");
+
+        // A right-click beside the chips still opens the commit menu.
+        menu(cx, &o, "topic work", "graph-menu-copy-hash");
+        assert!(!present(cx, o.window, "graph-branch-menu"));
+    }
+
+    #[gpui_kit::test]
+    fn the_branch_menu_renames_and_deletes(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        let proj = o.proj();
+        branch_menu(cx, &o, "topic", "graph-branch-menu-rename");
+        assert_eq!(label(cx, o.window, "dialog-branch-error"), "");
+        type_text(cx, &o, "a b");
+        assert!(label(cx, o.window, "dialog-branch-error").contains("valid branch name"));
+        for _ in 0.."a b".len() {
+            press(cx, &o, "backspace");
+        }
+        type_text(cx, &o, "feature");
+        press(cx, &o, "enter");
+        trust(cx, &o);
+        assert_eq!(branches(&proj), "clash\nfeature\nmain");
+        assert!(present(cx, o.window, "graph-branch-chip-feature"));
+
+        // Not merged: a second dialog offers Force Delete.
+        branch_menu(cx, &o, "feature", "graph-branch-menu-delete");
+        assert_eq!(label(cx, o.window, "dialog-confirm"), "Delete");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert_eq!(label(cx, o.window, "dialog-confirm"), "Force Delete");
+        assert_eq!(branches(&proj), "clash\nfeature\nmain");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "dialog"));
+        assert_eq!(branches(&proj), "clash\nmain");
+        assert!(!present(cx, o.window, "graph-branch-chip-feature"));
+    }
+
+    #[gpui_kit::test]
+    fn the_branch_menu_checks_out_merges_and_pushes(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        let proj = o.proj();
+        let origin = o.dir.path().join("origin.git");
+        git(
+            o.dir.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        git(
+            &proj,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+
+        branch_menu(cx, &o, "topic", "graph-branch-menu-merge");
+        press(cx, &o, "enter");
+        trust(cx, &o);
+        assert_eq!(rows(cx, &o)[0].0, "Merge branch 'topic'");
+
+        branch_menu(cx, &o, "topic", "graph-branch-menu-push");
+        assert!(
+            !present(cx, o.window, "dialog"),
+            "{:?}",
+            label(cx, o.window, "dialog")
+        );
+        assert_eq!(
+            git(&origin, &["rev-parse", "topic"]),
+            git(&proj, &["rev-parse", "topic"])
+        );
+        assert_eq!(
+            git(&proj, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]),
+            "origin/topic"
+        );
+
+        branch_menu(cx, &o, "clash", "graph-branch-menu-checkout");
+        assert_eq!(git(&proj, &["branch", "--show-current"]), "clash");
+    }
+
+    #[gpui_kit::test]
+    fn drop_commit_removes_the_commit_from_the_branch(cx: &mut TestAppContext) {
+        let o = open_graph(cx, |proj| {
+            operations(proj);
+            write(proj, "b.txt", "b\n");
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "later"]);
+        });
+        let proj = o.proj();
+        menu(cx, &o, "main changes a", "graph-menu-drop");
+        assert_eq!(label(cx, o.window, "dialog-confirm"), "Drop");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        trust(cx, &o);
+        assert_eq!(git(&proj, &["log", "--format=%s", "main"]), "later\nbase");
+        assert!(!rows(cx, &o).iter().any(|(s, _)| s == "main changes a"));
+
+        // A commit the branch does not hold is refused; nothing changes.
+        let head = git(&proj, &["rev-parse", "HEAD"]);
+        menu(cx, &o, "topic work", "graph-menu-drop");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(
+            present(cx, o.window, "dialog-details"),
+            "the failure dialog"
+        );
+        assert_eq!(git(&proj, &["rev-parse", "HEAD"]), head);
     }
 }
