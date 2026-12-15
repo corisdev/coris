@@ -1,4 +1,11 @@
-# Coris
+<h1 align="center">Coris</h1>
+
+<p align="center">
+  <a href="https://github.com/corisdev/coris/actions/workflows/ci.yml"><img src="https://github.com/corisdev/coris/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/rust-1.100.1-orange?logo=rust" alt="Rust 1.100.1">
+  <img src="https://img.shields.io/badge/os-macOS%20%7C%20Linux-blue" alt="macOS and Linux">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License: Apache-2.0"></a>
+</p>
 
 Coris is an agent development environment (ADE): a Rust-native desktop app for
 running and supervising AI coding agents (Claude Code, Codex and others), with
@@ -19,27 +26,50 @@ the [Releases](https://github.com/corisdev/coris/releases) page (see
 
 ## Install
 
-**macOS.** Download `coris-<version>-macos-<arch>.zip` (`aarch64` for Apple
-silicon, `x86_64` for Intel), unzip it and move `Coris.app` to `/Applications`.
-The app is signed ad hoc but not notarized, so macOS blocks the first launch.
-Either:
+**[Download Coris](https://github.com/corisdev/coris/releases)**
 
-- open it once, then choose **System Settings → Privacy & Security → Open
-  Anyway** and confirm; or
-- remove the quarantine flag: `xattr -dr com.apple.quarantine /Applications/Coris.app`.
+### macOS
 
-**Linux.** Download `coris-<version>-linux-x86_64.tar.gz`, unpack it and run
-`./coris`.
+Download `coris-<version>-macos-<arch>.zip` (`aarch64` for Apple silicon,
+`x86_64` for Intel), unzip it and move `Coris.app` to `/Applications`.
 
-**From source.** A build on your own machine is not quarantined; see
-[Build](#build).
+> [!IMPORTANT]
+> **The app is not notarized.** It is signed ad hoc, without an Apple
+> Developer ID, so macOS blocks the first launch with a message that it cannot
+> check the app for malicious software.
+
+To open it the first time, try to open `Coris.app` once, then go to
+**System Settings → Privacy & Security**, click **Open Anyway** and confirm.
+You only need to do this once; after that it opens normally.
+
+Alternatively, from Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Coris.app
+```
+
+An update is a new download, so macOS asks again after each one.
+
+### Linux
+
+Download `coris-<version>-linux-x86_64.tar.gz`, unpack it and run `./coris`.
+
+### From source
+
+A build on your own machine is not quarantined; see [Build](#build).
 
 ## Build
 
-Requires [rustup](https://rustup.rs); the Rust version is pinned in
-`rust-toolchain.toml` and installed automatically.
+Requires Rust 1.100.1, installed through [rustup](https://rustup.rs):
 
-On Linux (Debian/Ubuntu), install the system libraries first:
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+The exact version is pinned in `rust-toolchain.toml`; rustup downloads it on
+the first `cargo` command, so there is nothing else to install.
+
+On Linux (Debian/Ubuntu), also install the system libraries:
 
 ```sh
 sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
