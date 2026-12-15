@@ -13,13 +13,13 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthCapabilities, AuthMethod, AuthenticateRequest, AvailableCommandInput, CancelNotification,
     ClientCapabilities, ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities,
-    CompactionStatus as AcpCompactionStatus, ContentBlock, CursorAnchor as AcpCursorAnchor,
-    CursorAnchorPosition, DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource,
-    FileSystemCapabilities, ForkSessionRequest, ImageContent, InitializeRequest,
-    ListSessionsRequest, LoadSessionRequest, NewSessionRequest,
-    PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus, PlanUpdateContent,
-    PromptRequest, QuotaStatusRequest, QuotaStatusUpdateNotification, ReadTextFileRequest,
-    ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    CompactionStatus as AcpCompactionStatus, CompleteElicitationNotification, ContentBlock,
+    CreateElicitationRequest, CursorAnchor as AcpCursorAnchor, CursorAnchorPosition,
+    DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource, FileSystemCapabilities,
+    ForkSessionRequest, ImageContent, InitializeRequest, ListSessionsRequest, LoadSessionRequest,
+    NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus,
+    PlanUpdateContent, PromptRequest, QuotaStatusRequest, QuotaStatusUpdateNotification,
+    ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, ResourceLink, ResumeSessionRequest, SelectedPermissionOutcome,
     SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
     SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
@@ -38,6 +38,8 @@ use crate::conversation::{
     PermissionOptionKind, PlanItem, PlanStatus, ProposedDiff, Subagent, ToolCallFields, ToolKind,
     ToolStatus, Update,
 };
+mod question;
+
 use crate::process::Pipes;
 use crate::{
     AgentError, ConfigChoice, ConfigKind, ConfigValue, ListedSession, ModeChoice, QuotaMeter,
@@ -170,7 +172,7 @@ pub(crate) enum AgentUpdate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Prompted {
     pub stop: StopReason,
-    pub tokens: Option<(u64, u64)>,
+    pub tokens: Option<crate::TurnTokens>,
 }
 
 /// How the agent answered a steer (research R3).
@@ -200,6 +202,17 @@ pub(crate) enum Incoming {
         /// Completes when the agent sends `$/cancel_request` for it.
         cancelled: BoxFuture<'static, ()>,
     },
+    /// A question, form or link (`elicitation/create`); the driver gives it
+    /// its id.
+    Question {
+        session: String,
+        request: crate::QuestionRequest,
+        reply: Reply<crate::FormReply>,
+        /// Completes when the agent sends `$/cancel_request` for it.
+        cancelled: BoxFuture<'static, ()>,
+    },
+    /// `elicitation/complete`: the server is done with a link.
+    ElicitationDone { elicitation_id: String },
     Read {
         session: String,
         path: PathBuf,
@@ -235,7 +248,9 @@ pub(crate) async fn connect<R>(
         incoming: lines,
     } = pipes;
     let transport = Lines::new(outgoing.sink_map_err(std::io::Error::other), lines);
-    let (updates, permissions, reads, writes, quotas) = (
+    let (updates, permissions, reads, writes, quotas, questions, done) = (
+        incoming.clone(),
+        incoming.clone(),
         incoming.clone(),
         incoming.clone(),
         incoming.clone(),
@@ -309,6 +324,39 @@ pub(crate) async fn connect<R>(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
+            async move |r: CreateElicitationRequest, responder, _cx| {
+                let cancellation = responder.cancellation();
+                match question::request(&r) {
+                    Some((session, request)) => {
+                        let reply: Reply<crate::FormReply> = Box::new(move |reply| {
+                            let _ = responder.respond(question::response(reply));
+                        });
+                        let _ = questions.unbounded_send(Incoming::Question {
+                            session,
+                            request,
+                            reply,
+                            cancelled: async move { cancellation.cancelled().await }.boxed(),
+                        });
+                    }
+                    // Outside a session, or a kind Coris does not know.
+                    None => {
+                        let _ = responder.respond(question::response(crate::FormReply::Decline));
+                    }
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |n: CompleteElicitationNotification, _cx| {
+                let _ = done.unbounded_send(Incoming::ElicitationDone {
+                    elicitation_id: n.elicitation_id.0.to_string(),
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
             async move |r: ReadTextFileRequest, responder, _cx| {
                 let reply: Reply<Result<String, FsError>> = Box::new(move |result| {
                     let _ = match result {
@@ -363,6 +411,8 @@ impl Conn {
                 .read_text_file(true)
                 .write_text_file(true))
             .terminal(false)
+            // Questions, forms and links the agent and its servers ask (040).
+            .elicitation(question::capabilities())
             .auth(AuthCapabilities::new().terminal(true))
             // Fork points and compaction come only to a client that asks (R5, R9).
             .session(
@@ -630,7 +680,13 @@ impl Conn {
             .block_task();
         async move {
             let r = sent.await.map_err(acp_error)?;
-            let tokens = r.usage.map(|u| (u.input_tokens, u.output_tokens));
+            let tokens = r.usage.map(|u| crate::TurnTokens {
+                input: u.input_tokens,
+                output: u.output_tokens,
+                thought: u.thought_tokens,
+                cache_read: u.cached_read_tokens,
+                cache_write: u.cached_write_tokens,
+            });
             let stop = match r.stop_reason {
                 AcpStopReason::EndTurn => StopReason::EndTurn,
                 AcpStopReason::Cancelled => StopReason::Cancelled,

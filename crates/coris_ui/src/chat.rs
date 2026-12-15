@@ -604,6 +604,8 @@ struct Item {
     group: Option<GroupPlace>,
     /// The session waits for a permission decision.
     waiting: bool,
+    /// For the question that waits: the draft and where the keys go.
+    question: Option<crate::question_card::CardState>,
     /// Copy shows its check.
     copied: bool,
     /// On a finished turn's first tool call: "Completed N steps in T".
@@ -880,6 +882,43 @@ fn chat_view(
         cx,
     ));
 
+    let (panel, filter) = {
+        let a = agents.read(cx);
+        let s = a.session(&info.id);
+        let filter = s
+            .and_then(|s| s.context.as_ref())
+            .and_then(|c| c.filter.clone());
+        let panel = s.filter(|s| s.context_open).and_then(|s| {
+            let c = s.context.as_ref()?;
+            let usage = coris_agent::tool_usage(s.conversation.entries());
+            let report = match &c.result {
+                Some(crate::agent_sessions::ContextResult::Report(r)) => Some(r),
+                _ => None,
+            };
+            let fill = s
+                .info
+                .usage
+                .context
+                .or_else(|| report.map(|r| (r.used, r.size)))
+                .map_or(0, |(used, size)| (used * 100 / size.max(1)).min(100) as u8);
+            let tip = report.and_then(|r| coris_agent::context_tip(r, &usage, fill));
+            Some(crate::context_panel::PanelData {
+                id: info.id.clone(),
+                title: info.title.clone(),
+                agent: info.agent_name.clone(),
+                tab: c.tab,
+                loading: c.loading,
+                busy: c.busy,
+                result: c.result.clone(),
+                at: c.at,
+                usage,
+                tip,
+                can_compact: info.commands.iter().any(|c| c.name == "compact")
+                    && !info.state.is_live_turn(),
+            })
+        });
+        (panel, filter)
+    };
     let weak_agents = agents.downgrade();
     let shell = cx.entity().downgrade();
     let sid = info.id.clone();
@@ -920,6 +959,12 @@ fn chat_view(
             let s = a.session(&sid)?;
             let entries = s.conversation.entries();
             let entry = entries.get(ix)?.clone();
+            // The calls of one tool only, while the context panel filters.
+            if let Some(f) = s.context.as_ref().and_then(|c| c.filter.as_ref())
+                && !matches!(&entry, Entry::Tool(c) if coris_agent::tool_name(c) == *f)
+            {
+                return None;
+            }
             let (review, outcome) = match &entry {
                 Entry::TurnSummary { turn } => {
                     (s.review.files(*turn), s.review_outcome.get(turn).cloned())
@@ -989,6 +1034,17 @@ fn chat_view(
                 )
             });
             let last_reply = is_last_reply(entries, ix);
+            let question = s
+                .question
+                .as_ref()
+                .filter(|ui| matches!(&entry, Entry::Question(q) if q.id == ui.request))
+                .map(|ui| crate::question_card::CardState {
+                    draft: ui.draft.clone(),
+                    other: ui.other.clone(),
+                    focus: ui.focus.clone(),
+                    form: a.form_values(&sid, cx).unwrap_or_default(),
+                    fields: ui.fields.clone(),
+                });
             Some(Item {
                 entry,
                 expanded: s.expanded.contains(&ix),
@@ -1000,6 +1056,7 @@ fn chat_view(
                 timeline,
                 group,
                 waiting: s.info.state == SessionState::NeedsApproval,
+                question,
                 copied: s.copied == Some(ix),
                 header,
                 last_reply,
@@ -1208,6 +1265,30 @@ fn chat_view(
                 .w_full()
                 .flex_1()
                 .min_h_0()
+                .children(filter.map(|name| {
+                    let session = info.id.clone();
+                    div()
+                        .id("context-filter")
+                        .absolute()
+                        .top(size(theme::SPACE_6))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            chip()
+                                .id("context-filter-chip")
+                                .cursor_pointer()
+                                .child(format!("Only {name} \u{d7}"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.agents.update(cx, |a, cx| {
+                                        a.set_context_filter(&session, None, cx)
+                                    });
+                                }))
+                                .test_support(),
+                        )
+                        .test_support()
+                }))
                 .child(body)
                 // A scrollbar to drag through a long session (`037`).
                 .vertical_scrollbar(&bar_list)
@@ -1237,6 +1318,7 @@ fn chat_view(
                 })
                 .test_support(),
         )
+        .children(panel.map(|data| crate::context_panel::render(data, cx)))
         .when(still_starting, |this| {
             let id = info.id.clone();
             this.child(
@@ -1286,6 +1368,7 @@ fn chat_view(
         .when(!info.read_only, |d| {
             d.children(composer::attachments(&info, &attached, cx))
                 .children(composer::queue(&info, &composer, cx))
+                .children(composer::reopen_notice(&info))
                 .children(composer::context_notice(&info, cx))
                 .child(composer::render(
                     &info,
@@ -1513,7 +1596,7 @@ fn composer_cap(
 }
 
 /// Tokens as the usage popover writes them: "950", "29k", "1.2M".
-fn compact_tokens(n: u64) -> String {
+pub(crate) fn compact_tokens(n: u64) -> String {
     match n {
         0..1_000 => n.to_string(),
         1_000..1_000_000 => format!("{}k", (n + 500) / 1_000),
@@ -1715,6 +1798,20 @@ fn usage_button(
                                 .bg(color(theme::PRIMARY)),
                         ),
                 )
+                .child({
+                    let session = info.id.clone();
+                    div()
+                        .id("usage-context-details")
+                        .mt(size(theme::SPACE_8))
+                        .cursor_pointer()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::PRIMARY))
+                        .child("Context details\u{2026}")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.agents.update(cx, |a, cx| a.open_context(&session, cx));
+                        }))
+                        .test_support()
+                })
                 .children(compact_now)
         });
         let spent = (usage.tokens.is_some() || usage.cost.is_some()).then(|| {
@@ -1723,6 +1820,18 @@ fn usage_button(
                 s = s
                     .child(value_row("Input tokens", None, compact_tokens(input)))
                     .child(value_row("Output tokens", None, compact_tokens(output)));
+            }
+            // What the agent also reports of the session's turns.
+            if let Some(total) = usage.session_tokens {
+                for (label, value) in [
+                    ("Cache read", total.cache_read),
+                    ("Cache write", total.cache_write),
+                    ("Thought tokens", total.thought),
+                ] {
+                    if let Some(n) = value {
+                        s = s.child(value_row(label, None, compact_tokens(n)));
+                    }
+                }
             }
             if let Some(cost) = &usage.cost {
                 s = s.child(value_row(
@@ -2444,6 +2553,15 @@ fn entry_element(
             None => tool_element(ix, &call, &item, shell, sid, mono),
         },
         Entry::Permission(request) => permission_element(ix, &request, &item, shell, sid, mono),
+        Entry::Question(request) => crate::question_card::question_element(
+            ix,
+            &request,
+            &item.agent,
+            item.question.as_ref(),
+            shell,
+            sid,
+            mono,
+        ),
         Entry::Notice(notice) => notice_element(ix, &notice, &item, shell, sid),
         Entry::TurnSummary { turn } => summary_element(ix, turn, &item, shell, sid, mono),
         Entry::Compaction {
@@ -4122,6 +4240,7 @@ mod tests {
             message_id: None,
             fork_cursor: None,
             steered: false,
+            remote: false,
         };
         let end = Entry::TurnEnd {
             at: 1,

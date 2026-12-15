@@ -147,6 +147,7 @@ impl AgentSessions {
             message_id: None,
             fork_cursor: None,
             steered: false,
+            remote: false,
         });
         side.view.list.set_follow_mode(FollowMode::Tail);
         side.view.info.state = SessionState::Starting;

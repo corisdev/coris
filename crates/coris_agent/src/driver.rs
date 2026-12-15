@@ -119,6 +119,9 @@ pub enum SessionEvent {
     },
 }
 
+// `SessionEvent::Usage` carries a whole `SessionUsage`; events are moved, not
+// stored in bulk, so the size gap is not worth a Box at every use.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
     Process(ProcessEvent),
@@ -137,6 +140,33 @@ pub enum AgentEvent {
     Quota(Vec<QuotaPool>),
 }
 
+/// Why a hidden command did not run (`040` US7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HiddenError {
+    /// A turn runs, or another hidden command does.
+    Busy,
+    /// The agent does not offer the command.
+    Unsupported,
+    Failed(String),
+}
+
+/// The Claude adapter sends a local command's answer twice, as the message
+/// and again as the result; the text said twice is one answer.
+fn once(text: String) -> String {
+    let t = text.trim();
+    let mid = t.len() / 2;
+    if t.len() > 1 && t.is_char_boundary(mid) && t[..mid].trim() == t[mid..].trim() {
+        return t[..mid].trim().to_owned();
+    }
+    text
+}
+
+/// A hidden command that runs: the answer being gathered.
+struct HiddenCapture {
+    text: String,
+    reply: futures::channel::oneshot::Sender<Result<String, HiddenError>>,
+}
+
 enum AgentCommand {
     Open {
         session: SessionId,
@@ -152,6 +182,11 @@ enum AgentCommand {
     Prompt {
         session: SessionId,
         message: OutgoingMessage,
+    },
+    Hidden {
+        session: SessionId,
+        text: String,
+        reply: futures::channel::oneshot::Sender<Result<String, HiddenError>>,
     },
     Steer {
         session: SessionId,
@@ -182,6 +217,12 @@ enum AgentCommand {
         session: SessionId,
         request: RequestId,
         option: String,
+    },
+    /// The user answers a question, form or link (`040`).
+    Answer {
+        session: SessionId,
+        request: RequestId,
+        reply: crate::QuestionReply,
     },
     SetPolicy {
         session: SessionId,
@@ -221,6 +262,9 @@ pub(crate) struct Timeouts {
     pub still_starting: Duration,
     pub file_answer: Duration,
     pub cancel_end: Duration,
+    /// A turn another client started ends after this long without an update
+    /// (040 R3).
+    pub remote_quiet: Duration,
 }
 
 impl Default for Timeouts {
@@ -229,6 +273,7 @@ impl Default for Timeouts {
             still_starting: Duration::from_secs(20),
             file_answer: Duration::from_secs(2),
             cancel_end: Duration::from_secs(10),
+            remote_quiet: Duration::from_secs(120),
         }
     }
 }
@@ -237,10 +282,24 @@ impl Default for Timeouts {
 #[derive(Debug)]
 struct IdleClock {
     live: AtomicUsize,
+    /// Sessions with Remote Control on: the agent stays while it is (040 R3).
+    remote: AtomicUsize,
     since: Mutex<Instant>,
 }
 
 impl IdleClock {
+    /// The agent said something: it is not idle.
+    fn touch(&self) {
+        *self.since.lock().expect("idle clock lock") = Instant::now();
+    }
+
+    fn set_remote(&self, remote: usize) {
+        let before = self.remote.swap(remote, Ordering::Relaxed);
+        if before > 0 && remote == 0 {
+            self.touch();
+        }
+    }
+
     fn set_live(&self, live: usize) {
         let before = self.live.swap(live, Ordering::Relaxed);
         if before > 0 && live == 0 {
@@ -249,7 +308,7 @@ impl IdleClock {
     }
 
     fn idle_for(&self) -> Duration {
-        if self.live.load(Ordering::Relaxed) > 0 {
+        if self.live.load(Ordering::Relaxed) > 0 || self.remote.load(Ordering::Relaxed) > 0 {
             Duration::ZERO
         } else {
             self.since.lock().expect("idle clock lock").elapsed()
@@ -330,6 +389,7 @@ impl AgentProcess {
         let (events, event_rx) = mpsc::unbounded();
         let idle = Arc::new(IdleClock {
             live: AtomicUsize::new(0),
+            remote: AtomicUsize::new(0),
             since: Mutex::new(Instant::now()),
         });
         let clock = idle.clone();
@@ -411,6 +471,24 @@ impl AgentProcess {
         });
     }
 
+    /// Runs one of the agent's local commands (such as `/context`) without
+    /// a turn: the answer comes back here and never joins the conversation
+    /// (`040` R6). Refused while a turn runs and for a command the agent
+    /// does not offer.
+    pub fn hidden(
+        &self,
+        session: &SessionId,
+        text: &str,
+    ) -> futures::channel::oneshot::Receiver<Result<String, HiddenError>> {
+        let (reply, answer) = futures::channel::oneshot::channel();
+        self.send(AgentCommand::Hidden {
+            session: session.clone(),
+            text: text.to_owned(),
+            reply,
+        });
+        answer
+    }
+
     /// Sends the message into the running turn without stopping it. When the
     /// agent does not steer, or no turn runs, it goes as a prompt instead.
     pub fn steer(&self, session: &SessionId, message: OutgoingMessage) {
@@ -487,6 +565,15 @@ impl AgentProcess {
             session: session.clone(),
             request,
             option,
+        });
+    }
+
+    /// Answers a question, form or link the agent or a server asked.
+    pub fn answer(&self, session: &SessionId, request: RequestId, reply: crate::QuestionReply) {
+        self.send(AgentCommand::Answer {
+            session: session.clone(),
+            request,
+            reply,
         });
     }
 
@@ -601,6 +688,7 @@ fn run(
                 forks: HashMap::new(),
                 buffered: HashMap::new(),
                 permissions: HashMap::new(),
+                questions: HashMap::new(),
                 reads: HashMap::new(),
                 writes: HashMap::new(),
                 next_request: 0,
@@ -685,6 +773,10 @@ enum OpenHow {
 }
 
 enum Done {
+    Hidden {
+        session: SessionId,
+        result: Result<acp::Prompted, AcpError>,
+    },
     Opened {
         session: SessionId,
         how: OpenHow,
@@ -701,9 +793,15 @@ enum Done {
         result: Result<acp::Steered, AcpError>,
     },
     PermissionCancelled(RequestId),
+    QuestionCancelled(RequestId),
     ReadTimeout(RequestId),
     WriteTimeout(RequestId),
     CancelTimeout {
+        session: SessionId,
+        turn: u32,
+    },
+    /// Checks a turn another client started for quiet.
+    RemoteQuiet {
         session: SessionId,
         turn: u32,
     },
@@ -734,6 +832,14 @@ struct Session {
     turn: u32,
     turn_changes: usize,
     prompting: bool,
+    /// A turn another client started (Remote Control): when its latest
+    /// update came (040 R3).
+    remote_turn: Option<Instant>,
+    /// When the last turn ended, so a late trailing update does not open a
+    /// remote one.
+    turn_ended: Option<Instant>,
+    /// `/remote-control` was run and not turned off.
+    remote_control: bool,
     cancel_requested: bool,
     /// Updates of a `session/load` replay are dropped (R7), unless
     /// `show_replay`.
@@ -750,6 +856,12 @@ struct Session {
     /// The session cost last reported, in hundredths and currency, and what it
     /// was when the turn began.
     last_cost: Option<(u64, String)>,
+    /// What the session's turns used, added up (starts again with the process).
+    session_tokens: Option<crate::TurnTokens>,
+    /// The names of the commands the agent offers.
+    commands: Vec<String>,
+    /// A hidden command whose answer is being gathered.
+    hidden: Option<HiddenCapture>,
     /// Context tokens in use as last reported, and the compaction waiting
     /// for the first report after it ended (R9).
     context_used: Option<u64>,
@@ -772,6 +884,12 @@ struct PendingPermission {
     session: SessionId,
     options: Vec<crate::PermissionOption>,
     reply: Reply<Option<String>>,
+    abort: AbortHandle,
+}
+
+struct PendingQuestion {
+    session: SessionId,
+    reply: Reply<crate::FormReply>,
     abort: AbortHandle,
 }
 
@@ -800,6 +918,7 @@ struct Driver {
     /// Updates for an agent session id not yet known (R2).
     buffered: HashMap<String, Vec<AgentUpdate>>,
     permissions: HashMap<RequestId, PendingPermission>,
+    questions: HashMap<RequestId, PendingQuestion>,
     reads: HashMap<RequestId, PendingRead>,
     writes: HashMap<RequestId, PendingWrite>,
     next_request: u64,
@@ -962,6 +1081,8 @@ impl Driver {
             .filter(|s| s.state.is_live_turn())
             .count();
         self.idle.set_live(live);
+        let remote = self.sessions.values().filter(|s| s.remote_control).count();
+        self.idle.set_remote(remote);
     }
 
     /// Running, Needs approval or Idle, from the turn and the pending
@@ -970,9 +1091,11 @@ impl Driver {
         let Some(session) = self.sessions.get(id) else {
             return;
         };
-        let state = if session.conversation.pending_permissions() > 0 {
+        let state = if session.conversation.pending_permissions() > 0
+            || session.conversation.pending_questions() > 0
+        {
             SessionState::NeedsApproval
-        } else if session.prompting {
+        } else if session.prompting || session.remote_turn.is_some() {
             SessionState::Running
         } else {
             SessionState::Idle
@@ -998,6 +1121,11 @@ impl Driver {
             AgentCommand::List { cwd } => self.list(cwd),
             AgentCommand::Quota => self.quota(),
             AgentCommand::Prompt { session, message } => self.prompt(&session, message),
+            AgentCommand::Hidden {
+                session,
+                text,
+                reply,
+            } => self.hidden_command(&session, text, reply),
             AgentCommand::Steer { session, message } => self.steer(&session, message),
             AgentCommand::Fork {
                 source,
@@ -1019,6 +1147,11 @@ impl Driver {
                 request,
                 option,
             } => self.decide(&session, request, option),
+            AgentCommand::Answer {
+                session,
+                request,
+                reply,
+            } => self.answer_question(&session, request, reply),
             AgentCommand::SetPolicy { session, policy } => {
                 if let Some(s) = self.sessions.get_mut(&session) {
                     s.policy = *policy;
@@ -1161,6 +1294,9 @@ impl Driver {
                 turn,
                 turn_changes: 0,
                 prompting: false,
+                remote_turn: None,
+                turn_ended: None,
+                remote_control: false,
                 cancel_requested: false,
                 replaying: false,
                 show_replay,
@@ -1169,6 +1305,9 @@ impl Driver {
                 unsent: false,
                 model: None,
                 last_cost: None,
+                session_tokens: None,
+                commands: Vec::new(),
+                hidden: None,
                 context_used: None,
                 compaction_after: None,
                 cost_before: None,
@@ -1392,7 +1531,94 @@ impl Driver {
             .and_then(AgentChild::stderr_hint)
     }
 
+    fn hidden_command(
+        &mut self,
+        id: &SessionId,
+        text: String,
+        reply: futures::channel::oneshot::Sender<Result<String, HiddenError>>,
+    ) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            let _ = reply.send(Err(HiddenError::Failed("The session is closed".into())));
+            return;
+        };
+        let name = text
+            .trim()
+            .trim_start_matches('/')
+            .split_whitespace()
+            .next();
+        let offered = name.is_some_and(|n| session.commands.iter().any(|c| c == n));
+        let busy = session.prompting
+            || session.remote_turn.is_some()
+            || session.hidden.is_some()
+            || session.state != SessionState::Idle;
+        let acp = session.acp.clone();
+        let error = match (&acp, busy, offered) {
+            (None, ..) => Some(HiddenError::Failed("The agent is not connected".into())),
+            (_, true, _) => Some(HiddenError::Busy),
+            (_, _, false) => Some(HiddenError::Unsupported),
+            _ => None,
+        };
+        if let Some(error) = error {
+            let _ = reply.send(Err(error));
+            return;
+        }
+        let Some(acp) = acp else { return };
+        session.hidden = Some(HiddenCapture {
+            text: String::new(),
+            reply,
+        });
+        let session = id.clone();
+        self.pending.push(
+            self.conn
+                .prompt(&acp, vec![crate::compose::PromptPart::Text(text)])
+                .map(move |result| Done::Hidden { session, result })
+                .boxed(),
+        );
+    }
+
+    /// Whether `update` belongs to a running hidden command; it is taken if so.
+    fn capture_hidden(&mut self, id: &SessionId, update: &AgentUpdate) -> bool {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return false;
+        };
+        let Some(capture) = session.hidden.as_mut() else {
+            return false;
+        };
+        match update {
+            AgentUpdate::Conversation(Update::AgentChunk { text, .. }) => {
+                capture.text.push_str(text);
+                true
+            }
+            AgentUpdate::Conversation(Update::UserChunk { .. }) => {
+                // Someone else spoke: what was gathered is all there is.
+                if let Some(capture) = session.hidden.take() {
+                    let _ = capture.reply.send(Ok(once(capture.text)));
+                }
+                false
+            }
+            // Thoughts, tools and plans of a local command are not shown.
+            AgentUpdate::Conversation(_) => true,
+            _ => false,
+        }
+    }
+
+    fn hidden_done(&mut self, id: &SessionId, result: Result<acp::Prompted, AcpError>) {
+        let Some(capture) = self.sessions.get_mut(id).and_then(|s| s.hidden.take()) else {
+            return;
+        };
+        let _ = capture.reply.send(match result {
+            Ok(_) => Ok(once(capture.text)),
+            Err(e) => Err(HiddenError::Failed(e.message)),
+        });
+    }
+
     fn prompt(&mut self, id: &SessionId, message: OutgoingMessage) {
+        if self.sessions.get(id).is_some_and(|s| s.hidden.is_some()) {
+            return self.refuse_send(
+                id,
+                "Coris is reading the context: send it again in a moment.".into(),
+            );
+        }
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
@@ -1488,6 +1714,7 @@ impl Driver {
     /// message queued while starting is already there).
     fn begin_turn(&mut self, id: &SessionId, message: OutgoingMessage, show: bool) {
         let parts = compose_prompt(&message, self.info.prompt);
+        let remote_control = crate::remote_control(&crate::compose::prompt_text(&message));
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
@@ -1507,6 +1734,10 @@ impl Driver {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
+        if let Some(on) = remote_control {
+            session.remote_control = on;
+        }
+        session.remote_turn = None;
         session.turn += 1;
         session.turn_changes = 0;
         session.prompting = true;
@@ -1614,8 +1845,15 @@ impl Driver {
             ..
         }) = &result
         {
+            let total = self.sessions.get_mut(&id).map(|session| {
+                let total = session.session_tokens.unwrap_or_default().plus(*tokens);
+                session.session_tokens = Some(total);
+                total
+            });
             let usage = SessionUsage {
-                tokens: Some(*tokens),
+                tokens: Some((tokens.input, tokens.output)),
+                last_turn: Some(*tokens),
+                session_tokens: total,
                 ..SessionUsage::default()
             };
             self.emit(&id, SessionEvent::Usage(usage));
@@ -1645,6 +1883,8 @@ impl Driver {
             return;
         };
         session.prompting = false;
+        session.remote_turn = None;
+        session.turn_ended = Some(Instant::now());
         let (turn, changed) = (session.turn, session.turn_changes > 0);
         let unsent = std::mem::take(&mut session.unsent);
         let model = session.model.clone();
@@ -1701,6 +1941,7 @@ impl Driver {
 
     /// Every pending permission of the session is answered Cancelled.
     fn cancel_requests(&mut self, id: &SessionId) {
+        self.withdraw_questions(id);
         let requests: Vec<RequestId> = self
             .permissions
             .iter()
@@ -1826,6 +2067,7 @@ impl Driver {
         let (reason, hint) = self.exit_report("the agent exited".into());
         let ids: Vec<SessionId> = self.sessions.keys().cloned().collect();
         for id in &ids {
+            self.withdraw_questions(id);
             for (_, p) in self.permissions.drain().filter(|(_, p)| p.session == *id) {
                 p.abort.abort();
             }
@@ -1899,6 +2141,7 @@ impl Driver {
                 turn,
                 result,
             } => self.prompted(session, turn, result),
+            Done::Hidden { session, result } => self.hidden_done(&session, result),
             Done::Steered {
                 session,
                 message,
@@ -1916,6 +2159,20 @@ impl Driver {
                 let _ = self.events.unbounded_send(AgentEvent::Quota(pools));
             }
             Done::Quota(Err(_)) => {}
+            Done::QuestionCancelled(request) => {
+                if let Some(q) = self.questions.remove(&request) {
+                    (q.reply)(crate::FormReply::Cancel);
+                    let id = q.session;
+                    self.apply(
+                        &id,
+                        Update::QuestionState {
+                            id: request,
+                            state: crate::QuestionState::Withdrawn,
+                        },
+                    );
+                    self.refresh_state(&id);
+                }
+            }
             Done::PermissionCancelled(request) => {
                 if let Some(p) = self.permissions.remove(&request) {
                     (p.reply)(None);
@@ -1932,6 +2189,25 @@ impl Driver {
             }
             Done::ReadTimeout(request) => self.answer_read(request, None),
             Done::WriteTimeout(request) => self.answer_write(request, false),
+            Done::RemoteQuiet { session, turn } => {
+                let quiet = self.timeouts.remote_quiet;
+                let last = self
+                    .sessions
+                    .get(&session)
+                    .filter(|s| s.turn == turn && !s.prompting)
+                    .and_then(|s| s.remote_turn);
+                if let Some(last) = last {
+                    match quiet.checked_sub(last.elapsed()) {
+                        // Still talking: look again when the quiet would be up.
+                        Some(left) if !left.is_zero() => self.pending.push(
+                            sleep(left)
+                                .map(move |_| Done::RemoteQuiet { session, turn })
+                                .boxed(),
+                        ),
+                        _ => self.end_remote_turn(&session),
+                    }
+                }
+            }
             Done::CancelTimeout { session, turn } => {
                 let stuck = self
                     .sessions
@@ -1986,6 +2262,21 @@ impl Driver {
                     return;
                 };
                 self.permission(id, tool_call, kind, options, reply, cancelled);
+            }
+            Incoming::Question {
+                session,
+                request,
+                reply,
+                cancelled,
+            } => {
+                let Some(id) = self.by_acp.get(&session).cloned() else {
+                    reply(crate::FormReply::Decline);
+                    return;
+                };
+                self.question(id, request, reply, cancelled);
+            }
+            Incoming::ElicitationDone { elicitation_id } => {
+                self.link_done(&elicitation_id);
             }
             Incoming::Read {
                 session,
@@ -2084,15 +2375,30 @@ impl Driver {
         // A title or the commands count even while history replays unseen.
         let update = match update {
             AgentUpdate::Title(title) => return self.emit(id, SessionEvent::Title(title)),
-            AgentUpdate::Commands(c) => return self.emit(id, SessionEvent::Commands(c)),
+            AgentUpdate::Commands(c) => {
+                if let Some(session) = self.sessions.get_mut(id) {
+                    session.commands = c.iter().map(|c| c.name.clone()).collect();
+                }
+                return self.emit(id, SessionEvent::Commands(c));
+            }
             update => update,
         };
         if replaying && !shown {
             return;
         }
+        // A hidden command's answer is kept apart: nothing of it reaches the
+        // conversation, the turn state or the idle clock. A message the user
+        // sent elsewhere (Remote Control) ends the capture.
+        if !replaying && self.capture_hidden(id, &update) {
+            return;
+        }
+        // The agent said something: it is not idle.
+        self.idle.touch();
         if !replaying {
             self.mark_accepted(id);
+            self.note_remote_turn(id, &update);
         }
+        let usage_report = matches!(update, AgentUpdate::Usage { .. });
         match update {
             // A replayed edit is history, not a change to review.
             AgentUpdate::Conversation(update) if replaying => self.apply(id, update),
@@ -2144,6 +2450,8 @@ impl Driver {
                 let usage = SessionUsage {
                     context: Some(context),
                     tokens: None,
+                    last_turn: None,
+                    session_tokens: None,
                     cost: cost
                         .as_ref()
                         .map(|(amount, currency)| SessionUsage::format_cost(*amount, currency)),
@@ -2179,6 +2487,69 @@ impl Driver {
                 self.emit(id, SessionEvent::Usage(usage));
             }
             AgentUpdate::Title(_) | AgentUpdate::Commands(_) => {}
+        }
+        // The agent reports usage when a turn it ran for another client ends.
+        if usage_report && !replaying {
+            self.end_remote_turn(id);
+        }
+    }
+
+    /// Updates that arrive with no prompt in flight are a turn another client
+    /// started (Remote Control, a background task): the session runs until
+    /// the agent reports its usage, or says nothing for a while (040 R3).
+    fn note_remote_turn(&mut self, id: &SessionId, update: &AgentUpdate) {
+        let content = matches!(
+            update,
+            AgentUpdate::Conversation(
+                Update::UserChunk { .. }
+                    | Update::AgentChunk { .. }
+                    | Update::ThoughtChunk { .. }
+                    | Update::ToolCall(_)
+                    | Update::Plan(_)
+            )
+        );
+        let from_user = matches!(update, AgentUpdate::Conversation(Update::UserChunk { .. }));
+        let quiet = self.timeouts.remote_quiet;
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if !content || session.prompting || session.read_only {
+            return;
+        }
+        if let Some(last) = &mut session.remote_turn {
+            *last = Instant::now();
+            return;
+        }
+        // The tail of a turn that just ended is not a new turn; a message
+        // of another client always is.
+        let trailing = session
+            .turn_ended
+            .is_some_and(|ended| ended.elapsed() < Duration::from_secs(2));
+        if trailing && !from_user {
+            return;
+        }
+        session.remote_turn = Some(Instant::now());
+        session.turn += 1;
+        session.turn_changes = 0;
+        session.cost_before = session.last_cost.clone();
+        let turn = session.turn;
+        self.emit(id, SessionEvent::TurnStarted(turn));
+        self.refresh_state(id);
+        let session = id.clone();
+        self.pending.push(
+            sleep(quiet)
+                .map(move |_| Done::RemoteQuiet { session, turn })
+                .boxed(),
+        );
+    }
+
+    fn end_remote_turn(&mut self, id: &SessionId) {
+        if self
+            .sessions
+            .get(id)
+            .is_some_and(|s| s.remote_turn.is_some() && !s.prompting)
+        {
+            self.end_turn(id, None);
         }
     }
 
@@ -2392,6 +2763,123 @@ impl Driver {
             Update::Permission(entry(PermissionState::Pending, None)),
         );
         self.refresh_state(&id);
+    }
+
+    /// A question, form or link arrives: it waits in the transcript for the
+    /// user, like a permission request (`040` R4). A side chat is read only
+    /// and declines at once.
+    fn question(
+        &mut self,
+        id: SessionId,
+        mut request: crate::QuestionRequest,
+        reply: Reply<crate::FormReply>,
+        cancelled: BoxFuture<'static, ()>,
+    ) {
+        let read_only = self.sessions.get(&id).is_some_and(|s| s.read_only);
+        let request_id = self.request_id();
+        request.id = request_id;
+        if read_only {
+            reply(crate::FormReply::Decline);
+            request.state = crate::QuestionState::Declined {
+                at: crate::now_millis(),
+            };
+            self.apply(&id, Update::Question(request));
+            return;
+        }
+        let (cancelled, abort) = abortable(cancelled);
+        self.pending.push(
+            cancelled
+                .map(move |r| match r {
+                    Ok(()) => Done::QuestionCancelled(request_id),
+                    Err(_) => Done::Nothing,
+                })
+                .boxed(),
+        );
+        self.questions.insert(
+            request_id,
+            PendingQuestion {
+                session: id.clone(),
+                reply,
+                abort,
+            },
+        );
+        self.apply(&id, Update::Question(request));
+        self.refresh_state(&id);
+    }
+
+    /// The user answers a question, form or link.
+    fn answer_question(&mut self, id: &SessionId, request: RequestId, reply: crate::QuestionReply) {
+        let Some(mut settled) = self
+            .sessions
+            .get(id)
+            .and_then(|s| s.conversation.question(request))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(form) = settled.answer(reply, crate::now_millis()) else {
+            return;
+        };
+        if let Some(pending) = self.questions.remove(&request) {
+            pending.abort.abort();
+            (pending.reply)(form);
+        }
+        self.apply(
+            id,
+            Update::QuestionState {
+                id: request,
+                state: settled.state,
+            },
+        );
+        self.refresh_state(id);
+    }
+
+    /// The questions of a session that are still waiting are taken back: the
+    /// agent is told `cancel` (the turn ended, the session closed).
+    fn withdraw_questions(&mut self, id: &SessionId) {
+        let requests: Vec<RequestId> = self
+            .questions
+            .iter()
+            .filter(|(_, q)| q.session == *id)
+            .map(|(r, _)| *r)
+            .collect();
+        for request in requests {
+            if let Some(q) = self.questions.remove(&request) {
+                q.abort.abort();
+                (q.reply)(crate::FormReply::Cancel);
+            }
+            self.apply(
+                id,
+                Update::QuestionState {
+                    id: request,
+                    state: crate::QuestionState::Withdrawn,
+                },
+            );
+        }
+    }
+
+    /// The server says the link step of `elicitation_id` is over.
+    fn link_done(&mut self, elicitation_id: &str) {
+        let found = self.sessions.iter().find_map(|(id, s)| {
+            s.conversation.entries().iter().find_map(|e| match e {
+                Entry::Question(q)
+                    if q.state == crate::QuestionState::Opened
+                        && matches!(&q.body, crate::QuestionBody::Link { elicitation_id: e, .. } if e == elicitation_id) =>
+                {
+                    Some((id.clone(), q.id))
+                }
+                _ => None,
+            })
+        });
+        if let Some((id, request)) = found {
+            self.apply(
+                &id,
+                Update::QuestionState {
+                    id: request,
+                    state: crate::QuestionState::Completed,
+                },
+            );
+        }
     }
 
     fn answer_read(&mut self, request: RequestId, text: Option<String>) {

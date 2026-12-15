@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Position, Textarea, TextareaState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -266,6 +267,48 @@ fn size_text(bytes: u64) -> String {
 /// way to remove it, in the warning colour when the agent does not take it
 /// and in `danger` when it cannot be read; the first problem's reason under
 /// them (US4).
+/// The ring's colour and tooltip: grey below 60%, yellow to 80%, then red.
+pub fn ring_style(percent: u8) -> (u32, String) {
+    match percent {
+        0..60 => (theme::SUBTLE, format!("Context {percent}%")),
+        60..=80 => (theme::WARNING, format!("Context {percent}%")),
+        _ => (
+            theme::DANGER,
+            format!("Context {percent}% \u{b7} Compacts soon"),
+        ),
+    }
+}
+
+/// What continuing a reopened session costs, centered above the composer
+/// until the first send (`040` US6). Hidden once the agent is connected
+/// again (a send, or a new usage report) and for a copy that is read-only.
+pub fn reopen_notice(info: &SessionInfo) -> Option<impl IntoElement + use<>> {
+    if info.connected || info.read_only || info.state.is_live_turn() {
+        return None;
+    }
+    let notice = coris_agent::reopen_notice(&info.usage)?;
+    let (first, second) = notice.lines();
+    Some(
+        div()
+            .id("reopen-notice")
+            .aria_label(first.clone())
+            .mx_auto()
+            .max_w(size(theme::REOPEN_NOTICE_WIDTH))
+            .mb(size(theme::SPACE_6))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(size(theme::SPACE_2))
+            .text_center()
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::MUTED))
+            .child(icon(IconName::Gauge, theme::TEXT_BASE, theme::SUBTLE))
+            .child(first)
+            .children(second)
+            .test_support(),
+    )
+}
+
 /// "Context 91% full · Compact now": shown from 85% (FR-017); Compact now
 /// only when the agent has a `compact` command.
 pub fn context_notice(
@@ -565,6 +608,17 @@ fn eid(prefix: &str, ix: usize) -> ElementId {
     ElementId::Name(format!("{prefix}-{ix}").into())
 }
 
+/// The text of a composer input: one pixel over the messages, as designed;
+/// the rows keep the library's 1.25 rem at 15 px in proportion at any size.
+/// The chat and the New session tab both use it, so they read alike.
+pub fn styled_input(input: Textarea, chat_font_size: f32) -> Textarea {
+    input
+        .text_size(size(chat_font_size + 1.))
+        .line_height(gpui_kit::relative(
+            1.25 * theme::TEXT_BASE / theme::TEXT_INPUT,
+        ))
+}
+
 pub fn render(
     info: &SessionInfo,
     input: &Entity<TextareaState>,
@@ -622,6 +676,34 @@ pub fn render(
             }))
             .test_support()
     };
+    let ring = info
+        .usage
+        .context
+        .filter(|(_, size)| *size > 0)
+        .map(|(used, window_size)| {
+            let percent = (used * 100 / window_size).min(100) as u8;
+            let (token, tip) = ring_style(percent);
+            let session = id.clone();
+            div()
+                .id("context-ring")
+                .size(size(theme::CONTEXT_RING))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_2()
+                .border_color(color(token))
+                .cursor_pointer()
+                .text_size(size(theme::TEXT_XS))
+                .text_color(color(token))
+                .aria_label(format!("Context {percent}%"))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .when(percent >= 60, |d| d.child(percent.to_string()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.agents.update(cx, |a, cx| a.open_context(&session, cx));
+                }))
+                .test_support()
+        });
     let model_control = (model.is_some() || effort.is_some()).then(|| {
         let open = menu == Some(ComposerMenu::Model);
         let toggle = id.clone();
@@ -821,7 +903,7 @@ pub fn render(
                         .pt(size(theme::SPACE_10))
                         .pb(size(theme::SPACE_4))
                         .px(size(theme::SPACE_14))
-                        .child(
+                        .child(styled_input(
                             Textarea::new(input)
                                 .token(move |ctx, _, _| {
                                     crate::mention_menu::token_element(
@@ -832,15 +914,9 @@ pub fn render(
                                 })
                                 .on_paste(paste_handler(&id, cx))
                                 .appearance(false)
-                                .disabled(reason.is_some())
-                                // One pixel over the messages, as designed;
-                                // the rows keep the library's 1.25 rem at
-                                // 15 px in proportion at any size.
-                                .text_size(size(chat_font_size + 1.))
-                                .line_height(gpui_kit::relative(
-                                    1.25 * theme::TEXT_BASE / theme::TEXT_INPUT,
-                                )),
-                        ),
+                                .disabled(reason.is_some()),
+                            chat_font_size,
+                        )),
                 )
                 .child(
                     div()
@@ -889,6 +965,7 @@ pub fn render(
                                 .test_support()
                         }))
                         .children(mode_control.filter(|_| !side))
+                        .children(ring.filter(|_| !side))
                         .child(send),
                 ),
         )
@@ -1646,5 +1723,19 @@ impl Shell {
             window,
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    #[test]
+    fn the_ring_changes_colour_at_60_and_80() {
+        assert_eq!(ring_style(59).0, theme::SUBTLE);
+        assert_eq!(ring_style(60).0, theme::WARNING);
+        assert_eq!(ring_style(80).0, theme::WARNING);
+        assert_eq!(ring_style(81).0, theme::DANGER);
+        assert!(ring_style(95).1.contains("Compacts soon"));
     }
 }

@@ -144,6 +144,24 @@ const COMMANDS: &[PaletteCommand] = &[
         run: |shell, window, cx| shell.select_next_waiting(window, cx),
     },
     PaletteCommand {
+        id: "session.show_context",
+        category: "Session",
+        name: "Show Context",
+        action: None,
+        available: |shell, cx| {
+            if shell.agents.read(cx).selected_id().is_some() {
+                Ok(())
+            } else {
+                Err("no session is open")
+            }
+        },
+        run: |shell, _, cx| {
+            if let Some(id) = shell.agents.read(cx).selected_id().cloned() {
+                shell.agents.update(cx, |a, cx| a.open_context(&id, cx));
+            }
+        },
+    },
+    PaletteCommand {
         id: "app.open_settings",
         category: "Preferences",
         name: "Open Settings",

@@ -26,6 +26,7 @@ fn fast() -> Timeouts {
         still_starting: Duration::from_secs(20),
         file_answer: Duration::from_millis(200),
         cancel_end: Duration::from_millis(300),
+        remote_quiet: Duration::from_millis(400),
     }
 }
 
@@ -1009,6 +1010,11 @@ fn usage_comes_from_usage_updates_and_the_prompt_response() {
             _ => None,
         })
         .collect();
+    let turn = crate::TurnTokens {
+        input: 184_000,
+        output: 12_000,
+        ..Default::default()
+    };
     assert_eq!(
         usages,
         [
@@ -1017,12 +1023,15 @@ fn usage_comes_from_usage_updates_and_the_prompt_response() {
                 tokens: None,
                 cost: Some("$0.84".into()),
                 spent: Some((84, "USD".into())),
+                ..Default::default()
             },
             SessionUsage {
                 context: None,
                 tokens: Some((184_000, 12_000)),
                 cost: None,
                 spent: None,
+                last_turn: Some(turn),
+                session_tokens: Some(turn),
             },
         ]
     );
@@ -2009,4 +2018,481 @@ fn the_main_session_streams_while_its_side_chat_answers() {
             .iter()
             .any(|e| matches!(e, Entry::User { message, .. } if message.text == "why"))
     );
+}
+
+/// 040 R3: a turn another client started (Remote Control) runs the session
+/// and ends when the agent reports its usage.
+#[test]
+fn a_turn_the_client_did_not_start_runs_and_ends() {
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt("go", vec![Step::say("a1", &["ok"])])
+        .after_prompt(vec![
+            Step::Sleep(100),
+            Step::user_say("r1", &["Fix ", "the tests"]),
+            Step::say("a2", &["on it"]),
+            Step::tool("t1", ToolKind::Read, "Read a.rs", ToolStatus::Completed),
+            Step::Usage {
+                used: 1000,
+                size: 200_000,
+                cost_cents: None,
+            },
+        ]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    h.until_state(&id, SessionState::Running);
+    h.until_state(&id, SessionState::Idle);
+    let texts: Vec<String> = h
+        .entries(&id)
+        .iter()
+        .filter_map(|e| match e {
+            Entry::User {
+                message, remote, ..
+            } => Some(format!(
+                "{}:{}",
+                if *remote { "remote" } else { "me" },
+                message.text
+            )),
+            Entry::Agent { text, .. } => Some(format!("agent:{text}")),
+            Entry::TurnEnd { .. } => Some("end".into()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "me:go",
+            "agent:ok",
+            "end",
+            "remote:Fix the tests",
+            "agent:on it",
+            "end"
+        ]
+    );
+    assert!(h.seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::Session {
+            event: SessionEvent::TurnStarted(2),
+            ..
+        }
+    )));
+    assert!(h.seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::Session {
+            event: SessionEvent::TurnEnded(TurnOutcome::Ended),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_quiet_remote_turn_ends_after_the_quiet_time() {
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt("go", vec![Step::say("a1", &["ok"])])
+        .after_prompt(vec![
+            Step::Sleep(100),
+            Step::user_say("r1", &["from the phone"]),
+        ]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    h.until_state(&id, SessionState::Running);
+    let started = std::time::Instant::now();
+    h.until_state(&id, SessionState::Idle);
+    assert!(started.elapsed() >= Duration::from_millis(300));
+}
+
+#[test]
+fn the_tail_of_a_local_turn_does_not_open_a_remote_one() {
+    let tmp = dir();
+    // A late tool update right after the turn ended.
+    let script = Script::new()
+        .on_prompt("go", vec![Step::say("a1", &["ok"])])
+        .after_prompt(vec![Step::say("a1", &[" late"])]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    std::thread::sleep(Duration::from_millis(200));
+    while let Ok(event) = h.events.try_recv() {
+        h.seen.push(event);
+    }
+    assert!(
+        !h.seen.iter().any(|e| matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::TurnStarted(2),
+                ..
+            }
+        )),
+        "no second turn"
+    );
+}
+
+#[test]
+fn agent_updates_reset_the_idle_clock() {
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt("go", vec![Step::say("a1", &["ok"])])
+        .after_prompt(vec![
+            Step::Sleep(500),
+            Step::Usage {
+                used: 10,
+                size: 100,
+                cost_cents: None,
+            },
+        ]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    std::thread::sleep(Duration::from_millis(350));
+    assert!(h.process.idle_for() >= Duration::from_millis(300));
+    h.until("usage", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Usage(_),
+                ..
+            }
+        )
+    });
+    assert!(h.process.idle_for() < Duration::from_millis(300));
+}
+
+#[test]
+fn remote_control_keeps_the_agent_from_the_idle_stop() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "/remote-control");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.process.idle_for(), Duration::ZERO);
+    // Off: the clock starts again from then.
+    h.turn(&id, "/remote-control off");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(h.process.idle_for() >= Duration::from_millis(200));
+}
+
+fn question_script() -> Script {
+    Script::new().on_prompt(
+        "*",
+        vec![
+            Step::ask("t1", &[("Scope", &["Narrow (Recommended)", "Wide"])]),
+            Step::say("", &["thanks"]),
+        ],
+    )
+}
+
+fn pending_question(h: &mut Harness, id: &SessionId) -> crate::QuestionRequest {
+    h.until_state(id, SessionState::NeedsApproval);
+    h.mirrors[id]
+        .oldest_question()
+        .map(|(_, q)| q.clone())
+        .expect("a pending question")
+}
+
+fn pick(q: &crate::QuestionRequest, label: &str) -> crate::QuestionReply {
+    let crate::QuestionBody::Questions(qs) = &q.body else {
+        panic!("questions")
+    };
+    crate::QuestionReply::Submit(vec![crate::Answer {
+        key: qs[0].key.clone(),
+        picks: vec![label.into()],
+        other: None,
+    }])
+}
+
+#[test]
+fn a_question_is_answered() {
+    let tmp = dir();
+    let script = question_script();
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    let q = pending_question(&mut h, &id);
+    assert!(
+        script.calls().iter().all(|c| !c.starts_with("question:")),
+        "nothing answers alone"
+    );
+    h.process.answer(&id, q.id, pick(&q, "Wide"));
+    h.until_state(&id, SessionState::Idle);
+    let calls = script.calls();
+    let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+    assert!(
+        reply.contains("accept") && reply.contains("Wide"),
+        "{reply}"
+    );
+    let settled = h.mirrors[&id].question(q.id).unwrap();
+    assert!(matches!(
+        settled.state,
+        crate::QuestionState::Answered { .. }
+    ));
+}
+
+#[test]
+fn a_question_is_dismissed() {
+    let tmp = dir();
+    let script = question_script();
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    let q = pending_question(&mut h, &id);
+    h.process.answer(&id, q.id, crate::QuestionReply::Dismiss);
+    h.until_state(&id, SessionState::Idle);
+    let calls = script.calls();
+    let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+    assert!(reply.contains("decline"), "{reply}");
+    assert!(matches!(
+        h.mirrors[&id].question(q.id).unwrap().state,
+        crate::QuestionState::Dismissed { .. }
+    ));
+}
+
+#[test]
+fn a_question_is_withdrawn_when_the_turn_is_cancelled() {
+    let tmp = dir();
+    let mut h = Harness::new(question_script());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    let q = pending_question(&mut h, &id);
+    h.process.cancel(&id);
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(
+        h.mirrors[&id].question(q.id).unwrap().state,
+        crate::QuestionState::Withdrawn
+    );
+    // A late answer changes nothing.
+    h.process.answer(&id, q.id, pick(&q, "Wide"));
+    assert_eq!(h.mirrors[&id].pending_questions(), 0);
+}
+
+#[test]
+fn a_side_chat_declines_questions() {
+    let tmp = dir();
+    let script = side_script().on_prompt("ask", vec![Step::ask("q1", &[("Scope", &["A", "B"])])]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let source = h.open(tmp.path());
+    h.turn(&source, "one");
+    let fork = side(&mut h, &source, tmp.path(), None);
+    h.turn(&fork, "ask");
+    let calls = script.calls();
+    let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+    assert!(reply.contains("decline"), "{reply}");
+    assert_eq!(h.mirrors[&fork].pending_questions(), 0);
+}
+
+#[test]
+fn a_link_completes() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::link("https://example.com/auth", "e1"),
+            Step::Sleep(100),
+            Step::complete_link("e1"),
+        ],
+    );
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    let q = pending_question(&mut h, &id);
+    h.process.answer(&id, q.id, crate::QuestionReply::Open);
+    h.until_state(&id, SessionState::Idle);
+    assert!(
+        script
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("question:") && c.contains("accept"))
+    );
+    // The notification came while the turn still ran, or just after.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while h.mirrors[&id].question(q.id).map(|q| q.state.clone())
+        != Some(crate::QuestionState::Completed)
+        && std::time::Instant::now() < deadline
+    {
+        if let Some(e) = h.next() {
+            h.seen.push(e);
+        }
+    }
+    assert_eq!(
+        h.mirrors[&id].question(q.id).unwrap().state,
+        crate::QuestionState::Completed
+    );
+}
+
+#[test]
+fn a_link_is_declined() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::link("https://example.com/auth", "e1")]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    let q = pending_question(&mut h, &id);
+    h.process.answer(&id, q.id, crate::QuestionReply::Decline);
+    h.until_state(&id, SessionState::Idle);
+    assert!(
+        script
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("question:") && c.contains("decline"))
+    );
+    assert!(matches!(
+        h.mirrors[&id].question(q.id).unwrap().state,
+        crate::QuestionState::Declined { .. }
+    ));
+}
+
+#[test]
+fn a_form_is_sent_with_its_values() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![Step::form(
+            serde_json::json!({ "name": { "type": "string", "title": "Name" } }),
+            &["name"],
+        )],
+    );
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    let q = pending_question(&mut h, &id);
+    let mut values = std::collections::BTreeMap::new();
+    values.insert("name".to_owned(), crate::FieldValue::Text("Ada".into()));
+    h.process
+        .answer(&id, q.id, crate::QuestionReply::Form(values));
+    h.until_state(&id, SessionState::Idle);
+    let calls = script.calls();
+    let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+    assert!(reply.contains("accept") && reply.contains("Ada"), "{reply}");
+}
+
+fn with_context() -> Script {
+    Script::new()
+        .on_prompt(
+            "go",
+            vec![
+                Step::Commands(vec![("context".into(), "Show context".into(), None)]),
+                Step::say("a1", &["ok"]),
+            ],
+        )
+        .local_command("context", "## Context Usage\nTokens: 26k")
+}
+
+fn answer_of(
+    rx: futures::channel::oneshot::Receiver<Result<String, crate::HiddenError>>,
+) -> Result<String, crate::HiddenError> {
+    futures::executor::block_on(async {
+        let _ = crate::sleep(Duration::from_millis(1)).await;
+        rx.await.expect("an answer")
+    })
+}
+
+#[test]
+fn hidden_command_returns_text_and_leaves_the_conversation() {
+    let tmp = dir();
+    let mut h = Harness::new(with_context());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    std::thread::sleep(Duration::from_millis(100));
+    while let Ok(event) = h.events.try_recv() {
+        h.seen.push(event);
+    }
+    let before = h.entries(&id).len();
+    let seen = h.seen.len();
+    let text = answer_of(h.process.hidden(&id, "/context")).unwrap();
+    assert!(text.contains("Tokens: 26k"), "{text}");
+    while let Ok(event) = h.events.try_recv() {
+        h.seen.push(event);
+    }
+    assert_eq!(h.entries(&id).len(), before, "nothing joins the transcript");
+    let started = h.seen[seen..].iter().any(|e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::TurnStarted(_) | SessionEvent::TurnEnded(_),
+                ..
+            }
+        )
+    });
+    assert!(!started, "no turn is shown");
+    assert_eq!(h.states[&id], SessionState::Idle);
+}
+
+#[test]
+fn hidden_command_is_refused_during_a_turn_and_when_not_offered() {
+    let tmp = dir();
+    let script = with_context().on_prompt("slow", vec![Step::Sleep(500), Step::say("s", &["x"])]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    assert_eq!(
+        answer_of(h.process.hidden(&id, "/nothing")),
+        Err(crate::HiddenError::Unsupported)
+    );
+    h.process.prompt(&id, "slow".into());
+    h.until_state(&id, SessionState::Running);
+    assert_eq!(
+        answer_of(h.process.hidden(&id, "/context")),
+        Err(crate::HiddenError::Busy)
+    );
+}
+
+#[test]
+fn a_remote_user_chunk_ends_the_hidden_capture() {
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt(
+            "go",
+            vec![
+                Step::Commands(vec![("context".into(), String::new(), None)]),
+                Step::say("a1", &["ok"]),
+            ],
+        )
+        .on_prompt(
+            "/context",
+            vec![
+                Step::say("local", &["half"]),
+                Step::user_say("r1", &["from the phone"]),
+                Step::Sleep(100),
+                Step::say("local2", &["more"]),
+            ],
+        );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    let text = answer_of(h.process.hidden(&id, "/context")).unwrap();
+    assert_eq!(text, "half", "what came before the remote message");
+    h.until("the remote message", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Conversation(_),
+                ..
+            }
+        )
+    });
+}
+
+#[test]
+fn an_answer_said_twice_is_one_answer() {
+    assert_eq!(super::once("## A\nx\n## A\nx\n".into()), "## A\nx");
+    assert_eq!(super::once("one two".into()), "one two");
+    assert_eq!(super::once("abab".into()), "ab");
 }

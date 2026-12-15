@@ -53,6 +53,8 @@ pub enum AgentSessionsEvent {
     FileChanged(PathBuf),
     /// A permission request arrived for a session no pane shows (US3.6).
     PermissionElsewhere(SessionId),
+    /// A question arrived: the window makes the card's field (`040` US4).
+    QuestionAsked(SessionId),
     /// The user answered "Allow always" to a command (`015` R9).
     AllowedAlways { folder: PathBuf, command: String },
     /// A session's state changed, each change on its own, for the system
@@ -93,6 +95,53 @@ pub struct StartSession {
 }
 
 /// One session as the window shows it.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// What the question card holds while its request waits (`040` US4).
+pub struct QuestionUi {
+    pub request: RequestId,
+    pub draft: coris_agent::QuestionDraft,
+    /// The "Other" field, shared by the questions of the card.
+    pub other: Entity<TextareaState>,
+    pub focus: gpui_kit::FocusHandle,
+    /// An MCP server's form: what is chosen, and the text fields by key.
+    pub form: coris_agent::FormDraft,
+    pub fields: Vec<(String, Entity<TextareaState>)>,
+}
+
+/// What `/context` answered, as the panel shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextResult {
+    Report(coris_agent::ContextReport),
+    /// An answer Coris could not read: shown as it is.
+    Text(String),
+    /// The agent does not offer `/context`.
+    NotReported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextTab {
+    Overview,
+    ToolsUsed,
+}
+
+/// The context panel of a session (`040` US7).
+pub struct ContextState {
+    pub tab: ContextTab,
+    pub loading: bool,
+    /// A refresh was asked for during a turn and waits for its end.
+    pub busy: bool,
+    pub result: Option<ContextResult>,
+    /// Unix milliseconds of the answer.
+    pub at: Option<u64>,
+    /// Only the calls of this tool show in the transcript.
+    pub filter: Option<String>,
+}
+
 pub struct SessionView {
     pub info: SessionInfo,
     pub conversation: Conversation,
@@ -143,6 +192,11 @@ pub struct SessionView {
     /// How far back Up has recalled a sent message into the composer
     /// (0 is the latest), while the composer still holds it.
     pub recalled: Option<usize>,
+    /// The card of the question that waits, once the window made its field.
+    pub question: Option<QuestionUi>,
+    /// The context panel, while open, and what it last learned.
+    pub context_open: bool,
+    pub context: Option<ContextState>,
 }
 
 /// The menu a right-click on a selection opens (US3).
@@ -197,6 +251,9 @@ impl SessionView {
             next_token: 0,
             command_scroll: ScrollHandle::new(),
             recalled: None,
+            question: None,
+            context_open: false,
+            context: None,
         }
     }
 
@@ -218,6 +275,11 @@ impl SessionView {
     /// The first pending permission request, oldest first.
     pub fn pending_request(&self) -> Option<&coris_agent::PermissionRequest> {
         self.conversation.oldest_pending()
+    }
+
+    /// The first question still waiting for an answer, oldest first.
+    pub fn pending_question(&self) -> Option<&coris_agent::QuestionRequest> {
+        self.conversation.oldest_question().map(|(_, q)| q)
     }
 
     /// Mirrors the driver's changes and keeps the list in step.
@@ -272,16 +334,35 @@ impl SessionView {
             self.conversation.mirror(change, entry);
         }
         let after = self.conversation.entries().len();
+        // A changed row is measured again where it stands: a splice would
+        // throw the reading position back to the top of the row on every
+        // streamed chunk (040 R2). The row before it may depend on it (a
+        // group header counts its calls).
         for i in changed {
-            self.list.splice(i..i + 1, 1);
+            self.list.remeasure_items(i.saturating_sub(1)..i + 1);
         }
         if after > before {
             self.list.splice(before..before, after - before);
+            // The row that was last drew a caret and no toolbar; it now has
+            // a successor.
+            if before > 0 {
+                self.list.remeasure_items(before - 1..before);
+            }
+        }
+        if self.conversation.pending_questions() == 0 {
+            self.question = None;
         }
         self.redraw_status();
         asked
     }
 
+    /// Whether these changes bring a question that now waits.
+    fn asks_question(changes: &[(Change, Entry)]) -> bool {
+        changes.iter().any(|(change, entry)| {
+            matches!(change, Change::Appended(_))
+                && matches!(entry, Entry::Question(q) if q.state == coris_agent::QuestionState::Pending)
+        })
+    }
     /// Adds an entry the driver has not told about yet. The driver's own
     /// entry for it arrives at this slot and replaces it.
     fn push_local(&mut self, entry: Entry) {
@@ -300,7 +381,7 @@ impl SessionView {
         if let Entry::User { state, .. } = &mut entry {
             *state = to;
             self.conversation.mirror(Change::Changed(ix), entry);
-            self.list.splice(ix..ix + 1, 1);
+            self.list.remeasure_items(ix..ix + 1);
         }
     }
 
@@ -317,7 +398,7 @@ impl SessionView {
     /// Redraws the status line row, which follows the last entry.
     pub fn redraw_status(&self) {
         let at = self.conversation.entries().len();
-        self.list.splice(at..at + 1, 1);
+        self.list.remeasure_items(at..at + 1);
     }
 
     /// The driver starts a new copy of the transcript (a new process or a
@@ -563,7 +644,15 @@ impl AgentSessions {
         let mut waiting: Vec<_> = self
             .sessions
             .iter()
-            .filter_map(|s| s.pending_request().map(|r| (r.id, &s.info.id)))
+            .filter_map(|s| {
+                let request = s.pending_request().map(|r| r.id);
+                let question = s.pending_question().map(|q| q.id);
+                request
+                    .into_iter()
+                    .chain(question)
+                    .min()
+                    .map(|r| (r, &s.info.id))
+            })
             .collect();
         waiting.sort_by_key(|(request, _)| *request);
         waiting.into_iter().map(|(_, id)| id).collect()
@@ -863,7 +952,12 @@ impl AgentSessions {
             SessionEvent::Connected(connected) => session.info.connected = connected,
             SessionEvent::Conversation(changes) => {
                 let always = session.allowed_always(&changes);
-                if session.mirror(changes) && !selected {
+                let question = SessionView::asks_question(&changes);
+                let asked = session.mirror(changes);
+                if question {
+                    cx.emit(AgentSessionsEvent::QuestionAsked(id.clone()));
+                }
+                if asked && !selected {
                     cx.emit(AgentSessionsEvent::PermissionElsewhere(id.clone()));
                 }
                 for command in always {
@@ -935,6 +1029,10 @@ impl AgentSessions {
                 }
                 if usage.tokens.is_some() {
                     mine.tokens = usage.tokens;
+                }
+                if usage.last_turn.is_some() {
+                    mine.last_turn = usage.last_turn;
+                    mine.session_tokens = usage.session_tokens;
                 }
                 if usage.cost.is_some() {
                     mine.cost = usage.cost;
@@ -1047,6 +1145,7 @@ impl AgentSessions {
             message_id: None,
             fork_cursor: None,
             steered: false,
+            remote: false,
         });
         // Sending brings the transcript back to its end, even when the user
         // had scrolled up, so the message is seen at once.
@@ -1446,6 +1545,270 @@ impl AgentSessions {
             });
         if offered && let Some(process) = self.process_of(id) {
             process.decide(id, request, option.to_owned());
+        }
+    }
+
+    /// The question that waits in a session, with its card state.
+    pub fn pending_question_of(
+        &self,
+        id: &SessionId,
+    ) -> Option<(&coris_agent::QuestionRequest, &QuestionUi)> {
+        let s = self.session(id)?;
+        Some((s.pending_question()?, s.question.as_ref()?))
+    }
+
+    /// Changes the card's choices; the "Other" text follows the question on
+    /// view, and the row is measured again.
+    pub fn edit_question(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut coris_agent::QuestionDraft, &[coris_agent::Question]),
+    ) {
+        let Some(s) = self.session_mut(id) else {
+            return;
+        };
+        let Some((at, request)) = s.conversation.oldest_question() else {
+            return;
+        };
+        let coris_agent::QuestionBody::Questions(questions) = &request.body else {
+            return;
+        };
+        let questions = questions.clone();
+        let Some(ui) = s.question.as_mut() else {
+            return;
+        };
+        let text = ui.other.read(cx).value().to_string();
+        ui.draft.set_other(&text);
+        edit(&mut ui.draft, &questions);
+        let shown = ui.draft.other(ui.draft.current).to_owned();
+        let other = ui.other.clone();
+        s.list.remeasure_items(at..at + 1);
+        other.update(cx, |o, cx| o.set_value(shown, window, cx));
+        cx.notify();
+    }
+
+    /// Opens the context panel and reads the context (`040` US7).
+    pub fn open_context(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut(id) {
+            s.context_open = true;
+        }
+        self.refresh_context(id, cx);
+    }
+
+    pub fn close_context(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut(id) {
+            s.context_open = false;
+        }
+        cx.notify();
+    }
+
+    /// Runs the hidden `/context`. During a turn nothing is sent: the panel
+    /// keeps its last report and says so.
+    pub fn refresh_context(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let live = self
+            .session(id)
+            .is_some_and(|s| s.info.state.is_live_turn());
+        let answer = if live {
+            None
+        } else {
+            self.process_of(id).map(|p| p.hidden(id, "/context"))
+        };
+        let Some(s) = self.session_mut(id) else {
+            return;
+        };
+        let state = s.context.get_or_insert(ContextState {
+            tab: ContextTab::Overview,
+            loading: false,
+            busy: false,
+            result: None,
+            at: None,
+            filter: None,
+        });
+        let Some(answer) = answer else {
+            state.busy = live;
+            cx.notify();
+            return;
+        };
+        state.busy = false;
+        state.loading = true;
+        let id = id.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = answer.await;
+            this.update(cx, |this, cx| {
+                if let Some(state) = this.session_mut(&id).and_then(|s| s.context.as_mut()) {
+                    state.loading = false;
+                    match result {
+                        Ok(Ok(text)) => {
+                            state.result = Some(match coris_agent::context_report(&text) {
+                                Ok(report) => ContextResult::Report(report),
+                                Err(text) => ContextResult::Text(text),
+                            });
+                            state.at = Some(now_ms());
+                        }
+                        Ok(Err(coris_agent::HiddenError::Unsupported)) => {
+                            state.result = Some(ContextResult::NotReported);
+                        }
+                        Ok(Err(coris_agent::HiddenError::Busy)) => state.busy = true,
+                        Ok(Err(coris_agent::HiddenError::Failed(why))) => {
+                            state.result = Some(ContextResult::Text(why));
+                        }
+                        Err(_) => {}
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Limits the transcript to one tool's calls, or shows it all again.
+    pub fn set_context_filter(
+        &mut self,
+        id: &SessionId,
+        filter: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.session_mut(id) {
+            if let Some(c) = s.context.as_mut() {
+                c.filter = filter;
+            }
+            let rows = s.conversation.entries().len() + 1;
+            s.list.remeasure_items(0..rows);
+        }
+        cx.notify();
+    }
+
+    /// Turns an MCP server off for the session, then reads the context again.
+    pub fn disable_mcp(&mut self, id: &SessionId, server: &str, cx: &mut Context<Self>) {
+        let Some(process) = self.process_of(id) else {
+            return;
+        };
+        let answer = process.hidden(id, &format!("/mcp disable {server}"));
+        let id = id.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = answer.await;
+            this.update(cx, |this, cx| this.refresh_context(&id, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The question's row is measured again (a field changed its errors).
+    pub fn question_redraw(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut(id)
+            && let Some((at, _)) = s.conversation.oldest_question()
+        {
+            s.list.remeasure_items(at..at + 1);
+        }
+        cx.notify();
+    }
+
+    /// The form's values: its draft with the text typed in the fields.
+    pub fn form_values(
+        &self,
+        id: &SessionId,
+        cx: &gpui_kit::App,
+    ) -> Option<coris_agent::FormDraft> {
+        let (request, ui) = self.pending_question_of(id)?;
+        let coris_agent::QuestionBody::Form(fields) = &request.body else {
+            return None;
+        };
+        let mut draft = ui.form.clone();
+        for (key, input) in &ui.fields {
+            if let Some(field) = fields.iter().find(|f| f.key == *key) {
+                draft.set_text(field, &input.read(cx).value());
+            }
+        }
+        Some(draft)
+    }
+
+    /// Changes a non-text field of the form.
+    pub fn edit_form(
+        &mut self,
+        id: &SessionId,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut coris_agent::FormDraft),
+    ) {
+        if let Some(draft) = self.form_values(id, cx)
+            && let Some(ui) = self.session_mut(id).and_then(|s| s.question.as_mut())
+        {
+            ui.form = draft;
+            edit(&mut ui.form);
+        }
+        self.question_redraw(id, cx);
+    }
+
+    /// Send on a form, only while every field is fine.
+    pub fn send_form(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(draft) = self.form_values(id, cx) else {
+            return;
+        };
+        let Some((request, _)) = self.pending_question_of(id) else {
+            return;
+        };
+        let coris_agent::QuestionBody::Form(fields) = &request.body else {
+            return;
+        };
+        if !draft.errors(fields).is_empty() {
+            return;
+        }
+        let request = request.id;
+        self.reply_question(
+            id,
+            request,
+            coris_agent::QuestionReply::Form(draft.content()),
+        );
+    }
+
+    /// Decline on a form or link, or on one Coris cannot show.
+    pub fn decline_question(&self, id: &SessionId) {
+        if let Some(request) = self.session(id).and_then(|s| s.pending_question()) {
+            self.reply_question(id, request.id, coris_agent::QuestionReply::Decline);
+        }
+    }
+
+    /// Sends the card's answers (a skipped question is left out).
+    pub fn submit_question(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_question(id, window, cx, |_, _| {});
+        let Some((request, ui)) = self.pending_question_of(id) else {
+            return;
+        };
+        let coris_agent::QuestionBody::Questions(questions) = &request.body else {
+            return;
+        };
+        let reply = coris_agent::QuestionReply::Submit(ui.draft.answers(questions));
+        let request = request.id;
+        self.reply_question(id, request, reply);
+    }
+
+    /// Esc, or a message sent instead: the agent is told nothing was chosen.
+    pub fn dismiss_questions(&self, id: &SessionId) {
+        if let Some(request) = self.session(id).and_then(|s| s.pending_question()) {
+            let reply = match request.body {
+                coris_agent::QuestionBody::Questions(_) => coris_agent::QuestionReply::Dismiss,
+                _ => coris_agent::QuestionReply::Decline,
+            };
+            self.reply_question(id, request.id, reply);
+        }
+    }
+
+    pub fn reply_question(
+        &self,
+        id: &SessionId,
+        request: RequestId,
+        reply: coris_agent::QuestionReply,
+    ) {
+        if let Some(process) = self.process_of(id) {
+            process.answer(id, request, reply);
         }
     }
 
@@ -2170,6 +2533,11 @@ impl crate::Shell {
         let Some((id, mut attachments)) = found else {
             return;
         };
+        // A message sent instead of answering dismisses the questions (040).
+        if text.is_empty() && attachments.is_empty() {
+            return;
+        }
+        self.agents.read(cx).dismiss_questions(&id);
         // "/clear" alone is Coris's own command; with other text it is sent
         // as typed (FR-015).
         if text == "/clear" && attachments.is_empty() {
@@ -2274,6 +2642,7 @@ impl crate::Shell {
     ) {
         match event {
             AgentSessionsEvent::StateChanged { id, prev, next } => {
+                self.sync_composer_placeholder(id, window, cx);
                 self.notify_state_change(id, prev, next, window, cx)
             }
             AgentSessionsEvent::Read {
@@ -2316,6 +2685,7 @@ impl crate::Shell {
             AgentSessionsEvent::PermissionElsewhere(id) => {
                 self.show_permission_elsewhere(id.clone(), window, cx)
             }
+            AgentSessionsEvent::QuestionAsked(id) => self.show_question(id, window, cx),
             AgentSessionsEvent::AllowedAlways { folder, command } => {
                 self.add_always_rules(folder, command, window, cx)
             }
@@ -2334,6 +2704,122 @@ impl crate::Shell {
                 }
             }
         }
+    }
+
+    /// The composer asks to be bypassed while a question waits (040 US4).
+    fn sync_composer_placeholder(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.agents.read(cx).session(id) else {
+            return;
+        };
+        let text = if s.pending_question().is_some() {
+            "Answer above, or type to reply instead".to_owned()
+        } else {
+            format!("Ask {}", s.info.agent_name)
+        };
+        s.composer
+            .clone()
+            .update(cx, |c, cx| c.set_placeholder(text, window, cx));
+    }
+
+    /// Puts the keys on the question card of a session that waits, when it
+    /// was opened from the chip, the count or a notification (040 US4).
+    pub(crate) fn focus_question(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self
+            .agents
+            .read(cx)
+            .pending_question_of(id)
+            .map(|(_, ui)| ui.focus.clone());
+        if let Some(focus) = focus {
+            window.focus(&focus, cx);
+        }
+    }
+
+    /// Gives a waiting question its card state: the "Other" field and the
+    /// focus the keys go to (`040` US4).
+    fn show_question(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::AppContext as _;
+        let Some((request, questions, form)) = self.agents.read(cx).session(id).and_then(|s| {
+            let request = s.pending_question()?;
+            match &request.body {
+                coris_agent::QuestionBody::Questions(q) => {
+                    Some((request.id, q.clone(), Vec::new()))
+                }
+                coris_agent::QuestionBody::Form(f) => Some((request.id, Vec::new(), f.clone())),
+                _ => Some((request.id, Vec::new(), Vec::new())),
+            }
+        }) else {
+            return;
+        };
+        // A text input per text or number field; typing redraws the card.
+        let mut fields = Vec::new();
+        for field in &form {
+            let start = match &field.kind {
+                coris_agent::FieldKind::Text { default, .. } => default.clone(),
+                coris_agent::FieldKind::Number { default, .. } => default.map(|d| d.to_string()),
+                _ => continue,
+            };
+            let input = cx.new(|cx| {
+                let mut state = TextareaState::new(window, cx).auto_grow(1, 4);
+                if let Some(text) = &start {
+                    state.set_value(text.clone(), window, cx);
+                }
+                state
+            });
+            let session = id.clone();
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, _, event: &gpui_kit::component::input::InputEvent, _, cx| {
+                    if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                        this.agents
+                            .update(cx, |a, cx| a.question_redraw(&session, cx));
+                    }
+                },
+            )
+            .detach();
+            fields.push((field.key.clone(), input));
+        }
+        let form_draft = coris_agent::FormDraft::new(&form);
+        let other = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Something else\u{2026}")
+                .auto_grow(1, 4)
+        });
+        let focus = cx.focus_handle();
+        let draft = coris_agent::QuestionDraft::new(&questions);
+        self.sync_composer_placeholder(id, window, cx);
+        self.agents.update(cx, |agents, cx| {
+            if let Some(s) = agents.session_mut(id) {
+                s.question = Some(QuestionUi {
+                    request,
+                    draft,
+                    other,
+                    focus,
+                    form: form_draft,
+                    fields,
+                });
+                if let Some((at, _)) = s.conversation.oldest_question() {
+                    s.list.remeasure_items(at..at + 1);
+                    s.list.scroll_to_reveal_item(at);
+                }
+            }
+            cx.notify();
+        });
     }
 
     /// The dialog for a request no pane shows; one at a time (US3.6).
@@ -2431,6 +2917,7 @@ impl crate::Shell {
         let agents = self.agents.read(cx);
         if let Some(id) = agents.next_waiting(agents.selected_id()).cloned() {
             self.select_session(&id, window, cx);
+            self.focus_question(&id, window, cx);
         }
     }
 
@@ -5274,6 +5761,11 @@ pub(crate) mod window_tests {
             })
         });
         let usage = cx.update(|cx| agents.read(cx).session(&id).unwrap().info.usage.clone());
+        let turn = coris_agent::TurnTokens {
+            input: 184_000,
+            output: 12_000,
+            ..Default::default()
+        };
         assert_eq!(
             usage,
             coris_agent::SessionUsage {
@@ -5281,6 +5773,8 @@ pub(crate) mod window_tests {
                 tokens: Some((184_000, 12_000)),
                 cost: Some("$0.84".into()),
                 spent: Some((84, "USD".into())),
+                last_turn: Some(turn),
+                session_tokens: Some(turn),
             }
         );
         click(cx, o.window, "session-usage");
@@ -6285,6 +6779,44 @@ pub(crate) mod window_tests {
         }
     }
 
+    /// 040 US1: the New session composer reads like the chat's one, and
+    /// both follow the chat font size.
+    #[gpui_kit::test]
+    fn new_session_composer_matches_the_chat_font(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let chat = {
+            let agents = agents(cx, &o);
+            cx.update(|cx| agents.read(cx).session(&id).unwrap().composer.clone())
+        };
+        click(cx, o.window, "new-session");
+        let draft = {
+            let shell = o.shell.clone();
+            cx.update(|cx| shell.read(cx).draft.clone().unwrap().read(cx).task.clone())
+        };
+        let (rows, _) = cx.update(|cx| (draft.read(cx).line_height().unwrap(), ()));
+        assert_eq!(rows, gpui_kit::px(16.), "the chat's rows at the default");
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                s.settings
+                    .write(coris_settings::Scope::User, "chat.font_size", 28.into())
+                    .unwrap();
+                s.apply_settings_change(cx);
+            })
+        });
+        cx.run_until_parked();
+        let draft_rows = cx.update(|cx| draft.read(cx).line_height().unwrap());
+        // Back in the chat, whose composer follows the same size.
+        click(cx, o.window, "draft-close");
+        let agents = agents(cx, &o);
+        cx.update(|cx| agents.update(cx, |a, cx| a.select(&id, cx)));
+        cx.run_until_parked();
+        let chat_rows = cx.update(|cx| chat.read(cx).line_height().unwrap());
+        assert!(draft_rows > gpui_kit::px(16.), "the draft follows the size");
+        assert_eq!(draft_rows, chat_rows, "same rows at 28 px");
+    }
+
     #[gpui_kit::test]
     fn a_selection_in_a_sent_message_can_be_copied(cx: &mut TestAppContext) {
         let o = open_with(cx, slow(), "", |_| {});
@@ -6857,6 +7389,49 @@ pub(crate) mod window_tests {
         assert_eq!(log.calls().len(), calls, "no agent was contacted");
     }
 
+    fn reopened(cx: &mut TestAppContext, usage: Option<(u64, u64)>) -> (Opened, SessionId) {
+        let steps = std::iter::once(Step::say("a1", &["ok"]))
+            .chain(usage.map(|(used, size)| Step::Usage {
+                used,
+                size,
+                cost_cents: Some(84),
+            }))
+            .collect();
+        let o = open_with(cx, Script::new().on_prompt("go", steps), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "go");
+        turn_done(cx, &o, &id);
+        forget_sessions(cx, &o);
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.restore_sessions(w, cx))
+        });
+        cx.run_until_parked();
+        (o, id)
+    }
+
+    #[gpui_kit::test]
+    fn reopen_notice_shows_for_a_restored_session_and_hides_after_send(cx: &mut TestAppContext) {
+        let (o, id) = reopened(cx, Some((84_000, 200_000)));
+        assert!(present(cx, o.window, "reopen-notice"));
+        let text = label_text(cx, &o, "reopen-notice");
+        assert!(
+            text.contains("about 84k tokens") && text.contains("42%"),
+            "{text}"
+        );
+        send(cx, &o, &id, "go");
+        wait_until(cx, "the notice to go", |cx| {
+            !present(cx, o.window, "reopen-notice")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn no_reopen_notice_without_context(cx: &mut TestAppContext) {
+        let (o, _) = reopened(cx, None);
+        assert!(!present(cx, o.window, "reopen-notice"));
+    }
+
     #[gpui_kit::test]
     fn a_folder_group_folds_to_its_selected_session_and_stays_folded(cx: &mut TestAppContext) {
         let o = open_with(cx, Script::new(), "", |_| {});
@@ -7176,6 +7751,558 @@ pub(crate) mod window_tests {
         assert!(!following(cx));
         send(cx, &o, &id, "first");
         assert!(following(cx));
+    }
+
+    /// A reply of `n` paragraphs, then a pause, then `m` more paragraphs
+    /// (040 US2): the pause is where a test scrolls.
+    fn long_reply(n: usize, m: usize) -> Script {
+        let part = |from: usize, to: usize| Step::Say {
+            id: Some("a1".into()),
+            chunks: (from..to).map(|i| format!("paragraph {i}\n\n")).collect(),
+        };
+        Script::new().on_prompt(
+            "stream",
+            vec![
+                part(0, n),
+                Step::Sleep(500),
+                part(n, n + m),
+                Step::Sleep(50),
+            ],
+        )
+    }
+
+    fn list_of(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> ListState {
+        let agents = agents(cx, o);
+        cx.update(|cx| agents.read(cx).session(id).unwrap().list.clone())
+    }
+
+    fn reply_has(cx: &mut TestAppContext, o: &Opened, id: &SessionId, tail: &str) -> bool {
+        entries(cx, o, id).iter().any(|e| match e {
+            Entry::Agent { text, .. } => text.contains(tail),
+            _ => false,
+        })
+    }
+
+    /// 040 US2.1: at the end, the list keeps following while text arrives.
+    #[gpui_kit::test]
+    fn streaming_at_the_end_follows(cx: &mut TestAppContext) {
+        let o = open_with(cx, long_reply(120, 40), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let list = list_of(cx, &o, &id);
+        send(cx, &o, &id, "stream");
+        wait_until(cx, "the first part", |cx| {
+            reply_has(cx, &o, &id, "paragraph 119")
+        });
+        assert!(list.is_following_tail());
+        wait_until(cx, "the second part", |cx| {
+            reply_has(cx, &o, &id, "paragraph 159")
+        });
+        cx.run_until_parked();
+        assert!(list.is_following_tail());
+        assert_ne!(list.is_scrolled_to_end(), Some(false));
+    }
+
+    /// 040 US2.2: scrolled up inside the reply, the line being read does not
+    /// move while more text arrives below.
+    #[gpui_kit::test]
+    fn scrolled_up_stays_put_while_streaming(cx: &mut TestAppContext) {
+        let o = open_with(cx, long_reply(120, 40), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let list = list_of(cx, &o, &id);
+        send(cx, &o, &id, "stream");
+        wait_until(cx, "the first part", |cx| {
+            reply_has(cx, &o, &id, "paragraph 119")
+        });
+        cx.run_until_parked();
+        list.scroll_by(-gpui_kit::px(600.));
+        cx.run_until_parked();
+        let at = list.logical_scroll_top();
+        assert!(!list.is_following_tail());
+        wait_until(cx, "the second part", |cx| {
+            reply_has(cx, &o, &id, "paragraph 159")
+        });
+        cx.run_until_parked();
+        let now = list.logical_scroll_top();
+        assert_eq!(
+            (at.item_ix, at.offset_in_item),
+            (now.item_ix, now.offset_in_item),
+            "the reading position moved"
+        );
+    }
+
+    /// 040 US2.3: a block above grows; the line being read stays, and
+    /// scrolling back to the end follows again.
+    #[gpui_kit::test]
+    fn growing_tool_call_above_keeps_the_anchor(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt(
+            "stream",
+            vec![
+                Step::tool("t1", ToolKind::Read, "Read a.rs", ToolStatus::Running),
+                Step::Say {
+                    id: Some("a1".into()),
+                    chunks: (0..120).map(|i| format!("paragraph {i}\n\n")).collect(),
+                },
+                Step::Sleep(500),
+                Step::update(
+                    "t1",
+                    Some(ToolStatus::Completed),
+                    Some(&["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"]),
+                ),
+                Step::Sleep(50),
+            ],
+        );
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let list = list_of(cx, &o, &id);
+        send(cx, &o, &id, "stream");
+        wait_until(cx, "the reply", |cx| {
+            reply_has(cx, &o, &id, "paragraph 119")
+        });
+        cx.run_until_parked();
+        list.scroll_by(-gpui_kit::px(600.));
+        cx.run_until_parked();
+        let at = list.logical_scroll_top();
+        wait_until(cx, "the tool call to finish", |cx| {
+            entries(cx, &o, &id)
+                .iter()
+                .any(|e| matches!(e, Entry::Tool(c) if c.status == ToolStatus::Completed))
+        });
+        cx.run_until_parked();
+        let now = list.logical_scroll_top();
+        assert_eq!(
+            (at.item_ix, at.offset_in_item),
+            (now.item_ix, now.offset_in_item),
+            "the reading position moved"
+        );
+        // Back at the end, the list follows again.
+        list.scroll_to_end();
+        wait_until(cx, "following again", |_| list.is_following_tail());
+    }
+
+    /// 040 US3: a turn another client started (Remote Control) shows live in
+    /// the chat, and the session runs until it ends.
+    #[gpui_kit::test]
+    fn a_remote_turn_shows_live(cx: &mut TestAppContext) {
+        let script = Script::new()
+            .on_prompt("go", vec![Step::say("a1", &["ok"])])
+            .after_prompt(vec![
+                Step::Sleep(100),
+                Step::user_say("r1", &["Fix ", "the tests"]),
+                Step::say("a2", &["on it"]),
+                Step::Sleep(600),
+                Step::Usage {
+                    used: 1000,
+                    size: 200_000,
+                    cost_cents: None,
+                },
+            ]);
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "go");
+        turn_done(cx, &o, &id);
+        wait_until(cx, "the remote message", |cx| {
+            entries(cx, &o, &id).iter().any(|e| {
+                matches!(e, Entry::User { message, remote: true, .. } if message.text == "Fix the tests")
+            })
+        });
+        wait_until(cx, "the remote reply", |cx| reply_has(cx, &o, &id, "on it"));
+        let state = |cx: &mut TestAppContext| {
+            let agents = agents(cx, &o);
+            cx.update(|cx| agents.read(cx).session(&id).unwrap().info.state.clone())
+        };
+        assert_eq!(state(cx), SessionState::Running);
+        wait_until(cx, "the remote turn to end", |cx| {
+            state(cx) == SessionState::Idle
+        });
+        let ends = entries(cx, &o, &id)
+            .iter()
+            .filter(|e| matches!(e, Entry::TurnEnd { .. }))
+            .count();
+        assert_eq!(ends, 2);
+    }
+
+    fn questioning() -> Script {
+        Script::new().on_prompt(
+            "go",
+            vec![
+                Step::ask(
+                    "t1",
+                    &[
+                        ("Scope", &["Narrow (Recommended)", "Wide"]),
+                        ("Tests", &["Unit", "API"]),
+                    ],
+                ),
+                Step::say("a1", &["thanks"]),
+            ],
+        )
+    }
+
+    fn question_at(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> usize {
+        wait_until(cx, "the question", |cx| {
+            entries(cx, o, id)
+                .iter()
+                .any(|e| matches!(e, Entry::Question(_)))
+        });
+        index_of(cx, o, id, |e| matches!(e, Entry::Question(_)))
+    }
+
+    #[gpui_kit::test]
+    fn a_question_is_answered_by_clicks_and_keys(cx: &mut TestAppContext) {
+        let script = questioning();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        let at = question_at(cx, &o, &id);
+        assert!(present(cx, o.window, &format!("question-{at}")));
+        // Nothing is sent before Submit.
+        assert!(!log.calls().iter().any(|c| c.starts_with("question:")));
+        let agents_entity = agents(cx, &o);
+        assert_eq!(cx.update(|cx| agents_entity.read(cx).waiting().len()), 1);
+        assert!(present(cx, o.window, &format!("session-answer-{}", id.0)));
+        assert!(!present(cx, o.window, &format!("session-approve-{}", id.0)));
+        // The first question by a click; then the keys, as the card has focus.
+        click(cx, o.window, &format!("question-option-{at}-1"));
+        click(cx, o.window, &format!("question-next-{at}"));
+        press_key(cx, &o, "1");
+        press_key(cx, &o, "enter");
+        wait_idle(cx, &o, &id);
+        let calls = log.calls();
+        let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+        assert!(reply.contains("Wide") && reply.contains("Unit"), "{reply}");
+        assert!(present(cx, o.window, &format!("question-folded-{at}")));
+        assert_eq!(cx.update(|cx| agents_entity.read(cx).waiting().len()), 0);
+    }
+
+    #[gpui_kit::test]
+    fn skip_and_back_move_between_questions_and_other_is_a_note(cx: &mut TestAppContext) {
+        let script = questioning();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        let at = question_at(cx, &o, &id);
+        let agents_entity = agents(cx, &o);
+        let current = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                agents_entity
+                    .read(cx)
+                    .pending_question_of(&id)
+                    .map(|(_, ui)| ui.draft.current)
+            })
+        };
+        // Skip leaves the first unanswered; Back returns to it.
+        click(cx, o.window, &format!("question-skip-{at}"));
+        assert_eq!(current(cx), Some(1));
+        click(cx, o.window, &format!("question-back-{at}"));
+        assert_eq!(current(cx), Some(0));
+        // A pick plus Other text goes as a note on the pick.
+        click(cx, o.window, &format!("question-option-{at}-0"));
+        let other = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .pending_question_of(&id)
+                .map(|(_, ui)| ui.other.clone())
+                .unwrap()
+        });
+        with(cx, o.window, |w, cx| {
+            other.update(cx, |t, cx| t.set_value("only on CI", w, cx))
+        });
+        click(cx, o.window, &format!("question-next-{at}"));
+        click(cx, o.window, &format!("question-option-{at}-1"));
+        click(cx, o.window, &format!("question-next-{at}"));
+        wait_idle(cx, &o, &id);
+        let calls = log.calls();
+        let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+        // Question 0 carries its pick; the adapter's schema has no Other key
+        // here, so the note is kept in the answer, not sent as a key.
+        assert!(reply.contains("Narrow") && reply.contains("API"), "{reply}");
+        let Some(Entry::Question(q)) = entries(cx, &o, &id).get(at).cloned() else {
+            panic!("question")
+        };
+        assert_eq!(q.folded_lines()[0].note.as_deref(), Some("only on CI"));
+    }
+
+    #[gpui_kit::test]
+    fn the_chip_opens_the_session_with_the_card_focused(cx: &mut TestAppContext) {
+        let o = open_with(cx, questioning(), "", |_| {});
+        let id = start(cx, &o, "go");
+        let at = question_at(cx, &o, &id);
+        let agents_entity = agents(cx, &o);
+        click(cx, o.window, &format!("session-{}", id.0));
+        let focused = with(cx, o.window, |w, cx| {
+            agents_entity
+                .read(cx)
+                .pending_question_of(&id)
+                .is_some_and(|(_, ui)| ui.focus.is_focused(w))
+        });
+        assert!(focused);
+        let _ = at;
+    }
+
+    fn serving(step: Step) -> Script {
+        Script::new().on_prompt("go", vec![step, Step::say("a1", &["thanks"])])
+    }
+
+    #[gpui_kit::test]
+    fn form_send_is_blocked_until_valid(cx: &mut TestAppContext) {
+        let script = serving(Step::form(
+            serde_json::json!({ "name": { "type": "string", "title": "Name" } }),
+            &["name"],
+        ));
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        let at = question_at(cx, &o, &id);
+        assert!(present(cx, o.window, &format!("form-field-{at}-name")));
+        assert!(present(cx, o.window, &format!("form-error-{at}-name")));
+        // Send does nothing while a required field is empty.
+        click(cx, o.window, &format!("question-send-{at}"));
+        assert!(!log.calls().iter().any(|c| c.starts_with("question:")));
+        let agents_entity = agents(cx, &o);
+        let input = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .pending_question_of(&id)
+                .map(|(_, ui)| ui.fields[0].1.clone())
+                .unwrap()
+        });
+        with(cx, o.window, |w, cx| {
+            input.update(cx, |t, cx| t.set_value("Ada", w, cx))
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, &format!("form-error-{at}-name")));
+        click(cx, o.window, &format!("question-send-{at}"));
+        wait_idle(cx, &o, &id);
+        let calls = log.calls();
+        let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+        assert!(reply.contains("accept") && reply.contains("Ada"), "{reply}");
+    }
+
+    #[gpui_kit::test]
+    fn form_decline_and_an_unsupported_form_decline(cx: &mut TestAppContext) {
+        for step in [
+            Step::form(
+                serde_json::json!({ "name": { "type": "string", "title": "Name" } }),
+                &[],
+            ),
+            Step::form(serde_json::json!({ "nested": { "type": "object" } }), &[]),
+        ] {
+            let script = serving(step);
+            let log = script.clone();
+            let o = open_with(cx, script, "", |_| {});
+            let id = start(cx, &o, "go");
+            let at = question_at(cx, &o, &id);
+            click(cx, o.window, &format!("question-decline-{at}"));
+            wait_idle(cx, &o, &id);
+            let calls = log.calls();
+            let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+            assert!(reply.contains("decline"), "{reply}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_link_opens_only_on_click(cx: &mut TestAppContext) {
+        let script = serving(Step::link("https://example.com/auth", "e1"));
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        let at = question_at(cx, &o, &id);
+        assert!(present(cx, o.window, &format!("question-url-{at}")));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!log.calls().iter().any(|c| c.starts_with("question:")));
+        click(cx, o.window, &format!("question-open-{at}"));
+        wait_idle(cx, &o, &id);
+        assert!(
+            log.calls()
+                .iter()
+                .any(|c| c.starts_with("question:") && c.contains("accept"))
+        );
+    }
+
+    const CONTEXT_ANSWER: &str = include_str!("../../coris_agent/tests/fixtures/context.md");
+
+    fn contextual() -> Script {
+        Script::new()
+            .on_prompt(
+                "go",
+                vec![
+                    Step::Commands(vec![
+                        ("context".into(), String::new(), None),
+                        ("mcp".into(), String::new(), None),
+                    ]),
+                    Step::tool("t1", ToolKind::Read, "Read a.txt", ToolStatus::Completed),
+                    Step::say("a1", &["ok"]),
+                ],
+            )
+            .local_command("context", CONTEXT_ANSWER)
+            .local_command("mcp disable claude_ai_Claude_Docs", "disabled")
+    }
+
+    fn open_panel(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
+        let agents_entity = agents(cx, o);
+        cx.update(|cx| agents_entity.update(cx, |a, cx| a.open_context(id, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn opening_the_panel_runs_one_hidden_context(cx: &mut TestAppContext) {
+        let script = contextual();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        wait_idle(cx, &o, &id);
+        let before = entries(cx, &o, &id).len();
+        open_panel(cx, &o, &id);
+        wait_until(cx, "the report", |cx| {
+            present(cx, o.window, "context-total")
+        });
+        assert_eq!(
+            label_text(cx, &o, "context-total"),
+            "26k of 400k tokens \u{b7} 6%"
+        );
+        let asked = log
+            .calls()
+            .iter()
+            .filter(|c| *c == "session/prompt:/context")
+            .count();
+        assert_eq!(asked, 1);
+        assert_eq!(
+            entries(cx, &o, &id).len(),
+            before,
+            "the transcript is unchanged"
+        );
+        assert!(present(
+            cx,
+            o.window,
+            "context-server-claude_ai_Claude_Docs"
+        ));
+        click(cx, o.window, "context-close");
+        assert!(!present(cx, o.window, "context-panel"));
+    }
+
+    #[gpui_kit::test]
+    fn refresh_during_a_turn_sends_nothing(cx: &mut TestAppContext) {
+        let script = slow().local_command("context", CONTEXT_ANSWER);
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "hold");
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        open_panel(cx, &o, &id);
+        assert!(present(cx, o.window, "context-busy"));
+        assert!(!log.calls().iter().any(|c| c == "session/prompt:/context"));
+    }
+
+    #[gpui_kit::test]
+    fn turn_off_sends_mcp_disable_and_reads_again(cx: &mut TestAppContext) {
+        let script = contextual();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        wait_idle(cx, &o, &id);
+        open_panel(cx, &o, &id);
+        wait_until(cx, "the tip", |cx| {
+            present(cx, o.window, "context-turn-off")
+        });
+        click(cx, o.window, "context-turn-off");
+        wait_until(cx, "the command", |_| {
+            log.calls()
+                .iter()
+                .any(|c| c == "session/prompt:/mcp disable claude_ai_Claude_Docs")
+        });
+        wait_until(cx, "the second read", |_| {
+            log.calls()
+                .iter()
+                .filter(|c| *c == "session/prompt:/context")
+                .count()
+                == 2
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_tool_filter_limits_the_transcript_and_a_result_scrolls(cx: &mut TestAppContext) {
+        let o = open_with(cx, contextual(), "", |_| {});
+        let id = start(cx, &o, "go");
+        wait_idle(cx, &o, &id);
+        open_panel(cx, &o, &id);
+        wait_until(cx, "the report", |cx| {
+            present(cx, o.window, "context-total")
+        });
+        click(cx, o.window, "context-tab-tools");
+        let tool = format!("context-tool-{}", ToolKind::Read.verb());
+        assert!(present(cx, o.window, &tool));
+        click(cx, o.window, &tool);
+        assert!(present(cx, o.window, "context-filter-chip"));
+        click(cx, o.window, "context-filter-chip");
+        assert!(!present(cx, o.window, "context-filter-chip"));
+        let at = index_of(cx, &o, &id, |e| matches!(e, Entry::Tool(_)));
+        click(cx, o.window, &format!("context-largest-{at}"));
+        assert!(
+            !present(cx, o.window, "context-panel"),
+            "the panel closes on the jump"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_without_context_shows_not_reported(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        open_panel(cx, &o, &id);
+        wait_until(cx, "the answer", |cx| {
+            present(cx, o.window, "context-not-reported")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn escape_dismisses_the_questions(cx: &mut TestAppContext) {
+        let script = questioning();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        let at = question_at(cx, &o, &id);
+        click(cx, o.window, &format!("question-option-{at}-0"));
+        press_key(cx, &o, "escape");
+        wait_idle(cx, &o, &id);
+        let calls = log.calls();
+        let reply = calls.iter().find(|c| c.starts_with("question:")).unwrap();
+        assert!(reply.contains("decline"), "{reply}");
+    }
+
+    #[gpui_kit::test]
+    fn a_message_sent_instead_dismisses_the_questions(cx: &mut TestAppContext) {
+        let script = questioning();
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "go");
+        question_at(cx, &o, &id);
+        send(cx, &o, &id, "never mind");
+        wait_until(cx, "the dismissal", |_| {
+            log.calls()
+                .iter()
+                .any(|c| c.starts_with("question:") && c.contains("decline"))
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_cancelled_turn_withdraws_the_question(cx: &mut TestAppContext) {
+        let o = open_with(cx, questioning(), "", |_| {});
+        let id = start(cx, &o, "go");
+        let at = question_at(cx, &o, &id);
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| agents_entity.read(cx).cancel(&id));
+        wait_until(
+            cx,
+            "the withdrawal",
+            |cx| matches!(&entries(cx, &o, &id)[at], Entry::Question(q) if q.state == coris_agent::QuestionState::Withdrawn),
+        );
+        assert!(present(cx, o.window, &format!("question-folded-{at}")));
     }
 
     #[gpui_kit::test]

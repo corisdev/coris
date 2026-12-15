@@ -17,10 +17,11 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, AuthenticateRequest, AuthenticateResponse,
-    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CancelNotification, Content,
-    ContentBlock, ContentChunk, Cost, CurrentModeUpdate, Diff, InitializeRequest,
-    InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
-    LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption as AcpOption,
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CancelNotification,
+    CompleteElicitationNotification, Content, ContentBlock, ContentChunk, Cost,
+    CreateElicitationRequest, CurrentModeUpdate, Diff, InitializeRequest, InitializeResponse,
+    ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
+    NewSessionRequest, NewSessionResponse, PermissionOption as AcpOption,
     PermissionOptionKind as AcpOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
     PromptRequest, PromptResponse, QuotaCapabilities, QuotaMeter as AcpMeter, QuotaPool as AcpPool,
     QuotaStatusRequest, QuotaStatusResponse, QuotaStatusUpdateNotification, ReadTextFileRequest,
@@ -56,6 +57,12 @@ pub enum Step {
     /// Agent text chunks, with a message id.
     Say {
         id: Option<String>,
+        chunks: Vec<String>,
+    },
+    /// A `user_message_chunk` per chunk, all with this message id: a message
+    /// typed in another client of the session (Remote Control).
+    UserSay {
+        id: String,
         chunks: Vec<String>,
     },
     Think {
@@ -99,6 +106,19 @@ pub enum Step {
         options: Vec<(String, String, PermissionOptionKind)>,
         branches: Vec<(Option<PermissionOptionKind>, Vec<Step>)>,
     },
+    /// An `elicitation/create` form scoped to the session and `tool_call`
+    /// (what the Claude adapter sends for AskUserQuestion); `properties` is
+    /// the schema's property map. The answer is logged as `question:<json>`.
+    Ask {
+        tool_call: String,
+        message: String,
+        properties: serde_json::Value,
+    },
+    /// An `elicitation/create` request as the JSON the schema defines,
+    /// without its session (added when played): an MCP form or a link.
+    Elicit(serde_json::Value),
+    /// `elicitation/complete` for a link the user opened.
+    CompleteLink(String),
     /// `fs/read_text_file`; the agent then says "read: <text>" or
     /// "read error: <message>".
     Read {
@@ -161,6 +181,13 @@ impl Step {
     pub fn say(id: &str, chunks: &[&str]) -> Step {
         Step::Say {
             id: (!id.is_empty()).then(|| id.to_owned()),
+            chunks: chunks.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    pub fn user_say(id: &str, chunks: &[&str]) -> Step {
+        Step::UserSay {
+            id: id.to_owned(),
             chunks: chunks.iter().map(|c| c.to_string()).collect(),
         }
     }
@@ -278,6 +305,51 @@ impl Step {
         }
     }
 
+    /// An adapter-style form with one single-choice question per entry of
+    /// `questions` (`header`, option labels), as `question_<n>` properties.
+    pub fn ask(tool_call: &str, questions: &[(&str, &[&str])]) -> Step {
+        let properties = questions
+            .iter()
+            .enumerate()
+            .map(|(n, (header, options))| {
+                let one_of: Vec<_> = options
+                    .iter()
+                    .map(|o| serde_json::json!({ "const": o, "title": o }))
+                    .collect();
+                (
+                    format!("question_{n}"),
+                    serde_json::json!({ "type": "string", "title": header, "oneOf": one_of }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        Step::Ask {
+            tool_call: tool_call.into(),
+            message: "Please answer the following questions.".into(),
+            properties: properties.into(),
+        }
+    }
+
+    /// An MCP server's form (no tool call) over `properties` and the names
+    /// of the required ones.
+    pub fn form(properties: serde_json::Value, required: &[&str]) -> Step {
+        Step::Elicit(serde_json::json!({
+            "mode": "form",
+            "message": "The server needs some details.",
+            "requestedSchema": { "type": "object", "properties": properties, "required": required },
+        }))
+    }
+
+    /// A link the user has to open, completed later by `complete_link`.
+    pub fn link(url: &str, id: &str) -> Step {
+        Step::Elicit(serde_json::json!({
+            "mode": "url", "message": "Sign in", "elicitationId": id, "url": url,
+        }))
+    }
+
+    pub fn complete_link(id: &str) -> Step {
+        Step::CompleteLink(id.into())
+    }
+
     /// Adds the steps played after an answer of `kind` (`None`: cancelled).
     pub fn then_on(mut self, kind: Option<PermissionOptionKind>, steps: Vec<Step>) -> Step {
         if let Step::AskPermission { branches, .. } = &mut self {
@@ -306,6 +378,10 @@ pub struct Script {
     /// Steps played before answering `session/new` (updates for a session
     /// id the client does not know yet).
     pub before_new: Vec<Step>,
+    /// Steps played, once, on the first prompt's session after its response,
+    /// as a turn the client did not ask for (Remote Control, 040 R3).
+    #[serde(default)]
+    pub after_prompt: Vec<Step>,
     /// `(id, name)` modes, the first current.
     pub modes: Vec<(String, String)>,
     /// Model choices `(value, name)`, the first current.
@@ -408,6 +484,18 @@ impl Script {
 
     pub fn on_prompt(mut self, text: &str, steps: Vec<Step>) -> Self {
         self.prompts.push((text.to_owned(), steps));
+        self
+    }
+
+    /// A local command of the agent (`/context`): it answers with text and
+    /// ends the turn, with no echo of the user's message.
+    pub fn local_command(self, name: &str, answer: &str) -> Self {
+        self.on_prompt(&format!("/{name}"), vec![Step::say("local", &[answer])])
+    }
+
+    /// Plays these steps on the session after the first prompt's response.
+    pub fn after_prompt(mut self, steps: Vec<Step>) -> Self {
+        self.after_prompt = steps;
         self
     }
 
@@ -716,6 +804,8 @@ struct Fake {
     /// Unix millis of the last turn's end, for the idle exit.
     last_turn: Arc<AtomicU64>,
     turns: Arc<AtomicU64>,
+    /// `after_prompt` was played.
+    after_played: Arc<std::sync::atomic::AtomicBool>,
     wire: WireHandles,
 }
 
@@ -741,6 +831,7 @@ fn serve(script: Script, wire: Wire) -> std::thread::JoinHandle<()> {
         next_session: Arc::default(),
         next_message: Arc::default(),
         last_turn: Arc::new(AtomicU64::new(crate::now_millis())),
+        after_played: Arc::default(),
         turns: Arc::default(),
         wire: WireHandles {
             outgoing: outgoing.clone(),
@@ -989,10 +1080,18 @@ async fn run_fake(
                         .script
                         .turn_usage
                         .map(|(input, output)| Usage::new(input + output, input, output));
-                    match outcome {
+                    let answered = match outcome {
                         Ok(stop) => responder.respond(PromptResponse::new(stop).usage(usage)),
                         Err(error) => responder.respond_with_error(error),
+                    };
+                    if !f.script.after_prompt.is_empty()
+                        && !f.after_played.swap(true, Ordering::Relaxed)
+                    {
+                        for step in &f.script.after_prompt {
+                            f.play_step(&cx, &id, step).await;
+                        }
                     }
+                    answered
                 })?;
                 Ok(())
             },
@@ -1335,6 +1434,40 @@ impl Fake {
                         return Ok(AcpStopReason::Cancelled);
                     }
                 }
+                Step::Ask {
+                    tool_call,
+                    message,
+                    properties,
+                } => {
+                    let request: CreateElicitationRequest =
+                        serde_json::from_value(serde_json::json!({
+                            "mode": "form",
+                            "sessionId": session,
+                            "toolCallId": tool_call,
+                            "message": message,
+                            "requestedSchema": { "type": "object", "properties": properties },
+                        }))
+                        .expect("an elicitation request");
+                    let answer = cx.send_request(request).block_task().await;
+                    self.script.record(match answer {
+                        Ok(r) => {
+                            format!("question:{}", serde_json::to_string(&r).unwrap_or_default())
+                        }
+                        Err(_) => "question:error".to_owned(),
+                    });
+                }
+                Step::Elicit(mut json) => {
+                    json["sessionId"] = serde_json::json!(session);
+                    let request: CreateElicitationRequest =
+                        serde_json::from_value(json).expect("an elicitation request");
+                    let answer = cx.send_request(request).block_task().await;
+                    self.script.record(match answer {
+                        Ok(r) => {
+                            format!("question:{}", serde_json::to_string(&r).unwrap_or_default())
+                        }
+                        Err(_) => "question:error".to_owned(),
+                    });
+                }
                 Step::Exit(code) => {
                     (self.wire.exit)(code);
                     return Ok(AcpStopReason::EndTurn);
@@ -1348,6 +1481,18 @@ impl Fake {
     /// One step that needs no answer from the turn's flow.
     async fn play_step(&self, cx: &ConnectionTo<Client>, session: &str, step: &Step) {
         match step {
+            Step::UserSay { id, chunks } => {
+                for chunk in chunks {
+                    self.notify(
+                        cx,
+                        session,
+                        SessionUpdate::UserMessageChunk(
+                            ContentChunk::new(ContentBlock::Text(TextContent::new(chunk.clone())))
+                                .message_id(id.as_str()),
+                        ),
+                    );
+                }
+            }
             Step::Say { id, chunks } => {
                 for chunk in chunks {
                     let mut c =
@@ -1582,11 +1727,16 @@ impl Fake {
             Step::Sleep(ms) => {
                 let _ = crate::sleep(Duration::from_millis(*ms)).await;
             }
+            Step::CompleteLink(id) => {
+                let _ = cx.send_notification(CompleteElicitationNotification::new(id.clone()));
+            }
             Step::Exit(code) => (self.wire.exit)(*code),
             Step::WaitCancel
             | Step::AbortError
             | Step::AcceptLate(_)
             | Step::RefusePrompt(_)
+            | Step::Ask { .. }
+            | Step::Elicit(_)
             | Step::AskPermission { .. } => {}
         }
     }

@@ -449,8 +449,19 @@ impl Shell {
             return;
         };
         let info = &session.info;
+        let question = (kind == NoticeKind::Approval && session.pending_request().is_none())
+            .then(|| session.pending_question())
+            .flatten();
+        let question_what = question.map(|q| {
+            let count = session.conversation.pending_questions();
+            if count > 1 {
+                format!("has {count} questions")
+            } else {
+                q.title()
+            }
+        });
         let what = match kind {
-            NoticeKind::Approval => "needs your approval",
+            NoticeKind::Approval => question_what.as_deref().unwrap_or("needs your approval"),
             NoticeKind::Finished => "finished a turn",
             NoticeKind::Failed => "failed",
         };
@@ -466,6 +477,16 @@ impl Shell {
             };
             let line = wants.lines().next().unwrap_or_default();
             body = format!("{body} \u{b7} {}", truncate_chars(line, NOTICE_LINE_CHARS));
+        }
+        if let Some(question) = question {
+            // The headers only, never the options or what was typed.
+            let headers = question.headers().join(", ");
+            if !headers.is_empty() {
+                body = format!(
+                    "{body} \u{b7} {}",
+                    truncate_chars(&headers, NOTICE_LINE_CHARS)
+                );
+            }
         }
         let allow_once = request
             .filter(|r| {
@@ -498,6 +519,7 @@ impl Shell {
             NoticeAction::Open(id) => {
                 window.activate_window();
                 self.select_session(&id, window, cx);
+                self.focus_question(&id, window, cx);
             }
             NoticeAction::AllowOnce(id, request) => {
                 let agents = self.agents.read(cx);
@@ -722,7 +744,7 @@ impl Shell {
                 self.notify_row(
                     "needs-you",
                     "Agent needs you",
-                    "A session asks for permission",
+                    "A session asks for permission or asks a question",
                     "notifications.needs_you",
                     s.notifications.needs_you,
                     cx,
@@ -2283,6 +2305,37 @@ pub(crate) mod tests {
             } else {
                 gpui_kit::VisualTestContext::from_window(o.window.into(), cx).deactivate_window();
             }
+        }
+
+        /// 040 US4.11: a question notifies with its count and its headers,
+        /// with no "Allow once".
+        #[gpui_kit::test]
+        fn a_question_notifies_with_its_headers(cx: &mut TestAppContext) {
+            let script = Script::new()
+                .on_prompt("Add refund endpoint", vec![Step::say("m1", &["Done."])])
+                .on_prompt(
+                    "ask",
+                    vec![
+                        Step::ask("q1", &[("Scope", &["A", "B"]), ("Tests", &["C", "D"])]),
+                        Step::WaitCancel,
+                    ],
+                );
+            let o = open_with(
+                cx,
+                script,
+                r#""notifications": { "needs_you": "always" }"#,
+                |_| {},
+            );
+            let sent = record(cx, &o);
+            set_active(cx, &o, true);
+            let id = start(cx, &o, "Add refund endpoint");
+            wait_idle(cx, &o, &id);
+            prompt(cx, &o, &id, "ask");
+            wait_until(cx, "the question", |_| !sent.borrow().is_empty());
+            let notice = sent.borrow()[0].clone();
+            assert_eq!(notice.title, "Fake has 2 questions");
+            assert_eq!(notice.body, "Add refund endpoint \u{b7} Scope, Tests");
+            assert!(notice.allow_once.is_none());
         }
 
         /// US5.2, US5.5: "Always" notifies even with Coris in front, with
