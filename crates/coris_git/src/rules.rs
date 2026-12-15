@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use crate::{ChangeKind, ChangeView, CommitAction, FileChange, Group, RepoStatus, Row, TreeEntry};
+use crate::{
+    ChangeKind, ChangeView, CommitAction, FileChange, Group, Head, RepoStatus, Row, TreeEntry,
+};
 
 /// Conflicted files go to Merge whatever their `staged` flag says; the rest
 /// by their side.
@@ -17,9 +19,11 @@ pub fn group(change: &FileChange) -> Group {
     }
 }
 
-/// The Commit button's state, checked in order: a conflict, then nothing
-/// staged, then the staged count.
-pub fn commit_action(status: &RepoStatus) -> CommitAction {
+/// The Commit button's state, checked in order: a conflict, the staged
+/// count, then any other change. A repository with no change on a branch
+/// publishes it when it has no upstream, or syncs it when `counts` (behind,
+/// ahead of the upstream) are not both zero (`039`). Not during a rebase.
+pub fn commit_action(status: &RepoStatus, counts: Option<(usize, usize)>) -> CommitAction {
     let mut staged = 0;
     for change in &status.changes {
         match group(change) {
@@ -28,10 +32,18 @@ pub fn commit_action(status: &RepoStatus) -> CommitAction {
             Group::Unstaged => {}
         }
     }
-    if staged == 0 {
-        CommitAction::NothingStaged
-    } else {
-        CommitAction::Commit { staged }
+    if staged > 0 {
+        return CommitAction::Commit { staged };
+    }
+    if !status.changes.is_empty() || status.rebase.is_some() {
+        return CommitAction::NothingStaged;
+    }
+    match (&status.head, counts) {
+        (Head::Branch { upstream: None, .. }, _) => CommitAction::Publish,
+        (Head::Branch { .. }, Some((behind, ahead))) if behind + ahead > 0 => {
+            CommitAction::Sync { behind, ahead }
+        }
+        _ => CommitAction::NothingStaged,
     }
 }
 
@@ -120,7 +132,6 @@ fn dir_label(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Head;
 
     fn change(path: &str, kind: ChangeKind, staged: bool) -> FileChange {
         FileChange::new(path, kind, staged)
@@ -167,17 +178,53 @@ mod tests {
             change("b", ChangeKind::Modified, true),
         ]);
         assert_eq!(
-            commit_action(&conflict),
+            commit_action(&conflict, None),
             CommitAction::ResolveConflictsFirst
         );
         let unstaged = status(vec![change("b", ChangeKind::Modified, false)]);
-        assert_eq!(commit_action(&unstaged), CommitAction::NothingStaged);
+        assert_eq!(commit_action(&unstaged, None), CommitAction::NothingStaged);
         let staged = status(vec![
             change("b", ChangeKind::Modified, true),
             change("c", ChangeKind::Added, true),
             change("d", ChangeKind::Modified, false),
         ]);
-        assert_eq!(commit_action(&staged), CommitAction::Commit { staged: 2 });
+        assert_eq!(
+            commit_action(&staged, Some((1, 1))),
+            CommitAction::Commit { staged: 2 }
+        );
+    }
+
+    #[test]
+    fn a_clean_branch_publishes_or_syncs() {
+        let tracked = |counts| {
+            let mut clean = status(vec![]);
+            clean.head = Head::Branch {
+                name: "main".into(),
+                upstream: Some("origin/main".into()),
+            };
+            commit_action(&clean, counts)
+        };
+        assert_eq!(commit_action(&status(vec![]), None), CommitAction::Publish);
+        assert_eq!(
+            tracked(Some((2, 1))),
+            CommitAction::Sync {
+                behind: 2,
+                ahead: 1
+            }
+        );
+        assert_eq!(tracked(Some((0, 0))), CommitAction::NothingStaged);
+        assert_eq!(tracked(None), CommitAction::NothingStaged);
+        // A change, even unstaged, keeps the Commit button.
+        let unstaged = status(vec![change("b", ChangeKind::Modified, false)]);
+        assert_eq!(
+            commit_action(&unstaged, Some((0, 1))),
+            CommitAction::NothingStaged
+        );
+        let mut detached = status(vec![]);
+        detached.head = Head::Detached {
+            short_id: "abc1234".into(),
+        };
+        assert_eq!(commit_action(&detached, None), CommitAction::NothingStaged);
     }
 
     #[test]

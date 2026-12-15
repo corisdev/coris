@@ -202,7 +202,9 @@ pub enum ChangeView {
     Tree,
 }
 
-/// What the Commit button does for a status.
+/// What the Commit button does for a status. With no change at all it
+/// publishes or syncs the branch instead, as VS Code's action button does
+/// (`039`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitAction {
     /// A conflict remains: "Resolve conflicts first", disabled.
@@ -211,6 +213,10 @@ pub enum CommitAction {
     NothingStaged,
     /// "Commit n staged", enabled.
     Commit { staged: usize },
+    /// A clean branch with no upstream: "Publish Branch".
+    Publish,
+    /// A clean branch behind or ahead of its upstream: "Sync Changes 1↓ 2↑".
+    Sync { behind: usize, ahead: usize },
 }
 
 impl CommitAction {
@@ -219,11 +225,25 @@ impl CommitAction {
             CommitAction::ResolveConflictsFirst => "Resolve conflicts first".into(),
             CommitAction::NothingStaged => "Commit".into(),
             CommitAction::Commit { staged } => format!("Commit {staged} staged"),
+            CommitAction::Publish => "Publish Branch".into(),
+            CommitAction::Sync { behind, ahead } => {
+                let mut label = "Sync Changes".to_owned();
+                if behind > 0 {
+                    label.push_str(&format!(" {behind}\u{2193}"));
+                }
+                if ahead > 0 {
+                    label.push_str(&format!(" {ahead}\u{2191}"));
+                }
+                label
+            }
         }
     }
 
     pub fn enabled(self) -> bool {
-        matches!(self, CommitAction::Commit { .. })
+        !matches!(
+            self,
+            CommitAction::ResolveConflictsFirst | CommitAction::NothingStaged
+        )
     }
 }
 
@@ -1080,5 +1100,12 @@ mod tests {
         );
         assert_eq!(CommitAction::NothingStaged.label(), "Commit");
         assert!(!CommitAction::ResolveConflictsFirst.enabled());
+        assert!(!CommitAction::NothingStaged.enabled());
+        assert_eq!(CommitAction::Publish.label(), "Publish Branch");
+        let sync = |behind, ahead| CommitAction::Sync { behind, ahead };
+        assert_eq!(sync(1, 2).label(), "Sync Changes 1\u{2193} 2\u{2191}");
+        assert_eq!(sync(0, 3).label(), "Sync Changes 3\u{2191}");
+        assert_eq!(sync(4, 0).label(), "Sync Changes 4\u{2193}");
+        assert!(CommitAction::Publish.enabled() && sync(0, 1).enabled());
     }
 }

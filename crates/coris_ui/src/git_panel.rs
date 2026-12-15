@@ -20,9 +20,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use coris_git::{
-    BranchChoice, ChangeKind, ChangeView, CommitId, DiffSide, FileChange, FileDiff, GitError,
-    Group, IdentityField, RebaseOutcome, RebasePlan, RebaseTodo, RefEntry, RefKind, RemoteEdit,
-    RepoStatus, Repository, ResetMode, Row, StashApplied, StashRef, StashScope, SwitchOutcome,
+    BranchChoice, ChangeKind, ChangeView, CommitAction, CommitId, DiffSide, FileChange, FileDiff,
+    GitError, Group, IdentityField, RebaseOutcome, RebasePlan, RebaseTodo, RefEntry, RefKind,
+    RemoteEdit, RepoStatus, Repository, ResetMode, Row, StashApplied, StashRef, StashScope,
+    SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -1305,7 +1306,10 @@ impl GitPanel {
         let Some(status) = &block.status else {
             return;
         };
-        if !coris_git::commit_action(status).enabled() {
+        if !matches!(
+            coris_git::commit_action(status, None),
+            CommitAction::Commit { .. }
+        ) {
             return;
         }
         let Some(draft) = block.draft.clone() else {
@@ -1317,6 +1321,26 @@ impl GitPanel {
             return;
         }
         self.run(ix, Op::Commit(message), window, cx);
+    }
+
+    /// The primary button: Commit, or for a clean branch Publish Branch or
+    /// Sync Changes, as VS Code's action button (`039`).
+    fn primary(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let block = &self.repos[ix];
+        let Some(status) = &block.status else {
+            return;
+        };
+        match (
+            coris_git::commit_action(status, sync_counts(block)),
+            &status.head,
+        ) {
+            (CommitAction::Publish, coris_git::Head::Branch { name, .. }) => {
+                let op = Op::PushBranch(name.clone());
+                self.run(ix, op, window, cx)
+            }
+            (CommitAction::Sync { .. }, _) => self.run(ix, Op::Sync, window, cx),
+            _ => self.commit(ix, window, cx),
+        }
     }
 
     fn on_commit(&mut self, _: &Commit, window: &mut Window, cx: &mut Context<Self>) {
@@ -1735,7 +1759,10 @@ impl GitPanel {
                 .opacity(theme::DISABLED_OPACITY)
                 .aria_description(reason),
         };
-        let can_commit = coris_git::commit_action(status).enabled();
+        let can_commit = matches!(
+            coris_git::commit_action(status, None),
+            CommitAction::Commit { .. }
+        );
         let commit = sidebar::action(format!("repo-commit-{name}"), "Commit", Codicon::Check);
         let commit = if can_commit {
             commit.on_click(
@@ -1767,7 +1794,12 @@ impl GitPanel {
     ) -> impl IntoElement {
         let block = &self.repos[ix];
         let name = &block.name;
-        let action = coris_git::commit_action(status);
+        let action = coris_git::commit_action(status, sync_counts(block));
+        let glyph = match action {
+            CommitAction::Publish => Codicon::CloudUpload,
+            CommitAction::Sync { .. } => Codicon::Sync,
+            _ => Codicon::Check,
+        };
         let mut field = div()
             .id(id(format!("commit-field-{name}")))
             .h(size(theme::CONTROL_HEIGHT))
@@ -1829,10 +1861,10 @@ impl GitPanel {
                     .when(action.enabled(), |this| this.cursor_pointer())
                     .role(Role::Button)
                     .aria_label(action.label())
-                    .child(small_icon(Codicon::Check, theme::PANEL))
+                    .child(small_icon(glyph, theme::PANEL))
                     .child(action.label())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.commit(ix, window, cx)
+                        this.primary(ix, window, cx)
                     }))
                     .test_support()
                     .a11y_disabled(!action.enabled()),
@@ -2930,6 +2962,73 @@ pub(crate) mod tests {
         repo.set_failing(false);
         click(cx, window, "git-refresh");
         assert!(!present(cx, window, "dialog"));
+    }
+
+    /// `039`: with no change, the button publishes a branch with no
+    /// upstream, then syncs one that is ahead, as VS Code's.
+    #[gpui_kit::test]
+    fn a_clean_branch_publishes_then_syncs(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "main"]);
+        std::fs::write(work.join("a.txt"), "a\n").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "first"]);
+        git(
+            dir.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        let origin = dir.path().join("origin.git");
+        git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+
+        let repo: Arc<dyn Repository> = Arc::new(coris_git::GitRepository::open(&work).unwrap());
+        let (window, _) = open_with(cx, move |window, cx| {
+            GitPanel::new(vec![Source::trusted("x", repo, true)], window, cx)
+        });
+        let button = with(cx, window, |w, _| w.find("commit-x"));
+        assert_eq!(button.label(), Some("Publish Branch"));
+        assert_ne!(button.disabled(), Some(true));
+        click(cx, window, "commit-x");
+        assert!(!present(cx, window, "dialog"));
+        assert_eq!(
+            git(&work, &["rev-parse", "--abbrev-ref", "main@{upstream}"]),
+            "origin/main"
+        );
+        let button = with(cx, window, |w, _| w.find("commit-x"));
+        assert_eq!(button.label(), Some("Commit"));
+        assert_eq!(button.disabled(), Some(true));
+
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        click(cx, window, "git-refresh");
+        assert_eq!(label(cx, window, "commit-x"), "Sync Changes 1\u{2191}");
+        click(cx, window, "commit-x");
+        assert!(!present(cx, window, "dialog"));
+        assert_eq!(
+            git(&origin, &["rev-parse", "main"]),
+            git(&work, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(label(cx, window, "commit-x"), "Commit");
+
+        // A change brings the Commit button back, even when ahead.
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "third"]);
+        std::fs::write(work.join("a.txt"), "b\n").unwrap();
+        click(cx, window, "git-refresh");
+        assert_eq!(label(cx, window, "commit-x"), "Commit");
     }
 
     #[gpui_kit::test]
