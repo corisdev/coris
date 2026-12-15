@@ -1680,6 +1680,16 @@ mod tests {
         assert!(screen(cx, &o).is_none(), "disabled on HEAD");
     }
 
+    /// ⌘W closes the tab before Start, as its close mark does.
+    #[gpui_kit::test]
+    fn close_tab_closes_the_rebase_tab(cx: &mut TestAppContext) {
+        let o = open_rebase(cx, topic, "base");
+        cx.simulate_keystrokes(o.window.into(), crate::editing::CLOSE_KEY);
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "rebase"));
+        assert!(!present(cx, o.window, "center-tab-Rebase"));
+    }
+
     #[gpui_kit::test]
     fn actions_cycle_and_keys_set_and_move_them(cx: &mut TestAppContext) {
         let o = open_rebase(cx, topic, "base");

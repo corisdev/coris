@@ -257,6 +257,9 @@ pub struct Shell {
     center: CenterTab,
     /// The tab that was active before `center`, for when that one closes.
     previous: CenterTab,
+    /// The tabs shown, the latest last: where to go when a tab closes and
+    /// `previous` is gone too.
+    recent: Vec<CenterTab>,
     editors: Entity<Editors>,
     diffs: Entity<Diffs>,
     /// The open merge editor tabs (`032`), and the next id.
@@ -455,6 +458,7 @@ impl Shell {
         let mut shell = Self {
             center: CenterTab::Chat,
             previous: CenterTab::Chat,
+            recent: Vec::new(),
             editors,
             diffs,
             merges: Vec::new(),
@@ -750,6 +754,8 @@ impl Shell {
             self.previous = self.center;
         }
         self.center = tab;
+        self.recent.retain(|t| *t != tab);
+        self.recent.push(tab);
         self.groups_show(tab);
         self.record_place(cx);
         self.blame_active(false, cx);
@@ -767,6 +773,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         self.renders.set(self.renders.get() + 1);
+        self.reclaim_hidden_focus(window, cx);
         self.sync_menus(window, cx);
         // No workspace: the welcome screen, and none of the actions that
         // need one (`009` R2).
@@ -804,8 +811,11 @@ impl Render for Shell {
         let pane_branches = self.pane_branches(cx);
         // A menu item is enabled while its handler is registered (`035` R2).
         let has_file = self.active_doc().is_some();
-        let can_close_tab =
-            has_file || matches!(self.center, CenterTab::Diff(_) | CenterTab::Merge(_));
+        let can_close_tab = has_file
+            || matches!(
+                self.center,
+                CenterTab::Diff(_) | CenterTab::Merge(_) | CenterTab::Rebase | CenterTab::Settings
+            );
         let merge_active = matches!(self.center, CenterTab::Merge(_));
         let has_repo = !self.git.read(cx).repos.is_empty();
         let (can_back, can_forward) = (self.nav.can_back(), self.nav.can_forward());
@@ -949,6 +959,12 @@ impl Render for Shell {
                         this.focus_center(window, cx);
                     } else if let CenterTab::Merge(id) = this.center {
                         this.request_close_merges(vec![id], window, cx);
+                    } else if this.center == CenterTab::Rebase {
+                        this.close_rebase_tab(cx);
+                        this.focus_center(window, cx);
+                    } else if this.center == CenterTab::Settings {
+                        this.close_settings(cx);
+                        this.focus_center(window, cx);
                     }
                 }))
             })

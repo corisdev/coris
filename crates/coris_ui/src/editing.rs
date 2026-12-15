@@ -9,7 +9,7 @@ use coris_workspace::groups::Groups;
 use coris_workspace::{Layout, OpenTab};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{App, Context, KeyBinding, Window, actions};
+use gpui_kit::{App, Context, Focusable as _, KeyBinding, Window, actions};
 
 use crate::dialog::{self, SaveChanges};
 use crate::editor::{DocId, Editors};
@@ -236,7 +236,7 @@ impl Shell {
                 {
                     self.previous
                 }
-                CenterTab::File(_) => neighbour.unwrap_or(CenterTab::Chat),
+                CenterTab::File(_) => neighbour.unwrap_or_else(|| self.live_tab(self.previous, cx)),
                 other => self.live_tab(other, cx),
             };
             self.center = back;
@@ -253,6 +253,25 @@ impl Shell {
         match self.active_doc() {
             Some(id) => self.editors.update(cx, |e, cx| e.show(id, window, cx)),
             None => window.focus(&self.focus, cx),
+        }
+    }
+
+    /// A file or merge tab that no group shows can keep the keyboard focus,
+    /// which leaves the shell's actions (⌘W) off the focus path and their
+    /// menu items disabled: the shell takes the focus back.
+    pub(crate) fn reclaim_hidden_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: Vec<CenterTab> = (0..self.groups.groups().len().max(1))
+            .map(|ix| self.group_active(ix))
+            .collect();
+        let hidden = |tab| !shown.contains(&tab);
+        let held = self.editors.read(cx).docs().iter().any(|doc| {
+            hidden(CenterTab::File(doc.id))
+                && doc.state.read(cx).focus_handle(cx).is_focused(window)
+        }) || self.merges.iter().any(|(id, merge)| {
+            hidden(CenterTab::Merge(*id)) && merge.read(cx).has_focus(window, cx)
+        });
+        if held {
+            window.focus(&self.focus, cx);
         }
     }
 

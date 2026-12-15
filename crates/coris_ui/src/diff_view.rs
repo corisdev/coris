@@ -778,16 +778,26 @@ impl Shell {
         cx.notify();
     }
 
-    /// `tab` if it is still open, else the chat.
+    /// `tab` if it is still open, else the latest shown tab that is, else
+    /// the chat.
     pub(crate) fn live_tab(&self, tab: CenterTab, cx: &App) -> CenterTab {
-        let open = match tab {
+        let open = |tab: CenterTab| match tab {
             CenterTab::File(id) => self.editors.read(cx).doc(id).is_some(),
             CenterTab::Diff(id) => self.diffs.read(cx).tab(id).is_some(),
             CenterTab::Merge(id) => self.merge(id).is_some(),
             CenterTab::Settings => self.settings_tab,
+            CenterTab::Rebase => self.rebase.is_some(),
             _ => true,
         };
-        if open { tab } else { CenterTab::Chat }
+        if open(tab) {
+            return tab;
+        }
+        self.recent
+            .iter()
+            .rev()
+            .copied()
+            .find(|t| open(*t))
+            .unwrap_or(CenterTab::Chat)
     }
 
     /// A status read of the repository at `repo` finished.
@@ -1723,6 +1733,48 @@ mod tests {
     fn height(cx: &mut TestAppContext, o: &Opened, id: &str) -> gpui_kit::Pixels {
         let id = id.to_owned();
         with(cx, o.window, |w, _| w.find(id).bounds().size.height)
+    }
+
+    /// ⌘W closes the diff tab even when a file it covers kept the focus.
+    #[gpui_kit::test]
+    fn close_tab_closes_a_diff_opened_over_a_focused_file(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        let (shell, path) = (o.shell.clone(), o.proj().join("list.txt"));
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.open_file(path, w, cx))
+        });
+        cx.run_until_parked();
+        click(cx, o.window, "file-proj-changes-list.txt");
+        assert!(matches!(
+            cx.update(|cx| o.shell.read(cx).center),
+            crate::CenterTab::Diff(_)
+        ));
+        cx.simulate_keystrokes(o.window.into(), crate::editing::CLOSE_KEY);
+        cx.run_until_parked();
+        assert!(cx.update(|cx| o.shell.read(cx).diffs.read(cx).tabs().is_empty()));
+    }
+
+    /// Each ⌘W goes back to the tab shown before the closed one, not to
+    /// the chat.
+    #[gpui_kit::test]
+    fn close_tab_again_and_again_goes_back_through_the_tabs(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        let (shell, path) = (o.shell.clone(), o.proj().join("list.txt"));
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.open_file(path, w, cx))
+        });
+        cx.run_until_parked();
+        let center = |cx: &mut TestAppContext| cx.update(|cx| o.shell.read(cx).center);
+        let file = center(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        let diff = center(cx);
+        click(cx, o.window, "title-settings");
+        assert_eq!(center(cx), crate::CenterTab::Settings);
+        for back in [diff, file, crate::CenterTab::Chat] {
+            cx.simulate_keystrokes(o.window.into(), crate::editing::CLOSE_KEY);
+            cx.run_until_parked();
+            assert_eq!(center(cx), back);
+        }
     }
 
     #[gpui_kit::test]

@@ -458,6 +458,12 @@ mod tests {
         assert_eq!(center(cx, &o), CenterTab::Chat);
         assert!(!present(cx, o.window, "center-tab-Settings"));
         assert!(present(cx, o.window, "right-sidebar"));
+
+        // ⌘W closes it as well.
+        click(cx, o.window, "title-settings");
+        cx.simulate_keystrokes(o.window.into(), crate::editing::CLOSE_KEY);
+        assert_eq!(center(cx, &o), CenterTab::Chat);
+        assert!(!present(cx, o.window, "center-tab-Settings"));
     }
 
     #[gpui_kit::test]
