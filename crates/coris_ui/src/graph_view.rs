@@ -2342,7 +2342,13 @@ impl Shell {
             )
         };
         let fetching = repo
-            .and_then(|r| self.git.read(cx).repos.get(r).map(|b| b.fetching))
+            .and_then(|r| {
+                self.git
+                    .read(cx)
+                    .repos
+                    .get(r)
+                    .map(|b| b.running == Some(crate::git_panel::Running::Fetch))
+            })
             .unwrap_or(false);
         let repo_name = repo
             .and_then(|r| self.git.read(cx).repos.get(r).map(|b| b.name.clone()))
@@ -2498,13 +2504,16 @@ impl Shell {
             .child(
                 strip_button(
                     "graph-fetch",
-                    Some(if fetching {
-                        IconName::LoaderCircle
-                    } else {
-                        IconName::Cloud
-                    }),
+                    (!fetching).then_some(IconName::Cloud),
                     fetching,
                 )
+                // Fetching: the loader turns (`042`).
+                .when(fetching, |this| {
+                    this.child(crate::widgets::spinning(
+                        icon(IconName::LoaderCircle, theme::ICON_SIZE, theme::PRIMARY),
+                        "graph-fetch-spinner",
+                    ))
+                })
                 .tooltip(move |window, cx| {
                     Tooltip::new(if fetching {
                         "Fetching\u{2026}"
@@ -4172,15 +4181,31 @@ mod tests {
         git(&other, &["commit", "-q", "-m", "from the other clone"]);
         git(&other, &["push", "-q", "origin", "main"]);
 
-        // While a fetch runs, the button does nothing.
-        block(cx, &o, |b| b.fetching = true);
+        // While a fetch runs, the button does nothing, and the status bar
+        // says it runs (`042`).
+        block(cx, &o, |b| {
+            b.running = Some(crate::git_panel::Running::Fetch)
+        });
         click(cx, o.window, "graph-fetch");
         assert!(!present(cx, o.window, "dialog"));
-        block(cx, &o, |b| b.fetching = false);
+        assert!(present(cx, o.window, "graph-fetch-spinner"));
+        assert_eq!(label(cx, o.window, "status-git-remote"), "Fetching\u{2026}");
+        block(cx, &o, |b| {
+            b.running = Some(crate::git_panel::Running::Push("main".into()))
+        });
+        assert_eq!(
+            label(cx, o.window, "status-git-remote"),
+            "Pushing main\u{2026}"
+        );
+        block(cx, &o, |b| {
+            b.running = Some(crate::git_panel::Running::Local)
+        });
+        assert!(!present(cx, o.window, "status-git-remote"), "a local call");
+        block(cx, &o, |b| b.running = None);
 
         click(cx, o.window, "graph-fetch");
         trust(cx, &o);
-        assert!(!block(cx, &o, |b| b.fetching));
+        assert!(block(cx, &o, |b| b.running.is_none()));
         assert!(
             rows(cx, &o)
                 .iter()

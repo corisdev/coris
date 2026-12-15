@@ -790,6 +790,13 @@ impl Render for Shell {
             .flatten();
         let rebase_status = self.rebase_status(cx);
         let merge_status = self.merge_status(cx);
+        // A call to a remote, from any block: the status bar shows it runs.
+        let git_remote = self
+            .git
+            .read(cx)
+            .repos
+            .iter()
+            .find_map(|b| b.running.as_ref()?.remote_label());
         let in_settings = self.center == CenterTab::Settings;
         let keymap_written = self
             .keymap
@@ -1052,6 +1059,7 @@ impl Render for Shell {
                         merge_status,
                         pane_branches,
                         settings_status,
+                        git_remote,
                         &self.agents,
                         cx,
                     ))
