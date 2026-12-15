@@ -1002,7 +1002,8 @@ mod tests {
         for key in KEYS_FOR_PROGRAMS {
             assert!(
                 bindings.iter().any(|(k, a)| a.contains("NoAction")
-                    && k.first().is_some_and(|k| k.unparse() == *key)),
+                    && k.first()
+                        .is_some_and(|k| k.unparse(gpui_kit::OperatingSystem::Linux) == *key)),
                 "{key} is released to the program"
             );
         }
