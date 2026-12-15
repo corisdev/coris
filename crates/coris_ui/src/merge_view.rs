@@ -18,7 +18,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use coris_git::{Blame, Decision, MergeDoc, MergeFile, MergeLayout, Pane, Side};
 use coris_project::doc::language_for;
 use coris_workspace::palette::binding_label;
-use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::input::FoldRange;
 use gpui_kit::component::input::{
@@ -39,8 +38,9 @@ use gpui_kit::{
 };
 
 use crate::git_panel::RepoId;
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, icon};
+use crate::widgets::Fonts;
 
 gpui_kit::actions!(merge, [UndoMerge, RedoMerge]);
 
@@ -107,7 +107,21 @@ struct PaneView {
     pane: Pane,
     state: Entity<EditorState>,
     ticks: Option<OverviewRulerDecorationCollection>,
+    /// The offset this pane last reported, so a pane only leads the others
+    /// when it moves itself.
+    seen_y: f64,
     _subscriptions: Vec<Subscription>,
+}
+
+impl PaneView {
+    /// Moves the pane to `y` at once, so what it reports next is its real
+    /// offset, not one that would pull the others back.
+    fn follow(&mut self, y: f64, cx: &mut App) {
+        self.seen_y = self.state.update(cx, |state, cx| {
+            state.scroll_by_y_f64(y - state.scroll_y_f64(), cx);
+            state.scroll_y_f64()
+        });
+    }
 }
 
 /// Where Show Base puts the Base pane (US6.3).
@@ -311,6 +325,9 @@ impl MergeView {
             // Collapse Unchanged Regions folds, in every pane.
             let mut state = EditorState::new(window, cx)
                 .folding(false)
+                // The panes scroll as one; a stretch past the end would
+                // move only the one under the pointer.
+                .scroll_bounce(false)
                 .language(language)
                 .soft_wrap(false)
                 .default_value(text);
@@ -333,6 +350,7 @@ impl MergeView {
             pane,
             state,
             ticks: None,
+            seen_y: 0.,
             _subscriptions: subscriptions,
         }
     }
@@ -357,6 +375,13 @@ impl MergeView {
         if self.collapsed {
             self.apply_folds(window, cx);
         }
+    }
+
+    /// One of the panes has the keyboard focus.
+    pub(crate) fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.panes
+            .iter()
+            .any(|p| p.state.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub fn doc(&self) -> &MergeDoc {
@@ -415,14 +440,23 @@ impl MergeView {
     /// A pane scrolled or changed: the others follow its offset.
     fn pane_changed(&mut self, state: Entity<EditorState>, cx: &mut Context<Self>) {
         let y = state.read(cx).scroll_y_f64();
+        let Some(view) = self.panes.iter_mut().find(|p| p.state == state) else {
+            return;
+        };
+        // Only a change of the pane's own offset leads: a pane given a
+        // deferred offset reads its old one until it lays out.
+        if (y - view.seen_y).abs() < 0.5 {
+            return;
+        }
+        view.seen_y = y;
+        // A deferred offset landing: the pane caught up with the others.
         if (y - self.scroll_y).abs() < 0.5 {
             return;
         }
         self.scroll_y = y;
-        for view in &self.panes {
+        for view in &mut self.panes {
             if view.state != state {
-                view.state
-                    .update(cx, |other, cx| other.set_scroll_y_f64(y, cx));
+                view.follow(y, cx);
             }
         }
         cx.notify();
@@ -811,7 +845,9 @@ impl MergeView {
         let row = rows.start.saturating_sub(hidden).saturating_sub(2);
         let y = -(row as f64) * line_height;
         self.scroll_y = y;
-        for view in &self.panes {
+        for view in &mut self.panes {
+            view.follow(y, cx);
+            // Again once laid out: folding may have changed the height.
             view.state
                 .update(cx, |state, cx| state.set_scroll_y_f64(y, cx));
         }
@@ -1182,7 +1218,11 @@ fn hidden_row(row: usize, n: usize, view: WeakEntity<MergeView>) -> AnyElement {
         .bg(color(theme::ELEVATED))
         .text_color(color(theme::MUTED))
         .cursor_pointer()
-        .child(icon(IconName::Map, theme::ICON_SIZE_SMALL, theme::MUTED))
+        .child(codicon(
+            Codicon::Unfold,
+            theme::ICON_SIZE_SMALL,
+            theme::MUTED,
+        ))
         .child(format!("{n} hidden lines"))
         .aria_label(format!("{n} hidden lines"))
         // The editor unfolds this one line on the press, before any click
@@ -1199,7 +1239,7 @@ fn hidden_row(row: usize, n: usize, view: WeakEntity<MergeView>) -> AnyElement {
 fn tool(
     id: &str,
     label: &'static str,
-    name: IconName,
+    name: Codicon,
     token: u32,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     tool_with(id, label, name, token)
@@ -1211,7 +1251,7 @@ fn tool(
 fn tool_with(
     id: &str,
     label: &'static str,
-    name: IconName,
+    name: Codicon,
     token: u32,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
@@ -1224,7 +1264,7 @@ fn tool_with(
         .rounded(size(theme::RADIUS_CHIP))
         .role(Role::Button)
         .aria_label(label)
-        .child(icon(name, theme::ICON_SIZE_SMALL, token))
+        .child(codicon(name, theme::ICON_SIZE_SMALL, token))
         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
 }
 
@@ -1262,7 +1302,7 @@ impl MergeView {
             _ if self.resolving => tool(
                 "merge-toolbar-agent",
                 "Resolving with the session\u{2019}s agent \u{b7} click to stop",
-                IconName::LoaderCircle,
+                Codicon::Loading,
                 theme::AGENT,
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1273,7 +1313,7 @@ impl MergeView {
             Ok(()) => tool(
                 "merge-toolbar-agent",
                 "Resolve with the session\u{2019}s agent",
-                IconName::Sparkles,
+                Codicon::Sparkle,
                 theme::AGENT,
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1282,12 +1322,7 @@ impl MergeView {
                 }
             })),
             // Disabled, with why (US5.3).
-            Err(why) => tool_with(
-                "merge-toolbar-agent",
-                why,
-                IconName::Sparkles,
-                theme::SUBTLE,
-            ),
+            Err(why) => tool_with("merge-toolbar-agent", why, Codicon::Sparkle, theme::SUBTLE),
         };
         div()
             .flex()
@@ -1297,7 +1332,7 @@ impl MergeView {
             .px(size(theme::SPACE_8))
             .child(agent_button.test_support())
             .child(
-                tool("merge-toolbar-open-file", "Open file", IconName::File, theme::MUTED)
+                tool("merge-toolbar-open-file", "Open file", Codicon::GoToFile, theme::MUTED)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.emit(MergeEvent::OpenFile(this.root.join(&this.file.path)))
                     }))
@@ -1305,12 +1340,12 @@ impl MergeView {
             )
             .child(tool_separator())
             .child(
-                tool("merge-toolbar-prev", "Previous conflict", IconName::ArrowUp, theme::MUTED)
+                tool("merge-toolbar-prev", "Previous conflict", Codicon::ArrowUp, theme::MUTED)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to(-1, cx)))
                     .test_support(),
             )
             .child(
-                tool("merge-toolbar-next", "Next conflict", IconName::ArrowDown, theme::MUTED)
+                tool("merge-toolbar-next", "Next conflict", Codicon::ArrowDown, theme::MUTED)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to(1, cx)))
                     .test_support(),
             )
@@ -1319,7 +1354,7 @@ impl MergeView {
                 tool(
                     "merge-toolbar-prev-revision",
                     "Open changes with the previous revision",
-                    IconName::ChevronLeft,
+                    Codicon::ArrowLeft,
                     theme::MUTED,
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1332,7 +1367,7 @@ impl MergeView {
                 tool(
                     "merge-toolbar-line-commit",
                     "Show the commit of this line",
-                    IconName::GitCommitHorizontal,
+                    Codicon::GitCommit,
                     theme::MUTED,
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1346,7 +1381,7 @@ impl MergeView {
                 tool_with(
                     "merge-toolbar-next-revision",
                     "Open changes with the next revision \u{b7} this side is its branch\u{2019}s newest",
-                    IconName::ChevronRight,
+                    Codicon::ArrowRight,
                     theme::SUBTLE,
                 )
                 .test_support(),
@@ -1356,7 +1391,11 @@ impl MergeView {
                 tool(
                     "merge-toolbar-collapse",
                     "Toggle Collapse Unchanged Regions",
-                    IconName::FoldVertical,
+                    if self.collapsed {
+                        Codicon::MapFilled
+                    } else {
+                        Codicon::Map
+                    },
                     if self.collapsed {
                         theme::PRIMARY
                     } else {
@@ -1373,7 +1412,7 @@ impl MergeView {
                 tool(
                     "merge-toolbar-annotations",
                     "File annotations",
-                    IconName::List,
+                    Codicon::ListSelection,
                     theme::MUTED,
                 )
                 .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
@@ -1382,7 +1421,7 @@ impl MergeView {
                 .test_support(),
             )
             .child(
-                tool("merge-toolbar-more", "More actions", IconName::Ellipsis, theme::MUTED)
+                tool("merge-toolbar-more", "More actions", Codicon::Ellipsis, theme::MUTED)
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         this.open_menu(Menu::More, event.position(), cx)
                     }))
@@ -1443,7 +1482,7 @@ impl MergeView {
                 } else {
                     "Accept all changes from Current"
                 },
-                IconName::CheckCheck,
+                Codicon::CheckAll,
                 theme::MUTED,
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1458,7 +1497,7 @@ impl MergeView {
                 } else {
                     "Compare Current with base"
                 },
-                IconName::GitCompare,
+                Codicon::GitCompare,
                 theme::MUTED,
             )
             .on_click(
@@ -1643,8 +1682,8 @@ impl MergeView {
                             b.bg(color(theme::PRIMARY))
                                 .border_color(color(theme::PRIMARY))
                                 .text_color(color(theme::PANEL))
-                                .child(crate::widgets::icon(
-                                    gpui_kit::assets::IconName::Check,
+                                .child(codicon(
+                                    Codicon::Check,
                                     theme::ICON_SIZE_SMALL - 1.,
                                     theme::PANEL,
                                 ))
@@ -2919,6 +2958,56 @@ pub(crate) mod tests {
         assert_eq!(focused(cx), 0);
         click(cx, o.window, "merge-toolbar-prev");
         assert_eq!(focused(cx), 1);
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_one_pane_moves_the_others_and_settles(cx: &mut TestAppContext) {
+        let o = long(cx);
+        resolve(cx, &o);
+        let merge = merge_of(cx, &o);
+        let panes = cx.update(|cx| {
+            merge
+                .read(cx)
+                .panes
+                .iter()
+                .map(|p| p.state.clone())
+                .collect::<Vec<_>>()
+        });
+        let scrolls = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                panes
+                    .iter()
+                    .map(|p| p.read(cx).scroll_y_f64())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // An immediate scroll, as the wheel does: the others follow and
+        // nothing bounces it back.
+        let first = panes[0].clone();
+        cx.update(|cx| first.update(cx, |state, cx| state.scroll_by_y_f64(-400., cx)));
+        cx.run_until_parked();
+        assert!(scrolls(cx).iter().all(|y| *y == -400.), "{:?}", scrolls(cx));
+        // A pane that follows and then repaints does not pull the leader.
+        cx.update(|cx| first.update(cx, |state, cx| state.scroll_by_y_f64(-100., cx)));
+        let second = panes[1].clone();
+        cx.update(|cx| second.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        assert!(scrolls(cx).iter().all(|y| *y == -500.), "{:?}", scrolls(cx));
+    }
+
+    /// ⌘W closes the merge tab even when a file it covers kept the focus.
+    #[gpui_kit::test]
+    fn close_tab_closes_a_merge_opened_over_a_focused_file(cx: &mut TestAppContext) {
+        let o = conflicted(cx);
+        let (shell, path) = (o.shell.clone(), o.root.join("src/mod.rs"));
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.open_file(path, w, cx))
+        });
+        cx.run_until_parked();
+        resolve(cx, &o);
+        cx.simulate_keystrokes(o.window.into(), crate::editing::CLOSE_KEY);
+        cx.run_until_parked();
+        assert!(cx.update(|cx| o.shell.read(cx).merges.is_empty()));
     }
 
     #[gpui_kit::test]
