@@ -18,18 +18,15 @@ app="$work/Coris.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/coris"
 
-# App icon from the brand SVG, when rsvg-convert is available.
-icon_key=""
-if command -v rsvg-convert >/dev/null; then
-  set_dir="$work/Coris.iconset"
-  mkdir "$set_dir"
-  for size in 16 32 128 256 512; do
-    rsvg-convert -w $size -h $size "$root/assets/brand/coris-app-icon.svg" -o "$set_dir/icon_${size}x${size}.png"
-    rsvg-convert -w $((size * 2)) -h $((size * 2)) "$root/assets/brand/coris-app-icon.svg" -o "$set_dir/icon_${size}x${size}@2x.png"
-  done
-  iconutil -c icns "$set_dir" -o "$app/Contents/Resources/Coris.icns"
-  icon_key="<key>CFBundleIconFile</key><string>Coris</string>"
-fi
+# App icon from the brand SVG (rsvg-convert: `brew install librsvg`).
+command -v rsvg-convert >/dev/null || { echo "rsvg-convert is missing: the app would have no icon" >&2; exit 1; }
+set_dir="$work/Coris.iconset"
+mkdir "$set_dir"
+for size in 16 32 128 256 512; do
+  rsvg-convert -w $size -h $size "$root/assets/brand/coris-app-icon.svg" -o "$set_dir/icon_${size}x${size}.png"
+  rsvg-convert -w $((size * 2)) -h $((size * 2)) "$root/assets/brand/coris-app-icon.svg" -o "$set_dir/icon_${size}x${size}@2x.png"
+done
+iconutil -c icns "$set_dir" -o "$app/Contents/Resources/Coris.icns"
 
 short_version=${version%%-*}
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -46,7 +43,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  $icon_key
+  <key>CFBundleIconFile</key><string>Coris</string>
 </dict>
 </plist>
 PLIST

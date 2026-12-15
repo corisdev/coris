@@ -76,7 +76,10 @@ layout. They share one `StateStore` (one SQLite connection, opened once in
 the window already showing a workspace, so a workspace is never open twice) and
 the agents' quota. The `open_window` table keeps the windows to reopen at start-up
 (workspace key, path, which one was focused); it is written when the last window
-closes and on Quit. A window is one workspace: an ordered list of folders (projects), as in a
+closes and on Quit. A window's size, position and state (`WindowPlacement`,
+`044-window-placement`) are kept in its workspace's layout, and the window
+closed last in the `last_window` table (schema 5); `coris_ui` opens a window
+there when a display still holds it. A window is one workspace: an ordered list of folders (projects), as in a
 VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 
 ```json

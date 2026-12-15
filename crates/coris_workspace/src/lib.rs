@@ -236,8 +236,49 @@ pub struct Layout {
     /// Dragged widths of the sessions and right sidebars (`003` US6).
     pub sessions_width: Option<f32>,
     pub right_width: Option<f32>,
+    /// Where the workspace's window was last (`044`).
+    pub window: Option<WindowPlacement>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Where a window was and how it was shown (`044`), to open it there again.
+/// The position is the one the platform reports for the display.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    /// Of the window when it is neither maximized nor full screen.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub mode: WindowMode,
+    /// The display's identifier, when the platform gives one.
+    #[serde(default)]
+    pub display: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowMode {
+    #[default]
+    Windowed,
+    Maximized,
+    Fullscreen,
+}
+
+impl WindowPlacement {
+    /// Whether the window can go back on a display with these bounds: it is
+    /// no larger than the display and its centre is on it.
+    pub fn fits(&self, x: f32, y: f32, width: f32, height: f32) -> bool {
+        let (cx, cy) = (self.x + self.width / 2., self.y + self.height / 2.);
+        self.width > 0.
+            && self.height > 0.
+            && self.width <= width
+            && self.height <= height
+            && (x..x + width).contains(&cx)
+            && (y..y + height).contains(&cy)
+    }
 }
 
 /// The widths a side panel can be dragged to (`003` FR-010), in pixels.
@@ -434,6 +475,39 @@ mod tests {
         ws.remove_folder(b_id);
         let c_id = ws.add_folder(c).unwrap();
         assert_ne!(b_id, c_id);
+    }
+
+    #[test]
+    fn a_placement_fits_a_display_that_holds_its_centre_and_its_size() {
+        let placement = WindowPlacement {
+            x: 100.,
+            y: 50.,
+            width: 1200.,
+            height: 800.,
+            mode: WindowMode::Windowed,
+            display: None,
+        };
+        assert!(placement.fits(0., 0., 1440., 900.));
+        // Partly off the display, the centre still on it.
+        assert!(placement.fits(600., 0., 1440., 900.));
+        // The display is smaller than the window, or elsewhere.
+        assert!(!placement.fits(0., 0., 1024., 768.));
+        assert!(!placement.fits(1440., 0., 1440., 900.));
+        let empty = WindowPlacement {
+            width: 0.,
+            ..placement.clone()
+        };
+        assert!(!empty.fits(0., 0., 1440., 900.));
+
+        // An old layout has no placement; a saved one comes back.
+        let old: Layout = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.window, None);
+        let layout = Layout {
+            window: Some(placement),
+            ..Layout::default()
+        };
+        let json = serde_json::to_string(&layout).unwrap();
+        assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), layout);
     }
 
     #[test]

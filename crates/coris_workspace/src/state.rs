@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
-use crate::{Layout, WorkspaceKey, canonical};
+use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS open_window (
   key      TEXT NOT NULL UNIQUE,
   path     TEXT NOT NULL,
   focused  INTEGER NOT NULL
+);
+-- Version 5: where the window closed last was, for a window with no
+-- workspace placement of its own (044).
+CREATE TABLE IF NOT EXISTS last_window (
+  id   INTEGER PRIMARY KEY CHECK (id = 0),
+  json TEXT NOT NULL
 );
 ";
 
@@ -295,6 +301,31 @@ impl StateStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Remembers where the window closed last was (`044`).
+    pub fn save_last_window(&self, placement: &WindowPlacement) -> Result<(), StateError> {
+        let json = serde_json::to_string(placement)?;
+        self.conn.execute(
+            "INSERT INTO last_window (id, json) VALUES (0, ?1)
+             ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    /// The placement saved by [`StateStore::save_last_window`]; one that no
+    /// longer parses counts as none.
+    pub fn last_window(&self) -> Result<Option<WindowPlacement>, StateError> {
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT json FROM last_window", [], |r| r.get(0))
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
     /// Saves one agent session of a workspace; the JSON is opaque here.
     pub fn save_session(
         &self,
@@ -413,7 +444,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         for table in [
             "recent",
             "layout",
@@ -421,6 +452,7 @@ mod tests {
             "agent_session",
             "palette_recent",
             "open_window",
+            "last_window",
         ] {
             store
                 .conn
@@ -512,6 +544,38 @@ mod tests {
         assert!(store.open_windows().unwrap().is_empty());
         store.save_open_windows(&[window("a", true)]).unwrap();
         assert_eq!(store.open_windows().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_last_window_round_trips_and_a_version_4_database_gains_it() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE trusted_folder (path TEXT PRIMARY KEY);
+                 INSERT INTO trusted_folder VALUES ('/kept');
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(!store.is_read_only());
+        assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
+        assert_eq!(store.last_window().unwrap(), None);
+        let mut placement = WindowPlacement {
+            x: 40.,
+            y: 60.,
+            width: 1200.,
+            height: 800.,
+            mode: crate::WindowMode::Maximized,
+            display: Some("a-display".into()),
+        };
+        store.save_last_window(&placement).unwrap();
+        assert_eq!(store.last_window().unwrap(), Some(placement.clone()));
+        placement.width = 900.;
+        placement.display = None;
+        store.save_last_window(&placement).unwrap();
+        assert_eq!(store.last_window().unwrap(), Some(placement));
     }
 
     #[test]

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Coris
+GenericName=Agent Development Environment
+Comment=Run and supervise AI coding agents
+Exec=coris %F
+Icon=dev.coris.Coris
+Terminal=false
+Categories=Development;IDE;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=dev.coris.Coris

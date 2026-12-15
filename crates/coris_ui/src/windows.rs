@@ -227,10 +227,14 @@ fn finish_quit(cx: &mut App) {
     if let Some(app) = cx.try_global::<AppState>() {
         let _ = app.state.save_open_windows(&open);
     }
-    for (_, shell) in Windows::shells(cx) {
+    // Front to back: the front window is the one closed last (`044`).
+    for (index, (_, shell)) in Windows::shells(cx).into_iter().enumerate() {
         shell.update(cx, |shell, cx| {
             shell.stop_agents(cx);
             shell.save_layout(cx);
+            if index == 0 {
+                shell.save_last_window();
+            }
         });
     }
     cx.quit();
