@@ -5,6 +5,15 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.3] - 2026-12-15
+
+### Features
+
+- **ui:** Window placement and the linux desktop entry (044) ([`2ac0e97`](https://github.com/corisdev/coris/commit/2ac0e977de896e5b824e4be1eed0d1239c7f76e1))
+
+### Bug fixes
+
+- **ui:** Build on linux ([`f2ae21d`](https://github.com/corisdev/coris/commit/f2ae21debfdc22f1f84f15f9de85bb1a242d4be1))
 ## [0.1.0-alpha.2] - 2026-12-15
 
 ### Features
