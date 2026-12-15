@@ -100,6 +100,54 @@ pub fn dot(token: u32, diameter: f32) -> Div {
         .bg(color(token))
 }
 
+/// `glyph` turning, once every 900 ms: a git call or a turn is running.
+pub fn spinning(glyph: Svg, id: &'static str) -> gpui_kit::AnyElement {
+    use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .child(gpui_kit::AnimationExt::with_animation(
+            glyph,
+            id,
+            gpui_kit::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+            |svg, delta| {
+                svg.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::percentage(
+                    delta,
+                )))
+            },
+        ))
+        .test_support()
+        .into_any_element()
+}
+
+/// A thin bar sliding along the bottom of its parent, which must be
+/// `relative`: VS Code's progress bar while a call runs.
+pub fn progress_bar(id: &'static str) -> gpui_kit::AnyElement {
+    use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+    div()
+        .id(id)
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(gpui_kit::px(2.))
+        .overflow_hidden()
+        .child(gpui_kit::AnimationExt::with_animation(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(gpui_kit::relative(0.3))
+                .bg(color(theme::PRIMARY)),
+            id,
+            gpui_kit::Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+            |bar, delta| bar.left(gpui_kit::relative(delta * 1.3 - 0.3)),
+        ))
+        .test_support()
+        .into_any_element()
+}
+
 /// A one-color icon from the asset source.
 pub fn icon(name: gpui_kit::assets::IconName, side: f32, token: u32) -> Svg {
     svg()

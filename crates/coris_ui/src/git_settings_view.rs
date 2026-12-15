@@ -927,15 +927,14 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(color(theme::SELECTED)))
                     .aria_label(tip)
-                    .child(icon(
-                        if running {
-                            IconName::LoaderCircle
-                        } else {
-                            glyph
-                        },
-                        theme::GIT_ACTION_ICON,
-                        tint,
-                    ))
+                    .child(if running {
+                        crate::widgets::spinning(
+                            icon(IconName::LoaderCircle, theme::GIT_ACTION_ICON, tint),
+                            "git-remote-spinner",
+                        )
+                    } else {
+                        icon(glyph, theme::GIT_ACTION_ICON, tint).into_any_element()
+                    })
                     .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             };
             let (fetch_name, prune_name, edit_remote, delete_name) =

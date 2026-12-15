@@ -18,7 +18,8 @@ use crate::widgets::{Fonts, dot};
 /// Settings tab is active: the file of the last settings write, if any; the
 /// bar then reads only "Settings" and where it was saved (`007` R7).
 /// `merge` is set while a merge tab is active: the repository's conflicted
-/// files and what is being merged (`032` US1.16).
+/// files and what is being merged (`032` US1.16). `git_remote` says what a
+/// running call to a remote does, with a turning sync icon (`042`).
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     position: Option<(u32, u32)>,
@@ -27,6 +28,7 @@ pub fn render(
     merge: Option<(usize, String)>,
     pane_branches: Option<[Option<String>; 2]>,
     settings: Option<Option<String>>,
+    git_remote: Option<String>,
     agents: &gpui_kit::Entity<crate::agent_sessions::AgentSessions>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -148,6 +150,24 @@ pub fn render(
                 .child(warnings.to_string()),
         )
         .child(div().flex_1())
+        .children(git_remote.map(|text| {
+            div()
+                .id("status-git-remote")
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_4))
+                .aria_label(text.clone())
+                .child(crate::widgets::spinning(
+                    crate::icons::codicon(
+                        crate::icons::Codicon::Sync,
+                        theme::ICON_SIZE_SMALL,
+                        theme::MUTED,
+                    ),
+                    "status-git-spinner",
+                ))
+                .child(text)
+                .test_support()
+        }))
         .when(split, |bar| {
             bar.child(
                 div()

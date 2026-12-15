@@ -148,12 +148,51 @@ pub struct RepoBlock {
     pub draft: Option<Entity<InputState>>,
     /// A git call is running; the block's actions wait for it.
     pub busy: bool,
-    /// The running call is a fetch: the graph's Fetch button shows it.
-    pub fetching: bool,
-    /// The running call is a sync: its button spins.
-    pub syncing: bool,
+    /// What the running call is, for the buttons that show it.
+    pub running: Option<Running>,
     /// The last failure, shown in the error dialog.
     pub error: Option<GitError>,
+}
+
+/// The call a block is running, as its buttons and the status bar show it
+/// (`042`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Running {
+    Commit,
+    Sync,
+    /// Push Branch or Publish Branch, of this branch.
+    Push(String),
+    Fetch,
+    FetchRemote(String),
+    PruneRemote(String),
+    /// A call that stays in the repository.
+    Local,
+}
+
+impl Running {
+    fn of(op: &Op) -> Self {
+        match op {
+            Op::Commit(_) => Running::Commit,
+            Op::Sync => Running::Sync,
+            Op::PushBranch(name) => Running::Push(name.clone()),
+            Op::Fetch => Running::Fetch,
+            Op::Config(ConfigOp::FetchRemote(name)) => Running::FetchRemote(name.clone()),
+            Op::Config(ConfigOp::PruneRemote(name)) => Running::PruneRemote(name.clone()),
+            _ => Running::Local,
+        }
+    }
+
+    /// What a call to a remote says while it runs; `None` for a local one.
+    pub fn remote_label(&self) -> Option<String> {
+        match self {
+            Running::Sync => Some("Synchronizing Changes\u{2026}".to_owned()),
+            Running::Push(name) => Some(format!("Pushing {name}\u{2026}")),
+            Running::Fetch => Some("Fetching\u{2026}".to_owned()),
+            Running::FetchRemote(name) => Some(format!("Fetching {name}\u{2026}")),
+            Running::PruneRemote(name) => Some(format!("Pruning {name}\u{2026}")),
+            Running::Commit | Running::Local => None,
+        }
+    }
 }
 
 pub struct GitPanel {
@@ -565,8 +604,7 @@ fn block(name: String, source: Source) -> RepoBlock {
         expanded: source.expanded.unwrap_or(false),
         draft: None,
         busy: false,
-        fetching: false,
-        syncing: false,
+        running: None,
         error: None,
     }
 }
@@ -776,8 +814,7 @@ impl GitPanel {
         }
         let block = &mut self.repos[ix];
         block.busy = true;
-        block.fetching = op == Op::Fetch;
-        block.syncing = op == Op::Sync;
+        block.running = Some(Running::of(&op));
         block.stale = false;
         block.error = None;
         cx.notify();
@@ -823,8 +860,7 @@ impl GitPanel {
     ) {
         let block = &mut self.repos[ix];
         block.busy = false;
-        block.fetching = false;
-        block.syncing = false;
+        block.running = None;
         // A failed call leaves the files as they were, but the status read
         // after it is still the truth.
         if let Ok(status) = outcome.status.clone() {
@@ -1566,7 +1602,14 @@ impl GitPanel {
     fn render_block(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let block = &self.repos[ix];
         let name = block.name.clone();
-        let mut out = div().flex().flex_col().child(self.render_header(ix, cx));
+        // VS Code's progress bar under the header while a call runs (`042`).
+        let header = div()
+            .relative()
+            .child(self.render_header(ix, cx))
+            .when(block.busy, |header| {
+                header.child(crate::widgets::progress_bar("repo-progress"))
+            });
+        let mut out = div().flex().flex_col().child(header);
         // As in VS Code, an open block always has its commit field; the
         // groups show only when something changed.
         if block.expanded
@@ -1709,20 +1752,10 @@ impl GitPanel {
         );
         let reason = sync_tooltip(status);
         let counts = sync_counts(block);
-        let syncing = block.syncing;
+        let syncing = block.running == Some(Running::Sync);
         let glyph = codicon(Codicon::Sync, theme::BRANCH_ICON_SIZE, theme::MUTED);
         let glyph = if syncing {
-            gpui_kit::AnimationExt::with_animation(
-                glyph,
-                "sync-spinner",
-                gpui_kit::Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                |svg, delta| {
-                    svg.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::percentage(
-                        delta,
-                    )))
-                },
-            )
-            .into_any_element()
+            crate::widgets::spinning(glyph, "sync-spinner")
         } else {
             glyph.into_any_element()
         };
@@ -1770,10 +1803,11 @@ impl GitPanel {
                 .opacity(theme::DISABLED_OPACITY)
                 .aria_description(reason),
         };
-        let can_commit = matches!(
-            coris_git::commit_action(status, None),
-            CommitAction::Commit { .. }
-        );
+        let can_commit = !block.busy
+            && matches!(
+                coris_git::commit_action(status, None),
+                CommitAction::Commit { .. }
+            );
         let commit = sidebar::action(format!("repo-commit-{name}"), "Commit", Codicon::Check);
         let commit = if can_commit {
             commit.on_click(
@@ -1810,6 +1844,29 @@ impl GitPanel {
             CommitAction::Publish => Codicon::CloudUpload,
             CommitAction::Sync { .. } => Codicon::Sync,
             _ => Codicon::Check,
+        };
+        // While a call runs the button waits; its own call spins in it
+        // and says what it does (`042`).
+        let enabled = action.enabled() && !block.busy;
+        let running = match &block.running {
+            Some(Running::Commit) => Some("Committing\u{2026}".to_owned()),
+            Some(Running::Push(_)) if action == CommitAction::Publish => {
+                Some("Publishing Branch\u{2026}".to_owned())
+            }
+            Some(other) => other.remote_label(),
+            None => None,
+        };
+        let label = running.clone().unwrap_or_else(|| action.label());
+        let glyph = match running {
+            Some(_) => crate::widgets::spinning(
+                codicon(
+                    Codicon::Loading,
+                    theme::ICON_SIZE_SMALL,
+                    theme::BUTTON_FOREGROUND,
+                ),
+                "commit-spinner",
+            ),
+            None => small_icon(glyph, theme::BUTTON_FOREGROUND).into_any_element(),
         };
         let mut field = div()
             .id(id(format!("commit-field-{name}")))
@@ -1858,9 +1915,7 @@ impl GitPanel {
             .text_color(color(theme::BUTTON_FOREGROUND))
             .text_size(size(theme::TEXT_TAB))
             .font_weight(FontWeight::MEDIUM)
-            .when(!action.enabled(), |this| {
-                this.opacity(theme::DISABLED_OPACITY)
-            })
+            .when(!enabled, |this| this.opacity(theme::DISABLED_OPACITY))
             .child(
                 div()
                     .id(id(format!("commit-{name}")))
@@ -1869,19 +1924,19 @@ impl GitPanel {
                     .items_center()
                     .justify_center()
                     .gap(size(theme::SPACE_6))
-                    .when(action.enabled(), |this| {
+                    .when(enabled, |this| {
                         this.cursor_pointer()
                             .hover(|s| s.bg(color(theme::BUTTON_HOVER)))
                     })
                     .role(Role::Button)
-                    .aria_label(action.label())
-                    .child(small_icon(glyph, theme::BUTTON_FOREGROUND))
-                    .child(action.label())
+                    .aria_label(label.clone())
+                    .child(glyph)
+                    .child(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.primary(ix, window, cx)
                     }))
                     .test_support()
-                    .a11y_disabled(!action.enabled()),
+                    .a11y_disabled(!enabled),
             )
             .child(
                 div()
@@ -3017,7 +3072,16 @@ pub(crate) mod tests {
         let button = with(cx, window, |w, _| w.find("commit-x"));
         assert_eq!(button.label(), Some("Publish Branch"));
         assert_ne!(button.disabled(), Some(true));
-        click(cx, window, "commit-x");
+        assert!(!present(cx, window, "repo-progress"));
+        // Pressed, the push still running: the button spins, waits and says
+        // so, and the progress bar runs under the header (`042`).
+        with(cx, window, |w, cx| w.click("commit-x", cx));
+        let button = with(cx, window, |w, _| w.find("commit-x"));
+        assert_eq!(button.label(), Some("Publishing Branch\u{2026}"));
+        assert_eq!(button.disabled(), Some(true));
+        assert!(present(cx, window, "repo-progress"));
+        cx.run_until_parked();
+        assert!(!present(cx, window, "repo-progress"));
         assert!(!present(cx, window, "dialog"));
         assert_eq!(
             git(&work, &["rev-parse", "--abbrev-ref", "main@{upstream}"]),
@@ -3030,7 +3094,12 @@ pub(crate) mod tests {
         git(&work, &["commit", "-q", "--allow-empty", "-m", "second"]);
         click(cx, window, "git-refresh");
         assert_eq!(label(cx, window, "commit-x"), "Sync Changes 1\u{2191}");
-        click(cx, window, "commit-x");
+        with(cx, window, |w, cx| w.click("commit-x", cx));
+        assert_eq!(
+            label(cx, window, "commit-x"),
+            "Synchronizing Changes\u{2026}"
+        );
+        cx.run_until_parked();
         assert!(!present(cx, window, "dialog"));
         assert_eq!(
             git(&origin, &["rev-parse", "main"]),
