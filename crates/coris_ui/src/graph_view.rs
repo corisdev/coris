@@ -2502,34 +2502,41 @@ impl Shell {
                     .test_support(),
             )
             .child(
-                strip_button(
-                    "graph-fetch",
-                    (!fetching).then_some(IconName::Cloud),
-                    fetching,
-                )
-                // Fetching: the loader turns (`042`).
-                .when(fetching, |this| {
-                    this.child(crate::widgets::spinning(
-                        icon(IconName::LoaderCircle, theme::ICON_SIZE, theme::PRIMARY),
-                        "graph-fetch-spinner",
-                    ))
-                })
-                .tooltip(move |window, cx| {
-                    Tooltip::new(if fetching {
-                        "Fetching\u{2026}"
-                    } else {
-                        "Fetch from remotes"
+                strip_button("graph-fetch", Some(IconName::CloudDownload), fetching)
+                    .relative()
+                    // Fetching: a small loader turns at the corner (`042`).
+                    .when(fetching, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .right(px(1.))
+                                .bottom(px(1.))
+                                .rounded_full()
+                                .bg(color(theme::BACKGROUND))
+                                .child(crate::widgets::spinning(
+                                    icon(
+                                        IconName::LoaderCircle,
+                                        theme::ICON_SIZE_SMALL - 4.,
+                                        theme::PRIMARY,
+                                    ),
+                                    "graph-fetch-spinner",
+                                )),
+                        )
                     })
-                    .build(window, cx)
-                })
-                .when(!fetching, |this| {
-                    this.on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if fetching {
+                            "Fetching\u{2026}"
+                        } else {
+                            "Fetch from remotes"
+                        })
+                        .build(window, cx)
+                    })
+                    .when(!fetching, |this| {
+                        this.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.graph_fetch(window, cx)
-                        }),
-                    )
-                })
-                .test_support(),
+                        }))
+                    })
+                    .test_support(),
             )
             .child(
                 strip_button("graph-refresh", Some(IconName::RefreshCw), false)

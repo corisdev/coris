@@ -408,6 +408,7 @@ impl Shell {
                     "diff-menu-annotations-open",
                     "File Annotations",
                     menu.sub == Some(Submenu::Annotations),
+                    crate::title_menu::Side::Left,
                     annotations,
                 )
                 .on_click(cx.listener(open_sub(Submenu::Annotations)))
@@ -433,6 +434,7 @@ impl Shell {
                     "diff-menu-view-open",
                     "Diff View",
                     menu.sub == Some(Submenu::View),
+                    crate::title_menu::Side::Left,
                     view,
                 )
                 .on_click(cx.listener(open_sub(Submenu::View)))

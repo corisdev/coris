@@ -187,6 +187,11 @@ impl Shell {
             .update(cx, |editors, cx| editors.show(id, window, cx));
         self.select_center(CenterTab::File(id), cx);
         self.scroll_to_tab(CenterTab::File(id), cx);
+        // The Explorer opens the folders down to the file and scrolls to it,
+        // as VS Code's `explorer.autoReveal` (`043`).
+        if let Some(path) = self.editors.read(cx).doc(id).map(|d| d.path.clone()) {
+            self.files.update(cx, |files, cx| files.reveal(&path, cx));
+        }
         self.sync_doc_watches(cx);
         self.save_layout(cx);
     }

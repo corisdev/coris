@@ -255,7 +255,7 @@ pub enum ComposerMenu {
 }
 
 /// A size for a chip: "480 B", "12.3 KB", "1.5 MB".
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
         1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.),

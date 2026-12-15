@@ -803,7 +803,9 @@ mod tests {
         });
         cx.update(|cx| assert_eq!(o.shell.read(cx).right, crate::RightTab::Changes));
         click(cx, o.window, "right-tab-Files");
+        // The open file is revealed; the other folders stay closed (`043`).
         assert!(present(cx, o.window, "files-row-proj-src/routes/orders.rs"));
+        assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
         cx.update(|cx| {
             let files = o.shell.read(cx).files.read(cx);
             assert_eq!(
@@ -812,14 +814,40 @@ mod tests {
             );
         });
 
-        // A directory that is gone is dropped; the rest is restored.
+        // With the file gone, nothing is revealed: every folder is closed.
         std::fs::remove_dir_all(o.proj().join("src/routes")).unwrap();
         let proj = o.proj();
         with_shell(cx, &o, |s, w, cx| {
             s.open_workspace(Workspace::single(proj.clone()), w, cx)
         });
-        assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
+        assert!(present(cx, o.window, "files-row-proj-src"));
+        assert!(!present(cx, o.window, "files-row-proj-src/main.rs"));
         assert!(!present(cx, o.window, "files-row-proj-src/routes"));
+    }
+
+    /// A file opened from anywhere opens the Explorer's folders down to it
+    /// and selects it (`043`).
+    #[gpui_kit::test]
+    fn opening_a_file_reveals_it_in_the_explorer(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            write(proj, "src/routes/orders.rs", "");
+            write(proj, "docs/a.md", "");
+        });
+        assert!(!present(cx, o.window, "files-row-proj-src/routes"));
+        let path = o.proj().join("src/routes/orders.rs");
+        with_shell(cx, &o, |s, w, cx| s.open_file(path.clone(), w, cx));
+        assert!(present(cx, o.window, "files-row-proj-src/routes/orders.rs"));
+        assert!(
+            !present(cx, o.window, "files-row-proj-docs/a.md"),
+            "untouched"
+        );
+        let proj = o.proj();
+        cx.update(|cx| {
+            assert_eq!(
+                o.shell.read(cx).files.read(cx).selected(),
+                Some((proj.as_path(), Path::new("src/routes/orders.rs")))
+            )
+        });
     }
 
     #[gpui_kit::test]

@@ -554,7 +554,7 @@ mod tests {
     use super::*;
     use crate::CenterTab;
     use crate::files::tests::{Opened, open_proj, write};
-    use crate::git_panel::tests::{present, with};
+    use crate::git_panel::tests::{click, present, with};
     use coris_workspace::menu::MENUS;
     use gpui_kit::{Action, Focusable as _, OwnedMenu, OwnedMenuItem, TestAppContext};
 
@@ -776,8 +776,80 @@ mod tests {
                 matches!(&folders.items[..], [OwnedMenuItem::Action { name, .. }] if name == "proj")
             );
         });
-        // The title bar draws no menu.
-        assert!(!present(cx, o.window, "menu-bar"));
+        // The title bar draws the menus only where the platform shows none
+        // (`043`).
+        assert_eq!(
+            present(cx, o.window, "menu-bar"),
+            crate::menu_bar::in_window()
+        );
+    }
+
+    /// Linux and Windows: the title bar's menu bar opens the platform's
+    /// menus, runs an item and opens a submenu; Esc closes it (`043`).
+    #[gpui_kit::test]
+    fn the_menu_bar_opens_the_menus_and_runs_their_items(cx: &mut TestAppContext) {
+        let o = open_proj(cx, project);
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                s.in_window_menus = true;
+                cx.notify()
+            })
+        });
+        for name in [
+            "File",
+            "Edit",
+            "Selection",
+            "View",
+            "Go",
+            "Session",
+            "Git",
+            "Terminal",
+            "Help",
+        ] {
+            assert!(present(cx, o.window, &format!("menu-bar-{name}")), "{name}");
+        }
+        let index_of = |cx: &mut TestAppContext, menu: usize, label: &str| {
+            cx.update(|cx| {
+                let state = o.shell.read(cx).menu_state();
+                build(Platform::Other, &state, cx)[menu]
+                    .items
+                    .iter()
+                    .position(|i| match i {
+                        MenuItem::Action { name, .. } => name == label,
+                        MenuItem::Submenu(m) => m.name == label,
+                        _ => false,
+                    })
+                    .unwrap()
+            })
+        };
+
+        // View › Search shows the Search tab and closes the menu.
+        click(cx, o.window, "menu-bar-View");
+        assert!(present(cx, o.window, "menu-bar-list"));
+        let search = index_of(cx, 3, "Search");
+        click(cx, o.window, &format!("menu-3-{search}"));
+        assert!(!present(cx, o.window, "menu-bar-list"));
+        assert!(cx.update(|cx| o.shell.read(cx).right == RightTab::Search));
+
+        // View › Appearance › Right Sidebar hides it.
+        click(cx, o.window, "menu-bar-View");
+        let appearance = index_of(cx, 3, "Appearance");
+        click(cx, o.window, &format!("menu-3-{appearance}"));
+        assert!(present(cx, o.window, "menu-bar-sublist"));
+        click(cx, o.window, "menu-sub-1");
+        assert!(cx.update(|cx| o.shell.read(cx).right_hidden));
+
+        // Esc closes an open menu; a click on its name too.
+        click(cx, o.window, "menu-bar-File");
+        assert!(present(cx, o.window, "menu-bar-list"));
+        with(cx, o.window, |w, cx| {
+            gpui_kit::test::TestWindowExt::press(w, "escape", cx)
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "menu-bar-list"));
+        click(cx, o.window, "menu-bar-File");
+        click(cx, o.window, "menu-bar-File");
+        assert!(!present(cx, o.window, "menu-bar-list"));
     }
 
     /// Items act only while they can; the others never (T018).

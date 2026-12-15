@@ -1411,7 +1411,11 @@ fn binding_of(
 }
 
 /// The key binding of a built action, as [`binding_of`] reads it.
-fn binding_of_action(window: &Window, action: &dyn Action, context: &Option<KeyContext>) -> String {
+pub(crate) fn binding_of_action(
+    window: &Window,
+    action: &dyn Action,
+    context: &Option<KeyContext>,
+) -> String {
     context
         .clone()
         .and_then(|context| {

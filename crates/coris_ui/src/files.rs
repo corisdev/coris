@@ -571,35 +571,16 @@ impl FilesPanel {
         Some((&view.root, rel))
     }
 
-    /// The expanded directories and the selection, for the saved layout.
+    /// The selection, for the saved layout. The folders are not kept: a
+    /// workspace opens with every folder closed (`043`).
     pub fn save_into(&self, layout: &mut Layout) {
-        layout.expanded = self
-            .projects
-            .iter()
-            .flat_map(|v| {
-                v.tree
-                    .expanded_dirs()
-                    .filter(|rel| !rel.as_os_str().is_empty())
-                    .map(|rel| (v.root.to_string_lossy().into_owned(), rel.to_path_buf()))
-            })
-            .collect();
         layout.selected = self
             .selected()
             .map(|(root, rel)| (root.to_string_lossy().into_owned(), rel.to_path_buf()));
     }
 
-    /// Opens the directories of a saved layout and selects its entry. What
-    /// no longer exists is dropped.
+    /// Selects the entry of a saved layout, when it still exists.
     pub fn restore(&mut self, layout: &Layout, cx: &mut Context<Self>) {
-        for (root, rel) in &layout.expanded {
-            let Some(ix) = self.projects.iter().position(|v| v.root == Path::new(root)) else {
-                continue;
-            };
-            if self.projects[ix].abs(rel).is_dir() && self.projects[ix].tree.expand(rel) {
-                self.read(ix, rel.clone(), cx);
-            }
-            self.sync_watches(ix);
-        }
         if let Some((root, rel)) = &layout.selected
             && let Some(view) = self.projects.iter().find(|v| v.root == Path::new(root))
             && view.abs(rel).exists()

@@ -140,9 +140,13 @@ is empty. Opening the quick pick starts nothing.
 
 ### Menus
 
-The application menus (`035-menu-bar`) are the operating system's: the
-macOS menu bar, after a Coris menu. Linux and Windows draw none; the palette
-holds the same commands. Nothing is drawn in the title bar.
+The application menus (`035-menu-bar`) are the operating system's on
+macOS: the system menu bar, after a Coris menu. Linux and Windows show no
+menus of their own, so there the title bar draws them (`043`,
+`coris_ui::menu_bar`, as VS Code's custom title bar): the same `gpui::Menu`
+list handed to the platform, each item enabled while its action has a
+handler on the focus path, with the keymap's keys. The palette holds the
+same commands everywhere.
 
 - `coris_workspace::menu` is the table: the nine menus, each item a label,
   a GPUI action name as a string and the spec that owns it. `for_platform`

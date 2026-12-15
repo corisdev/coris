@@ -92,6 +92,8 @@ pub struct StartSession {
     pub workdir: SessionWorkdir,
     pub run_mode: RunMode,
     pub task: String,
+    /// Pasted into the draft; sent with the task (`043`).
+    pub attachments: Vec<coris_agent::Attachment>,
 }
 
 /// One session as the window shows it.
@@ -408,6 +410,13 @@ impl SessionView {
     }
 }
 
+/// See [`AgentSessions::warm_up`].
+struct Warm {
+    agent_id: String,
+    folder: PathBuf,
+    id: SessionId,
+}
+
 pub struct AgentSessions {
     /// Folder-relative files per folder, listed for the "@" menu.
     pub mention_files: HashMap<PathBuf, Vec<String>>,
@@ -419,6 +428,12 @@ pub struct AgentSessions {
     env: Vec<(OsString, OsString)>,
     agents_dir: PathBuf,
     pub(crate) processes: HashMap<String, (AgentProcess, u64)>,
+    /// A session opened while a draft is shown, only to read the commands
+    /// and skills its agent offers in the folder; no prompt goes to it
+    /// (`043`).
+    warm: Option<Warm>,
+    /// The commands warm sessions read, by agent and folder.
+    warm_commands: HashMap<(String, PathBuf), Vec<coris_agent::SlashCommand>>,
     generation: u64,
     /// Agents whose process has been starting for more than 20 s.
     pub still_starting: BTreeSet<String>,
@@ -463,6 +478,8 @@ impl AgentSessions {
             env,
             agents_dir,
             processes: HashMap::new(),
+            warm: None,
+            warm_commands: HashMap::new(),
             mention_files: HashMap::new(),
             mention_walking: BTreeSet::new(),
             generation: 0,
@@ -724,8 +741,17 @@ impl AgentSessions {
                 self.send_policy(&session.info);
             }
             let task = start.task.trim();
-            if !task.is_empty() {
-                process.prompt(&id, task.into());
+            if !task.is_empty() || !start.attachments.is_empty() {
+                // Files are read now, as at a Send (`043`).
+                let mut attachments = start.attachments;
+                for attachment in &mut attachments {
+                    coris_agent::read_attachment(attachment);
+                }
+                let message = OutgoingMessage {
+                    attachments,
+                    ..OutgoingMessage::text(task)
+                };
+                process.prompt(&id, message);
             }
         }
         self.dirty.insert(id.clone());
@@ -781,6 +807,50 @@ impl AgentSessions {
     }
 
     /// Starts the agent's process unless it runs.
+    /// A draft shows `agent_id` in `folder`: the agent starts and opens a
+    /// session there without a prompt, so its commands and skills are
+    /// listed before the first message, and that message starts sooner
+    /// (`043`).
+    pub fn warm_up(&mut self, agent_id: &str, folder: &Path, cx: &mut Context<Self>) {
+        if self
+            .warm
+            .as_ref()
+            .is_some_and(|w| w.agent_id == agent_id && w.folder == folder)
+        {
+            return;
+        }
+        self.cool_down();
+        if self.ensure_process(agent_id, folder, cx).is_err() {
+            return;
+        }
+        let id = SessionId::new();
+        self.processes[agent_id]
+            .0
+            .open(id.clone(), folder.to_path_buf(), None);
+        self.warm = Some(Warm {
+            agent_id: agent_id.to_owned(),
+            folder: folder.to_path_buf(),
+            id,
+        });
+    }
+
+    /// The draft is gone: its warm session closes; the agent process stays
+    /// for the sessions to come.
+    pub fn cool_down(&mut self) {
+        if let Some(warm) = self.warm.take()
+            && let Some((process, _)) = self.processes.get(&warm.agent_id)
+        {
+            process.close(&warm.id);
+        }
+    }
+
+    /// The commands a warm session of `agent_id` in `folder` read.
+    pub fn warm_commands(&self, agent_id: &str, folder: &Path) -> &[coris_agent::SlashCommand] {
+        self.warm_commands
+            .get(&(agent_id.to_owned(), folder.to_path_buf()))
+            .map_or(&[], Vec::as_slice)
+    }
+
     fn ensure_process(
         &mut self,
         agent_id: &str,
@@ -909,6 +979,14 @@ impl AgentSessions {
         cx: &mut Context<Self>,
     ) {
         if self.side_event(id, &event) || self.resolver_event(id, &event, cx) {
+            return;
+        }
+        if let Some(warm) = self.warm.as_ref().filter(|w| w.id == *id) {
+            if let SessionEvent::Commands(commands) = event {
+                let key = (warm.agent_id.clone(), warm.folder.clone());
+                self.warm_commands.insert(key, commands);
+                cx.notify();
+            }
             return;
         }
         // A side chat stays out of alerts and saving (`029` R2).
@@ -3115,7 +3193,8 @@ impl crate::Shell {
 
     /// Opens the new session draft (`027` US1b), or brings back the one
     /// already open, with `folder` chosen when given. Nothing is created
-    /// on disk and no adapter starts (FR-025).
+    /// on disk; in a trusted folder the agent starts early to list its
+    /// commands and skills (`043`, in place of `027` FR-025).
     pub(crate) fn open_draft(
         &mut self,
         folder: Option<std::path::PathBuf>,
@@ -3136,7 +3215,16 @@ impl crate::Shell {
                         shell, cards, folders, 0, settings, window, cx,
                     )
                 });
-                cx.observe(&draft, |_, _, cx| cx.notify()).detach();
+                cx.observe(&draft, |this, _, cx| {
+                    this.warm_draft(cx);
+                    cx.notify()
+                })
+                .detach();
+                // The commands the warm session reads show in the draft.
+                let agents = self.agents.clone();
+                draft.update(cx, |_, cx| {
+                    cx.observe(&agents, |_, _, cx| cx.notify()).detach()
+                });
                 self.draft = Some(draft.clone());
                 draft
             }
@@ -3150,6 +3238,7 @@ impl crate::Shell {
                 }
             });
         }
+        self.warm_draft(cx);
         self.agents.update(cx, |a, cx| a.set_selected(None, cx));
         self.session_menu = None;
         self.select_center(crate::CenterTab::Chat, cx);
@@ -3161,7 +3250,24 @@ impl crate::Shell {
     /// Discards the draft without a question: nothing was created (US1b.11).
     pub(crate) fn close_draft(&mut self, cx: &mut Context<Self>) {
         self.draft = None;
+        self.agents.update(cx, |a, _| a.cool_down());
         cx.notify();
+    }
+
+    /// Starts the draft's agent in its folder, only a trusted one: an
+    /// agent's start runs the folder's own setup, such as its hooks (`043`).
+    fn warm_draft(&mut self, cx: &mut Context<Self>) {
+        let Some((agent, folder)) = self.draft.as_ref().and_then(|d| d.read(cx).warm_target())
+        else {
+            self.agents.update(cx, |a, _| a.cool_down());
+            return;
+        };
+        if self.state.is_trusted(&folder).unwrap_or(false) {
+            self.agents
+                .update(cx, |a, cx| a.warm_up(&agent, &folder, cx));
+        } else {
+            self.agents.update(cx, |a, _| a.cool_down());
+        }
     }
 
     /// The draft shows in the Chat tab while no session is selected.
@@ -3341,6 +3447,7 @@ impl crate::Shell {
             workdir: workdir.clone(),
             run_mode,
             task: request.task.clone(),
+            attachments: request.attachments.clone(),
         };
         let result = self
             .agents
@@ -3348,6 +3455,8 @@ impl crate::Shell {
         match result {
             Ok(id) => {
                 self.draft = None;
+                // The session has its own now; the agent process stays.
+                self.agents.update(cx, |a, _| a.cool_down());
                 self.select_center(crate::CenterTab::Chat, cx);
                 // The draft's composer is gone: typing goes on in the chat.
                 let composer = self
@@ -5284,6 +5393,52 @@ pub(crate) mod window_tests {
         assert_eq!(text(cx), "");
     }
 
+    /// In a trusted folder the draft starts its agent without a prompt, so
+    /// a slash lists the commands and skills it offers there before the
+    /// first message; an untrusted folder starts nothing (`043`).
+    #[gpui_kit::test]
+    fn the_draft_starts_its_agent_early_for_the_commands(cx: &mut TestAppContext) {
+        let mut script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        script.before_new = vec![Step::Commands(vec![
+            ("review".into(), "Review the changes".into(), None),
+            ("speckit-plan".into(), "Plan a feature".into(), None),
+        ])];
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        pick(cx, &o, "draft-where", "draft-where-folder");
+        wait_until(cx, "the warm session's commands", |cx| {
+            let shell = o.shell.read_with(cx, |s, _| s.agents.clone());
+            let root = o.proj();
+            shell.read_with(cx, |a, _| !a.warm_commands("fake", &root).is_empty())
+        });
+        type_task(cx, o.window, "/");
+        assert!(present(cx, o.window, "commands-menu"));
+        assert!(present(cx, o.window, "command-1"));
+        assert!(
+            !log.calls().iter().any(|c| c.starts_with("session/prompt")),
+            "no token spent before the first message"
+        );
+        assert!(cx.update(|cx| o.shell.read(cx).agents.read(cx).sessions().is_empty()));
+
+        // Untrusted: closing the draft and opening it again starts nothing.
+        click(cx, o.window, "draft-close");
+        let opened = log.calls().iter().filter(|c| *c == "session/new").count();
+        cx.update(|cx| {
+            o.shell.update(cx, |s, _| {
+                let root = s.workspace.projects[0].root.clone();
+                s.state.set_trusted(&root, false).unwrap();
+            })
+        });
+        click(cx, o.window, "new-session");
+        cx.run_until_parked();
+        assert_eq!(
+            log.calls().iter().filter(|c| *c == "session/new").count(),
+            opened
+        );
+    }
+
     /// A new session's draft has no agent running yet: a slash lists what
     /// the same agent last offered in the same folder.
     #[gpui_kit::test]
@@ -7021,6 +7176,52 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "attachment-0"));
         let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
         assert!(present(cx, o.window, &format!("sent-attachment-{user}-0")));
+    }
+
+    /// An image pasted into the new session's draft attaches to it and goes
+    /// with the first message (`043`).
+    #[gpui_kit::test]
+    fn an_image_pastes_into_the_draft_and_goes_with_the_task(cx: &mut TestAppContext) {
+        use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+        let mut script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        script.image = true;
+        let o = open_with(cx, script, "", |_| {});
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        pick(cx, &o, "draft-where", "draft-where-folder");
+        let draft = cx.update(|cx| o.shell.read(cx).draft.clone().expect("a draft"));
+        with(cx, o.window, |w, cx| {
+            let focus = gpui_kit::Focusable::focus_handle(draft.read(cx).task.read(cx), cx);
+            w.focus(&focus, cx)
+        });
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem {
+                entries: vec![ClipboardEntry::Image(Image::from_bytes(
+                    ImageFormat::Png,
+                    vec![0x89, b'P', b'N', b'G'],
+                ))],
+            })
+        });
+        with(cx, o.window, |w, cx| w.press("cmd-v", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "draft-attachment-0"));
+        click(cx, o.window, "draft-attachment-remove-0");
+        assert!(!present(cx, o.window, "draft-attachment-0"));
+        with(cx, o.window, |w, cx| w.press("cmd-v", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "draft-attachment-0"));
+
+        type_task(cx, o.window, "what is this");
+        send_draft(cx, &o);
+        wait_until(cx, "the draft to become a session", |cx| {
+            !present(cx, o.window, "new-session-draft")
+        });
+        let id = selected(cx, &o);
+        wait_until(cx, "the message with its image", |cx| {
+            entries(cx, &o, &id)
+                .iter()
+                .any(|e| matches!(e, Entry::User { message, .. } if message.attachments.len() == 1))
+        });
     }
 
     #[gpui_kit::test]
