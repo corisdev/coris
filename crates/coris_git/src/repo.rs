@@ -406,6 +406,29 @@ impl GitRepository {
         )
     }
 
+    /// `git merge --no-ff` of `rev`, whose commit is `oid`. A conflict is
+    /// aborted and returned as `MergeConflict`.
+    fn merge(&self, oid: git2::Oid, rev: &str) -> Result<(), GitError> {
+        let repo = self.repo()?;
+        let head =
+            repo.head().ok().and_then(|h| h.target()).ok_or_else(|| {
+                GitError::Command("fatal: HEAD has no commit to merge into".into())
+            })?;
+        if head == oid || repo.graph_descendant_of(head, oid).map_err(git_error)? {
+            return Err(GitError::AlreadyMerged);
+        }
+        let merge_head = repo.path().join("MERGE_HEAD");
+        let started_before = merge_head.exists();
+        match self.run_git(&["merge", "--no-ff", "--no-edit", rev], None) {
+            Ok(_) => Ok(()),
+            Err(GitError::Command(output)) if !started_before && merge_head.exists() => {
+                let _ = self.run_git(&["merge", "--abort"], None);
+                Err(GitError::MergeConflict(output))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn has_conflicts(&self) -> Result<bool, GitError> {
         let repo = self.repo()?;
         let index = repo.index().map_err(git_error)?;
@@ -712,25 +735,8 @@ impl Repository for GitRepository {
     }
 
     fn merge_commit(&self, id: &CommitId) -> Result<(), GitError> {
-        let repo = self.repo()?;
         let oid = git2::Oid::from_str(&id.0).map_err(git_error)?;
-        let head =
-            repo.head().ok().and_then(|h| h.target()).ok_or_else(|| {
-                GitError::Command("fatal: HEAD has no commit to merge into".into())
-            })?;
-        if head == oid || repo.graph_descendant_of(head, oid).map_err(git_error)? {
-            return Err(GitError::AlreadyMerged);
-        }
-        let merge_head = repo.path().join("MERGE_HEAD");
-        let started_before = merge_head.exists();
-        match self.run_git(&["merge", "--no-ff", "--no-edit", id.0.as_str()], None) {
-            Ok(_) => Ok(()),
-            Err(GitError::Command(output)) if !started_before && merge_head.exists() => {
-                let _ = self.run_git(&["merge", "--abort"], None);
-                Err(GitError::MergeConflict(output))
-            }
-            Err(error) => Err(error),
-        }
+        self.merge(oid, &id.0)
     }
 
     fn reset(&self, id: &CommitId, mode: ResetMode) -> Result<(), GitError> {
@@ -1034,6 +1040,98 @@ impl Repository for GitRepository {
             path.as_os_str(),
         ];
         self.run_git(&args, None).map(drop)
+    }
+
+    fn rename_branch(&self, old: &str, new: &str) -> Result<(), GitError> {
+        branch::is_valid_branch_name(new)?;
+        self.run_git(&["branch", "-m", "--", old, new], None)
+            .map(drop)
+    }
+
+    fn delete_branch(&self, name: &str, force: bool) -> Result<(), GitError> {
+        let flag = if force { "-D" } else { "-d" };
+        match self.run_git(&["branch", flag, "--", name], None) {
+            Err(GitError::Command(output)) if !force && output.contains("not fully merged") => {
+                Err(GitError::NotFullyMerged(name.to_owned()))
+            }
+            result => result.map(drop),
+        }
+    }
+
+    fn push_branch(&self, name: &str) -> Result<(), GitError> {
+        let repo = self.repo()?;
+        let local = repo
+            .find_branch(name, git2::BranchType::Local)
+            .map_err(git_error)?;
+        let source = format!("refs/heads/{name}");
+        if local.upstream().is_err() {
+            let spec = format!("{source}:{source}");
+            return self
+                .run_git(&["push", "-u", "origin", spec.as_str()], None)
+                .map(drop);
+        }
+        let config = repo
+            .config()
+            .and_then(|mut c| c.snapshot())
+            .map_err(git_error)?;
+        let remote = config
+            .get_string(&format!("branch.{name}.remote"))
+            .map_err(git_error)?;
+        let target = config
+            .get_string(&format!("branch.{name}.merge"))
+            .map_err(git_error)?;
+        let spec = format!("{source}:{target}");
+        self.run_git(&["push", remote_name(&remote)?, spec.as_str()], None)
+            .map(drop)
+    }
+
+    fn merge_branch(&self, name: &str) -> Result<(), GitError> {
+        let oid = self
+            .repo()?
+            .revparse_single(name)
+            .and_then(|o| o.peel_to_commit())
+            .map_err(git_error)?
+            .id();
+        self.merge(oid, name)
+    }
+
+    fn drop_commit(&self, id: &CommitId) -> Result<(), GitError> {
+        let refuse = |text: &str| Err(GitError::Command(text.to_owned()));
+        if self.rebase_in_progress()? {
+            return refuse("fatal: a rebase is already in progress");
+        }
+        let repo = self.repo()?;
+        let oid = git2::Oid::from_str(&id.0).map_err(git_error)?;
+        let commit = repo.find_commit(oid).map_err(git_error)?;
+        if commit.parent_count() != 1 {
+            return refuse("Only a commit with one parent can be dropped.");
+        }
+        let Some(head) = repo.head().ok().and_then(|h| h.target()) else {
+            return refuse("fatal: HEAD has no commit");
+        };
+        if head != oid && !repo.graph_descendant_of(head, oid).map_err(git_error)? {
+            return refuse("The current branch does not contain this commit.");
+        }
+        let mut walk = repo.revwalk().map_err(git_error)?;
+        walk.push(head).map_err(git_error)?;
+        walk.hide(oid).map_err(git_error)?;
+        for later in walk {
+            let later = repo
+                .find_commit(later.map_err(git_error)?)
+                .map_err(git_error)?;
+            if later.parent_count() > 1 {
+                return refuse("A merge commit follows this commit on the current branch.");
+            }
+        }
+        let parent = commit.parent_id(0).map_err(git_error)?.to_string();
+        let result = self.run_git(&["rebase", "-q", "--onto", parent.as_str(), &id.0], None);
+        match result {
+            Err(GitError::Command(output)) if self.rebase_in_progress()? => {
+                let _ = self.run_git(&["rebase", "--abort"], None);
+                Err(GitError::MergeConflict(output))
+            }
+            result => result.map(drop),
+        }
     }
 
     fn is_merged(&self, branch: &str, into: &str) -> Result<bool, GitError> {

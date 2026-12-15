@@ -251,6 +251,12 @@ The toolbar's Repo, Branches, Stashes and Tags lists filter as you type and
 jump to an entry's commit, loading pages or widening to Show All when needed;
 the stash menu applies, pops, drops (after a confirmation) and creates a
 branch from a stash (`024`).
+A right-click on a branch chip opens the branch menu (`038`): checkout,
+rename, delete (an unmerged branch asks again before `-D`), merge into the
+current branch, rebase onto it, push (with `-u origin` when it has no
+upstream) and copy its name; a remote chip offers only checkout, merge, rebase
+and copy. The commit menu's Drop Commit replays the later commits on its
+parent with `git rebase --onto`; a conflict is aborted.
 The walk takes a list of branches (empty: all), HEAD's reflog and a
 first-parent mode from the folder's `git.graph` settings; the toolbar's gear
 opens Settings › Git at that folder (`026`).
@@ -374,7 +380,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 | M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
-| M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; tag, merge, reset, fetch and find from the graph, `023-graph-git-operations`; stashes and tags, `024-graph-stashes-tags`; interactive rebase, `025-interactive-rebase`; merge editor, `032-merge-editor`) | smooth on a repository of 100,000 commits |
+| M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; tag, merge, reset, fetch and find from the graph, `023-graph-git-operations`; stashes and tags, `024-graph-stashes-tags`; interactive rebase, `025-interactive-rebase`; merge editor, `032-merge-editor`; branch menu and Drop Commit, `038-graph-branch-menu`) | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; two sessions side by side in a split, `011-split-view`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
 | M7 | Command palette, keymap, themes, packaging for macOS and Linux (command palette **done**, `008-command-palette`; symbols wait for `019-lsp`; keymap **done**, `017-settings-keymap`) | installable builds |
 

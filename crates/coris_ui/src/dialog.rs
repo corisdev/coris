@@ -12,7 +12,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use coris_git::{RemoteEdit, ResetMode, is_valid_tag_name};
+use coris_git::{RemoteEdit, ResetMode, is_valid_branch_name, is_valid_tag_name};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{AppContext as _, base::Disableable as _};
 
@@ -35,6 +35,8 @@ pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type TagAction = Rc<dyn Fn(String, Option<String>, &mut Window, &mut App)>;
 /// Reset's callback: the chosen mode.
 pub type ResetAction = Rc<dyn Fn(ResetMode, &mut Window, &mut App)>;
+/// Rename Branch's callback: the new name.
+pub type NameAction = Rc<dyn Fn(String, &mut Window, &mut App)>;
 /// Add remote and Edit remote's callback.
 pub type RemoteAction = Rc<dyn Fn(RemoteEdit, &mut Window, &mut App)>;
 /// A step that may refuse: `false` when it did nothing.
@@ -744,6 +746,105 @@ pub fn add_tag(d: AddTag, window: &mut Window, cx: &mut App) {
         })
     });
     name.update(cx, |name, cx| name.focus(window, cx));
+}
+
+/// Rename Branch (`038`): the branch's new name.
+pub struct RenameBranch {
+    pub old: SharedString,
+    pub on_rename: NameAction,
+}
+
+/// "Rename branch <old>": the name, filled in and selected. Rename is the
+/// default and stays disabled while the name is not valid or unchanged.
+pub fn rename_branch(d: RenameBranch, window: &mut Window, cx: &mut App) {
+    let RenameBranch { old, on_rename } = d;
+    let name = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("Branch name")
+            .default_value(old.clone())
+    });
+    let usable = {
+        let old = old.clone();
+        move |text: &str| text != old.as_ref() && is_valid_branch_name(text).is_ok()
+    };
+    // Runs at most once: Enter in the field and the dialog's own Enter may
+    // both arrive.
+    let done = Rc::new(Cell::new(false));
+    let submit: Attempt = {
+        let (name, done, usable) = (name.clone(), done.clone(), usable.clone());
+        Rc::new(move |window, cx| {
+            let text = name.read(cx).value().trim().to_owned();
+            if done.get() || !usable(&text) {
+                return false;
+            }
+            done.set(true);
+            window.close_dialog(cx);
+            on_rename(text, window, cx);
+            true
+        })
+    };
+    let on_enter = submit.clone();
+    let typing = window.subscribe(
+        &name,
+        cx,
+        move |_, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                on_enter(window, cx);
+            }
+            InputEvent::Change => window.refresh(),
+            _ => {}
+        },
+    );
+    let typing = Rc::new(typing);
+    let cancel_focus = cx.focus_handle();
+    let field = name.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let _keep = typing.clone();
+        let text = field.read(cx).value().trim().to_owned();
+        let error = is_valid_branch_name(&text).err().map(|e| e.to_string());
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_6))
+            .child(Input::new(&field).id("dialog-branch-name"))
+            .child(
+                div()
+                    .id("dialog-branch-error")
+                    .aria_label(error.clone().unwrap_or_default())
+                    .min_h(size(theme::TEXT_SM))
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::DANGER))
+                    .children(error)
+                    .test_support(),
+            );
+        let (click, enter) = (submit.clone(), submit.clone());
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            button("dialog-confirm", "Rename".into(), theme::PRIMARY)
+                .disabled(!usable(&text))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    click(window, cx);
+                })
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Info,
+            format!("Rename branch {old}").into(),
+            body.into_any_element(),
+            footer,
+        )
+        // As Add Tag: `submit` closes this dialog itself.
+        .on_ok(move |_, window, cx| {
+            enter(window, cx);
+            false
+        })
+    });
+    name.update(cx, |name, cx| {
+        name.focus(window, cx);
+        name.select_all(window, cx);
+    });
 }
 
 /// Add remote (`current` is `None`) or Edit remote (`026` R8).
