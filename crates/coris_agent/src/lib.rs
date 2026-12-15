@@ -19,6 +19,7 @@ mod driver;
 pub mod lists;
 pub mod permissions;
 mod process;
+pub mod question;
 pub mod queue;
 mod registry;
 mod review;
@@ -48,8 +49,13 @@ pub use conversation::{
     PlanItem, PlanStatus, ProposedDiff, SendState, Subagent, ToolCall, ToolCallFields, ToolGroup,
     ToolKind, ToolStatus, TurnRecord, Update,
 };
-pub use driver::{AgentEvent, AgentProcess, ProcessEvent, SessionEvent};
+pub use driver::{AgentEvent, AgentProcess, HiddenError, ProcessEvent, SessionEvent};
 pub use process::{Spawn, TrafficLog, redact};
+pub use question::{
+    Answer, FieldKind, FieldValue, FoldedLine, FormDraft, FormField, FormReply, Question,
+    QuestionBody, QuestionDraft, QuestionOption, QuestionRequest, QuestionSource, QuestionState,
+    Reply as QuestionReply, check_form,
+};
 pub use queue::{Busy, MessageQueue, QueueKind, QueuedMessage, TurnOutcome};
 pub use registry::{
     AgentEntry, AgentSource, CommandLookup, Installed, Registry, RegistryError, ResolvedCommand,
@@ -58,8 +64,9 @@ pub use registry::{
 pub use review::{ChangeSource, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore};
 pub use saved::SavedSession;
 pub use transcript::{
-    Collapsed, before_clear_copy, collapse, context_fill, entry_markdown, session_context,
-    to_markdown,
+    Category, Collapsed, ContextReport, McpServerUsage, ReopenNotice, Square, Tip, ToolCount,
+    ToolUsage, before_clear_copy, collapse, context_fill, context_report, context_tip,
+    entry_markdown, reopen_notice, session_context, squares, to_markdown, tool_name, tool_usage,
 };
 pub use worktree::{expand_home, suggest_branch, worktree_dir};
 
@@ -672,6 +679,39 @@ pub struct SessionUsage {
     /// code, so costs can be added up.
     #[serde(default)]
     pub spent: Option<(u64, String)>,
+    /// What the last turn used, with the optional counts the agent reports.
+    #[serde(default)]
+    pub last_turn: Option<TurnTokens>,
+    /// The same, added up over the turns of the session.
+    #[serde(default)]
+    pub session_tokens: Option<TurnTokens>,
+}
+
+/// The tokens of one turn, or of a session's turns added up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnTokens {
+    pub input: u64,
+    pub output: u64,
+    pub thought: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+}
+
+impl TurnTokens {
+    /// This and `other`, a count being known when either has it.
+    pub fn plus(self, other: TurnTokens) -> TurnTokens {
+        let add = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+        };
+        TurnTokens {
+            input: self.input + other.input,
+            output: self.output + other.output,
+            thought: add(self.thought, other.thought),
+            cache_read: add(self.cache_read, other.cache_read),
+            cache_write: add(self.cache_write, other.cache_write),
+        }
+    }
 }
 
 impl SessionUsage {
@@ -743,6 +783,18 @@ pub enum AgentError {
     OutsideWorkdir(PathBuf),
     #[error("saved session version {0} is not supported")]
     SavedVersion(u32),
+}
+
+/// What a prompt does to Remote Control, which the adapter runs itself:
+/// `Some(true)` for `/remote-control` (with or without a name),
+/// `Some(false)` for `/remote-control off`, `None` for any other text. While
+/// it is on, the agent is not stopped for being idle (040 R3).
+pub fn remote_control(prompt: &str) -> Option<bool> {
+    let rest = prompt.trim().strip_prefix("/remote-control")?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(!rest.trim().eq_ignore_ascii_case("off"))
 }
 
 /// Unix milliseconds now.
@@ -906,6 +958,18 @@ mod tests {
     }
 
     #[test]
+    fn remote_control_is_read_from_the_command() {
+        assert_eq!(remote_control("/remote-control"), Some(true));
+        assert_eq!(remote_control("  /remote-control  "), Some(true));
+        assert_eq!(remote_control("/remote-control my-mac"), Some(true));
+        assert_eq!(remote_control("/remote-control off"), Some(false));
+        assert_eq!(remote_control("/remote-control OFF"), Some(false));
+        assert_eq!(remote_control("/remote-controls"), None);
+        assert_eq!(remote_control("please /remote-control"), None);
+        assert_eq!(remote_control("hello"), None);
+    }
+
+    #[test]
     fn the_commit_message_is_the_last_reply_of_the_turn() {
         let agent = |text: &str| Entry::Agent {
             text: text.into(),
@@ -923,6 +987,7 @@ mod tests {
             message_id: None,
             fork_cursor: None,
             steered: false,
+            remote: false,
         };
         assert_eq!(commit_message_reply(&[user.clone(), agent("fix: a")]), None);
         let done = [
@@ -1088,5 +1153,33 @@ mod tests {
             insert_command("the tax code", "review"),
             "/review the tax code"
         );
+    }
+
+    #[test]
+    fn turn_tokens_add_up_and_an_old_usage_still_loads() {
+        let a = TurnTokens {
+            input: 10,
+            output: 2,
+            thought: Some(3),
+            cache_read: None,
+            cache_write: None,
+        };
+        let b = TurnTokens {
+            input: 5,
+            output: 1,
+            thought: None,
+            cache_read: Some(7),
+            cache_write: None,
+        };
+        let sum = a.plus(b);
+        assert_eq!((sum.input, sum.output), (15, 3));
+        assert_eq!(
+            (sum.thought, sum.cache_read, sum.cache_write),
+            (Some(3), Some(7), None)
+        );
+        let old: SessionUsage =
+            serde_json::from_str(r#"{"context":[1,2],"tokens":null,"cost":null}"#).unwrap();
+        assert_eq!(old.last_turn, None);
+        assert_eq!(old.session_tokens, None);
     }
 }

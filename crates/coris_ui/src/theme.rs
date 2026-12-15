@@ -356,6 +356,10 @@ pub const TOOL_OUTPUT_LINES: usize = 200;
 pub const NOTICE_PADDING: f32 = 10.;
 /// The number hint on a permission button.
 pub const NUMBER_HINT_SIZE: f32 = 16.;
+/// The narrowest an option list or its preview gets before they stack.
+pub const QUESTION_LIST_MIN: f32 = 220.;
+/// The widest the notice above the composer of a reopened session gets.
+pub const REOPEN_NOTICE_WIDTH: f32 = 420.;
 /// The "↓ New messages" pill.
 pub const NEW_MESSAGES_PILL_HEIGHT: f32 = 26.;
 /// Expanding and collapsing fade, in milliseconds.
@@ -717,3 +721,14 @@ pub const WELCOME_NOTE_GAP: f32 = 8.;
 pub const WELCOME_NOTE_LINE: f32 = 16.;
 /// The link color on hover (`a:hover`).
 pub const LINK_HOVER: u32 = 0x8cc7f5;
+
+// The context panel (`ContextUsage.dc.html`, `040` US7).
+pub const CONTEXT_PANEL_WIDTH: f32 = 860.;
+pub const CONTEXT_GRID: f32 = 200.;
+pub const CONTEXT_SYSTEM: u32 = 0x56b6c2;
+pub const CONTEXT_TOOLS: u32 = 0x61afef;
+pub const CONTEXT_MCP: u32 = 0xc678dd;
+pub const CONTEXT_MEMORY: u32 = 0xe5c07b;
+pub const CONTEXT_SKILLS: u32 = 0x98c379;
+pub const CONTEXT_MESSAGES: u32 = 0xd19a66;
+pub const CONTEXT_RING: f32 = 22.;

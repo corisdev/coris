@@ -33,6 +33,10 @@ pub enum Entry {
         /// Sent into the running turn as a steer, not as a prompt (US1.7).
         #[serde(default)]
         steered: bool,
+        /// Typed in another client of the session (Remote Control), shown as
+        /// the agent reported it (040 R3).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remote: bool,
     },
     /// Markdown, grown by chunks.
     Agent {
@@ -56,6 +60,8 @@ pub enum Entry {
     },
     Tool(ToolCall),
     Permission(PermissionRequest),
+    /// A question, form or link the agent or an MCP server asks (`040` R4).
+    Question(crate::QuestionRequest),
     Notice(Notice),
     /// The end of a turn that changed files; the UI draws Review, Keep all
     /// and Reject all from the session's review store.
@@ -533,6 +539,11 @@ pub enum Update {
         id: RequestId,
         state: PermissionState,
     },
+    Question(crate::QuestionRequest),
+    QuestionState {
+        id: RequestId,
+        state: crate::QuestionState,
+    },
     Notice(Notice),
     TurnSummary {
         turn: u32,
@@ -574,6 +585,7 @@ fn user_entry(message: OutgoingMessage, now: u64, steered: bool) -> Entry {
         message_id: None,
         fork_cursor: None,
         steered,
+        remote: false,
     }
 }
 
@@ -657,6 +669,29 @@ impl Conversation {
             .count()
     }
 
+    pub fn pending_questions(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e, Entry::Question(q) if q.state == crate::QuestionState::Pending))
+            .count()
+    }
+
+    /// The question request with this id.
+    pub fn question(&self, id: RequestId) -> Option<&crate::QuestionRequest> {
+        self.entries.iter().find_map(|e| match e {
+            Entry::Question(q) if q.id == id => Some(q),
+            _ => None,
+        })
+    }
+
+    /// The oldest question still waiting, with its entry index.
+    pub fn oldest_question(&self) -> Option<(usize, &crate::QuestionRequest)> {
+        self.entries.iter().enumerate().find_map(|(i, e)| match e {
+            Entry::Question(q) if q.state == crate::QuestionState::Pending => Some((i, q)),
+            _ => None,
+        })
+    }
+
     /// Applies a change made elsewhere (the driver's copy), so a mirror stays
     /// in step: an append pushes, a change replaces.
     pub fn mirror(&mut self, change: Change, entry: Entry) {
@@ -709,20 +744,50 @@ impl Conversation {
                 self.set_newest_user_state(SendState::Sending, SendState::Failed { reason })
             }
             Update::UserChunk { text, message_id } => {
-                // The agent's echo of the prompt just sent is dropped (Zed);
-                // its id is kept (research R2).
                 let newest = self
                     .entries
                     .iter()
                     .rposition(|e| matches!(e, Entry::User { .. }));
-                let echo_of = newest.filter(|&i| match &self.entries[i] {
+                // A message typed in another client (Remote Control) comes
+                // in chunks too: the next chunk of the same message (same
+                // id; with no ids, the entry just before it) is more of it
+                // (040 R3).
+                let continues = newest.filter(|&i| match &self.entries[i] {
                     Entry::User {
-                        message,
+                        remote: true,
                         message_id: known,
                         ..
                     } => match (known, &message_id) {
                         (Some(known), Some(id)) => known == id,
-                        _ => prompt_text(message).contains(text.trim()),
+                        (None, None) => i + 1 == self.entries.len(),
+                        _ => false,
+                    },
+                    _ => false,
+                });
+                if let Some(i) = continues {
+                    if let Entry::User { message, .. } = &mut self.entries[i] {
+                        message.text.push_str(&text);
+                    }
+                    return vec![Change::Changed(i)];
+                }
+                // The agent's echo of the prompt just sent is dropped (Zed);
+                // its id is kept (research R2). Only a message of ours whose
+                // turn has not ended can be echoed: after that, the same
+                // words come from another client.
+                let echo_of = newest.filter(|&i| match &self.entries[i] {
+                    Entry::User {
+                        message,
+                        message_id: known,
+                        remote: false,
+                        ..
+                    } => match (known, &message_id) {
+                        (Some(known), Some(id)) => known == id,
+                        _ => {
+                            !self.entries[i..]
+                                .iter()
+                                .any(|e| matches!(e, Entry::TurnEnd { .. }))
+                                && prompt_text(message).contains(text.trim())
+                        }
                     },
                     _ => false,
                 });
@@ -742,6 +807,8 @@ impl Conversation {
                         changes
                     }
                     None => {
+                        // Not ours: a message of another client, or an
+                        // unexpected one. Shown as the agent reported it.
                         let mut entry = user_entry(
                             OutgoingMessage {
                                 text,
@@ -750,8 +817,16 @@ impl Conversation {
                             now,
                             false,
                         );
-                        if let Entry::User { message_id: id, .. } = &mut entry {
+                        if let Entry::User {
+                            message_id: id,
+                            state,
+                            remote,
+                            ..
+                        } = &mut entry
+                        {
                             *id = message_id;
+                            *state = SendState::Sent;
+                            *remote = true;
                         }
                         let changes = self.push(entry);
                         self.resolve_cursors();
@@ -792,6 +867,29 @@ impl Conversation {
                 match found {
                     Some((i, p)) if p.state == PermissionState::Pending => {
                         p.state = state;
+                        vec![Change::Changed(i)]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            Update::Question(request) => self.push(Entry::Question(request)),
+            Update::QuestionState { id, state } => {
+                let found = self
+                    .entries
+                    .iter_mut()
+                    .enumerate()
+                    .find_map(|(i, e)| match e {
+                        Entry::Question(q) if q.id == id => Some((i, q)),
+                        _ => None,
+                    });
+                match found {
+                    Some((i, q))
+                        if matches!(
+                            q.state,
+                            crate::QuestionState::Pending | crate::QuestionState::Opened
+                        ) =>
+                    {
+                        q.state = state;
                         vec![Change::Changed(i)]
                     }
                     _ => Vec::new(),
@@ -1217,6 +1315,15 @@ impl Conversation {
                     t.status = ToolStatus::Cancelled;
                     changes.push(Change::Changed(i));
                 }
+                Entry::Question(q)
+                    if matches!(
+                        q.state,
+                        crate::QuestionState::Pending | crate::QuestionState::Opened
+                    ) =>
+                {
+                    q.state = crate::QuestionState::Withdrawn;
+                    changes.push(Change::Changed(i));
+                }
                 _ => {}
             }
         }
@@ -1295,6 +1402,7 @@ mod tests {
             message_id: None,
             fork_cursor: None,
             steered: false,
+            remote: false,
         };
         let c = Conversation::from_entries(vec![
             user("first"),
@@ -1404,6 +1512,60 @@ mod tests {
         c.apply(echo("something else entirely", "m9"));
         assert_eq!(c.entries().len(), 2);
         assert_eq!(user(&c, 1).1, Some("m9"));
+    }
+
+    /// 040 R3: a message typed in another client arrives in chunks with one
+    /// id; every chunk is kept.
+    #[test]
+    fn a_remote_message_in_two_chunks_is_one_entry_with_all_its_text() {
+        let mut c = Conversation::default();
+        c.apply(echo("Fix the", "r1"));
+        c.apply(echo(" tests", "r1"));
+        // A chunk equal to text already there is still text.
+        c.apply(echo(" tests", "r1"));
+        assert_eq!(c.entries().len(), 1);
+        assert_eq!(texts(&c), ["U:Fix the tests tests"]);
+        assert!(matches!(
+            &c.entries()[0],
+            Entry::User {
+                remote: true,
+                state: SendState::Sent,
+                ..
+            }
+        ));
+        // The next remote message is its own entry.
+        c.apply(echo("Next", "r2"));
+        assert_eq!(texts(&c), ["U:Fix the tests tests", "U:Next"]);
+    }
+
+    /// 040 R3: without ids, a remote text that happens to sit inside the
+    /// last local message is still a message of its own.
+    #[test]
+    fn a_remote_text_inside_the_last_local_message_is_shown() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("/remote-control".into()));
+        c.apply(Update::Accepted);
+        c.apply(Update::TurnEnd {
+            model: None,
+            cost: None,
+        });
+        c.apply(Update::UserChunk {
+            text: "remote".into(),
+            message_id: None,
+        });
+        assert_eq!(texts(&c)[0], "U:/remote-control");
+        assert_eq!(texts(&c).last().unwrap(), "U:remote");
+    }
+
+    /// The echo of a local message is still merged, and still only once.
+    #[test]
+    fn a_local_echo_is_still_merged_after_a_remote_message() {
+        let mut c = Conversation::default();
+        c.apply(echo("from the phone", "r1"));
+        c.apply(Update::UserPrompt("local".into()));
+        assert_eq!(c.apply(echo("local", "m2")), [Change::Changed(1)]);
+        assert!(c.apply(echo("local", "m2")).is_empty());
+        assert_eq!(texts(&c), ["U:from the phone", "U:local"]);
     }
 
     #[test]

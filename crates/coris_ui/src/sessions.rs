@@ -70,6 +70,8 @@ pub(crate) fn group_key(roots: &[(String, PathBuf)], index: usize) -> String {
 struct Row {
     info: SessionInfo,
     pending: usize,
+    /// The oldest request that waits is a question, not a permission.
+    asks: bool,
     running_since: Option<std::time::Instant>,
 }
 
@@ -83,7 +85,13 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 .filter(|s| !s.info.closed)
                 .map(|s| Row {
                     info: s.info.clone(),
-                    pending: s.conversation.pending_permissions(),
+                    pending: s.conversation.pending_permissions()
+                        + s.conversation.pending_questions(),
+                    asks: match (s.pending_request(), s.pending_question()) {
+                        (Some(p), Some(q)) => q.id < p.id,
+                        (None, Some(_)) => true,
+                        _ => false,
+                    },
                     running_since: s.running_since,
                 })
                 .collect(),
@@ -284,6 +292,22 @@ fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
         .map(str::to_owned)
         .collect();
     let waiting = agents.waiting().len();
+    // Who waits and why: "Fix tests: 2 questions", "Docs: approval".
+    let reasons: Vec<String> = agents
+        .waiting()
+        .into_iter()
+        .filter_map(|id| agents.session(id))
+        .map(|s| {
+            let questions = s.conversation.pending_questions();
+            let why = match (questions, s.conversation.pending_permissions()) {
+                (0, _) => "approval".to_owned(),
+                (1, 0) => "a question".to_owned(),
+                (n, 0) => format!("{n} questions"),
+                (n, _) => format!("approval and {n} question{}", if n == 1 { "" } else { "s" }),
+            };
+            format!("{}: {why}", s.info.title)
+        })
+        .collect();
     let mut out = Vec::new();
     if !running.is_empty() {
         let tip = format!(
@@ -317,9 +341,15 @@ fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
     if waiting > 0 {
         let key = coris_workspace::palette::binding_label(crate::agent_sessions::NEXT_WAITING_KEY);
         let tip = if waiting == 1 {
-            format!("1 session needs you: go to it ({key})")
+            format!(
+                "1 session needs you: go to it ({key}) \u{b7} {}",
+                reasons.join("; ")
+            )
         } else {
-            format!("{waiting} sessions need you: go to the next ({key})")
+            format!(
+                "{waiting} sessions need you: go to the next ({key}) \u{b7} {}",
+                reasons.join("; ")
+            )
         };
         out.push(
             div()
@@ -380,87 +410,87 @@ fn session_row(
         id: id.clone(),
         title: session.info.title.clone().into(),
     };
-    let mut card =
-        crate::chat::draggable(div().id(row_id("session", &id)), drag)
-            .group(ROW_GROUP)
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(size(theme::SPACE_4))
-            .pt(size(theme::SPACE_8))
-            .pb(size(theme::SPACE_8))
-            .pl(size(theme::SPACE_12))
-            .pr(size(theme::SPACE_10))
-            .rounded(size(theme::RADIUS_BUTTON))
-            .cursor_pointer()
-            .text_color(color(theme::FOREGROUND_BRIGHT))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select_session(&id, window, cx)
-            }))
-            .on_mouse_down(
-                gpui_kit::MouseButton::Right,
-                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
-                    this.toggle_session_menu(&menu_id, event.position, cx)
-                }),
-            )
-            .child(
+    let mut card = crate::chat::draggable(div().id(row_id("session", &id)), drag)
+        .group(ROW_GROUP)
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_4))
+        .pt(size(theme::SPACE_8))
+        .pb(size(theme::SPACE_8))
+        .pl(size(theme::SPACE_12))
+        .pr(size(theme::SPACE_10))
+        .rounded(size(theme::RADIUS_BUTTON))
+        .cursor_pointer()
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.select_session(&id, window, cx);
+            this.focus_question(&id, window, cx);
+        }))
+        .on_mouse_down(
+            gpui_kit::MouseButton::Right,
+            cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                this.toggle_session_menu(&menu_id, event.position, cx)
+            }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .when(
+                    !session.info.connected && !session.info.state.is_ended(),
+                    |row| {
+                        // The agent's process is stopped; it reconnects on demand.
+                        row.child(
+                            div()
+                                .id(row_id("session-disconnected", &session.info.id))
+                                .size(size(theme::DOT_SIZE))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(color(theme::MUTED))
+                                .test_support(),
+                        )
+                    },
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(session.info.title.clone()),
+                )
+                .child(state(session)),
+        )
+        .child(detail(session, mono))
+        .when(!session.info.state.is_live_turn(), |card| {
+            let id = session.info.id.clone();
+            card.child(
                 div()
+                    .id(row_id("session-close", &session.info.id))
+                    .absolute()
+                    .top(size(theme::SPACE_6))
+                    .right(size(theme::SPACE_6))
+                    .size(size(theme::SESSIONS_ICON_BUTTON))
                     .flex()
                     .items_center()
-                    .gap(size(theme::SPACE_8))
-                    .when(
-                        !session.info.connected && !session.info.state.is_ended(),
-                        |row| {
-                            // The agent's process is stopped; it reconnects on demand.
-                            row.child(
-                                div()
-                                    .id(row_id("session-disconnected", &session.info.id))
-                                    .size(size(theme::DOT_SIZE))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(color(theme::MUTED))
-                                    .test_support(),
-                            )
-                        },
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(session.info.title.clone()),
-                    )
-                    .child(state(session)),
+                    .justify_center()
+                    .rounded(size(theme::RADIUS_ICON_BUTTON))
+                    .bg(color(theme::ELEVATED))
+                    .invisible()
+                    .group_hover(ROW_GROUP, |s| s.visible())
+                    .hover(|s| s.bg(color(theme::BORDER_STRONG)))
+                    .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.remove_session(&id, false, cx);
+                    }))
+                    .test_support(),
             )
-            .child(detail(session, mono))
-            .when(!session.info.state.is_live_turn(), |card| {
-                let id = session.info.id.clone();
-                card.child(
-                    div()
-                        .id(row_id("session-close", &session.info.id))
-                        .absolute()
-                        .top(size(theme::SPACE_6))
-                        .right(size(theme::SPACE_6))
-                        .size(size(theme::SESSIONS_ICON_BUTTON))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(size(theme::RADIUS_ICON_BUTTON))
-                        .bg(color(theme::ELEVATED))
-                        .invisible()
-                        .group_hover(ROW_GROUP, |s| s.visible())
-                        .hover(|s| s.bg(color(theme::BORDER_STRONG)))
-                        .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.remove_session(&id, false, cx);
-                        }))
-                        .test_support(),
-                )
-            })
-            .test_support();
+        })
+        .test_support();
     if selected {
         card = card.bg(color(theme::SELECTED)).child(
             // The design's inset 2 px agent-colored edge.
@@ -487,12 +517,21 @@ fn state(session: &Row) -> AnyElement {
             .into_any_element()
     };
     if session.pending > 0 {
+        let (prefix, label, token) = if session.asks {
+            ("session-answer", "Answer", theme::PRIMARY)
+        } else {
+            ("session-approve", "Approve", theme::AGENT)
+        };
         return chip()
-            .id(row_id("session-approve", &session.info.id))
+            .id(row_id(prefix, &session.info.id))
             .h(size(theme::STATE_CHIP_HEIGHT))
-            .border_color(color(theme::APPROVAL_BORDER))
-            .text_color(color(theme::AGENT))
-            .child("Approve")
+            .border_color(color(if session.asks {
+                theme::PRIMARY
+            } else {
+                theme::APPROVAL_BORDER
+            }))
+            .text_color(color(token))
+            .child(label)
             .test_support()
             .into_any_element();
     }

@@ -323,6 +323,26 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   options. Answers from the settings are recorded with their reason.
   "Allow always" adds Allow rules to the user's settings, pinned to the
   folder.
+- **Questions and forms** (`040`). Coris announces ACP form and url
+  elicitation, so the Claude adapter sends AskUserQuestion as a form. The
+  `acp/question.rs` module turns `elicitation/create` into a
+  `QuestionRequest` (questions with options, a plain MCP form, a link, or a
+  form Coris cannot show) and the driver keeps the reply handle like a
+  permission: the session is `NeedsApproval` until the user answers,
+  dismisses, or the turn is cancelled (the request is then withdrawn). A read-only
+  side chat declines at once. The card's choices live in `QuestionDraft` and
+  `FormDraft` (core), and `coris_ui::question_card` only renders them.
+- **Remote turns** (`040`). A turn another device starts (Remote Control)
+  shows as `user_message_chunk` and agent updates outside any prompt. The
+  driver opens a remote turn on the first such update (Running, a turn
+  footer at the end) and closes it on the usage report or after a quiet
+  time. While Remote Control is on, the idle stop never ends the adapter.
+- **Hidden local commands** (`040`). `AgentProcess::hidden` sends one of the
+  agent's local commands (`/context`, `/mcp disable`) without a turn: the
+  answer is gathered apart, never joins the conversation, and is refused
+  during a turn or when the agent does not offer the command. The adapter
+  says its answer twice; the capture keeps one copy. `transcript::context_report`,
+  `squares`, `tool_usage` and `context_tip` read it for the context panel.
 - **Review after the write.** Agents write at once (through the editor's
   buffer when the file is open, else the disk). Every change is recorded in
   the session's review store, from `fs/write_text_file` or from snapshots of

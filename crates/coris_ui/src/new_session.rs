@@ -26,7 +26,7 @@ use gpui_kit::{
 
 use crate::composer::{
     CloseCommands, CommandDown, CommandUp, CompleteCommand, PickCommand, commands_menu,
-    commands_popup, skill_text,
+    commands_popup, skill_text, styled_input,
 };
 
 use crate::Shell;
@@ -1077,6 +1077,9 @@ fn separator() -> impl IntoElement {
 impl Render for NewSession {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let card = self.card().cloned();
+        let chat_font_size = self.shell.upgrade().map_or(theme::TEXT_MESSAGE, |shell| {
+            shell.read(cx).agents.read(cx).chat_font_size
+        });
         let folder = self.current_folder().cloned();
         let folder_name = folder.as_ref().map(|f| f.name.clone()).unwrap_or_default();
         let branch_name = match self.place {
@@ -1216,7 +1219,7 @@ impl Render for NewSession {
                         this.commands_open = false;
                         cx.notify();
                     }))
-                    .child(
+                    .child(styled_input(
                         Textarea::new(&self.task)
                             .appearance(false)
                             .token(|ctx, _, _| {
@@ -1226,7 +1229,8 @@ impl Render for NewSession {
                                     &Default::default(),
                                 )
                             }),
-                    )
+                        chat_font_size,
+                    ))
                     .test_support(),
             )
             .child(
