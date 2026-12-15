@@ -1,7 +1,7 @@
 <h1 align="center">Coris</h1>
 
 <p align="center">
-  <a href="https://github.com/corisdev/coris/actions/workflows/ci.yml"><img src="https://github.com/corisdev/coris/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/corisdev/coris/actions/workflows/release.yml"><img src="https://github.com/corisdev/coris/actions/workflows/release.yml/badge.svg" alt="Release"></a>
   <img src="https://img.shields.io/badge/rust-1.100.1-orange?logo=rust" alt="Rust 1.100.1">
   <img src="https://img.shields.io/badge/os-macOS%20%7C%20Linux-blue" alt="macOS and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License: Apache-2.0"></a>

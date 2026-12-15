@@ -1,8 +1,8 @@
 name: CI
 
+# Runs on pull requests, and from release.yml when a tag is pushed; a push to
+# a branch runs nothing.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_call:
 
