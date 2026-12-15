@@ -79,7 +79,7 @@ use std::sync::Arc;
 
 use coris_project::{FsEvent, Watcher};
 use coris_settings::SettingsStore;
-use coris_workspace::{StateStore, Workspace};
+use coris_workspace::{StateStore, WindowMode, WindowPlacement, Workspace};
 use futures::StreamExt as _;
 
 use gpui_kit::component::WindowExt as _;
@@ -87,7 +87,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Bounds, Context, DisplayId, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, TaskExt as _,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
 };
@@ -102,6 +102,9 @@ use crate::theme::{color, size};
 use crate::widgets::Fonts;
 
 pub const APP_NAME: &str = "Coris";
+/// The app's identifier: the macOS bundle's, and on Linux the name of the
+/// desktop entry (`assets/linux/dev.coris.Coris.desktop`).
+const APP_ID: &str = "dev.coris.Coris";
 
 /// Tabs of the center column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,9 +214,73 @@ fn apply_theme(cx: &mut App) {
     });
 }
 
-/// Where a new window opens: beside the active one, offset down and right
-/// while it stays on that window's display; centred otherwise (`036` R11).
-fn new_window_bounds(cx: &mut App) -> Bounds<gpui_kit::Pixels> {
+/// Where `window` is and how it is shown, to open it there again (`044`).
+fn placement_of(window: &Window, cx: &App) -> WindowPlacement {
+    let (mode, bounds) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) => (WindowMode::Windowed, bounds),
+        WindowBounds::Maximized(bounds) => (WindowMode::Maximized, bounds),
+        WindowBounds::Fullscreen(bounds) => (WindowMode::Fullscreen, bounds),
+    };
+    WindowPlacement {
+        x: bounds.origin.x.as_f32(),
+        y: bounds.origin.y.as_f32(),
+        width: bounds.size.width.as_f32(),
+        height: bounds.size.height.as_f32(),
+        mode,
+        display: window
+            .display(cx)
+            .and_then(|display| display.uuid().ok())
+            .map(|id| id.to_string()),
+    }
+}
+
+/// A saved placement as the bounds to open a window with, when its display
+/// is still there and holds it (`044`).
+fn restored(placement: &WindowPlacement, cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
+    let display = match &placement.display {
+        Some(id) => cx
+            .displays()
+            .into_iter()
+            .find(|display| display.uuid().is_ok_and(|uuid| uuid.to_string() == *id))?,
+        None => cx.primary_display()?,
+    };
+    let on = display.bounds();
+    if !placement.fits(
+        on.origin.x.as_f32(),
+        on.origin.y.as_f32(),
+        on.size.width.as_f32(),
+        on.size.height.as_f32(),
+    ) {
+        return None;
+    }
+    let bounds = Bounds::new(
+        point(gpui_kit::px(placement.x), gpui_kit::px(placement.y)),
+        gpui_kit::size(
+            gpui_kit::px(placement.width),
+            gpui_kit::px(placement.height),
+        ),
+    );
+    let bounds = match placement.mode {
+        WindowMode::Windowed => WindowBounds::Windowed(bounds),
+        WindowMode::Maximized => WindowBounds::Maximized(bounds),
+        WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+    };
+    Some((bounds, Some(display.id())))
+}
+
+/// Where the window over `boot` opens: where its workspace's window was
+/// last (`044`); else beside the active window, offset down and right while
+/// it stays on that window's display (`036` R11); else where the window
+/// closed last was; else centred at the default size.
+fn new_window_bounds(boot: &Boot, cx: &mut App) -> (WindowBounds, Option<DisplayId>) {
+    let saved = boot
+        .workspace
+        .key()
+        .and_then(|key| boot.state.load_layout(&key).ok().flatten())
+        .and_then(|layout| layout.window);
+    if let Some(found) = saved.and_then(|placement| restored(&placement, cx)) {
+        return found;
+    }
     let window_size = gpui_kit::size(size(theme::WINDOW_WIDTH), size(theme::WINDOW_HEIGHT));
     let offset = size(theme::NEW_WINDOW_OFFSET);
     let beside = cx.active_window().and_then(|active| {
@@ -227,13 +294,24 @@ fn new_window_bounds(cx: &mut App) -> Bounds<gpui_kit::Pixels> {
             .ok()
             .flatten()
     });
-    beside.unwrap_or_else(|| Bounds::centered(None, window_size, cx))
+    if let Some(bounds) = beside {
+        return (WindowBounds::Windowed(bounds), None);
+    }
+    let last = boot.state.last_window().ok().flatten();
+    if let Some(found) = last.and_then(|placement| restored(&placement, cx)) {
+        return found;
+    }
+    let centred = Bounds::centered(None, window_size, cx);
+    (WindowBounds::Windowed(centred), None)
 }
 
 pub(crate) fn open_main_window(boot: Boot, cx: &mut App) {
-    let bounds = new_window_bounds(cx);
+    let (bounds, display_id) = new_window_bounds(&boot, cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(bounds),
+        display_id,
+        // Linux pairs the window with the desktop entry of this name.
+        app_id: Some(APP_ID.into()),
         window_min_size: Some(gpui_kit::size(
             size(theme::WINDOW_MIN_WIDTH),
             size(theme::WINDOW_MIN_HEIGHT),
@@ -320,6 +398,8 @@ pub struct Shell {
     workspace: Workspace,
     settings: SettingsStore,
     state: Rc<StateStore>,
+    /// Where the window is now, kept for when it closes (`044`).
+    placement: Option<WindowPlacement>,
     watcher: Option<SharedWatcher>,
     /// Directories watched for changes to settings files.
     settings_watched: BTreeSet<PathBuf>,
@@ -500,6 +580,7 @@ impl Shell {
             workspace: boot.workspace,
             settings: boot.settings,
             state: boot.state,
+            placement: Some(placement_of(window, cx)),
             watcher,
             trusted_seen: Vec::new(),
             #[cfg(test)]
@@ -640,6 +721,10 @@ impl Shell {
         shell.restore_sessions(window, cx);
         shell.sweep_merged_worktrees(cx);
         shell.apply_saved_layout(window, cx);
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.placement = Some(placement_of(window, cx));
+        })
+        .detach();
         shell
     }
 
@@ -1458,5 +1543,62 @@ pub(crate) mod tests {
         })
         .unwrap();
         cx.update(|cx| assert_eq!(shell.read(cx).right, RightTab::Files));
+    }
+    /// A window's size comes back with its workspace, and the size of the
+    /// window closed last with the welcome screen; a placement that no
+    /// display holds gives the default size (`044`).
+    #[gpui_kit::test]
+    fn a_window_opens_where_it_was_closed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let user = dir.path().join("user");
+        let boot = Boot::for_test(Workspace::single(folder.clone()), &user);
+        let state = boot.state.clone();
+        let (window, shell) = open_boot(cx, 1440., 900., boot);
+
+        cx.simulate_window_resize(window.into(), gpui_kit::size(px(1000.), px(700.)));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(shell.update(cx, |shell, cx| shell.close_requested(window, cx)));
+            window.remove_window();
+        })
+        .unwrap();
+        let key = Workspace::single(folder.clone()).key().unwrap();
+        let saved = state.load_layout(&key).unwrap().unwrap().window.unwrap();
+        assert_eq!((saved.width, saved.height), (1000., 700.));
+        assert_eq!(state.last_window().unwrap(), Some(saved.clone()));
+
+        let sized = |bounds: WindowBounds| {
+            let size = bounds.get_bounds().size;
+            (size.width.as_f32(), size.height.as_f32())
+        };
+        let again = Boot::for_test_sharing(Workspace::single(folder.clone()), &user, state.clone());
+        let (bounds, display) = cx.update(|cx| new_window_bounds(&again, cx));
+        assert_eq!(sized(bounds), (1000., 700.));
+        assert!(display.is_some());
+
+        // The welcome screen, with no window open.
+        let welcome = Boot::for_test_sharing(Workspace::default(), &user, state.clone());
+        let (bounds, _) = cx.update(|cx| new_window_bounds(&welcome, cx));
+        assert_eq!(sized(bounds), (1000., 700.));
+
+        // Larger than the display, or on one that is gone.
+        let mut layout = state.load_layout(&key).unwrap().unwrap();
+        layout.window = Some(WindowPlacement {
+            width: 5000.,
+            ..saved.clone()
+        });
+        state.save_layout(&key, &layout).unwrap();
+        state
+            .save_last_window(&WindowPlacement {
+                display: Some("gone".into()),
+                ..saved
+            })
+            .unwrap();
+        for boot in [&again, &welcome] {
+            let (bounds, _) = cx.update(|cx| new_window_bounds(boot, cx));
+            assert_eq!(sized(bounds), (theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT));
+        }
     }
 }

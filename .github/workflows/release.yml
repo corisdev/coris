@@ -83,6 +83,8 @@ jobs:
           name="coris-$VERSION-linux-x86_64"
           mkdir -p "dist/$name"
           cp target/${{ matrix.target }}/release/coris LICENSE README.md "dist/$name/"
+          cp assets/linux/dev.coris.Coris.desktop "dist/$name/"
+          cp assets/brand/coris-app-icon.svg "dist/$name/dev.coris.Coris.svg"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -rf "dist/$name"
       - uses: actions/upload-artifact@v4

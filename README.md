@@ -54,6 +54,15 @@ An update is a new download, so macOS asks again after each one.
 
 Download `coris-<version>-linux-x86_64.tar.gz`, unpack it and run `./coris`.
 
+To list Coris in the launcher with its name and logo, copy three files from
+the unpacked folder (`~/.local/bin` must be on your `PATH`):
+
+```sh
+install -Dm755 coris ~/.local/bin/coris
+install -Dm644 dev.coris.Coris.desktop ~/.local/share/applications/dev.coris.Coris.desktop
+install -Dm644 dev.coris.Coris.svg ~/.local/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg
+```
+
 ### From source
 
 A build on your own machine is not quarantined; see [Build](#build).

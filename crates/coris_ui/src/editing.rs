@@ -452,6 +452,7 @@ impl Shell {
     fn finish_close(&mut self, cx: &mut Context<Self>) {
         self.stop_agents(cx);
         self.save_layout(cx);
+        self.save_last_window();
         if crate::windows::Windows::count(cx) == 1 {
             let open = crate::windows::Windows::open_windows(cx);
             let _ = self.state.save_open_windows(&open);

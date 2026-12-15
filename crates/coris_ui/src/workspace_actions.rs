@@ -187,7 +187,16 @@ impl Shell {
         layout.blame = self.blame.gutter;
         layout.sessions_width = Some(self.sessions_width);
         layout.right_width = Some(self.right_width);
+        layout.window = self.placement.clone();
         let _ = self.state.save_layout(&key, &layout);
+    }
+
+    /// Remembers where this window is for a window with no placement of
+    /// its own, such as the welcome screen's (`044`).
+    pub(crate) fn save_last_window(&self) {
+        if let Some(placement) = &self.placement {
+            let _ = self.state.save_last_window(placement);
+        }
     }
 
     /// Applies the layout saved for the open workspace, if there is one.

@@ -164,7 +164,7 @@ The menus and palette act on the window in front, and their enabled items match 
 
 ## Assumptions
 
-- The new window's size is the default window size; its position is offset from the focused window. Window positions and sizes are not restored across starts (out of scope, as they are today for the single window).
+- The new window's size is the default window size; its position is offset from the focused window. Window positions and sizes are not restored across starts (out of scope, as they are today for the single window). Replaced by `044-window-placement`.
 - A window shows a workspace or the welcome screen; there is no window holding only an editor, a chat or a terminal (tear-off windows are out of scope).
 - Moving a tab, session or terminal from one window to another is out of scope.
 - A macOS Window menu listing the open windows, and a Dock menu, are out of scope; the system's own window switching (⌘`, Mission Control) is enough.
