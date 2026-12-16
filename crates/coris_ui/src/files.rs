@@ -571,16 +571,51 @@ impl FilesPanel {
         Some((&view.root, rel))
     }
 
-    /// The selection, for the saved layout. The folders are not kept: a
-    /// workspace opens with every folder closed (`043`).
+    /// The open directories, the closed folders and the selection, for the
+    /// saved layout.
     pub fn save_into(&self, layout: &mut Layout) {
+        let root = |v: &ProjectView| v.root.to_string_lossy().into_owned();
+        layout.expanded = self
+            .projects
+            .iter()
+            .flat_map(|v| {
+                v.tree
+                    .expanded_dirs()
+                    .filter(|rel| !rel.as_os_str().is_empty())
+                    .map(move |rel| (root(v), rel.to_path_buf()))
+            })
+            .collect();
+        layout.collapsed_folders = self
+            .projects
+            .iter()
+            .filter(|v| !v.tree.is_expanded(Path::new("")))
+            .map(root)
+            .collect();
         layout.selected = self
             .selected()
             .map(|(root, rel)| (root.to_string_lossy().into_owned(), rel.to_path_buf()));
     }
 
-    /// Selects the entry of a saved layout, when it still exists.
+    /// Opens and closes the folders and directories as a saved layout has
+    /// them and selects its entry. What no longer exists is dropped.
     pub fn restore(&mut self, layout: &Layout, cx: &mut Context<Self>) {
+        for ix in 0..self.projects.len() {
+            let root = self.projects[ix].root.clone();
+            if layout
+                .collapsed_folders
+                .iter()
+                .any(|r| Path::new(r) == root)
+            {
+                self.projects[ix].tree.collapse(Path::new(""));
+            } else {
+                for (_, rel) in layout.expanded.iter().filter(|(r, _)| Path::new(r) == root) {
+                    if self.projects[ix].abs(rel).is_dir() && self.projects[ix].tree.expand(rel) {
+                        self.read(ix, rel.clone(), cx);
+                    }
+                }
+            }
+            self.sync_watches(ix);
+        }
         if let Some((root, rel)) = &layout.selected
             && let Some(view) = self.projects.iter().find(|v| v.root == Path::new(root))
             && view.abs(rel).exists()

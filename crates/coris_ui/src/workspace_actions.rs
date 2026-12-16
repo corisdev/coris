@@ -826,7 +826,6 @@ mod tests {
         });
         cx.update(|cx| assert_eq!(o.shell.read(cx).right, crate::RightTab::Changes));
         click(cx, o.window, "right-tab-Files");
-        // The open file is revealed; the other folders stay closed (`043`).
         assert!(present(cx, o.window, "files-row-proj-src/routes/orders.rs"));
         assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
         cx.update(|cx| {
@@ -837,15 +836,23 @@ mod tests {
             );
         });
 
-        // With the file gone, nothing is revealed: every folder is closed.
+        // A directory that is gone is dropped; the rest is restored.
         std::fs::remove_dir_all(o.proj().join("src/routes")).unwrap();
         let proj = o.proj();
         with_shell(cx, &o, |s, w, cx| {
             s.open_workspace(Workspace::single(proj.clone()), w, cx)
         });
-        assert!(present(cx, o.window, "files-row-proj-src"));
-        assert!(!present(cx, o.window, "files-row-proj-src/main.rs"));
+        assert!(present(cx, o.window, "files-row-proj-src/main.rs"));
         assert!(!present(cx, o.window, "files-row-proj-src/routes"));
+
+        // A folder closed in the Explorer opens closed.
+        click(cx, o.window, "files-root-proj");
+        assert!(!present(cx, o.window, "files-row-proj-src"));
+        with_shell(cx, &o, |s, w, cx| {
+            s.open_workspace(Workspace::single(proj.clone()), w, cx)
+        });
+        assert!(present(cx, o.window, "files-root-proj"));
+        assert!(!present(cx, o.window, "files-row-proj-src"));
     }
 
     /// A file opened from anywhere opens the Explorer's folders down to it

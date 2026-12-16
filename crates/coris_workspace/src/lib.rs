@@ -229,6 +229,11 @@ pub struct OpenTab {
 #[serde(default)]
 pub struct Layout {
     pub right_tab: LayoutTab,
+    /// Directories open in the Explorer: (folder root, directory relative to
+    /// it).
+    pub expanded: Vec<(String, PathBuf)>,
+    /// Folders closed in the Explorer, by root.
+    pub collapsed_folders: Vec<String>,
     pub selected: Option<(String, PathBuf)>,
     /// File tabs of the center column, in order.
     pub open_tabs: Vec<OpenTab>,
