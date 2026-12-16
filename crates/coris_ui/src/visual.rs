@@ -502,8 +502,89 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             "mode" => Some(crate::composer::ComposerMenu::Mode),
             "context" => Some(crate::composer::ComposerMenu::Context),
             "more" => Some(crate::composer::ComposerMenu::Session),
+            "subagents" => Some(crate::composer::ComposerMenu::AgentMap),
             _ => None,
         };
+        // `chat=subagents` adds two sub-agents and opens the Agent map;
+        // `chat=subagent` opens the running one's transcript (`049`).
+        if query.starts_with("subagent") {
+            use coris_agent::{
+                SubagentPatch, SubagentState, ToolCallFields, ToolKind, ToolStatus, Update,
+            };
+            let child = |id: &str, task: &str, state| {
+                Update::Subagent(Box::new(SubagentPatch {
+                    id: id.into(),
+                    task: Some(task.into()),
+                    kind: Some("Explore".into()),
+                    state: Some(state),
+                    cancel: Some(true),
+                    ..SubagentPatch::default()
+                }))
+            };
+            let mut updates = vec![
+                child(
+                    "c1",
+                    "Find every caller of create_refund",
+                    SubagentState::Running,
+                ),
+                Update::SubagentPrompt {
+                    id: "c1".into(),
+                    text: "Find every place that calls create_refund or builds a Refund. \
+                           List file, line and what it passes."
+                        .into(),
+                },
+            ];
+            for (n, (kind, title, done)) in [
+                (ToolKind::Search, "Grep create_refund", true),
+                (ToolKind::Read, "Read src/routes/orders.rs", true),
+                (ToolKind::Read, "Read src/payments/provider.rs", true),
+                (ToolKind::Read, "Read src/payments/refund.rs", true),
+                (ToolKind::Read, "Read src/jobs/settle.rs", false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                updates.push(Update::ToolCall(ToolCallFields {
+                    id: format!("s{n}"),
+                    kind: Some(kind),
+                    title: Some(title.into()),
+                    status: Some(if done {
+                        ToolStatus::Completed
+                    } else {
+                        ToolStatus::Running
+                    }),
+                    parent: Some("c1".into()),
+                    ..ToolCallFields::default()
+                }));
+            }
+            updates.push(child(
+                "c2",
+                "List tests that touch orders",
+                SubagentState::Running,
+            ));
+            updates.push(Update::SubagentReturned {
+                id: "c2".into(),
+                text: "3 test files cover orders. None covers partial refunds.".into(),
+            });
+            updates.push(child(
+                "c2",
+                "List tests that touch orders",
+                SubagentState::Done,
+            ));
+            cx.update(|cx| {
+                agents.update(cx, |a, cx| {
+                    if let Some(s) = a.session_mut(&id) {
+                        for update in updates {
+                            s.conversation.apply(update);
+                        }
+                        s.list.reset(s.conversation.entries().len() + 1);
+                    }
+                    if query == "subagent" {
+                        a.open_subagent(&id, "c1", cx);
+                    }
+                })
+            });
+        }
         // `chat=queue` queues two messages and fills the context to 90%.
         if query == "queue" {
             cx.update(|cx| {

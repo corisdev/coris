@@ -767,3 +767,43 @@ pub const CONTEXT_BUFFER: u32 = 0x4b5263;
 pub const CONTEXT_RING_BUTTON: f32 = 28.;
 pub const CONTEXT_RING: f32 = 18.;
 pub const CONTEXT_RING_STROKE: f32 = 2.4;
+
+// Sub-agents (`Subagents.dc.html`, `Main.dc.html` @ `adafc19`, `049`).
+pub const SUBAGENT: u32 = PURPLE;
+pub const SUBAGENT_BLOCK: u32 = 0x252a33;
+pub const SUBAGENT_CHIP_BORDER: u32 = 0x5a3f66;
+/// A block or a request waiting for the user.
+pub const SUBAGENT_WAITING_BORDER: u32 = 0x7d6347;
+/// The request's background: the agent orange at 8%.
+pub const SUBAGENT_REQUEST_BG: u32 = 0xd19a6614;
+pub const SUBAGENT_EDGE: f32 = 2.;
+pub const SUBAGENT_BOT: f32 = 14.;
+pub const SUBAGENT_STATE_ICON: f32 = 13.;
+pub const SUBAGENT_STATE_DOT: f32 = 7.;
+pub const SUBAGENT_CHIP_HEIGHT: f32 = 18.;
+pub const SUBAGENT_BUTTON: f32 = 24.;
+pub const SUBAGENT_STOP_ICON: f32 = 12.;
+pub const SUBAGENT_STEP_HEIGHT: f32 = 22.;
+pub const SUBAGENT_STEP_ICON: f32 = 12.;
+/// The steps' left inset, under the task.
+pub const SUBAGENT_STEPS_INSET: f32 = 50.;
+/// Running blocks show this many of their latest steps.
+pub const SUBAGENT_STEPS_SHOWN: usize = 4;
+pub const SUBAGENT_COUNTS_TEXT: f32 = 11.5;
+pub const SUBAGENT_RETURNED_INSET: f32 = 26.;
+pub const SUBAGENT_RETURNED_TEXT: f32 = 12.5;
+pub const SUBAGENT_REQUEST_RADIUS: f32 = 7.;
+pub const SUBAGENT_PANE_HEADER: f32 = 34.;
+/// The composer chip's two dots.
+pub const SUBAGENT_CHIP_DOT_SMALL: f32 = 3.;
+pub const SUBAGENT_CHIP_DOT: f32 = 6.;
+pub const AGENT_MAP_WIDTH: f32 = 480.;
+pub const AGENT_MAP_RADIUS: f32 = 10.;
+/// A sub-agent's row under the main agent's, and its tree line.
+pub const AGENT_MAP_INDENT: f32 = 34.;
+pub const AGENT_MAP_TREE_X: f32 = 17.;
+/// The sessions list: a sub-agent's row under the selected session.
+pub const SESSIONS_SUBAGENT_ROW: f32 = 22.;
+pub const SESSIONS_SUBAGENT_INDENT: f32 = 26.;
+pub const SESSIONS_BOT: f32 = 11.;
+pub const AGENT_MAP_TITLE: f32 = 14.;

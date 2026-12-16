@@ -64,130 +64,203 @@ pub fn init(cx: &mut gpui_kit::App) {
     ]);
 }
 
-/// A sub-agent running in the session, as its popover shows it (`037`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct SubagentRow {
-    pub title: String,
-    /// Its type (`Explore`, `general-purpose`, …), empty when not given.
-    pub kind: String,
-    pub prompt: String,
-    /// Unix milliseconds.
-    pub started_at: u64,
-    /// The titles of the tool calls it made, oldest first, with whether
-    /// each has finished.
-    pub calls: Vec<(String, bool)>,
-}
-
-impl SubagentRow {
-    pub fn of(call: &coris_agent::ToolCall, conversation: &coris_agent::Conversation) -> Self {
-        let agent = call.subagent.clone().unwrap_or_default();
-        SubagentRow {
-            title: call.title.clone(),
-            kind: agent.kind,
-            prompt: agent.prompt,
-            started_at: call.started_at,
-            calls: conversation
-                .calls_of(&call.id)
-                .iter()
-                .map(|c| (c.title.clone(), c.status.is_finished()))
-                .collect(),
-        }
-    }
-}
-
-/// The last calls a sub-agent's row lists.
-const SUBAGENT_CALLS_SHOWN: usize = 5;
-
-/// The popover of the running sub-agents, over the composer: what each was
-/// asked, how long it has run, and its latest tool calls.
-fn subagents_popup(rows: &[SubagentRow]) -> impl IntoElement + use<> {
+/// The Agent map (`049` US6): the main agent with its context, then each
+/// running sub-agent with what it does now; a row opens Context or the
+/// sub-agent's transcript.
+fn agent_map(
+    info: &SessionInfo,
+    agents: &[crate::subagents::Subagent],
+    in_context: Option<u64>,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
     let now = coris_agent::now_millis();
-    let items = rows.iter().enumerate().map(|(ix, row)| {
-        let secs = now.saturating_sub(row.started_at) / 1000;
-        let hidden = row.calls.len().saturating_sub(SUBAGENT_CALLS_SHOWN);
+    let id = info.id.clone();
+    let row = |row_id: gpui_kit::SharedString| {
         div()
-            .id(eid("subagent", ix))
-            .px(size(theme::SPACE_12))
-            .py(size(theme::SPACE_8))
+            .id(row_id)
+            .relative()
+            .py(size(theme::SPACE_7))
+            .pr(size(theme::SPACE_12))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_10))
+            .rounded(size(theme::RADIUS_BUTTON))
+            .cursor_pointer()
+            .hover(|r| r.bg(color(theme::SELECTED)))
+    };
+    let lines = |first: String, second: String| {
+        div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap(size(theme::SPACE_4))
-            .when(ix > 0, |d| {
-                d.border_t_1().border_color(color(theme::BORDER))
-            })
+            .gap(size(theme::SPACE_2))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(size(theme::SPACE_8))
-                    .child(icon(
-                        IconName::LoaderCircle,
-                        theme::ICON_SIZE_SMALL,
-                        theme::AGENT,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                            .child(row.title.clone()),
-                    )
-                    .when(!row.kind.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(size(theme::TEXT_SM))
-                                .text_color(color(theme::MUTED))
-                                .child(row.kind.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(size(theme::TEXT_SM))
-                            .text_color(color(theme::MUTED))
-                            .child(crate::agent_sessions::duration_text(secs)),
-                    ),
+                    .truncate()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(first),
             )
-            .when(!row.prompt.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::MUTED))
-                        .line_clamp(3)
-                        .child(row.prompt.clone()),
-                )
-            })
-            .when(hidden > 0, |d| {
-                d.child(
-                    div()
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::SUBTLE))
-                        .child(format!("{hidden} earlier tool calls")),
-                )
-            })
-            .children(row.calls.iter().skip(hidden).map(|(title, done)| {
+            .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(size(theme::SPACE_6))
+                    .truncate()
                     .text_size(size(theme::TEXT_SM))
-                    .child(dot(
-                        if *done { theme::SUBTLE } else { theme::AGENT },
-                        theme::DOT_SIZE_SMALL,
-                    ))
-                    .child(div().min_w_0().truncate().child(title.clone()))
+                    .text_color(color(theme::MUTED))
+                    .child(second),
+            )
+    };
+    let side = |value: String, label: String| {
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_end()
+            .text_size(size(theme::TEXT_SM))
+            .child(
+                div()
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(value),
+            )
+            .child(div().text_color(color(theme::MUTED)).child(label))
+    };
+    let main_state = if info.state == SessionState::NeedsApproval {
+        "waiting for you"
+    } else if info.state.is_live_turn() {
+        "working"
+    } else {
+        "idle"
+    };
+    let context_id = id.clone();
+    let main = row("agent-map-main".into())
+        .pl(size(theme::SPACE_14))
+        .child(dot(theme::AGENT, theme::SUBAGENT_STATE_DOT))
+        .child(lines(
+            info.title.clone(),
+            format!("Main agent \u{b7} {} \u{b7} {main_state}", info.agent_name),
+        ))
+        .children(
+            in_context.map(|n| side(crate::context_panel::context_tokens(n), "in context".into())),
+        )
+        .child(icon(
+            IconName::ChevronRight,
+            theme::ICON_SIZE_SMALL,
+            theme::SUBTLE,
+        ))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.agents
+                .update(cx, |a, cx| a.open_context(&context_id, cx));
+        }))
+        .test_support();
+    let rows = agents.iter().enumerate().map(|(n, agent)| {
+        let (sid, child) = (id.clone(), agent.id.clone());
+        row(format!("agent-map-{n}").into())
+            .pl(size(theme::AGENT_MAP_INDENT))
+            // The tree line from the main agent.
+            .child(
+                div()
+                    .absolute()
+                    .left(size(theme::AGENT_MAP_TREE_X))
+                    .top(size(-14.))
+                    .w(size(theme::SPACE_12))
+                    .h(size(30.))
+                    .border_l_1()
+                    .border_b_1()
+                    .border_color(color(theme::BORDER_STRONG))
+                    .rounded_bl(size(theme::RADIUS_BUTTON)),
+            )
+            .child(crate::subagents::state_icon(agent.state))
+            .child(lines(
+                agent.task.clone(),
+                if agent.kind.is_empty() {
+                    agent.doing()
+                } else {
+                    format!("{} \u{b7} {}", agent.kind, agent.doing())
+                },
+            ))
+            .child(side(
+                crate::agent_sessions::duration_text(agent.secs(now)),
+                match agent.steps.len() {
+                    1 => "1 tool".to_owned(),
+                    n => format!("{n} tools"),
+                },
+            ))
+            .child(icon(
+                IconName::ChevronRight,
+                theme::ICON_SIZE_SMALL,
+                theme::SUBTLE,
+            ))
+            .aria_label(agent.line())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.agents
+                    .update(cx, |a, cx| a.open_subagent(&sid, &child, cx));
             }))
             .test_support()
     });
+    let close = id.clone();
+    let n = agents.len();
     deferred(
-        popup("subagents-menu", theme::COMMANDS_MENU_WIDTH)
+        popup("agent-map", theme::AGENT_MAP_WIDTH)
             .left_0()
             .bottom_full()
             .mb(size(theme::COMPOSER_MENU_GAP))
-            .max_h(size(theme::SUBAGENTS_MENU_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .children(items)
+            .py_0()
+            .rounded(size(theme::AGENT_MAP_RADIUS))
+            .child(
+                div()
+                    .pt(size(theme::SPACE_12))
+                    .pr(size(theme::SPACE_10))
+                    .pb(size(theme::SPACE_2))
+                    .pl(size(theme::SPACE_14))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(size(theme::AGENT_MAP_TITLE))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                            .child("Agent map"),
+                    )
+                    .child(
+                        crate::subagents::icon_button(
+                            "agent-map-close".into(),
+                            IconName::X,
+                            theme::ICON_SIZE_SMALL,
+                            "Close",
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.close_composer_menu(&close, cx);
+                        }))
+                        .test_support(),
+                    ),
+            )
+            .child(
+                div()
+                    .id("agent-map-subtitle")
+                    .px(size(theme::SPACE_14))
+                    .pb(size(theme::SPACE_6))
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child(if n == 1 {
+                        "Main agent and 1 subagent running".to_owned()
+                    } else {
+                        format!("Main agent and {n} subagents running")
+                    })
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("agent-map-rows")
+                    .px(size(theme::SPACE_4))
+                    .pb(size(theme::SPACE_6))
+                    .max_h(size(theme::SUBAGENTS_MENU_MAX_HEIGHT))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .child(main)
+                    .children(rows),
+            )
             .test_support(),
     )
 }
@@ -249,8 +322,8 @@ pub enum ComposerMenu {
     Commands,
     /// The "@" menu: files, sessions, changes, terminals, a URL.
     Mention,
-    /// The sub-agents running in the session (`037`).
-    Subagents,
+    /// The Agent map: the main agent and its running sub-agents (`049`).
+    AgentMap,
 }
 
 /// A size for a chip: "480 B", "12.3 KB", "1.5 MB".
@@ -660,7 +733,7 @@ pub fn render(
     // The open popup, the running sub-agents, and the Context popover's data.
     (menu, subagents, context): (
         Option<ComposerMenu>,
-        &[SubagentRow],
+        &[crate::subagents::Subagent],
         Option<crate::context_panel::PopoverData>,
     ),
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
@@ -716,6 +789,7 @@ pub fn render(
             }))
             .test_support()
     };
+    let in_context = context.as_ref().and_then(|c| c.total).map(|(used, _)| used);
     let ring = context.map(|data| {
         let open = menu == Some(ComposerMenu::Context);
         let share = data
@@ -897,39 +971,41 @@ pub fn render(
             }),
         ))
     });
-    // The running sub-agents, between the commands and the agent (`037`).
-    let subagents_control = (!subagents.is_empty()).then(|| {
+    // "N agents" after the agent picker while sub-agents run (`049` US6).
+    let map_open = menu == Some(ComposerMenu::AgentMap) && !subagents.is_empty();
+    let agent_map_control = (!subagents.is_empty()).then(|| {
         let toggle = id.clone();
         let n = subagents.len();
         control()
-            .id("composer-subagents")
+            .id("composer-agent-map")
             .cursor_pointer()
             .aria_label(if n == 1 {
-                "1 sub-agent running".to_owned()
+                "Agent map: 1 subagent running".to_owned()
             } else {
-                format!("{n} sub-agents running")
+                format!("Agent map: {n} subagents running")
             })
-            .when(menu == Some(ComposerMenu::Subagents), |c| {
-                c.bg(color(theme::ELEVATED))
-            })
+            .tooltip(|window, cx| Tooltip::new("Agent map").build(window, cx))
+            .when(map_open, |c| c.bg(color(theme::ELEVATED)))
             .hover(|c| c.bg(color(theme::ELEVATED)))
-            .child(icon(
-                IconName::LoaderCircle,
-                theme::ICON_SIZE_SMALL,
-                theme::AGENT,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_2))
+                    .child(dot(theme::SUBAGENT, theme::SUBAGENT_CHIP_DOT_SMALL).opacity(0.5))
+                    .child(dot(theme::SUBAGENT, theme::SUBAGENT_CHIP_DOT)),
+            )
             .child(if n == 1 {
                 "1 agent".to_owned()
             } else {
                 format!("{n} agents")
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.toggle_composer_menu(&toggle, ComposerMenu::Subagents, cx)
+                this.toggle_composer_menu(&toggle, ComposerMenu::AgentMap, cx)
             }))
             .test_support()
     });
-    let subagents_popup = (menu == Some(ComposerMenu::Subagents) && !subagents.is_empty())
-        .then(|| subagents_popup(subagents));
+    let agent_map_popup = map_open.then(|| agent_map(info, subagents, in_context, cx));
     let mention_popup = mention.filter(|_| mention_open).map(|m| {
         deferred(
             popup("mention-menu", theme::COMMANDS_MENU_WIDTH)
@@ -958,7 +1034,7 @@ pub fn render(
                 .rounded(size(theme::RADIUS_COMPOSER))
                 .bg(color(theme::SUNKEN))
                 .children(commands_popup)
-                .children(subagents_popup)
+                .children(agent_map_popup)
                 .children(mention_popup)
                 .child(
                     div()
@@ -997,7 +1073,6 @@ pub fn render(
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(attach_control)
                         .children(commands_control)
-                        .children(subagents_control)
                         // A side chat reads only, in the session's agent and
                         // model (`029` US1.3).
                         .when(side, |b| {
@@ -1021,6 +1096,7 @@ pub fn render(
                                 .child(dot(theme::AGENT, theme::DOT_SIZE))
                                 .child(info.agent_name.clone()),
                         )
+                        .children(agent_map_control)
                         .children(model_control.filter(|_| !side))
                         .child(div().flex_1())
                         .children(hint.map(|hint| {

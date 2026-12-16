@@ -23,9 +23,10 @@ use agent_client_protocol::v1::schema::{
     RequestPermissionResponse, ResourceLink, ResumeSessionRequest, SelectedPermissionOutcome,
     SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
     SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
-    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    StopReason as AcpStopReason, TextContent, TextResourceContents, ToolCallContent,
-    ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate,
+    StopReason as AcpStopReason, SubagentCapabilities, TextContent, TextResourceContents,
+    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
+    WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
@@ -35,8 +36,8 @@ use futures::{FutureExt as _, SinkExt as _};
 use crate::compose::{PromptCaps, PromptPart};
 use crate::conversation::{
     CompactionStatus, CursorAnchor, EntityRef, LoginMethod, PermissionKind, PermissionOption,
-    PermissionOptionKind, PlanItem, PlanStatus, ProposedDiff, Subagent, ToolCallFields, ToolKind,
-    ToolStatus, Update,
+    PermissionOptionKind, PlanItem, PlanStatus, ProposedDiff, Subagent, SubagentPatch,
+    SubagentState, ToolCallFields, ToolKind, ToolStatus, Update,
 };
 mod question;
 
@@ -150,6 +151,9 @@ fn fs_error(error: FsError) -> agent_client_protocol::Error {
 }
 
 /// A session update in Coris's terms.
+// Passed once from the connection to the driver, never stored: boxing the
+// conversation update would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub(crate) enum AgentUpdate {
     Conversation(Update),
@@ -165,6 +169,15 @@ pub(crate) enum AgentUpdate {
     Title(String),
     /// `available_commands_update`: the session's commands, all of them.
     Commands(Vec<SlashCommand>),
+    /// `subagent_update`: a child session of this one (`049`).
+    Subagent(Box<SubagentPatch>),
+    /// `session_message`: text one session sent another (a sub-agent's task
+    /// or its answer).
+    Message {
+        sender: Option<String>,
+        recipient: Option<String>,
+        text: String,
+    },
 }
 
 /// How a turn ended, and the session's input and output tokens when the
@@ -414,6 +427,8 @@ impl Conn {
             // Questions, forms and links the agent and its servers ask (040).
             .elicitation(question::capabilities())
             .auth(AuthCapabilities::new().terminal(true))
+            // Sub-agents come as child sessions only to a client that asks (`049`).
+            .subagents(SubagentCapabilities::new())
             // Fork points and compaction come only to a client that asks (R5, R9).
             .session(
                 ClientSessionCapabilities::new()
@@ -1014,10 +1029,21 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
             text: chunk_text(c.content),
             message_id: c.message_id.map(|m| m.0.to_string()),
         }),
-        SessionUpdate::AgentMessageChunk(c) => AgentUpdate::Conversation(Update::AgentChunk {
-            text: chunk_text(c.content),
-            message_id: c.message_id.map(|m| m.0.to_string()),
-        }),
+        // A sub-agent's message, marked as Claude Code marks it (`037`).
+        SessionUpdate::AgentMessageChunk(c) => match claude_code_meta(c.meta.as_ref()).1 {
+            Some(id) => AgentUpdate::Conversation(Update::SubagentChunk {
+                id,
+                text: chunk_text(c.content),
+                message_id: c.message_id.map(|m| m.0.to_string()),
+            }),
+            None => AgentUpdate::Conversation(Update::AgentChunk {
+                text: chunk_text(c.content),
+                message_id: c.message_id.map(|m| m.0.to_string()),
+            }),
+        },
+        SessionUpdate::AgentThoughtChunk(c) if claude_code_meta(c.meta.as_ref()).1.is_some() => {
+            return None;
+        }
         SessionUpdate::AgentThoughtChunk(c) => AgentUpdate::Conversation(Update::ThoughtChunk {
             text: chunk_text(c.content),
             message_id: c.message_id.map(|m| m.0.to_string()),
@@ -1107,8 +1133,66 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
                 })
                 .collect(),
         ),
+        SessionUpdate::SubagentUpdate(u) => {
+            let text = |v: MaybeUndefined<String>| match v {
+                MaybeUndefined::Value(t) => Some(t.trim().to_owned()),
+                MaybeUndefined::Null => Some(String::new()),
+                MaybeUndefined::Undefined => None,
+            };
+            let (state, error) = match u.state {
+                MaybeUndefined::Value(state) => subagent_state(state),
+                MaybeUndefined::Null => (Some(SubagentState::Unknown), None),
+                MaybeUndefined::Undefined => (None, None),
+            };
+            AgentUpdate::Subagent(Box::new(SubagentPatch {
+                id: u.session_id.0.to_string(),
+                parent: None,
+                task: text(u.title),
+                kind: text(u.description),
+                state,
+                error,
+                cancel: match u.capabilities {
+                    MaybeUndefined::Value(caps) => Some(caps.cancel.is_some()),
+                    MaybeUndefined::Null => Some(false),
+                    MaybeUndefined::Undefined => None,
+                },
+            }))
+        }
+        SessionUpdate::SessionMessage(m) => {
+            let id = |v: MaybeUndefined<agent_client_protocol::v1::schema::SessionId>| match v {
+                MaybeUndefined::Value(id) => Some(id.0.to_string()),
+                _ => None,
+            };
+            let MaybeUndefined::Value(content) = m.content else {
+                return None;
+            };
+            AgentUpdate::Message {
+                sender: id(m.sender_session_id),
+                recipient: id(m.recipient_session_id),
+                text: content.into_iter().filter_map(text_of).collect(),
+            }
+        }
         _ => return None,
     })
+}
+
+/// A child's reported state, and its error when it failed.
+fn subagent_state(state: StateUpdate) -> (Option<SubagentState>, Option<String>) {
+    use agent_client_protocol::v1::schema::IdleStopReason;
+    match state {
+        StateUpdate::Running(_) => (Some(SubagentState::Running), None),
+        StateUpdate::RequiresAction(_) => (Some(SubagentState::Waiting), None),
+        StateUpdate::Unknown(_) => (Some(SubagentState::Unknown), None),
+        StateUpdate::Idle(idle) => match idle.stop_reason {
+            Some(IdleStopReason::Cancelled) => (Some(SubagentState::Stopped), None),
+            Some(IdleStopReason::Error(e)) => (
+                Some(SubagentState::Failed),
+                e.error.map(|e| e.message).filter(|m| !m.is_empty()),
+            ),
+            _ => (Some(SubagentState::Done), None),
+        },
+        _ => (None, None),
+    }
 }
 
 /// Where a cursor lies, in Coris's terms. A cursor Coris cannot place (an
@@ -1188,6 +1272,8 @@ fn tool_fields(
         Subagent {
             kind: input("subagent_type"),
             prompt: input("prompt"),
+            task: input("description"),
+            ..Subagent::default()
         }
     });
     let (output, diffs) = match f.content {
@@ -1284,6 +1370,104 @@ mod tests {
         }
     }
 
+    fn convert(json: serde_json::Value) -> Option<AgentUpdate> {
+        convert_update(serde_json::from_value(json).unwrap())
+    }
+
+    /// A sub-agent's chunks, marked by Claude Code, are its own (`049`).
+    #[test]
+    fn a_sub_agents_chunks_are_its_own() {
+        let meta = serde_json::json!({ "claudeCode": { "parentToolUseId": "toolu_1" } });
+        let said = convert(serde_json::json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Found it" },
+            "_meta": meta,
+        }));
+        assert!(matches!(
+            said,
+            Some(AgentUpdate::Conversation(Update::SubagentChunk { id, text, .. }))
+                if id == "toolu_1" && text == "Found it"
+        ));
+        let thought = convert(serde_json::json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": { "type": "text", "text": "hmm" },
+            "_meta": meta,
+        }));
+        assert!(thought.is_none());
+    }
+
+    /// A child session's report: its state, error and whether it can stop;
+    /// an omitted field keeps what is known (`049`).
+    #[test]
+    fn subagent_updates_read_as_patches() {
+        let patch = |json: serde_json::Value| match convert(json) {
+            Some(AgentUpdate::Subagent(p)) => p,
+            _ => panic!("a sub-agent"),
+        };
+        let first = patch(serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "c1",
+            "title": "Find callers",
+            "description": "Explore",
+            "capabilities": { "cancel": {} },
+            "state": { "state": "running" },
+        }));
+        assert_eq!(first.task.as_deref(), Some("Find callers"));
+        assert_eq!(first.kind.as_deref(), Some("Explore"));
+        assert_eq!(
+            (first.state, first.cancel),
+            (Some(SubagentState::Running), Some(true))
+        );
+        for (state, want) in [
+            (
+                serde_json::json!({ "state": "requires_action" }),
+                SubagentState::Waiting,
+            ),
+            (
+                serde_json::json!({ "state": "idle", "stopReason": "end_turn" }),
+                SubagentState::Done,
+            ),
+            (
+                serde_json::json!({ "state": "idle", "stopReason": "cancelled" }),
+                SubagentState::Stopped,
+            ),
+            (
+                serde_json::json!({ "state": "unknown" }),
+                SubagentState::Unknown,
+            ),
+        ] {
+            let p = patch(serde_json::json!({
+                "sessionUpdate": "subagent_update", "sessionId": "c1", "state": state,
+            }));
+            assert_eq!((p.state, p.task, p.cancel), (Some(want), None, None));
+        }
+        let failed = patch(serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "c1",
+            "capabilities": null,
+            "state": {
+                "state": "idle",
+                "stopReason": "error",
+                "error": { "code": -32603, "message": "Rate limited" },
+            },
+        }));
+        assert_eq!(failed.state, Some(SubagentState::Failed));
+        assert_eq!(failed.error.as_deref(), Some("Rate limited"));
+        assert_eq!(failed.cancel, Some(false));
+        let message = convert(serde_json::json!({
+            "sessionUpdate": "session_message",
+            "messageId": "toolu_1",
+            "senderSessionId": "root",
+            "recipientSessionId": "c1",
+            "content": [{ "type": "text", "text": "List every caller" }],
+        }));
+        assert!(matches!(
+            message,
+            Some(AgentUpdate::Message { sender: Some(s), recipient: Some(r), text })
+                if s == "root" && r == "c1" && text == "List every caller"
+        ));
+    }
+
     /// Claude Code's Agent tool is a sub-agent; a call it makes names it as
     /// its parent (`037`).
     #[test]
@@ -1305,7 +1489,9 @@ mod tests {
             agent.subagent,
             Some(Subagent {
                 kind: "Explore".into(),
-                prompt: "Find where tokens are read".into()
+                prompt: "Find where tokens are read".into(),
+                task: "Map the parser".into(),
+                ..Subagent::default()
             })
         );
         assert_eq!(agent.parent, None);

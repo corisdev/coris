@@ -168,6 +168,11 @@ struct HiddenCapture {
 }
 
 enum AgentCommand {
+    /// One sub-agent, or (`None`) every running one.
+    StopSubagent {
+        session: SessionId,
+        subagent: Option<String>,
+    },
     Open {
         session: SessionId,
         workdir: PathBuf,
@@ -560,6 +565,23 @@ impl AgentProcess {
         });
     }
 
+    /// Stops sub-agent `subagent` of the session alone when the agent can,
+    /// else the session's turn (`049` US2).
+    pub fn stop_subagent(&self, session: &SessionId, subagent: &str) {
+        self.send(AgentCommand::StopSubagent {
+            session: session.clone(),
+            subagent: Some(subagent.to_owned()),
+        });
+    }
+
+    /// Stops every running sub-agent of the session, not the main agent.
+    pub fn stop_subagents(&self, session: &SessionId) {
+        self.send(AgentCommand::StopSubagent {
+            session: session.clone(),
+            subagent: None,
+        });
+    }
+
     pub fn decide(&self, session: &SessionId, request: RequestId, option: String) {
         self.send(AgentCommand::Decide {
             session: session.clone(),
@@ -685,6 +707,7 @@ fn run(
                 info: AgentInfo::default(),
                 sessions: BTreeMap::new(),
                 by_acp: HashMap::new(),
+                children: HashMap::new(),
                 forks: HashMap::new(),
                 buffered: HashMap::new(),
                 permissions: HashMap::new(),
@@ -913,6 +936,9 @@ struct Driver {
     info: AgentInfo,
     sessions: BTreeMap<SessionId, Session>,
     by_acp: HashMap<String, SessionId>,
+    /// The child sessions the agent reported (`049`), by their agent id:
+    /// the session they belong to.
+    children: HashMap<String, SessionId>,
     /// The source of each fork being opened.
     forks: HashMap<SessionId, SessionId>,
     /// Updates for an agent session id not yet known (R2).
@@ -1142,6 +1168,9 @@ impl Driver {
             }
             AgentCommand::Clear { session } => self.clear(&session),
             AgentCommand::Cancel { session } => self.cancel(&session),
+            AgentCommand::StopSubagent { session, subagent } => {
+                self.stop_subagent(&session, subagent.as_deref());
+            }
             AgentCommand::Decide {
                 session,
                 request,
@@ -1451,7 +1480,7 @@ impl Driver {
                 }
                 // Updates that arrived before the id was known (R2).
                 for update in self.buffered.remove(&opened.session_id).unwrap_or_default() {
-                    self.update(&id, update);
+                    self.update(&id, &opened.session_id, update);
                 }
                 self.set_state(&id, SessionState::Idle);
                 // Choices made while opening, after the agent's own state.
@@ -1909,7 +1938,18 @@ impl Driver {
             .entries()
             .iter()
             .filter_map(|e| match e {
-                Entry::Tool(t) if !t.status.is_finished() => Some(t.id.clone()),
+                // A child session and its calls end as the agent reports
+                // (`049`).
+                Entry::Tool(t)
+                    if !t.status.is_finished()
+                        && !self.children.contains_key(&t.id)
+                        && !t
+                            .parent
+                            .as_ref()
+                            .is_some_and(|p| self.children.contains_key(p)) =>
+                {
+                    Some(t.id.clone())
+                }
                 _ => None,
             })
             .collect();
@@ -1985,6 +2025,31 @@ impl Driver {
         );
     }
 
+    /// Stops one child of the session when the agent can stop it alone,
+    /// else the turn; `None` stops every running child that can be.
+    fn stop_subagent(&mut self, id: &SessionId, child: Option<&str>) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let alone = |call: &crate::ToolCall| {
+            self.children.get(&call.id) == Some(id)
+                && call.subagent.as_ref().is_some_and(|a| a.cancel)
+        };
+        let running = session.conversation.running_subagents();
+        let (stoppable, others): (Vec<&crate::ToolCall>, Vec<&crate::ToolCall>) = running
+            .into_iter()
+            .filter(|c| child.is_none_or(|child| c.id == child))
+            .partition(|c| alone(c));
+        let stoppable: Vec<String> = stoppable.into_iter().map(|c| c.id.clone()).collect();
+        let whole_turn = !others.is_empty() && (child.is_some() || stoppable.is_empty());
+        for child in stoppable {
+            self.conn.cancel(&child);
+        }
+        if whole_turn {
+            self.cancel(id);
+        }
+    }
+
     fn decide(&mut self, id: &SessionId, request: RequestId, option: String) {
         let valid = self
             .permissions
@@ -2024,6 +2089,7 @@ impl Driver {
                 self.by_acp.remove(&acp);
             }
         }
+        self.children.retain(|_, root| root != id);
         self.emit(id, SessionEvent::Ended { reason: None });
         let live = self
             .sessions
@@ -2245,22 +2311,31 @@ impl Driver {
             Incoming::Quota(pools) => {
                 let _ = self.events.unbounded_send(AgentEvent::Quota(pools));
             }
-            Incoming::Update { session, update } => match self.by_acp.get(&session).cloned() {
-                Some(id) => self.update(&id, update),
-                None => self.buffered.entry(session).or_default().push(update),
-            },
+            Incoming::Update { session, update } => {
+                if let Some(id) = self.by_acp.get(&session).cloned() {
+                    self.update(&id, &session, update);
+                } else if let Some(root) = self.children.get(&session).cloned() {
+                    self.child_update(&root, &session, update);
+                } else {
+                    self.buffered.entry(session).or_default().push(update);
+                }
+            }
             Incoming::Permission {
                 session,
-                tool_call,
+                mut tool_call,
                 kind,
                 options,
                 reply,
                 cancelled,
             } => {
-                let Some(id) = self.by_acp.get(&session).cloned() else {
+                let Some(id) = self.owner(&session) else {
                     reply(None);
                     return;
                 };
+                // A child's request is on one of its calls.
+                if self.children.contains_key(&session) {
+                    tool_call.parent.get_or_insert(session);
+                }
                 self.permission(id, tool_call, kind, options, reply, cancelled);
             }
             Incoming::Question {
@@ -2269,7 +2344,7 @@ impl Driver {
                 reply,
                 cancelled,
             } => {
-                let Some(id) = self.by_acp.get(&session).cloned() else {
+                let Some(id) = self.owner(&session) else {
                     reply(crate::FormReply::Decline);
                     return;
                 };
@@ -2285,7 +2360,7 @@ impl Driver {
                 limit,
                 reply,
             } => {
-                let Some(id) = self.by_acp.get(&session).cloned() else {
+                let Some(id) = self.owner(&session) else {
                     reply(Err(FsError::InvalidParams("unknown session".into())));
                     return;
                 };
@@ -2316,7 +2391,7 @@ impl Driver {
                 content,
                 reply,
             } => {
-                let Some(id) = self.by_acp.get(&session).cloned() else {
+                let Some(id) = self.owner(&session) else {
                     reply(Err(FsError::InvalidParams("unknown session".into())));
                     return;
                 };
@@ -2367,7 +2442,119 @@ impl Driver {
         contained(&session.workdir, path)
     }
 
-    fn update(&mut self, id: &SessionId, update: AgentUpdate) {
+    /// The session an agent session id belongs to: its own, or the root of
+    /// a child session (`049`).
+    fn owner(&self, acp: &str) -> Option<SessionId> {
+        self.by_acp
+            .get(acp)
+            .or_else(|| self.children.get(acp))
+            .cloned()
+    }
+
+    /// A child's report or a message between sessions, sent on session
+    /// `from` (the root or a child) of root `id`. Children are known even
+    /// while history replays unseen, so their own updates find their root.
+    /// Neither starts a turn.
+    fn subagent_update(&mut self, id: &SessionId, from: &str, update: AgentUpdate) {
+        let update = match update {
+            AgentUpdate::Subagent(mut patch) => {
+                self.children.insert(patch.id.clone(), id.clone());
+                if self.children.contains_key(from) {
+                    patch.parent = Some(from.to_owned());
+                }
+                Update::Subagent(patch)
+            }
+            AgentUpdate::Message {
+                sender,
+                recipient,
+                text,
+            } => {
+                // Each message comes on both sessions: the one seen from the
+                // child is skipped.
+                let child = |s: &Option<String>| {
+                    s.as_deref()
+                        .filter(|s| *s != from && self.children.contains_key(*s))
+                        .map(str::to_owned)
+                };
+                match (child(&recipient), child(&sender)) {
+                    (Some(id), _) => Update::SubagentPrompt { id, text },
+                    (None, Some(id)) => Update::SubagentReturned { id, text },
+                    (None, None) => return,
+                }
+            }
+            _ => return,
+        };
+        let hidden = self
+            .sessions
+            .get(id)
+            .is_none_or(|s| s.replaying && !s.show_replay);
+        if !hidden {
+            self.apply(id, update);
+        }
+    }
+
+    /// An update of child session `child`: its calls and messages join root
+    /// `id` marked with it; its title, mode, settings, usage and commands
+    /// are its own.
+    fn child_update(&mut self, id: &SessionId, child: &str, update: AgentUpdate) {
+        let update = match update {
+            AgentUpdate::Subagent(_) | AgentUpdate::Message { .. } => {
+                return self.subagent_update(id, child, update);
+            }
+            AgentUpdate::Conversation(update) => update,
+            _ => return,
+        };
+        let (replaying, shown) = self
+            .sessions
+            .get(id)
+            .map_or((false, false), |s| (s.replaying, s.show_replay));
+        if replaying && !shown {
+            return;
+        }
+        let update = match update {
+            Update::ToolCall(mut f) => {
+                f.parent.get_or_insert_with(|| child.to_owned());
+                Update::ToolCall(f)
+            }
+            Update::ToolCallUpdate(mut f) => {
+                f.parent.get_or_insert_with(|| child.to_owned());
+                Update::ToolCallUpdate(f)
+            }
+            Update::AgentChunk { text, message_id } => Update::SubagentChunk {
+                id: child.to_owned(),
+                text,
+                message_id,
+            },
+            _ => return,
+        };
+        self.idle.touch();
+        let tool = match &update {
+            Update::ToolCall(f) | Update::ToolCallUpdate(f) => Some(f.id.clone()),
+            _ => None,
+        };
+        let was = tool.as_ref().and_then(|t| {
+            self.sessions
+                .get(id)?
+                .conversation
+                .tool_call(t)
+                .map(|c| c.status)
+        });
+        self.apply(id, update);
+        // A replayed edit is history, not a change to review.
+        if let Some(tool) = tool
+            && !replaying
+        {
+            self.snapshot(id, &tool, was);
+        }
+    }
+
+    fn update(&mut self, id: &SessionId, from: &str, update: AgentUpdate) {
+        if matches!(
+            update,
+            AgentUpdate::Subagent(_) | AgentUpdate::Message { .. }
+        ) {
+            return self.subagent_update(id, from, update);
+        }
         let (replaying, shown) = self
             .sessions
             .get(id)
@@ -2446,6 +2633,7 @@ impl Driver {
                 self.note_model(id, &config);
                 self.emit(id, SessionEvent::Config(config));
             }
+            AgentUpdate::Subagent(_) | AgentUpdate::Message { .. } => {}
             AgentUpdate::Usage { context, cost } => {
                 let usage = SessionUsage {
                     context: Some(context),

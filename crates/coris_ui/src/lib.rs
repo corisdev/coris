@@ -55,6 +55,7 @@ mod sidebar;
 mod split;
 mod startup;
 mod status_bar;
+mod subagents;
 mod syntax;
 mod tab_menu;
 mod terminal_view;
