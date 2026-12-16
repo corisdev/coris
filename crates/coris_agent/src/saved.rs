@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentError, Conversation, Entry, ReviewStore, SendState, SessionInfo, SessionState};
+use crate::{
+    AgentError, Conversation, Entry, ReviewStore, RunMode, SendState, SessionInfo, SessionState,
+};
 
 /// The version written by this build. Version 1 files still load.
 const VERSION: u32 = 2;
@@ -19,8 +21,11 @@ pub struct SavedSession {
 }
 
 impl SavedSession {
-    /// The copy of a live session: a live state is saved as Done, and
-    /// pending permissions and running tool calls as Cancelled.
+    /// The copy of a live session: a chat session open with its agent is
+    /// saved as Idle, to continue on its next message as after the idle
+    /// stop (`027` FR-005a); a terminal session as Done, since its program
+    /// does not come back. Pending permissions and running tool calls are
+    /// saved as Cancelled.
     pub fn from_live(
         info: &SessionInfo,
         conversation: &Conversation,
@@ -28,7 +33,10 @@ impl SavedSession {
     ) -> Self {
         let mut info = info.clone();
         if !info.state.is_ended() {
-            info.state = SessionState::Done;
+            info.state = match info.run_mode {
+                RunMode::Chat => SessionState::Idle,
+                RunMode::Terminal => SessionState::Done,
+            };
         }
         info.connected = false;
         info.queue.restored();
@@ -100,8 +108,8 @@ fn upgrade_v1(saved: &mut serde_json::Value) {
 pub(crate) mod tests {
     use super::*;
     use crate::{
-        ChangeTally, PermissionKind, PermissionRequest, PermissionState, RequestId, RunMode,
-        SessionId, SessionWorkdir, Update,
+        ChangeTally, PermissionKind, PermissionRequest, PermissionState, RequestId, SessionId,
+        SessionWorkdir, Update,
     };
 
     pub(crate) fn info() -> SessionInfo {
@@ -128,6 +136,7 @@ pub(crate) mod tests {
                 ..Default::default()
             },
             closed: true,
+            last_turn_ended_at: None,
             commands: vec![crate::SlashCommand {
                 name: "review".into(),
                 description: "Review the changes".into(),
@@ -164,12 +173,40 @@ pub(crate) mod tests {
         let old = saved.to_json().replace(",\"reason\":null", "");
         assert!(!old.contains("reason"));
         assert_eq!(SavedSession::from_json(&old).unwrap(), saved);
-        assert_eq!(back.info.state, SessionState::Done);
+        assert_eq!(back.info.state, SessionState::Idle);
         assert!(!back.info.connected);
         assert_eq!(back.info.agent_session_id.as_deref(), Some("abc"));
         assert!(
             matches!(&back.entries[1], Entry::Permission(p) if p.state == PermissionState::Cancelled)
         );
+    }
+
+    /// `027` FR-005a: a chat session open with its agent comes back Idle,
+    /// an ended one as it ended, and a terminal session Done.
+    #[test]
+    fn a_live_chat_session_is_saved_as_idle_and_a_terminal_session_as_done() {
+        let saved = |state: SessionState, run_mode: RunMode| {
+            let mut live = info();
+            live.state = state;
+            live.run_mode = run_mode;
+            SavedSession::from_live(&live, &Conversation::default(), &ReviewStore::default())
+                .info
+                .state
+        };
+        for live in [
+            SessionState::Starting,
+            SessionState::Idle,
+            SessionState::Running,
+            SessionState::NeedsApproval,
+        ] {
+            assert_eq!(saved(live.clone(), RunMode::Chat), SessionState::Idle);
+            assert_eq!(saved(live, RunMode::Terminal), SessionState::Done);
+        }
+        let failed = SessionState::Failed {
+            reason: "no".into(),
+        };
+        assert_eq!(saved(SessionState::Done, RunMode::Chat), SessionState::Done);
+        assert_eq!(saved(failed.clone(), RunMode::Chat), failed);
     }
 
     /// `027` FR-027: the Done flag is kept with the saved session, and
@@ -184,6 +221,22 @@ pub(crate) mod tests {
         let old = saved.to_json().replace(",\"done\":true", "");
         assert!(!old.contains("\"done\""));
         assert!(!SavedSession::from_json(&old).unwrap().info.done);
+    }
+
+    /// `027` FR-030: the end of the last turn is kept with the saved
+    /// session, and sessions saved before it existed load without one.
+    #[test]
+    fn the_end_of_the_last_turn_is_saved_and_old_files_load_without_it() {
+        let mut live = info();
+        live.last_turn_ended_at = Some(42);
+        let saved =
+            SavedSession::from_live(&live, &Conversation::default(), &ReviewStore::default());
+        let back = SavedSession::from_json(&saved.to_json()).unwrap();
+        assert_eq!(back.info.last_turn_ended_at, Some(42));
+        let old = saved.to_json().replace(",\"last_turn_ended_at\":42", "");
+        assert!(!old.contains("last_turn_ended_at"));
+        let back = SavedSession::from_json(&old).unwrap();
+        assert_eq!(back.info.last_turn_ended_at, None);
     }
 
     #[test]

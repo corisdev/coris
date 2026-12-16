@@ -790,6 +790,27 @@ pub fn render(
             .test_support()
     };
     let in_context = context.as_ref().and_then(|c| c.total).map(|(used, _)| used);
+    // Whether the prompt cache is likely still warm (`027` US10); it is
+    // redrawn with the idle check, once a minute.
+    let cache_clock =
+        coris_agent::session_cache_clock(info, coris_agent::now_millis()).map(|clock| {
+            let token = match clock {
+                coris_agent::CacheClock::Expired => theme::SUBTLE,
+                _ if clock.is_ending() => theme::WARNING,
+                _ => theme::MUTED,
+            };
+            let tip = clock.tooltip();
+            div()
+                .id("cache-clock")
+                .size(size(theme::CONTEXT_RING_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .aria_label(tip.clone())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(icon(IconName::Clock, theme::ICON_SIZE_SMALL, token))
+                .test_support()
+        });
     let ring = context.map(|data| {
         let open = menu == Some(ComposerMenu::Context);
         let share = data
@@ -1108,6 +1129,7 @@ pub fn render(
                                 .test_support()
                         }))
                         .children(mode_control.filter(|_| !side))
+                        .children(cache_clock.filter(|_| !side))
                         .children(ring.filter(|_| !side))
                         .child(send),
                 ),

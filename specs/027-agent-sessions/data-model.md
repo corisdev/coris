@@ -8,7 +8,7 @@ All types below are Coris's own (Principle V). Protocol types are converted at t
 
 | Type | Fields | Notes |
 |---|---|---|
-| `AgentDefinition` (exists) | `id`, `name`, `acp: Option<Command>`, `cli: Option<Command>`, `env`; add `install: Option<InstallRecipe>` | built-ins carry a recipe (R12) |
+| `AgentDefinition` (exists) | `id`, `name`, `acp: Option<Command>`, `cli: Option<Command>`, `env`; add `install: Option<InstallRecipe>` | built-ins carry a recipe (R12). A built-in's prompt cache window is not a field: `cache_window_minutes(id) -> Option<u64>` gives it by agent id (Claude Code: 60), so it holds when the settings replace the built-in's commands (User Story 10, FR-031) |
 | `InstallRecipe` | `npm_package`, `version` (pinned), `bin` | `npm install --prefix <data>/agents/<id>` on click |
 | `ResolvedCommand` | `program`, `args`, `via: Managed \| Path \| Npx` | the first hit of R12's order |
 | `AgentEntry` | `definition`, `installed: Installed`, `source: Builtin \| User` | what the dialog lists (US1.2) |
@@ -24,7 +24,7 @@ Validation: an entry needs a non-empty `name` and at least one of `acp`, `cli`; 
 | `SessionId` (exists) | `String`, `s-<unix millis>-<counter>`, no new dependency | Coris's id, stable across restarts |
 | `SessionWorkdir` (exists) | `Project(path)` \| `Worktree { project, worktree }`; add `branch`, `base` to `Worktree` | FR-003 |
 | `RunMode` | `Chat` \| `Terminal` | US6.3 |
-| `SessionInfo` | `id`, `agent_id`, `agent_name`, `folder` (workspace folder root), `workdir`, `run_mode`, `title`, `created_at`, `state`, `agent_session_id: Option<String>`, `changes: ChangeTally`, `commands: Vec<SlashCommand { name, description, hint }>` (from `available_commands_update`) | sidebar row, saved |
+| `SessionInfo` | `id`, `agent_id`, `agent_name`, `folder` (workspace folder root), `workdir`, `run_mode`, `title`, `created_at`, `state`, `agent_session_id: Option<String>`, `changes: ChangeTally`, `commands: Vec<SlashCommand { name, description, hint }>` (from `available_commands_update`), `last_turn_ended_at: Option<u64>` (Unix ms, set when a turn ends however it ended; FR-030) | sidebar row, saved |
 | `SessionState` | `Starting`, `Idle`, `Running`, `NeedsApproval`, `Done`, `Failed { reason }` | FR-005; `connected: bool` alongside, false when the agent's process is stopped (idle, crash) and the session reconnects on demand |
 | `ChangeTally` | `files: BTreeSet<PathBuf>`, `added`, `removed` | US2.6 |
 | `SessionModes` | `current: Option<String>`, `available: Vec<ModeChoice { id, name, description, skips_permissions }>` | R6 |
@@ -95,7 +95,7 @@ One `AgentProcess` per agent; sessions are addressed by `SessionId`.
 
 ### Saved session (R7)
 
-`SavedSession { version: u32, info: SessionInfo (state stored as Done or Failed), entries: Vec<Entry> }`, serialised with `serde_json`. Pending permission entries are saved as `Cancelled`. No environment, no stderr.
+`SavedSession { version: u32, info: SessionInfo (a live chat session's state stored as Idle with `connected: false`, a live terminal session's as Done, an ended one's as it ended: Done or Failed; FR-005a), entries: Vec<Entry> }`, serialised with `serde_json`. Pending permission entries are saved as `Cancelled`. No environment, no stderr.
 
 ### Worktree naming (R11)
 
@@ -144,3 +144,9 @@ Table `agent_session (workspace_key TEXT, id TEXT, position INTEGER, json TEXT, 
 | `AgentProcesses` | one `AgentProcess` handle per agent id, started on first use, stopped when idle (R9) |
 | `SessionView` (Entity per session) | `SessionInfo`, `Conversation`, `ReviewStore`, composer draft `InputState`, list scroll state, expanded thoughts/outputs, modes and config |
 | `NewSessionDialog` | the dialog's choices, validation message, busy flag |
+
+## Cache clock (User Story 10)
+
+`CacheClock`: `Warm { left_ms }` \| `Expired`, with `is_ending()` (five minutes or less), `label()` and `tooltip()`.
+`cache_clock(window_minutes, last_turn_ended_at, now) -> Option<CacheClock>`: none without a window or a finished turn.
+`session_cache_clock(&SessionInfo, now) -> Option<CacheClock>`: also none during a turn, for a terminal session and for a read-only copy. Pure; the UI passes the time and redraws with the idle check, once a minute.

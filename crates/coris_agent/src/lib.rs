@@ -64,8 +64,9 @@ pub use registry::{
 pub use review::{ChangeSource, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore};
 pub use saved::SavedSession;
 pub use transcript::{
-    Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy, collapse,
-    context_fill, context_report, entry_markdown, reopen_notice, session_context, to_markdown,
+    CacheClock, Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy,
+    cache_clock, collapse, context_fill, context_report, entry_markdown, reopen_notice,
+    session_cache_clock, session_context, to_markdown,
 };
 pub use worktree::{expand_home, suggest_branch, worktree_dir};
 
@@ -155,6 +156,18 @@ pub fn builtin_agents() -> Vec<AgentDefinition> {
             "codex",
         ),
     ]
+}
+
+/// How long a built-in agent keeps its prompt cache after a request, in
+/// minutes, for the cache clock (`027` FR-031). Keyed by the agent's id, so
+/// it holds when the user's settings replace the built-in's commands;
+/// agents the user adds have none. Claude Code: 60 on a subscription login;
+/// it can be shorter, hence the clock's "about".
+pub fn cache_window_minutes(id: &str) -> Option<u64> {
+    match id {
+        "claude-code" => Some(60),
+        _ => None,
+    }
 }
 
 /// The install guide of a built-in agent, in Markdown (`009` R7): how to
@@ -530,6 +543,10 @@ pub struct SessionInfo {
     pub config: Vec<ConfigChoice>,
     #[serde(default)]
     pub usage: SessionUsage,
+    /// When the last turn ended, in Unix milliseconds, for the cache clock
+    /// (`027` FR-030). None before the first turn ends.
+    #[serde(default)]
+    pub last_turn_ended_at: Option<u64>,
     /// Closed by the user: not in the sidebar, still saved and in the
     /// history, from which it opens again.
     #[serde(default)]
@@ -973,6 +990,7 @@ mod tests {
             modes: Default::default(),
             config: vec![],
             usage: Default::default(),
+            last_turn_ended_at: None,
             closed: false,
             commands: vec![],
             title_set_by_user: false,
@@ -1107,6 +1125,7 @@ mod tests {
             modes: Default::default(),
             config: vec![],
             usage: Default::default(),
+            last_turn_ended_at: None,
             closed: false,
             commands: vec![],
             title_set_by_user: false,

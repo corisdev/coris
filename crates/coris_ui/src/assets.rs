@@ -48,7 +48,8 @@ gpui_kit::assets::icon_assets!(
         FileText,
         ListFilter,
         CopyMinus,
-        Wrench
+        Wrench,
+        Clock
     ]
 );
 

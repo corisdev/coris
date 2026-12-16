@@ -946,6 +946,8 @@ fn chat_view(
                         }
                     )
                 }),
+                cache: coris_agent::session_cache_clock(&info, coris_agent::now_millis())
+                    .map(|clock| clock.label()),
             }
         })
     };
