@@ -31,7 +31,7 @@ folders share a name, the second and later get `-2`, `-3`, … in workspace fold
 | View as list / tree | `view-list`, `view-tree` | set `ChangeView` for all blocks; active icon `PRIMARY` |
 | Sync | `sync-<name>` | `Repository::sync`; disabled with tooltip "Not on a branch" (`Head::Detached`) or "No upstream branch" (`upstream: None`) |
 | Stage all | `stage-all-<name>` | `Repository::stage_all` |
-| More | `more-<name>` | no effect (FR-008) |
+| More | `more-<name>` | opens the repository's menu `repo-menu` (FR-022): `repo-menu-pull`, `-push`, `-fetch`, `-checkout`, `-stage-all`, `-unstage-all`, `-discard-all`, `-stash` |
 | `+` "Stage <file>" | `stage-<name>-<path>` | `stage` |
 | `−` "Unstage <file>" | `unstage-<name>-<path>` | `unstage` |
 | `↗` "Resolve <file>" | `resolve-<name>-<path>` | emits `OpenMerge { repo, path }`; handled by `005-git-graph`, no effect before it |

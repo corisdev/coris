@@ -697,6 +697,10 @@ pub trait Repository: Send + Sync {
         let _ = name;
         Err(GitError::Unsupported)
     }
+    /// The pull of [`Repository::sync`], without its push.
+    fn pull(&self) -> Result<(), GitError> {
+        Err(GitError::Unsupported)
+    }
     /// Merges branch `name` (local or remote-tracking) into HEAD, as
     /// [`Repository::merge_commit`] does.
     fn merge_branch(&self, name: &str) -> Result<(), GitError> {

@@ -733,6 +733,25 @@ fn sync_pushes_local_commits() {
 }
 
 #[test]
+fn pull_takes_remote_commits_and_pushes_nothing() {
+    let f = Fixture::new();
+    f.write("a.txt", "1");
+    f.write("b.txt", "1");
+    f.commit_all("init");
+    let origin = f.with_origin();
+    let other = f.other_clone(&origin);
+    f.commit_in(&other, "b.txt", "2", "remote change");
+    f.git_in(&other, &["push", "-q"]);
+    let theirs = f.origin_main(&origin);
+    f.write("a.txt", "2");
+    f.commit_all("local change");
+
+    f.repo.pull().unwrap();
+    assert_eq!(f.read("b.txt"), "2");
+    assert_eq!(f.origin_main(&origin), theirs, "nothing pushed");
+}
+
+#[test]
 fn sync_fast_forwards_and_merges() {
     let f = Fixture::new();
     f.write("a.txt", "1");
