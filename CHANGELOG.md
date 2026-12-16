@@ -5,6 +5,19 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.9] - 2026-12-16
+
+### Features
+
+- **release:** Ship .deb and .rpm packages for linux (046) ([`76895c8`](https://github.com/corisdev/coris/commit/76895c85f7169669b26b19a041c90e4a9d7d2a8a))
+
+### Bug fixes
+
+- **workspace:** Remove the update helper's copy after each swap (045) ([`a85f730`](https://github.com/corisdev/coris/commit/a85f730933b859987a43085120039085d53591c7))
+
+### CI
+
+- Skip the release cache on version bumps ([`c7798af`](https://github.com/corisdev/coris/commit/c7798afcb320d21c35cdfab2a179e85fe99d13ee))
 ## [0.1.0-alpha.8] - 2026-12-16
 
 ### Tests
