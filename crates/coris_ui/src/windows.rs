@@ -977,6 +977,8 @@ mod tests {
         assert_eq!(keys, [key1, key2]);
     }
 
+    // The key is bound on macOS only (contracts/menus.md).
+    #[cfg(target_os = "macos")]
     #[gpui_kit::test]
     fn the_quit_key_asks_from_the_chat_and_always_names_what_runs(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -1018,8 +1020,9 @@ mod tests {
         let confirm_quit = |cx: &mut TestAppContext| {
             cx.update(|cx| o.shell.read(cx).settings.resolve(None).startup.confirm_quit)
         };
+        // The action, which the key sends on macOS and the menu everywhere.
         let quit_key = |cx: &mut TestAppContext| {
-            with(cx, o.window, |w, cx| w.press("cmd-q", cx));
+            cx.dispatch_action(o.window.into(), Quit);
             cx.run_until_parked();
         };
         // Nothing runs, and it still asks; Cancel keeps the window.
