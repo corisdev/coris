@@ -642,6 +642,76 @@ pub fn commit_message_prompt(patch: &str) -> String {
     )
 }
 
+/// Lines of a failed task's output handed to an agent, at most.
+pub const TASK_OUTPUT_LINES: usize = 200;
+/// Bytes of a failed task's output handed to an agent, at most.
+pub const TASK_OUTPUT_BYTES: usize = 16 * 1024;
+
+/// The user message that hands a failed task to a session's agent (`033`
+/// FR-012): the command, its exit code and where it ran, then the end of its
+/// output, at most [`TASK_OUTPUT_LINES`] lines and [`TASK_OUTPUT_BYTES`]
+/// bytes, in a code block.
+pub fn task_failure_message(command: &str, code: i32, place: &str, lines: &[String]) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut bytes = 0;
+    for line in lines.iter().rev().take(TASK_OUTPUT_LINES) {
+        if bytes + line.len() + 1 > TASK_OUTPUT_BYTES {
+            // One line longer than the whole limit: its end is what matters.
+            if kept.is_empty() {
+                let mut start = line.len() - (TASK_OUTPUT_BYTES - 1);
+                while !line.is_char_boundary(start) {
+                    start += 1;
+                }
+                kept.push(&line[start..]);
+            }
+            break;
+        }
+        bytes += line.len() + 1;
+        kept.push(line);
+    }
+    kept.reverse();
+    let output = kept.join("\n");
+    // A fence longer than any run of backticks in the output.
+    let mut longest = 0;
+    let mut run = 0;
+    for c in output.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("`{command}` failed with exit code {code} in {place}:\n\n{fence}\n{output}\n{fence}")
+}
+
+/// The session a task of `folder` sends its failure to (`033` FR-011): the
+/// selected one when it works in that folder, else the folder's session that
+/// was active last. Each session comes with the time of its last activity.
+/// Closed, done and read-only sessions, and sessions run in a terminal, are
+/// never a target.
+pub fn task_target<'a>(
+    sessions: impl IntoIterator<Item = (&'a SessionInfo, u64)>,
+    selected: Option<&SessionId>,
+    folder: &Path,
+) -> Option<&'a SessionInfo> {
+    let mut latest: Option<(&SessionInfo, u64)> = None;
+    for (info, active) in sessions {
+        if info.folder != folder
+            || info.closed
+            || info.done
+            || info.read_only
+            || info.run_mode != RunMode::Chat
+        {
+            continue;
+        }
+        if Some(&info.id) == selected {
+            return Some(info);
+        }
+        if latest.is_none_or(|(_, at)| active > at) {
+            latest = Some((info, active));
+        }
+    }
+    latest.map(|(info, _)| info)
+}
+
 /// The message in the agent's answer to [`commit_message_prompt`], given the
 /// entries since the prompt: `None` while the turn runs, then the last reply
 /// without a code fence around it (empty when the agent wrote nothing).
@@ -883,6 +953,109 @@ mod tests {
         assert_eq!(names("codex", "/w"), ["codex"]);
         assert!(names("gemini", "/w").is_empty());
         assert!(names("codex", "/other").is_empty());
+    }
+
+    fn chat_session(id: &str, folder: &str) -> SessionInfo {
+        SessionInfo {
+            id: SessionId(id.into()),
+            agent_id: "claude-code".into(),
+            agent_name: "Claude Code".into(),
+            folder: folder.into(),
+            workdir: SessionWorkdir::Project(folder.into()),
+            run_mode: RunMode::Chat,
+            title: "t".into(),
+            created_at: 1,
+            state: SessionState::Idle,
+            connected: false,
+            agent_session_id: None,
+            changes: ChangeTally::default(),
+            modes: Default::default(),
+            config: vec![],
+            usage: Default::default(),
+            closed: false,
+            commands: vec![],
+            title_set_by_user: false,
+            read_only: false,
+            done: false,
+            queue: Default::default(),
+            caps: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_task_goes_to_the_selected_session_of_its_folder_else_the_latest() {
+        let api_old = chat_session("api-old", "/w/api");
+        let api_new = chat_session("api-new", "/w/api");
+        let web = chat_session("web", "/w/web");
+        let sessions = [(&api_old, 10), (&api_new, 20), (&web, 30)];
+        let target = |selected: Option<&str>, folder: &str| {
+            let selected = selected.map(|s| SessionId(s.into()));
+            task_target(sessions, selected.as_ref(), Path::new(folder)).map(|s| s.id.0.clone())
+        };
+        assert_eq!(
+            target(Some("api-old"), "/w/api").as_deref(),
+            Some("api-old")
+        );
+        // The selected session works elsewhere: the folder's latest.
+        assert_eq!(target(Some("web"), "/w/api").as_deref(), Some("api-new"));
+        assert_eq!(target(None, "/w/api").as_deref(), Some("api-new"));
+        assert_eq!(target(None, "/w/docs"), None);
+    }
+
+    #[test]
+    fn closed_done_read_only_and_terminal_sessions_are_never_a_target() {
+        let mut closed = chat_session("closed", "/w");
+        closed.closed = true;
+        let mut done = chat_session("done", "/w");
+        done.done = true;
+        let mut copy = chat_session("copy", "/w");
+        copy.read_only = true;
+        let mut cli = chat_session("cli", "/w");
+        cli.run_mode = RunMode::Terminal;
+        let all = [&closed, &done, &copy, &cli];
+        for selected in all {
+            let sessions = all.into_iter().map(|s| (s, 1));
+            assert!(task_target(sessions, Some(&selected.id), Path::new("/w")).is_none());
+        }
+    }
+
+    #[test]
+    fn a_task_failure_names_the_command_and_fences_the_end_of_the_output() {
+        let lines = [
+            "running 1 test".to_string(),
+            "test a ... FAILED".to_string(),
+        ];
+        assert_eq!(
+            task_failure_message("cargo test", 101, "api", &lines),
+            "`cargo test` failed with exit code 101 in api:\n\n```\nrunning 1 test\ntest a ... FAILED\n```"
+        );
+        // Output with its own fences gets a longer one.
+        let fenced = ["```rust".to_string(), "````".to_string()];
+        let message = task_failure_message("just doc", 1, "api", &fenced);
+        assert!(message.ends_with("\n`````\n```rust\n````\n`````"));
+    }
+
+    #[test]
+    fn a_task_failure_keeps_the_last_200_lines_and_16_kb() {
+        let lines: Vec<String> = (0..500).map(|n| format!("line {n}")).collect();
+        let message = task_failure_message("make", 2, "web", &lines);
+        assert!(!message.contains("line 299\n"));
+        assert!(message.contains("\nline 300\n"));
+        assert!(message.ends_with("line 499\n```"));
+
+        // 300 lines of 100 bytes: cut to 16 KB on a line boundary.
+        let long: Vec<String> = (0..300).map(|n| format!("{n:0>99}")).collect();
+        let message = task_failure_message("make", 2, "web", &long);
+        let body = message.split_once("```\n").unwrap().1;
+        assert!(body.len() <= TASK_OUTPUT_BYTES + 4);
+        assert!(body.lines().next().unwrap().len() == 99);
+        assert!(body.lines().count() - 1 < 200);
+
+        // One line beyond the limit keeps its end.
+        let huge = [format!("{}é-end", "x".repeat(40_000))];
+        let message = task_failure_message("make", 2, "web", &huge);
+        assert!(message.len() < TASK_OUTPUT_BYTES + 100);
+        assert!(message.ends_with("é-end\n```"));
     }
 
     #[test]

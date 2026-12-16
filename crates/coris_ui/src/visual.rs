@@ -34,6 +34,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let right = match view {
         "search" => RightTab::Search,
         "changes" => RightTab::Changes,
+        "tasks" => RightTab::Tasks,
         _ => RightTab::Files,
     };
     let mut cx = VisualTestAppContext::with_asset_source(

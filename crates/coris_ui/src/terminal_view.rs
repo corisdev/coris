@@ -111,6 +111,8 @@ pub struct TerminalPane {
     reporting: Option<TermButton>,
     /// `terminal.font_size`, in pixels; the cells follow it.
     font_size: f32,
+    /// How the task run here ended (`033` US2.7).
+    pub(crate) task_end: Option<String>,
 }
 
 impl TerminalPane {
@@ -181,6 +183,7 @@ impl TerminalPane {
             selecting: false,
             reporting: None,
             font_size: theme::TEXT_BASE,
+            task_end: None,
         }
     }
 
@@ -360,8 +363,12 @@ impl TerminalPane {
         cx.notify();
     }
 
-    /// The line under the grid when the program has ended abnormally.
+    /// The line under the grid when the program has ended abnormally, or
+    /// when a task has ended, however it did.
     pub(crate) fn exit_line(&self) -> Option<String> {
+        if let Some(line) = &self.task_end {
+            return Some(line.clone());
+        }
         match self.terminal.exit()? {
             coris_terminal::ExitState::Code(0) => None,
             coris_terminal::ExitState::Code(n) => Some(format!("Process exited with code {n}")),

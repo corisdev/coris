@@ -45,7 +45,10 @@ gpui_kit::assets::icon_assets!(
         Square,
         CircleDashed,
         Globe,
-        FileText
+        FileText,
+        ListFilter,
+        CopyMinus,
+        Wrench
     ]
 );
 
@@ -85,5 +88,24 @@ mod tests {
     fn the_remove_cross_of_quotes_attachments_and_the_queue_loads() {
         let loaded = Assets.load(&IconName::X.path()).expect("loads");
         assert!(loaded.is_some_and(|svg| !svg.is_empty()));
+    }
+
+    #[test]
+    fn the_tasks_views_icons_load() {
+        for icon in [
+            IconName::ListFilter,
+            IconName::RefreshCw,
+            IconName::CopyMinus,
+            IconName::Play,
+            IconName::Sparkles,
+            IconName::Ellipsis,
+            IconName::Square,
+            IconName::Wrench,
+            IconName::LoaderCircle,
+            IconName::File,
+        ] {
+            let loaded = Assets.load(&icon.path()).expect("loads");
+            assert!(loaded.is_some_and(|svg| !svg.is_empty()), "{}", icon.path());
+        }
     }
 }

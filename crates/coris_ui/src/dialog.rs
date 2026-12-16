@@ -422,12 +422,80 @@ pub fn agent_permission(d: AgentPermission, window: &mut Window, cx: &mut App) {
 /// The warning before git first writes in a folder that is not trusted:
 /// "Trust and continue" runs `on_confirm`; Cancel is the default.
 pub fn trust_git(folder: SharedString, on_confirm: Action, window: &mut Window, cx: &mut App) {
+    trust(
+        format!("Trust {folder} and run git?").into(),
+        "Git runs this repository\u{2019}s hooks and the programs its config names, \
+         such as core.fsmonitor and filters. Only do this for folders you trust.",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// The warning before a task of a folder that is not trusted first runs
+/// (`033` FR-007).
+pub fn trust_task(folder: SharedString, on_confirm: Action, window: &mut Window, cx: &mut App) {
+    trust(
+        format!("Trust {folder} and run its tasks?").into(),
+        "A task runs this folder\u{2019}s scripts and the programs they name. \
+         Only do this for folders you trust.",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// Refresh in folders that are not trusted, when a source is listed by its
+/// build tool (`033` User Story 4, scenario 7).
+pub fn trust_task_listing(
+    folders: SharedString,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    trust(
+        format!("Trust {folders} and list its tasks?").into(),
+        "Listing these tasks runs the project\u{2019}s build scripts. \
+         Only do this for folders you trust.",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// Before a task that "asks first" runs (`033` FR-003): the command and
+/// where it runs; Cancel is the default.
+pub fn run_task(
+    command: String,
+    dir: String,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    destructive(
+        Destructive {
+            title: "Run this task?".into(),
+            names: vec![command.into()],
+            consequence: format!(" will run in {dir}.").into(),
+            confirm: "Run".into(),
+            on_confirm,
+        },
+        window,
+        cx,
+    );
+}
+
+/// The warning before code of a folder that is not trusted first runs:
+/// "Trust and continue" runs `on_confirm`; Cancel is the default.
+fn trust(
+    title: SharedString,
+    body: &'static str,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let cancel_focus = cx.focus_handle();
     window.open_dialog(cx, move |dialog, _, _| {
-        let body = div().child(
-            "Git runs this repository\u{2019}s hooks and the programs its config names, \
-             such as core.fsmonitor and filters. Only do this for folders you trust.",
-        );
         let on_confirm = on_confirm.clone();
         let footer = vec![
             cancel_button("Cancel", &cancel_focus),
@@ -448,8 +516,8 @@ pub fn trust_git(folder: SharedString, on_confirm: Action, window: &mut Window, 
             dialog,
             theme::DIALOG_WIDTH,
             Level::Warning,
-            format!("Trust {folder} and run git?").into(),
-            body.into_any_element(),
+            title.clone(),
+            div().child(body).into_any_element(),
             footer,
         )
         // Enter confirms the dialog: here that is Cancel.

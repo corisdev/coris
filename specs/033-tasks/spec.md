@@ -4,21 +4,30 @@
 
 **Created**: 2026-12-13
 
-**Status**: Draft
+**Status**: Implemented (the walk of `quickstart.md` in the app, T048, and the visual check of the hover, running and failed rows are still to do; the tree was compared with the `tasks` shot). Two points of plan.md are open and built as written here: Maven is tool-listed, and a run in the active terminal is not tracked. See "Deviations in the build"
 
 **Input**: A Tasks view in the right sidebar, after Source Control: the tasks each workspace folder already defines (Cargo, npm scripts, justfile, Makefile and other build tools), listed by reading their files, run in a terminal on the user's click, with the running and recent runs on top and a way to send a failed run's output to the session's agent. Nothing from the folder runs until the user presses Run; the only exception, listing tasks of tools that cannot be read without running them (Gradle, Maven, Rake, Mix), happens on Refresh. Depends on `003-main-shell` (the right sidebar's icon bar), `020-terminal` (where tasks run) and `027-agent-sessions` (sending failures to an agent).
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
+**Design reference**: `corisdev/coris-design` @ `adafc19` (synced 2026-12-16: since `dae88b2`, `Tasks.dc.html` and `MenuBar.dc.html` changed only in the name Coris and in the shared chrome of the chat — the Answer chip in the sessions sidebar, the subagent block and the Agent map chip, the context ring and its popover — owned by `027`, `048` and `049`; the Tasks view, its icon and the Terminal menu's task items are unchanged)
 
 **Screens**: `screens/Tasks.dc.html` (`Main` opened on the Tasks view: header, RUNNING AND RECENT, the folder › source › task tree, the footer line, the Tasks icon in the right sidebar's bottom bar); `screens/MenuBar.dc.html` (the Terminal menu's task items)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
+## Clarifications
+
+### Session 2026-12-16
+
+- Q: With a session on its own worktree, where does "Run and send failures to the session's agent" run the task? → A: In the session's worktree, where the agent's changes are; plain Run in terminal always runs in the folder itself (User Story 3, scenario 6; FR-016).
+- Q: Task output may hold secrets the task printed. Is a failure sent at once, or put in the composer for the user to read? → A: Both, by action: "Run and send failures" sends at once, since the user chose it before the run; "Send to agent" on a recent row puts the message in the session's composer and sends nothing (User Story 3, scenarios 2 and 7; FR-012).
+- Since this spec was drafted, `028-chat-details` gave sessions a message queue. A failure sent to a session in a turn therefore waits in that queue instead of being refused with "Session busy" (User Story 3, scenario 4).
+
 ## Relation to other specs
 
 - `003-main-shell`: the right sidebar's icon bar gains Tasks (play in a square), placed after Source Control. The bar, its active line and the view title row pattern are that spec's.
 - `020-terminal`: a task runs in a terminal of the Terminal tab. Starting, showing and closing terminals are that spec's; this spec adds terminals started for a task and how they report the task's end.
-- `027-agent-sessions`: "Send to agent" sends a failed run's output to a session as an ordinary user message. Sessions, their folders and their turns are that spec's.
+- `027-agent-sessions`: "Send to agent" hands a failed run's output to a session as an ordinary user message. Sessions, their folders, their worktrees and their turns are that spec's.
+- `028-chat-details`: a failure sent while the session is in a turn waits in that spec's message queue; the composer a failure is put in is that spec's too.
 - `015-settings-permissions` and `004-git-panel`: the trusted folders and the "Trust and continue" warning dialog that guards the first time a restricted folder's code would run. This spec reuses both.
 - `035-menu-bar`: the Terminal menu's Run Task…, Run Last Task, Show Running Tasks… and Stop Task…, and View › Tasks, are wired to this spec's behaviour (User Story 5). The menu itself is that spec's.
 - `008-command-palette`: the pickers of User Story 5 use the palette's quick pick.
@@ -75,17 +84,17 @@ A test fails; the developer sends the output to the agent working on the folder,
 
 **Why this priority**: This is the link between tasks and agents that makes the view belong in an ADE; it builds on Stories 1 and 2.
 
-**Independent Test**: With a session open on folder `api`, press "Run and send failures" on a test task that fails; the session receives one message naming the command, the exit code and the end of the output. Run it again with a passing test; nothing is sent.
+**Independent Test**: With a session open on folder `api`, press "Run and send failures" on a test task that fails; the session receives one message naming the command, the exit code and the end of the output. Run it again with a passing test; nothing is sent. Press "Send to agent" on the failed row; the same message is in the session's composer and nothing is sent until Send.
 
 **Acceptance Scenarios**:
 
 1. **Given** "Run and send failures to the session's agent", **When** pressed, **Then** the task runs as with Run in terminal, and, if it ends with a non-zero code, its output is sent to the target session (FR-011); a passing run sends nothing.
-2. **Given** a failed run, **When** the user presses "Send to agent" on its row, **Then** the same message is sent to the target session.
-3. **Given** the message, **When** it is sent, **Then** it reads "`<command>` failed with exit code <code> in <folder>:" followed by the last 200 lines of the output (at most 16 KB) in a code block, it appears in the chat as the user's message, and nothing else from the folder is attached.
-4. **Given** a target session in a turn, **When** a failure is to be sent, **Then** it is not sent; the row keeps "Send to agent" and says "Session busy" until the turn ends.
+2. **Given** a failed run, **When** the user presses "Send to agent" on its row, **Then** the target session is shown with the same message in its composer, after any text already there, and nothing is sent until the user presses Send.
+3. **Given** the message, **When** it is sent or put in the composer, **Then** it reads "`<command>` failed with exit code <code> in <folder>:" followed by the last 200 lines of the output (at most 16 KB) in a code block, it appears in the chat as the user's message, and nothing else from the folder is attached.
+4. **Given** a target session in a turn, **When** "Run and send failures" ends with a failure, **Then** the message joins the session's queue (`028` User Story 1) and goes out as that spec says; it is never sent as a second prompt during the turn.
 5. **Given** no session bound to the task's folder, **When** the row renders, **Then** "Run and send failures" and "Send to agent" are disabled with the tooltip "No session for <folder>".
-6. **Given** a worktree session, **When** "Run and send failures" is pressed for its folder, **Then** the task runs in [NEEDS CLARIFICATION: the folder's own working copy, or the session's worktree where the agent's changes are? Proposed: the session's worktree for "Run and send failures", the folder for plain Run].
-7. **Given** output to send, **When** it may contain secrets printed by the task, **Then** [NEEDS CLARIFICATION: send automatically as the action says, or put the message in the session's composer for the user to read and send? Proposed: "Run and send failures" sends at once (the user chose it); "Send to agent" on a recent row puts it in the composer].
+6. **Given** a target session on its own worktree, **When** "Run and send failures" is pressed, **Then** the task runs in the session's worktree, in the same directory relative to its root as the source has in the folder, and its row under RUNNING AND RECENT names the worktree's branch in place of the folder; Run in terminal always runs in the folder itself.
+7. **Given** output that may contain secrets printed by the task, **When** it is handed to the agent, **Then** "Run and send failures" sends it at once, because the user chose that before the run, and its tooltip says the output of a failed run is sent without review; "Send to agent" only fills the composer (scenario 2), so the user can read and edit it first.
 
 ---
 
@@ -135,6 +144,10 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 - The tool for a tool-listed source is missing (no `mvn` on the login `PATH`): the source row says "<tool> not found"; the cache is kept.
 - A folder removed from the workspace while one of its tasks runs: the task keeps running in its terminal; its row stays under RUNNING AND RECENT until it ends.
 - The same task run twice: two rows and two terminals; nothing is deduplicated.
+- "Run and send failures" when the source's directory does not exist in the session's worktree (the source was added after the worktree was made): nothing runs, and a message says "<directory> is not in the session's worktree".
+- The target session ends, or is marked as done, while a "Run and send failures" task runs: nothing is sent; the failed row keeps "Send to agent", disabled as in scenario 5 when no other session is bound to the folder.
+- "Send to agent" for a session whose composer already holds a draft: the message is added after it; the draft is not replaced.
+- "Run and send failures" for a session whose queue is paused (`028`): the message waits in the queue like any other row.
 
 ## Requirements *(mandatory)*
 
@@ -159,19 +172,20 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 **Agents**
 
 - **FR-011**: The target session of a task MUST be the session selected in the sessions sidebar when it is bound to the task's folder, else the most recently active session of that folder; with none, the send actions MUST be disabled.
-- **FR-012**: A failure MUST be sent only on the user's action ("Run and send failures" or "Send to agent"), as one user message with the command, exit code, folder and at most the last 200 lines / 16 KB of output; Coris MUST NOT add any other context (`027` FR-018) and MUST NOT send to a session in a turn.
+- **FR-012**: A failure MUST reach a session only on the user's action, as one user message with the command, exit code, folder and at most the last 200 lines / 16 KB of output: "Run and send failures" MUST send it when the run fails, and "Send to agent" MUST only put it in the target session's composer, sending nothing. Coris MUST NOT add any other context (`027` FR-018), and to a session in a turn the message MUST go through the queue of `028`, never as a second prompt.
 - **FR-013**: Task output MUST NOT be logged or sent anywhere else (constitution IV).
+- **FR-016**: "Run and send failures" for a target session on its own worktree MUST run the task in that worktree, at the source's directory relative to its root; every other way of running a task MUST run it in the folder itself. The task tree MUST always be read from the folder.
 
 **Boundaries**
 
 - **FR-014**: Parsing sources, the tool-listed cache and run state (running, exit code, duration) MUST live in core crates without GPUI (constitution I), with tests per source format (constitution II); the view only renders and forwards actions.
-- **FR-015**: Sizes, colours and labels MUST come from `Tasks.dc.html` @ `b0b3d17`; where it has no value (error rows, "Press Refresh to list", the pin), existing styles of the right sidebar views MUST be reused.
+- **FR-015**: Sizes, colours and labels MUST come from `Tasks.dc.html` @ `adafc19`; where it has no value (error rows, "Press Refresh to list", the pin), existing styles of the right sidebar views MUST be reused.
 
 ### Key Entities
 
 - **Task source**: folder, kind (Cargo, npm, just, Make, …), defining file, directory, how it is listed (parsed or tool-listed), state (listed, could not read, needs Refresh, tool not found, may be out of date).
 - **Task**: source, name, command shown, command run, defined at (file and line), dimmed (tool default), asks first, pinned.
-- **Task run**: task, terminal, start time, state (running, passed, failed with exit code, stopped), duration, target session.
+- **Task run**: task, terminal, directory it ran in (the folder or a session's worktree), start time, state (running, passed, failed with exit code, stopped), duration, target session.
 - **Tool-listed cache**: folder, source kind, tasks, build file's modification time when listed.
 
 ## Out of scope
@@ -190,6 +204,22 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 | Run in… | Submenu not drawn | New Terminal, Active Terminal | The two places a command can run in this milestone |
 | Restricted folders | Not drawn | Run and tool listing ask first with the `004` dialog | Constitution III; same dialog as git's first write |
 | Compose status | "1 of 2 up" shown at once | Shown after Refresh | Asking Docker is running a program; nothing runs on open |
+| Send to agent | One label for the row's button; what it does is not drawn | Fills the session's composer; only "Run and send failures" sends by itself | Output may hold secrets; the user reads it before it goes (Clarifications) |
+
+## Deviations in the build
+
+| Area | This spec / plan | Built | Why |
+|---|---|---|---|
+| Keyboard | Up, Down, Left, Right and Enter in the tree | Up, Down and Enter | Left and Right (collapse, expand) were left out; rows collapse by click |
+| Run in… | A submenu with New Terminal and Active Terminal | Two items of the More menu, "Run in New Terminal" and "Run in Active Terminal" | The popup menu of the other panels has no submenus |
+| Task pickers | A quick pick of tasks (`Palette::show_tasks` in tasks.md) | Run Task…, Show Running Tasks… and Stop Task… open the command quick pick filtered on "Run Task: ", "Show Running Task: ", "Stop Task: " rows | No new palette mode; the rows are also reachable by typing in `>` |
+| Cargo aliases | Open definition opens the task's line | An alias opens `Cargo.toml` at line 1 | The alias lives in `.cargo/config.toml`, not the source's file |
+| pyproject runners | research R4: `uv.lock` → `uv run` for every table | `uv run` only for the entry points of `[project.scripts]` and `[tool.poetry.scripts]`; PDM and Hatch scripts always run through their tool | `uv run` cannot run a PDM or Hatch script |
+| Taskfile | Every `tasks.*` entry | Entries with `internal: true` are left out | `task` refuses to run them by name |
+| A tool that fails | "<tool> not found" and "Timed out" only | A tool that exits with an error shows "Could not read <file>" with the reason in the tooltip; cached tasks stay | The same row as a file that does not parse |
+| Trust for tool listing | The dialog per folder | One dialog naming every folder that is not trusted and has a tool-listed source | One question per Refresh |
+| View state | A `TasksPanel` entity emitting events (research R13) | A plain struct on the shell, as the terminals are | No second user of the events |
+| Fixtures | Files under `tests/fixtures/tasks/` | Written into a temporary directory by each test | The samples stay next to their assertions |
 
 ## Success Criteria *(mandatory)*
 
@@ -199,8 +229,8 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 - **SC-002**: Opening a workspace and the Tasks view starts no process (checked by a test that lists fixtures of every source with a `PATH` holding only failing stubs).
 - **SC-003**: The tree of a workspace with 5 folders and every P1 source appears within 300 ms of opening the view on the reference machine.
 - **SC-004**: A user runs a Cargo test in two actions (select the view, press Run) and sees a failure's exit code without opening the terminal.
-- **SC-005**: A failed run reaches the target session in one click, as one message no larger than 16 KB of output.
-- **SC-006**: Window tests cover the tree, row actions, Filter, Collapse All, a run passing and failing, Stop, and the restricted-folder dialog.
+- **SC-005**: A failed run reaches the target session in one click: as a sent message with "Run and send failures", or in its composer with "Send to agent"; either way one message with no more than 16 KB of output.
+- **SC-006**: Window tests cover the tree, row actions, Filter, Collapse All, a run passing and failing, Stop, the restricted-folder dialog, a failure sent to a fake agent's session (idle and in a turn), and "Send to agent" filling the composer.
 
 ## Assumptions
 
@@ -208,3 +238,4 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 - "pyproject scripts" means `[project.scripts]` and the script tables of PDM, Poetry and Hatch, run through the runner the file names.
 - Tasks run through the user's shell with `-c` so pipes and `&&` in scripts work; the shell is the one `020` chooses.
 - Sample folders, tasks and times in the design are illustrative.
+- A session's worktree is Coris's own copy of a workspace folder (`027`): whether it is trusted is the folder's answer, so FR-007 asks about the folder, not the worktree.

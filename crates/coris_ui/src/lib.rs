@@ -59,6 +59,8 @@ mod status_bar;
 mod subagents;
 mod syntax;
 mod tab_menu;
+mod tasking;
+mod tasks_panel;
 mod terminal_view;
 mod terminals;
 mod theme;
@@ -134,6 +136,7 @@ pub enum RightTab {
     Files,
     Changes,
     Search,
+    Tasks,
 }
 
 gpui_kit::actions!(shell, [ToggleSessionsSidebar, ToggleRightSidebar]);
@@ -382,6 +385,8 @@ pub struct Shell {
     /// The open branch picker, over the window.
     picker: Option<Entity<branch_picker::BranchPicker>>,
     terminals: terminals::TerminalList,
+    /// The Tasks view (`033`).
+    pub(crate) tasks: tasks_panel::Tasks,
     /// The tab bars' scroll, one per group.
     tab_scrolls: [ScrollHandle; coris_workspace::groups::MAX_GROUPS],
     /// The editor groups of the center column (`011` US4).
@@ -591,6 +596,7 @@ impl Shell {
             rebase: None,
             picker: None,
             terminals: terminals::TerminalList::new(),
+            tasks: tasks_panel::Tasks::new(cx),
             tab_scrolls: Default::default(),
             groups: Default::default(),
             group_drag: false,
@@ -753,6 +759,7 @@ impl Shell {
         shell.sync_settings_watches();
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
+        shell.sync_tasks(cx);
         shell.sync_git(window, cx);
         // Sessions first: the saved split names them.
         shell.restore_sessions(window, cx);
@@ -851,6 +858,7 @@ impl Shell {
                 .update(cx, |editors, cx| editors.on_dir_changed(dir, window, cx));
             self.git
                 .update(cx, |git, cx| git.on_dir_changed(dir, window, cx));
+            self.tasks_dir_changed(dir, cx);
         }
         if let FsEvent::Error(_) = &event {
             self.git
@@ -1182,14 +1190,7 @@ impl Render for Shell {
                                     .relative()
                                     .flex()
                                     .flex_shrink_0()
-                                    .child(right_sidebar::render(
-                                        self.right,
-                                        self.right_width,
-                                        &self.git,
-                                        &self.files,
-                                        &self.search,
-                                        cx,
-                                    ))
+                                    .child(right_sidebar::render(self, cx))
                                     .child(panels::handle(panels::Side::Right, cx))
                                     .children(panels::width_label(self, panels::Side::Right, cx)),
                             )
@@ -1220,6 +1221,7 @@ impl Render for Shell {
             .when(self.agent_usage.is_some(), |this| {
                 this.child(agent_usage::backdrop(cx))
             })
+            .children(tasks_panel::render_menu(self, cx))
             .children(self.tab_menu.map(|(id, at)| {
                 let pinned = self.editors.read(cx).doc(id).is_some_and(|d| d.pinned);
                 tab_menu::render(id, at, pinned, cx)
@@ -1595,19 +1597,21 @@ pub(crate) mod tests {
             window.click("right-tab-Files", cx);
             assert!(window.try_find("files-view").is_some());
 
-            // Tasks and Timeline follow Source Control, and do nothing yet
-            // (`003` US5 scenario 5).
+            // Tasks and Timeline follow Source Control; Timeline does
+            // nothing yet (`003` US5 scenario 5), Tasks is `033`'s view.
             let xs: Vec<_> = ["right-tab-Changes", "right-tab-Tasks", "right-tab-Timeline"]
                 .into_iter()
                 .map(|id| window.find(id).bounds().origin.x)
                 .collect();
             assert!(xs.is_sorted(), "{xs:?}");
-            window.click("right-tab-Tasks", cx);
             window.click("right-tab-Timeline", cx);
             assert!(window.try_find("files-view").is_some());
+            window.click("right-tab-Tasks", cx);
+            assert!(window.try_find("tasks-view").is_some());
+            assert!(window.try_find("files-view").is_none());
         })
         .unwrap();
-        cx.update(|cx| assert_eq!(shell.read(cx).right, RightTab::Files));
+        cx.update(|cx| assert_eq!(shell.read(cx).right, RightTab::Tasks));
     }
     /// A window's size comes back with its workspace, and the size of the
     /// window closed last with the welcome screen; a placement that no

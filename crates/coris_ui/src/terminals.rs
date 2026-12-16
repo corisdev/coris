@@ -206,6 +206,33 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalPane>> {
+        self.open_terminal_tab(command, false, window, cx)
+    }
+
+    /// A terminal for a task (`033` FR-008): `command` run by the shell the
+    /// folder's settings name, in `dir`. Its tab stays open when it ends.
+    pub(crate) fn open_task_terminal(
+        &mut self,
+        command: &str,
+        folder: &Path,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalPane>> {
+        let settings = self.settings.resolve(Some(folder)).terminal;
+        let mut spawn = spawn_command(&settings, &[], None);
+        spawn.args.extend(["-c".to_string(), command.to_string()]);
+        spawn.cwd = Some(dir);
+        self.open_terminal_tab(spawn, true, window, cx)
+    }
+
+    fn open_terminal_tab(
+        &mut self,
+        command: SpawnCommand,
+        task: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalPane>> {
         self.select_center(CenterTab::Terminal, cx);
         self.terminals.started_once = true;
         let factory = self.terminals.factory.clone();
@@ -223,13 +250,15 @@ impl Shell {
             let p = pane.read(cx);
             (p.terminal.id(), p.terminal.foreground().name)
         };
-        cx.observe(&pane, move |this, pane, cx| {
-            // A shell that ended cleanly closes its terminal.
-            if pane.read(cx).terminal.exit() == Some(ExitState::Code(0)) {
-                this.remove_terminal(id, cx);
-            }
-        })
-        .detach();
+        if !task {
+            cx.observe(&pane, move |this, pane, cx| {
+                // A shell that ended cleanly closes its terminal.
+                if pane.read(cx).terminal.exit() == Some(ExitState::Code(0)) {
+                    this.remove_terminal(id, cx);
+                }
+            })
+            .detach();
+        }
         TerminalPane::focus_pane(&pane, window, cx);
         self.terminals.tabs.push(TerminalTab {
             pane: pane.clone(),
@@ -297,6 +326,7 @@ impl Shell {
             return;
         };
         self.terminals.tabs.remove(index);
+        self.tasks.runs.terminal_closed(id.0);
         if self.terminals.active == Some(id) {
             let next = index
                 .saturating_sub(1)

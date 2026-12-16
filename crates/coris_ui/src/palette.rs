@@ -1614,6 +1614,22 @@ impl Shell {
                 },
             ));
         }
+        // The tasks of the folders and the running ones (`033` User Story 5).
+        for (id, title) in self.task_commands() {
+            commands.push((
+                Candidate {
+                    key: ItemKey::Command(id),
+                    text: title.clone(),
+                    name_start: 0,
+                },
+                Row {
+                    icon: RowIcon::None,
+                    name: title.into(),
+                    detail: "".into(),
+                    keys: "".into(),
+                },
+            ));
+        }
         // `@` lists the symbols of the file in the active editor tab.
         let active_file = self
             .active_doc()
@@ -1824,6 +1840,12 @@ impl Shell {
         self.palette = None;
         self.focus.focus(window, cx);
         cx.notify();
+        // A task command is of the moment: it is not kept as a recent item.
+        if let ItemKey::Command(id) = &key
+            && self.run_task_command(id, window, cx)
+        {
+            return;
+        }
         match self.workspace.key() {
             Some(workspace) => {
                 if let Err(e) = self.state.touch_palette_recent(&workspace, &key) {
