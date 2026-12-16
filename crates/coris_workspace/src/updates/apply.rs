@@ -280,6 +280,9 @@ fn helper_steps(pending_path: &Path, watch: Duration) {
             }
         },
     }
+    // Its own copy: a running program's file can be removed on macOS and
+    // Linux, and nothing needs it until the next update copies it again.
+    let _ = std::fs::remove_file(pending_path.with_file_name("helper"));
     let _ = std::fs::remove_file(pending_path);
 }
 
@@ -402,8 +405,9 @@ pub fn clean_leftovers(dir: &UpdateDir, target: Option<&Path>) {
     if age(&dir.pending()).is_some_and(|age| age < HELPER_AT_WORK) {
         return;
     }
-    let _ = std::fs::remove_file(dir.pending());
-    let _ = std::fs::remove_file(dir.lock());
+    for path in [dir.pending(), dir.lock(), dir.helper()] {
+        let _ = std::fs::remove_file(path);
+    }
     let Some(target) = target else {
         return;
     };
@@ -723,6 +727,7 @@ mod tests {
             result: dir.result(),
         };
         std::fs::write(dir.pending(), serde_json::to_vec(&pending).unwrap()).unwrap();
+        std::fs::write(dir.helper(), b"helper binary").unwrap();
         Swap {
             _root: root,
             dir,
@@ -738,6 +743,7 @@ mod tests {
             helper_steps(&self.dir.pending(), Duration::from_secs(3));
             assert!(!self.dir.pending().exists());
             assert!(!self.dir.lock().exists());
+            assert!(!self.dir.helper().exists(), "the helper removes its copy");
             assert!(!self.pending.previous.exists());
             assert!(!self.apps.join("Coris.AppImage.failed").exists());
         }
@@ -916,6 +922,7 @@ mod tests {
         std::fs::create_dir_all(apps.join("Other.app")).unwrap();
         std::fs::write(dir.pending(), b"{}").unwrap();
         std::fs::write(dir.lock(), b"").unwrap();
+        std::fs::write(dir.helper(), b"helper binary").unwrap();
         (root, dir, apps)
     }
 
@@ -935,6 +942,7 @@ mod tests {
         clean_leftovers(&dir, Some(&apps.join("Coris.app")));
         assert_eq!(names(&apps), ["Coris.app", "Other.app"]);
         assert!(!dir.pending().exists() && !dir.lock().exists());
+        assert!(!dir.helper().exists());
     }
 
     #[test]
@@ -943,7 +951,7 @@ mod tests {
         let before = names(&apps);
         clean_leftovers(&dir, Some(&apps.join("Coris.app")));
         assert_eq!(names(&apps), before);
-        assert!(dir.pending().exists());
+        assert!(dir.pending().exists() && dir.helper().exists());
     }
 
     #[test]

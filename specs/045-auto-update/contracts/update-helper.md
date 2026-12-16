@@ -51,7 +51,7 @@ denied), and in mode `restart` start `launch` (the old app); go to step 6.
 5. On failure: rename `target` to `<target>.failed`, `previous` back to `target`, delete
    `.failed`, write `ok: false`, then in mode `restart` start `launch` with
    `--after-update`. On success: delete `previous`, write `ok: true`.
-6. Delete `pending.json` and exit.
+6. Delete its own copy (`<data>/update/helper`), then `pending.json`, and exit.
 
 On a failure the result is written before the old app is started, so that app reads it at its own
 start. On success in mode `restart` it is written after the watch, so the new app reads it at its

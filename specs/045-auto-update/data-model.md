@@ -95,7 +95,7 @@ version the current channel would not offer (Preview switched to Stable) is dele
 
 At start, before the model checks anything. A helper is at work while `pending.json` exists and is
 younger than 30 seconds (it deletes the file as it exits, at most about 11 seconds after it was
-written); then nothing is touched. Otherwise `pending.json`, `swap.lock`, `<target>.previous`,
+written); then nothing is touched. Otherwise `pending.json`, `swap.lock`, `helper`, `<target>.previous`,
 `<target>.failed` and `.coris-update-*` staging folders next to the target are removed; a target that was renamed to
 `<target>.previous` and never replaced is renamed back first. A
 `swap.lock` older than 30 seconds is stale and is not waited for. Ages come from the file's
