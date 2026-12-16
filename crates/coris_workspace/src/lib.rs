@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use paths::{user_config_dir, user_data_dir};
-pub use state::{OpenWindow, RecentWorkspace, StateError, StateStore};
+pub use state::{CachedTask, CachedTasks, OpenWindow, RecentWorkspace, StateError, StateStore};
 
 /// File extension of a saved workspace.
 pub const WORKSPACE_FILE_EXTENSION: &str = "coris-workspace";
@@ -192,6 +192,16 @@ pub enum LayoutTab {
     Files,
     Changes,
     Search,
+    Tasks,
+}
+
+/// A task kept on top of the Tasks view (`033`): its folder root, the file
+/// that defines it relative to the folder, and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedTask {
+    pub folder: PathBuf,
+    pub file: PathBuf,
+    pub name: String,
 }
 
 /// One file open in the editor.
@@ -233,6 +243,10 @@ pub struct Layout {
     pub blame: bool,
     /// Session groups folded in the sidebar, by folder root; "" is "Other".
     pub collapsed_sessions: Vec<String>,
+    /// Folder and source rows collapsed in the Tasks view (`033`).
+    pub collapsed_tasks: Vec<String>,
+    /// Tasks pinned in the Tasks view, in the order they were pinned.
+    pub pinned_tasks: Vec<PinnedTask>,
     /// Dragged widths of the sessions and right sidebars (`003` US6).
     pub sessions_width: Option<f32>,
     pub right_width: Option<f32>,
@@ -541,6 +555,26 @@ mod tests {
         assert!(old.open_tabs.is_empty());
         assert_eq!(old.active_tab, None);
         assert_eq!(serde_json::to_value(&old).unwrap()["x"], 1);
+    }
+
+    #[test]
+    fn the_tasks_view_round_trips_and_old_layouts_have_nothing_collapsed_or_pinned() {
+        let layout = Layout {
+            right_tab: LayoutTab::Tasks,
+            collapsed_tasks: vec!["/w/api".into()],
+            pinned_tasks: vec![PinnedTask {
+                folder: "/w/api".into(),
+                file: "Cargo.toml".into(),
+                name: "test".into(),
+            }],
+            ..Layout::default()
+        };
+        let json = serde_json::to_string(&layout).unwrap();
+        assert!(json.contains("\"right_tab\":\"tasks\""));
+        assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), layout);
+
+        let old: Layout = serde_json::from_str(r#"{"right_tab":"changes"}"#).unwrap();
+        assert!(old.collapsed_tasks.is_empty() && old.pinned_tasks.is_empty());
     }
 
     #[test]

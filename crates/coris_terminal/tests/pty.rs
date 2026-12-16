@@ -462,3 +462,26 @@ fn many_terminals_spawn_at_once() {
         assert_eq!(t.join().unwrap(), ExitState::Code(0));
     }
 }
+
+#[test]
+fn interrupt_ends_what_runs_in_the_terminal() {
+    let t = sh("echo ready; sleep 30; echo not reached");
+    wait_text(&t, "ready");
+    t.interrupt();
+    assert_ne!(wait_exit(&t), ExitState::Code(0));
+    assert!(!t.screen().text().contains("not reached"));
+}
+
+#[test]
+fn kill_ends_a_program_that_ignores_the_interrupt() {
+    let t = sh("trap '' INT; echo ready; sleep 30");
+    wait_text(&t, "ready");
+    t.interrupt();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(t.exit(), None);
+    t.kill();
+    assert!(matches!(wait_exit(&t), ExitState::Signal(_)));
+    // Signalling an ended terminal does nothing.
+    t.interrupt();
+    t.kill();
+}

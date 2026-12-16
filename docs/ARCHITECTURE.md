@@ -30,8 +30,8 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app; answers `--version` and runs the update helper (`--update-helper`, `045`) before any UI code. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`). | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`). | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`). | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
@@ -46,7 +46,8 @@ added by the milestone that first uses it.
 | Area | Crate | Status |
 |---|---|---|
 | UI | `gpui-kit` 0.13 (pins and re-exports GPUI, `gpui-base`, `gpui-component`) | in use |
-| Settings, files | `serde`, `serde_json` (with `preserve_order`); `jsonc-parser` 0.34 with `cst` and `serde`, only inside `coris_settings`: reads settings files with comments and trailing commas, and changes one key keeping the rest of the file | in use |
+| Settings, files | `serde`, `serde_json` (with `preserve_order`); `jsonc-parser` 0.34 with `cst` and `serde`, only inside `coris_settings` (reads settings files with comments and trailing commas, and changes one key keeping the rest of the file) and `coris_project::tasks` (reads `package.json`, `composer.json`, `deno.json(c)`) | in use |
+| Task sources | `toml` 1 with `preserve_order` (`Cargo.toml`, `.cargo/config.toml`, `pyproject.toml`; already built through GPUI) and `saphyr` 0.4 (`Taskfile.yml`, Compose files), only inside `coris_project::tasks`. `justfile` and `Makefile` are scanned line by line; nothing is evaluated | in use |
 | UI tests | `gpui-kit` feature `test-support`, development only: headless windows for layout and interaction tests in `coris_ui` | in use |
 | File tree | `notify` 9 (non-recursive watches on the directories shown), `ignore` 0.4 (gitignore matching) | in use |
 | Explorer Delete | `trash` 5.4 with its default features, only inside `coris_project`: the context menu's Delete moves an entry to the system Trash (NSFileManager on macOS, so no AppleScript prompt; the freedesktop Trash on Linux), so it can be restored. Reveal in Finder / Open Containing Folder runs the system opener (`open -R`, `xdg-open`) with arguments, never through a shell | in use |
@@ -79,7 +80,7 @@ the agents' quota. The `open_window` table keeps the windows to reopen at start-
 (workspace key, path, which one was focused); it is written when the last window
 closes and on Quit. A window's size, position and state (`WindowPlacement`,
 `044-window-placement`) are kept in its workspace's layout, and the window
-closed last in the `last_window` table (schema 5). The `update_state` table (schema 6, `045`) keeps the skipped, dismissed and failed update versions and the time of the last check; `coris_ui` opens a window
+closed last in the `last_window` table (schema 5). The `update_state` table (schema 6, `045`) keeps the skipped, dismissed and failed update versions and the time of the last check. The `task_cache` table (schema 7, `033`) keeps, per folder and build tool, the tasks that tool listed on Refresh and the build file's modification time; `coris_ui` opens a window
 there when a display still holds it. A window is one workspace: an ordered list of folders (projects), as in a
 VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 
@@ -421,6 +422,41 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   `_meta.claudeCode.parentToolUseId` (`037`), which gives the same model.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only.
+
+### Tasks
+
+Spec `033`. The Tasks view of the right sidebar lists what each workspace
+folder already defines and runs it on the user's click.
+
+- **Listing reads files only.** `coris_project::tasks::list_folder` parses
+  `Cargo.toml` (and `.cargo/config.toml` aliases), `package.json`, `justfile`,
+  `Makefile`, `Taskfile.yml`, Compose files, `deno.json`, `pyproject.toml`,
+  `composer.json`, and finds Terraform directories (up to three levels deep,
+  ignored paths skipped). It starts no program: a test lists a folder with
+  stub tools on the `PATH` and checks none ran. Source files at a folder's
+  root are listed again 300 ms after the watcher reports a change.
+- **Tool-listed sources.** Gradle, Maven, Rake and Mix can only be listed by
+  running the tool, which runs the folder's build scripts. That happens on
+  Refresh only, in a trusted folder or after the "Trust and continue" dialog
+  (`tasks::list_with_tool`: no shell, stdin closed, the login environment, a
+  60 s limit, the wrapper script only when it is a file of the folder). The
+  result is saved in `task_cache` and shown on later starts without running
+  anything; a changed build file reads "May be out of date".
+- **A run is a terminal.** Run opens a terminal tab with `<shell> -c
+  <command>` in the source's directory; `tasks::RunList` tracks the running
+  runs and the ten newest finished ones for the window's life. Stop
+  interrupts the terminal's process group and kills it five seconds later
+  (`coris_terminal::Terminal::interrupt`, `kill`). The first run in a folder
+  that is not trusted asks; a task marked "asks first" (Terraform `apply`)
+  is confirmed with its command and directory.
+- **A failure reaches an agent only on the user's action.** "Run and send
+  failures" sends `coris_agent::task_failure_message` (command, exit code,
+  place, at most the last 200 lines and 16 KB) to the target session
+  (`coris_agent::task_target`) through the queue; "Send to agent" only fills
+  that session's composer. The output goes nowhere else.
+- The Terminal menu's task items open the quick pick on "Run Task: …",
+  "Show Running Task: …" and "Stop Task: …" commands the shell adds for the
+  listed tasks and the running runs.
 
 ### Updates
 

@@ -9,7 +9,7 @@ use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -61,6 +61,15 @@ CREATE TABLE IF NOT EXISTS update_state (
   id   INTEGER PRIMARY KEY CHECK (id = 0),
   json TEXT NOT NULL
 );
+-- Version 7: the tasks a folder's build tool listed on Refresh, kept out of
+-- the folder (033 research R6).
+CREATE TABLE IF NOT EXISTS task_cache (
+  folder TEXT NOT NULL,
+  kind   TEXT NOT NULL,
+  mtime  INTEGER NOT NULL,
+  json   TEXT NOT NULL,
+  PRIMARY KEY (folder, kind)
+);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -108,6 +117,24 @@ pub struct OpenWindow {
     pub path: PathBuf,
     /// The window focused last; at most one.
     pub focused: bool,
+}
+
+/// One task of [`CachedTasks`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CachedTask {
+    pub name: String,
+    pub shown: String,
+    pub command: String,
+}
+
+/// The tasks a build tool listed for a folder (`033`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedTasks {
+    /// The source's kind, as the Tasks view names it.
+    pub kind: String,
+    /// The build file's modification time when listed, in seconds.
+    pub mtime: i64,
+    pub tasks: Vec<CachedTask>,
 }
 
 pub struct StateStore {
@@ -248,6 +275,45 @@ impl StateStore {
             }
         }
         Ok(false)
+    }
+
+    /// The tasks saved for `folder`'s tool-listed sources. A row that does
+    /// not read is left out.
+    pub fn task_cache(&self, folder: &Path) -> Result<Vec<CachedTasks>, StateError> {
+        let folder = canonical(folder);
+        let mut statement = self
+            .conn
+            .prepare("SELECT kind, mtime, json FROM task_cache WHERE folder = ?1 ORDER BY kind")?;
+        let rows = statement.query_map(params![folder.to_string_lossy()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut cache = Vec::new();
+        for row in rows {
+            let (kind, mtime, json) = row?;
+            if let Ok(tasks) = serde_json::from_str(&json) {
+                cache.push(CachedTasks { kind, mtime, tasks });
+            }
+        }
+        Ok(cache)
+    }
+
+    /// Saves what a tool listed, in place of what was saved for that kind.
+    pub fn save_task_cache(&self, folder: &Path, cache: &CachedTasks) -> Result<(), StateError> {
+        let folder = canonical(folder);
+        self.conn.execute(
+            "INSERT OR REPLACE INTO task_cache (folder, kind, mtime, json) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                folder.to_string_lossy(),
+                cache.kind,
+                cache.mtime,
+                serde_json::to_string(&cache.tasks)?
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn set_trusted(&self, folder: &Path, trusted: bool) -> Result<(), StateError> {
@@ -477,7 +543,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         for table in [
             "recent",
             "layout",
@@ -487,6 +553,7 @@ mod tests {
             "open_window",
             "last_window",
             "update_state",
+            "task_cache",
         ] {
             store
                 .conn
@@ -628,6 +695,95 @@ mod tests {
         assert!(!store.is_read_only());
         assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
         assert_eq!(store.update_record(), UpdateRecord::default());
+    }
+
+    fn gradle_cache(mtime: i64, names: &[&str]) -> CachedTasks {
+        CachedTasks {
+            kind: "Gradle".into(),
+            mtime,
+            tasks: names
+                .iter()
+                .map(|name| CachedTask {
+                    name: name.to_string(),
+                    shown: format!("Runs {name}"),
+                    command: format!("./gradlew {name}"),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_task_cache_round_trips_per_folder_and_kind_and_is_replaced() {
+        let store = StateStore::in_memory();
+        let (a, b) = (Path::new("/nowhere/a"), Path::new("/nowhere/b"));
+        assert!(store.task_cache(a).unwrap().is_empty());
+        let gradle = gradle_cache(10, &["build", "test"]);
+        let mix = CachedTasks {
+            kind: "Mix".into(),
+            ..gradle_cache(3, &["compile"])
+        };
+        store.save_task_cache(a, &gradle).unwrap();
+        store.save_task_cache(a, &mix).unwrap();
+        assert_eq!(store.task_cache(a).unwrap(), [gradle, mix.clone()]);
+        assert!(store.task_cache(b).unwrap().is_empty());
+        let newer = gradle_cache(20, &["assemble"]);
+        store.save_task_cache(a, &newer).unwrap();
+        assert_eq!(store.task_cache(a).unwrap(), [newer, mix.clone()]);
+        // A row that does not read is left out.
+        store
+            .conn
+            .execute(
+                "UPDATE task_cache SET json = 'no' WHERE kind = 'Gradle'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.task_cache(a).unwrap(), [mix]);
+    }
+
+    #[test]
+    fn a_version_6_database_gains_the_task_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE trusted_folder (path TEXT PRIMARY KEY);
+                 INSERT INTO trusted_folder VALUES ('/kept');
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(!store.is_read_only());
+        assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
+        let cache = gradle_cache(1, &["build"]);
+        store
+            .save_task_cache(Path::new("/nowhere/a"), &cache)
+            .unwrap();
+        assert_eq!(store.task_cache(Path::new("/nowhere/a")).unwrap(), [cache]);
+    }
+
+    #[test]
+    fn a_read_only_database_keeps_its_task_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Path::new("/nowhere/a");
+        {
+            let store = StateStore::open(dir.path()).unwrap();
+            store
+                .save_task_cache(folder, &gradle_cache(1, &["build"]))
+                .unwrap();
+            store.conn.pragma_update(None, "user_version", 99).unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(store.is_read_only());
+        assert!(
+            store
+                .save_task_cache(folder, &gradle_cache(2, &["test"]))
+                .is_err()
+        );
+        assert_eq!(
+            store.task_cache(folder).unwrap(),
+            [gradle_cache(1, &["build"])]
+        );
     }
 
     #[test]

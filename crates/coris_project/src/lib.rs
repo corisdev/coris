@@ -16,6 +16,7 @@ mod ignore_rules;
 pub mod media;
 mod read;
 pub mod search;
+pub mod tasks;
 mod tree;
 mod watch;
 

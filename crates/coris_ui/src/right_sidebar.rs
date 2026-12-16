@@ -1,35 +1,27 @@
 //! Right sidebar in the VS Code layout (`Main.dc.html` @ `fc62caf`): the
-//! active view (Explorer, Search or Source Control), which draws its own
+//! active view (Explorer, Search, Source Control or Tasks), which draws its own
 //! title row, and the icon bar at the bottom that switches between them.
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div,
+    AnyElement, ClickEvent, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    div,
 };
 
-use crate::files::FilesPanel;
-use crate::git_panel::GitPanel;
 use crate::icons::{Codicon, codicon};
-use crate::search::SearchPanel;
 use crate::theme::{self, color, size};
-use crate::{RightTab, Shell};
+use crate::{RightTab, Shell, tasks_panel};
 
-pub fn render(
-    tab: RightTab,
-    width: f32,
-    git: &Entity<GitPanel>,
-    files: &Entity<FilesPanel>,
-    search: &Entity<SearchPanel>,
-    cx: &mut Context<Shell>,
-) -> impl IntoElement {
-    let changed = git.read(cx).changed_paths();
+pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
+    let (tab, width) = (shell.right, shell.right_width);
+    let changed = shell.git.read(cx).changed_paths();
     let content: AnyElement = match tab {
-        RightTab::Files => files.clone().into_any_element(),
-        RightTab::Changes => git.clone().into_any_element(),
-        RightTab::Search => search.clone().into_any_element(),
+        RightTab::Files => shell.files.clone().into_any_element(),
+        RightTab::Changes => shell.git.clone().into_any_element(),
+        RightTab::Search => shell.search.clone().into_any_element(),
+        RightTab::Tasks => tasks_panel::render(shell, cx),
     };
     div()
         .id("right-sidebar")
@@ -79,8 +71,15 @@ pub fn render(
                     changed,
                     cx,
                 ))
-                // Their views come with `033-tasks` and `034-timeline`.
-                .child(unbuilt_button("right-tab-Tasks", "Tasks", Codicon::RunAll))
+                .child(view_button(
+                    RightTab::Tasks,
+                    tab,
+                    "Tasks",
+                    Codicon::RunAll,
+                    0,
+                    cx,
+                ))
+                // Its view comes with `034-timeline`.
                 .child(unbuilt_button(
                     "right-tab-Timeline",
                     "Timeline",

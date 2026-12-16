@@ -483,6 +483,42 @@ impl Terminal {
         Foreground { name, is_shell }
     }
 
+    /// Interrupts what runs in the terminal: SIGINT to the foreground
+    /// process group, as Ctrl C at the keyboard does.
+    pub fn interrupt(&self) {
+        #[cfg(unix)]
+        self.signal(nix::sys::signal::Signal::SIGINT);
+        #[cfg(not(unix))]
+        self.kill();
+    }
+
+    /// Ends what runs in the terminal: SIGKILL to the foreground process
+    /// group and to the program that was started.
+    pub fn kill(&self) {
+        #[cfg(unix)]
+        self.signal(nix::sys::signal::Signal::SIGKILL);
+        let _ = lock(&self.killer).kill();
+    }
+
+    /// Signals the foreground process group, and the started program's group
+    /// when that is another one.
+    #[cfg(unix)]
+    fn signal(&self, signal: nix::sys::signal::Signal) {
+        use nix::sys::signal::killpg;
+        use nix::unistd::Pid;
+        if lock(&self.exit).is_some() {
+            return;
+        }
+        let started = i32::try_from(self.shell_pid).ok().filter(|&p| p > 0);
+        let foreground = lock(&self.master).process_group_leader().filter(|&p| p > 0);
+        for group in [foreground, started.filter(|p| Some(*p) != foreground)]
+            .into_iter()
+            .flatten()
+        {
+            let _ = killpg(Pid::from_raw(group), signal);
+        }
+    }
+
     /// Text a program asked to put on the clipboard (OSC 52).
     pub fn take_clipboard(&self) -> Option<String> {
         lock(&self.clipboard).take()

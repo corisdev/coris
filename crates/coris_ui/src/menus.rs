@@ -416,6 +416,16 @@ impl Shell {
     /// item can act (contracts/menus.md, "When").
     pub(crate) fn menu_handlers(&self, el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let has_workspace = !self.workspace.projects.is_empty();
+        let has_tasks = self
+            .tasks
+            .folders
+            .iter()
+            .any(|f| f.sources.iter().any(|s| !s.tasks.is_empty()));
+        let has_last_task =
+            self.tasks.runs.last().is_some_and(|key| {
+                coris_project::tasks::find_task(&self.tasks.folders, key).is_some()
+            });
+        let has_running_task = self.tasks.runs.running().next().is_some();
         let agents = self.agents.read(cx);
         let selected = agents.selected();
         let turn = selected.is_some_and(|s| s.info.state.is_live_turn());
@@ -471,6 +481,40 @@ impl Shell {
         .on_action(cx.listener(|_, _: &ReleaseNotes, _, cx| cx.open_url(&release_notes_url())))
         .on_action(cx.listener(|_, _: &ReportIssue, _, cx| cx.open_url(ISSUE_URL)))
         .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
+        // Each task item only while it has something to act on (`033` US5).
+        .when(has_tasks, |el| {
+            el.on_action(cx.listener(|this, _: &RunTask, window, cx| {
+                this.open_quick_pick(
+                    coris_workspace::palette::Mode::Commands,
+                    ">Run Task: ",
+                    window,
+                    cx,
+                )
+            }))
+        })
+        .when(has_last_task, |el| {
+            el.on_action(
+                cx.listener(|this, _: &RunLastTask, window, cx| this.run_last_task(window, cx)),
+            )
+        })
+        .when(has_running_task, |el| {
+            el.on_action(cx.listener(|this, _: &ShowRunningTasks, window, cx| {
+                this.open_quick_pick(
+                    coris_workspace::palette::Mode::Commands,
+                    ">Show Running Task: ",
+                    window,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &StopTask, window, cx| {
+                this.open_quick_pick(
+                    coris_workspace::palette::Mode::Commands,
+                    ">Stop Task: ",
+                    window,
+                    cx,
+                )
+            }))
+        })
         .when(has_workspace, |el| {
             el.on_action(
                 cx.listener(|this, _: &AddFolder, window, cx| this.pick_folder_to_add(window, cx)),
@@ -489,6 +533,9 @@ impl Shell {
             .on_action(cx.listener(|this, _: &ShowSourceControl, _, cx| {
                 this.show_right(RightTab::Changes, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ShowTasks, _, cx| this.show_right(RightTab::Tasks, cx)),
+            )
             .on_action(
                 cx.listener(|this, folder: &NewSessionInFolder, window, cx| {
                     let root = this
