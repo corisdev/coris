@@ -43,7 +43,7 @@ pub struct PermissionsPage {
     pattern: Option<Entity<InputState>>,
 }
 
-fn mode_label(mode: Mode) -> &'static str {
+pub(crate) fn mode_label(mode: Mode) -> &'static str {
     match mode {
         Mode::Ask => "Ask",
         Mode::AcceptEdits => "Accept edits",
@@ -170,6 +170,12 @@ impl Shell {
         let layers: Vec<(LayerSource, PermissionLayer)> =
             layers.iter().map(|l| (l.source, l.layer.clone())).collect();
         PermissionValues::combine(&layers, folder)
+    }
+
+    /// The mode a new session in `root` starts in (`048` US4).
+    pub(crate) fn default_mode(&self, root: &Path) -> Mode {
+        let layers = self.scope_layers(&GeneralScope::Folder(root.to_path_buf()));
+        Self::values_of(&layers, Some(root)).mode
     }
 
     /// Each available folder's policy: its layers, every folder's trust as

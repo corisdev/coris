@@ -85,6 +85,8 @@ pub const LEFT_SIDEBAR_WIDTH: f32 = coris_workspace::SESSIONS_PANEL.default;
 pub const RIGHT_SIDEBAR_WIDTH: f32 = coris_workspace::RIGHT_PANEL.default;
 /// The transcript and composer column, at most (`037`).
 pub const CHAT_MAX_WIDTH: f32 = 960.;
+/// The user's message bubble, at most this share of the column (`048`).
+pub const USER_BUBBLE_MAX_SHARE: f32 = 0.85;
 /// The command field in the title bar.
 pub const COMMAND_FIELD_WIDTH: f32 = 420.;
 /// Below this the window may clip; no responsive layout is required.
@@ -381,6 +383,13 @@ pub const DRAFT_PILL_PADDING: f32 = 9.;
 pub const DRAFT_MENU_WIDTH: f32 = 400.;
 pub const DRAFT_MENU_MAX_HEIGHT: f32 = 360.;
 pub const DRAFT_SEND_SIZE: f32 = 28.;
+/// The New session screen (`NewSession.dc.html` @ `adafc19`): pill icons,
+/// the agent's dot, the composer's radius, Attach and the Start icon.
+pub const DRAFT_PILL_ICON: f32 = 14.;
+pub const DRAFT_AGENT_DOT: f32 = 8.;
+pub const DRAFT_COMPOSER_RADIUS: f32 = 10.;
+pub const DRAFT_ATTACH_SIZE: f32 = 26.;
+pub const DRAFT_ICON: f32 = 16.;
 pub const DRAFT_SIDE_PADDING: f32 = 28.;
 
 pub fn color(token: u32) -> Rgba {
@@ -432,6 +441,9 @@ pub const COMPOSER_MENU_FOOTER_HEIGHT: f32 = 28.;
 pub const KEYCAP_HEIGHT: f32 = 18.;
 pub const MODE_ICON_SIZE: f32 = 15.;
 pub const MODE_LETTER_SIZE: f32 = 16.;
+/// The mode letter's ring and letter (`Main.dc.html` @ `adafc19`).
+pub const MODE_LETTER_BORDER: f32 = 1.5;
+pub const MODE_LETTER_TEXT: f32 = 10.;
 pub const EFFORT_TRACK_HEIGHT: f32 = 20.;
 pub const EFFORT_STEP: f32 = 16.;
 pub const EFFORT_DOT: f32 = 4.;
@@ -494,11 +506,9 @@ pub const HISTORY_ROW_HEIGHT: f32 = 30.;
 pub const HISTORY_AGE_WIDTH: f32 = 62.;
 /// Not in the design: the tallest the history list grows before it scrolls.
 pub const HISTORY_LIST_HEIGHT: f32 = 360.;
-pub const USAGE_WIDTH: f32 = 340.;
 pub const USAGE_BUTTON_WIDTH: f32 = 26.;
 pub const USAGE_BUTTON_HEIGHT: f32 = 22.;
 pub const USAGE_TOP: f32 = 28.;
-pub const USAGE_BAR_HEIGHT: f32 = 4.;
 pub const RADIUS_ICON_BUTTON: f32 = 5.;
 pub const RADIUS_POPOVER: f32 = 10.;
 
@@ -736,13 +746,24 @@ pub const WELCOME_NOTE_LINE: f32 = 16.;
 /// The link color on hover (`a:hover`).
 pub const LINK_HOVER: u32 = 0x8cc7f5;
 
-// The context panel (`ContextUsage.dc.html`, `040` US7).
-pub const CONTEXT_PANEL_WIDTH: f32 = 860.;
-pub const CONTEXT_GRID: f32 = 200.;
-pub const CONTEXT_SYSTEM: u32 = 0x56b6c2;
-pub const CONTEXT_TOOLS: u32 = 0x61afef;
-pub const CONTEXT_MCP: u32 = 0xc678dd;
-pub const CONTEXT_MEMORY: u32 = 0xe5c07b;
-pub const CONTEXT_SKILLS: u32 = 0x98c379;
-pub const CONTEXT_MESSAGES: u32 = 0xd19a66;
-pub const CONTEXT_RING: f32 = 22.;
+// The Context popover (`ContextUsage.dc.html` @ `adafc19`, `048`).
+pub const CONTEXT_POPOVER_WIDTH: f32 = 380.;
+pub const CONTEXT_TITLE: f32 = 15.;
+pub const CONTEXT_BAR_HEIGHT: f32 = 6.;
+pub const CONTEXT_SWATCH: f32 = 11.;
+pub const CONTEXT_ROW_HEIGHT: f32 = 26.;
+pub const CONTEXT_ITEM_HEIGHT: f32 = 24.;
+pub const CONTEXT_TOKENS_WIDTH: f32 = 64.;
+pub const CONTEXT_SHARE_WIDTH: f32 = 52.;
+/// A group's list scrolls past this height (eight items and a bit).
+pub const CONTEXT_LIST_MAX: f32 = 156.;
+/// Category colours (`ContextUsage.dc.html` @ `adafc19`).
+pub const CONTEXT_MESSAGES: u32 = PRIMARY;
+pub const CONTEXT_TOOLS: u32 = SUCCESS;
+pub const CONTEXT_MCP: u32 = WARNING;
+pub const CONTEXT_OTHER: u32 = COMMENT;
+pub const CONTEXT_BUFFER: u32 = 0x4b5263;
+/// The ring's button, the ring across, and its stroke.
+pub const CONTEXT_RING_BUTTON: f32 = 28.;
+pub const CONTEXT_RING: f32 = 18.;
+pub const CONTEXT_RING_STROKE: f32 = 2.4;

@@ -16,6 +16,7 @@ use coris_git::{GitRepository, Repository as _, is_valid_branch_name};
 use coris_settings::{RunIn, SessionSettings};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
@@ -284,11 +285,7 @@ impl NewSession {
                     handled = true;
                 }
                 ClipboardEntry::ExternalPaths(paths) => {
-                    for path in paths.paths().iter().filter(|p| p.is_file()) {
-                        self.next_attachment += 1;
-                        self.attachments
-                            .push(coris_agent::check_file(self.next_attachment, path));
-                    }
+                    self.attach_paths(paths.paths());
                     handled = true;
                 }
                 _ => {}
@@ -298,6 +295,35 @@ impl NewSession {
             cx.notify();
         }
         handled
+    }
+
+    /// Attaches files: sized and sniffed now, read at Start.
+    pub fn attach_paths(&mut self, paths: &[PathBuf]) {
+        for path in paths.iter().filter(|p| p.is_file()) {
+            self.next_attachment += 1;
+            self.attachments
+                .push(coris_agent::check_file(self.next_attachment, path));
+        }
+    }
+
+    /// Attach: pick files, as the session composer's "+" does (`048` US4).
+    fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                this.update(cx, |this, cx| {
+                    this.attach_paths(&paths);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// The pasted attachments, each with its size and a remove mark.
@@ -1214,7 +1240,7 @@ impl Render for NewSession {
             .text_size(size(theme::TEXT_TAB))
             .child(
                 pill("draft-folder", self.open == Some(Picker::Folder))
-                    .child(icon(IconName::Folder, theme::ICON_SIZE_SMALL, theme::MUTED))
+                    .child(icon(IconName::Folder, theme::DRAFT_PILL_ICON, theme::MUTED))
                     .child(folder_name.clone())
                     .on_click(toggle(Picker::Folder))
                     .test_support(),
@@ -1223,7 +1249,7 @@ impl Render for NewSession {
                 pill("draft-where", self.open == Some(Picker::Where))
                     .child(icon(
                         IconName::ListTree,
-                        theme::ICON_SIZE_SMALL,
+                        theme::DRAFT_PILL_ICON,
                         theme::MUTED,
                     ))
                     .child(match self.place {
@@ -1238,7 +1264,7 @@ impl Render for NewSession {
                     pill("draft-branch", self.open == Some(Picker::Branch))
                         .child(icon(
                             IconName::GitBranch,
-                            theme::ICON_SIZE_SMALL,
+                            theme::DRAFT_PILL_ICON,
                             theme::MUTED,
                         ))
                         .child(branch_name)
@@ -1255,13 +1281,21 @@ impl Render for NewSession {
             )
             .child(
                 pill("draft-agent", self.open == Some(Picker::Agent))
-                    .child(crate::widgets::dot(theme::AGENT, theme::DOT_SIZE))
+                    .child(crate::widgets::dot(theme::AGENT, theme::DRAFT_AGENT_DOT))
                     .child(card.as_ref().map(|c| c.name.clone()).unwrap_or_default())
                     .on_click(toggle(Picker::Agent))
                     .test_support(),
             )
             .child(
                 pill("draft-run", self.open == Some(Picker::RunAs))
+                    .child(icon(
+                        match self.run_as {
+                            RunMode::Chat => IconName::MessageSquare,
+                            RunMode::Terminal => IconName::Terminal,
+                        },
+                        theme::DRAFT_PILL_ICON,
+                        theme::MUTED,
+                    ))
                     .child(match self.run_as {
                         RunMode::Chat => "Chat",
                         RunMode::Terminal => "Terminal",
@@ -1277,6 +1311,13 @@ impl Render for NewSession {
             (Some(card), RunMode::Terminal) => format!("Opens {} in a terminal", card.name),
             _ => "Default model".into(),
         };
+        // The mode a chat starts in, as text (`048` US4).
+        let mode = match (self.run_as, &folder, self.shell.upgrade()) {
+            (RunMode::Chat, Some(folder), Some(shell)) => Some(
+                crate::permissions_view::mode_label(shell.read(cx).default_mode(&folder.root)),
+            ),
+            _ => None,
+        };
         let composer = div()
             .flex()
             .flex_col()
@@ -1284,7 +1325,7 @@ impl Render for NewSession {
             .pt(size(theme::SPACE_12))
             .px(size(theme::SPACE_12))
             .pb(size(theme::SPACE_8))
-            .rounded(size(theme::RADIUS_COMPOSER))
+            .rounded(size(theme::DRAFT_COMPOSER_RADIUS))
             .border_1()
             .border_color(color(theme::BORDER_STRONG))
             .bg(color(theme::PANEL))
@@ -1355,6 +1396,39 @@ impl Render for NewSession {
                     .items_center()
                     .gap(size(theme::SPACE_6))
                     .text_size(size(theme::TEXT_TAB))
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .id("draft-attach")
+                            .size(size(theme::DRAFT_ATTACH_SIZE))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(size(theme::RADIUS_BUTTON))
+                            .cursor_pointer()
+                            .hover(|b| b.bg(color(theme::ELEVATED)))
+                            .aria_label("Attach")
+                            .tooltip(|window, cx| Tooltip::new("Attach").build(window, cx))
+                            .child(icon(IconName::Plus, theme::DRAFT_ICON, theme::MUTED))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.pick_attachments(window, cx)
+                            }))
+                            .test_support(),
+                    )
+                    .children(mode.map(|mode| {
+                        div()
+                            .id("draft-mode")
+                            .h(size(theme::DRAFT_ATTACH_SIZE))
+                            .px(size(theme::SPACE_6))
+                            .flex()
+                            .items_center()
+                            .gap(size(theme::SPACE_6))
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                            .aria_label(mode)
+                            .child(icon(IconName::Shield, theme::DRAFT_PILL_ICON, theme::MUTED))
+                            .child(mode)
+                            .test_support()
+                    }))
                     .child(div().flex_1())
                     .child(div().text_color(color(theme::MUTED)).child(hint))
                     .child(
@@ -1367,13 +1441,16 @@ impl Render for NewSession {
                             .justify_center()
                             .rounded(size(theme::RADIUS_BUTTON))
                             .bg(color(theme::AGENT))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Start session (Enter)").build(window, cx)
+                            })
                             .when(!can_send, |b| b.opacity(theme::DISABLED_OPACITY))
                             .when(can_send, |b| {
                                 b.cursor_pointer().on_click(cx.listener(
                                     |this, _: &ClickEvent, window, cx| this.start(window, cx),
                                 ))
                             })
-                            .child(icon(IconName::ArrowUp, theme::ICON_SIZE, theme::PANEL))
+                            .child(icon(IconName::ArrowUp, theme::DRAFT_ICON, theme::PANEL))
                             .test_support(),
                     ),
             );

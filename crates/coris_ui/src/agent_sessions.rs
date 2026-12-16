@@ -125,23 +125,34 @@ pub enum ContextResult {
     NotReported,
 }
 
+/// A group of the Context popover that opens (`048`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContextTab {
-    Overview,
-    ToolsUsed,
+pub enum ContextGroup {
+    Mcp,
+    Skills,
+    Memory,
 }
 
-/// The context panel of a session (`040` US7).
+impl ContextGroup {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::Skills => "skills",
+            Self::Memory => "memory",
+        }
+    }
+}
+
+/// The Context popover of a session (`040` US7, `048`).
 pub struct ContextState {
-    pub tab: ContextTab,
+    /// Groups the user opened.
+    pub open: Vec<ContextGroup>,
     pub loading: bool,
     /// A refresh was asked for during a turn and waits for its end.
     pub busy: bool,
     pub result: Option<ContextResult>,
     /// Unix milliseconds of the answer.
     pub at: Option<u64>,
-    /// Only the calls of this tool show in the transcript.
-    pub filter: Option<String>,
 }
 
 pub struct SessionView {
@@ -197,7 +208,6 @@ pub struct SessionView {
     /// The card of the question that waits, once the window made its field.
     pub question: Option<QuestionUi>,
     /// The context panel, while open, and what it last learned.
-    pub context_open: bool,
     pub context: Option<ContextState>,
 }
 
@@ -254,7 +264,6 @@ impl SessionView {
             command_scroll: ScrollHandle::new(),
             recalled: None,
             question: None,
-            context_open: false,
             context: None,
         }
     }
@@ -1667,17 +1676,29 @@ impl AgentSessions {
         cx.notify();
     }
 
-    /// Opens the context panel and reads the context (`040` US7).
+    /// Opens the Context popover, the composer's one popup, and reads the
+    /// context (`048` US2).
     pub fn open_context(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         if let Some(s) = self.session_mut(id) {
-            s.context_open = true;
+            s.menu = Some(crate::composer::ComposerMenu::Context);
         }
         self.refresh_context(id, cx);
     }
 
-    pub fn close_context(&mut self, id: &SessionId, cx: &mut Context<Self>) {
-        if let Some(s) = self.session_mut(id) {
-            s.context_open = false;
+    /// Opens or closes one of the popover's groups.
+    pub fn toggle_context_group(
+        &mut self,
+        id: &SessionId,
+        group: ContextGroup,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(c) = self.session_mut(id).and_then(|s| s.context.as_mut()) {
+            match c.open.iter().position(|g| *g == group) {
+                Some(at) => {
+                    c.open.remove(at);
+                }
+                None => c.open.push(group),
+            }
         }
         cx.notify();
     }
@@ -1697,12 +1718,11 @@ impl AgentSessions {
             return;
         };
         let state = s.context.get_or_insert(ContextState {
-            tab: ContextTab::Overview,
+            open: Vec::new(),
             loading: false,
             busy: false,
             result: None,
             at: None,
-            filter: None,
         });
         let Some(answer) = answer else {
             state.busy = live;
@@ -1739,38 +1759,6 @@ impl AgentSessions {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
-    }
-
-    /// Limits the transcript to one tool's calls, or shows it all again.
-    pub fn set_context_filter(
-        &mut self,
-        id: &SessionId,
-        filter: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(s) = self.session_mut(id) {
-            if let Some(c) = s.context.as_mut() {
-                c.filter = filter;
-            }
-            let rows = s.conversation.entries().len() + 1;
-            s.list.remeasure_items(0..rows);
-        }
-        cx.notify();
-    }
-
-    /// Turns an MCP server off for the session, then reads the context again.
-    pub fn disable_mcp(&mut self, id: &SessionId, server: &str, cx: &mut Context<Self>) {
-        let Some(process) = self.process_of(id) else {
-            return;
-        };
-        let answer = process.hidden(id, &format!("/mcp disable {server}"));
-        let id = id.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = answer.await;
-            this.update(cx, |this, cx| this.refresh_context(&id, cx))
-                .ok();
         })
         .detach();
     }
@@ -5903,7 +5891,7 @@ pub(crate) mod window_tests {
     }
 
     #[gpui_kit::test]
-    fn the_usage_popover_shows_what_the_agent_reported(cx: &mut TestAppContext) {
+    fn the_session_keeps_what_the_agent_reported(cx: &mut TestAppContext) {
         let mut script = Script::new().on_prompt(
             "go",
             vec![Step::Usage {
@@ -5916,11 +5904,9 @@ pub(crate) mod window_tests {
         let o = open_with(cx, script, "", |_| {});
         let id = start(cx, &o, "");
         wait_idle(cx, &o, &id);
-        click(cx, o.window, "session-usage");
-        assert!(present(cx, o.window, "usage-popover"));
-        assert!(!present(cx, o.window, "usage-context"), "not reported yet");
-        click(cx, o.window, "composer-menu-backdrop");
-        assert!(!present(cx, o.window, "usage-popover"));
+        // The header's gauge and its popover are gone (`048`).
+        assert!(!present(cx, o.window, "session-usage"));
+        assert_eq!(label_text(cx, &o, "context-ring"), "Context");
 
         send(cx, &o, &id, "go");
         let agents = agents(cx, &o);
@@ -5953,8 +5939,49 @@ pub(crate) mod window_tests {
                 session_tokens: Some(turn),
             }
         );
-        click(cx, o.window, "session-usage");
-        assert!(present(cx, o.window, "usage-context"));
+        assert_eq!(
+            label_text(cx, &o, "context-ring"),
+            "Context: 14% used, 29K of 200K tokens"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_new_session_composer_has_attach_and_the_mode_a_chat_starts_in(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        pick(cx, &o, "draft-where", "draft-where-folder");
+        assert!(present(cx, o.window, "draft-attach"));
+        assert_eq!(label_text(cx, &o, "draft-mode"), "Ask");
+        o.shell.update(cx, |shell, _| {
+            shell
+                .settings
+                .write(
+                    coris_settings::Scope::User,
+                    "permissions.mode",
+                    "auto".into(),
+                )
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(label_text(cx, &o, "draft-mode"), "Auto");
+        pick(cx, &o, "draft-run", "draft-run-terminal");
+        assert!(
+            !present(cx, o.window, "draft-mode"),
+            "a terminal has no mode"
+        );
+        // Attach adds a chip per file, as a pasted file does.
+        let file = o.proj().join("notes.txt");
+        std::fs::write(&file, "hi").unwrap();
+        let draft = cx.update(|cx| o.shell.read(cx).draft.clone().unwrap());
+        cx.update(|cx| {
+            draft.update(cx, |d, cx| {
+                d.attach_paths(&[file]);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "draft-attachments"));
     }
 
     #[gpui_kit::test]
@@ -6792,28 +6819,62 @@ pub(crate) mod window_tests {
             label(cx, o.window, &format!("show-more-{user}")),
             "Show 5 more lines"
         );
-        // The message fills the column; the toggle sits on its right.
-        let (entry, more, composer) = with(cx, o.window, |w, _| {
+        // The toggle sits on the right of the bubble.
+        let (bubble, more) = with(cx, o.window, |w, _| {
             (
-                w.find(format!("entry-{user}")).bounds(),
+                w.find(format!("user-bubble-{user}")).bounds(),
                 w.find(format!("show-more-{user}")).bounds(),
-                w.find("composer".to_owned()).bounds(),
             )
         });
-        // The composer's box is inset by the column's padding.
-        let pad = gpui_kit::px(crate::theme::SPACE_24);
-        assert_eq!(
-            (entry.left(), entry.right()),
-            (composer.left() + pad, composer.right() - pad)
-        );
         assert!(
-            entry.right() - more.right() < gpui_kit::px(2. * crate::theme::SPACE_14),
-            "{entry:?} {more:?}"
+            bubble.right() - more.right() < gpui_kit::px(2. * crate::theme::SPACE_14),
+            "{bubble:?} {more:?}"
         );
         click(cx, o.window, &format!("show-more-{user}"));
         assert!(present(cx, o.window, &format!("show-less-{user}")));
         click(cx, o.window, &format!("show-less-{user}"));
         assert!(present(cx, o.window, &format!("show-more-{user}")));
+    }
+
+    #[gpui_kit::test]
+    fn a_message_is_as_wide_as_its_text_up_to_85_percent(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send_message(cx, &o, &id, "short", false);
+        turn_done(cx, &o, &id);
+        let long = "word ".repeat(200);
+        send_message(cx, &o, &id, &long, false);
+        turn_done(cx, &o, &id);
+        let users: Vec<usize> = cx.update(|cx| {
+            let agents = o.shell.read(cx).agents.clone();
+            let agents = agents.read(cx);
+            agents
+                .session(&id)
+                .unwrap()
+                .conversation
+                .entries()
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(e, Entry::User { .. }))
+                .map(|(ix, _)| ix)
+                .collect()
+        });
+        let bounds = |cx: &mut TestAppContext, ix: usize| {
+            with(cx, o.window, move |w, _| {
+                (
+                    w.find(format!("entry-{ix}")).bounds(),
+                    w.find(format!("user-bubble-{ix}")).bounds(),
+                )
+            })
+        };
+        let (entry, short) = bounds(cx, users[0]);
+        assert_eq!(short.right(), entry.right(), "on the right");
+        assert!(short.size.width < entry.size.width / 4., "{short:?}");
+        let (entry, long) = bounds(cx, users[1]);
+        let most = entry.size.width * crate::theme::USER_BUBBLE_MAX_SHARE;
+        assert!(long.size.width <= most + gpui_kit::px(1.), "{long:?}");
+        assert!(long.size.width > most - gpui_kit::px(40.), "{long:?}");
     }
 
     fn open_menu(cx: &mut TestAppContext, o: &Opened, id: &SessionId, text: &str, quotable: bool) {
@@ -7019,8 +7080,8 @@ pub(crate) mod window_tests {
         send(cx, &o, &id, "first");
         turn_done(cx, &o, &id);
         let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
-        // The bubble fills the column; its text starts 14 px from its edge.
-        let entry = format!("entry-{user}");
+        // The bubble's text starts 14 px from its edge.
+        let entry = format!("user-bubble-{user}");
         let on_text = (crate::theme::SPACE_14 + 6., crate::theme::SPACE_10 + 6.);
         select_and_right_click(cx, &o, &entry, on_text);
         assert!(present(cx, o.window, "selection-copy"));
@@ -8363,58 +8424,66 @@ pub(crate) mod window_tests {
             .on_prompt(
                 "go",
                 vec![
-                    Step::Commands(vec![
-                        ("context".into(), String::new(), None),
-                        ("mcp".into(), String::new(), None),
-                    ]),
+                    Step::Commands(vec![("context".into(), String::new(), None)]),
                     Step::tool("t1", ToolKind::Read, "Read a.txt", ToolStatus::Completed),
                     Step::say("a1", &["ok"]),
                 ],
             )
             .local_command("context", CONTEXT_ANSWER)
-            .local_command("mcp disable claude_ai_Claude_Docs", "disabled")
     }
 
-    fn open_panel(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
-        let agents_entity = agents(cx, o);
-        cx.update(|cx| agents_entity.update(cx, |a, cx| a.open_context(id, cx)));
-        cx.run_until_parked();
+    fn context_asked(log: &Script) -> usize {
+        log.calls()
+            .iter()
+            .filter(|c| *c == "session/prompt:/context")
+            .count()
     }
 
     #[gpui_kit::test]
-    fn opening_the_panel_runs_one_hidden_context(cx: &mut TestAppContext) {
+    fn the_ring_opens_the_popover_and_reads_the_context_without_a_usage_report(
+        cx: &mut TestAppContext,
+    ) {
         let script = contextual();
         let log = script.clone();
         let o = open_with(cx, script, "", |_| {});
         let id = start(cx, &o, "go");
         wait_idle(cx, &o, &id);
         let before = entries(cx, &o, &id).len();
-        open_panel(cx, &o, &id);
+        assert_eq!(
+            label_text(cx, &o, "context-ring"),
+            "Context",
+            "no total yet"
+        );
+        click(cx, o.window, "context-ring");
         wait_until(cx, "the report", |cx| {
             present(cx, o.window, "context-total")
         });
-        assert_eq!(
-            label_text(cx, &o, "context-total"),
-            "26k of 400k tokens \u{b7} 6%"
-        );
-        let asked = log
-            .calls()
-            .iter()
-            .filter(|c| *c == "session/prompt:/context")
-            .count();
-        assert_eq!(asked, 1);
+        assert_eq!(label_text(cx, &o, "context-total"), "6% used");
+        assert_eq!(label_text(cx, &o, "context-of"), "26.4K / 400K");
+        assert_eq!(context_asked(&log), 1);
         assert_eq!(
             entries(cx, &o, &id).len(),
             before,
             "the transcript is unchanged"
         );
-        assert!(present(
-            cx,
-            o.window,
-            "context-server-claude_ai_Claude_Docs"
-        ));
+        assert_eq!(
+            label_text(cx, &o, "context-ring"),
+            "Context: 6% used, 26.4K of 400K tokens",
+            "the ring takes the report's total"
+        );
+        assert!(present(cx, o.window, "context-autocompact"));
+        assert!(present(cx, o.window, "context-deferred-0"));
+        assert!(!present(cx, o.window, "context-items-mcp"));
+        click(cx, o.window, "context-group-mcp");
+        assert!(present(cx, o.window, "context-items-mcp"));
+        click(cx, o.window, "context-refresh");
+        wait_until(cx, "the second read", |_| context_asked(&log) == 2);
         click(cx, o.window, "context-close");
-        assert!(!present(cx, o.window, "context-panel"));
+        assert!(!present(cx, o.window, "context-popover"));
+        click(cx, o.window, "context-ring");
+        assert!(present(cx, o.window, "context-popover"));
+        click(cx, o.window, "context-ring");
+        assert!(!present(cx, o.window, "context-popover"));
     }
 
     #[gpui_kit::test]
@@ -8428,59 +8497,9 @@ pub(crate) mod window_tests {
         wait_until(cx, "running", |cx| {
             state(cx, &o, &id) == SessionState::Running
         });
-        open_panel(cx, &o, &id);
+        click(cx, o.window, "context-ring");
         assert!(present(cx, o.window, "context-busy"));
-        assert!(!log.calls().iter().any(|c| c == "session/prompt:/context"));
-    }
-
-    #[gpui_kit::test]
-    fn turn_off_sends_mcp_disable_and_reads_again(cx: &mut TestAppContext) {
-        let script = contextual();
-        let log = script.clone();
-        let o = open_with(cx, script, "", |_| {});
-        let id = start(cx, &o, "go");
-        wait_idle(cx, &o, &id);
-        open_panel(cx, &o, &id);
-        wait_until(cx, "the tip", |cx| {
-            present(cx, o.window, "context-turn-off")
-        });
-        click(cx, o.window, "context-turn-off");
-        wait_until(cx, "the command", |_| {
-            log.calls()
-                .iter()
-                .any(|c| c == "session/prompt:/mcp disable claude_ai_Claude_Docs")
-        });
-        wait_until(cx, "the second read", |_| {
-            log.calls()
-                .iter()
-                .filter(|c| *c == "session/prompt:/context")
-                .count()
-                == 2
-        });
-    }
-
-    #[gpui_kit::test]
-    fn the_tool_filter_limits_the_transcript_and_a_result_scrolls(cx: &mut TestAppContext) {
-        let o = open_with(cx, contextual(), "", |_| {});
-        let id = start(cx, &o, "go");
-        wait_idle(cx, &o, &id);
-        open_panel(cx, &o, &id);
-        wait_until(cx, "the report", |cx| {
-            present(cx, o.window, "context-total")
-        });
-        click(cx, o.window, "context-tab-tools");
-        let tool = format!("context-tool-{}", ToolKind::Read.verb());
-        assert!(present(cx, o.window, &tool));
-        click(cx, o.window, &tool);
-        assert!(present(cx, o.window, "context-filter-chip"));
-        click(cx, o.window, "context-filter-chip");
-        assert!(!present(cx, o.window, "context-filter-chip"));
-        let at = index_of(cx, &o, &id, |e| matches!(e, Entry::Tool(_)));
-        click(cx, o.window, &format!("context-largest-{at}"));
-        assert!(
-            !present(cx, o.window, "context-panel"),
-            "the panel closes on the jump"
-        );
+        assert_eq!(context_asked(&log), 0);
     }
 
     #[gpui_kit::test]
@@ -8488,7 +8507,7 @@ pub(crate) mod window_tests {
         let o = open_with(cx, Script::new(), "", |_| {});
         let id = start(cx, &o, "");
         wait_idle(cx, &o, &id);
-        open_panel(cx, &o, &id);
+        click(cx, o.window, "context-ring");
         wait_until(cx, "the answer", |cx| {
             present(cx, o.window, "context-not-reported")
         });

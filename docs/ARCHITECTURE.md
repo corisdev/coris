@@ -57,7 +57,7 @@ added by the milestone that first uses it.
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push, clone | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
-| Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, for the usage popover) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
+| Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, kept with the session's usage) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
@@ -346,11 +346,12 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   footer at the end) and closes it on the usage report or after a quiet
   time. While Remote Control is on, the idle stop never ends the adapter.
 - **Hidden local commands** (`040`). `AgentProcess::hidden` sends one of the
-  agent's local commands (`/context`, `/mcp disable`) without a turn: the
+  agent's local commands (`/context`) without a turn: the
   answer is gathered apart, never joins the conversation, and is refused
   during a turn or when the agent does not offer the command. The adapter
-  says its answer twice; the capture keeps one copy. `transcript::context_report`,
-  `squares`, `tool_usage` and `context_tip` read it for the context panel.
+  says its answer twice; the capture keeps one copy. `transcript::context_report`
+  reads it for the Context popover of the composer's ring (`048`), which
+  runs it each time it opens.
 - **Review after the write.** Agents write at once (through the editor's
   buffer when the file is open, else the disk). Every change is recorded in
   the session's review store, from `fs/write_text_file` or from snapshots of

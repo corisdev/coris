@@ -88,14 +88,32 @@ pub enum Category {
     Messages,
     Free,
     AutocompactBuffer,
+    /// "MCP server instructions".
+    McpInstructions,
+    /// Tools the agent loads only when needed: not in the window yet.
+    McpToolsDeferred,
+    SystemToolsDeferred,
     /// A row the agent names that Coris has no place for.
     Other(String),
 }
 
+impl Category {
+    /// Listed by the agent but not in the window yet (`048`: shown with "—").
+    pub fn deferred(&self) -> bool {
+        match self {
+            Self::McpToolsDeferred | Self::SystemToolsDeferred => true,
+            Self::Other(name) => name.to_ascii_lowercase().contains("deferred"),
+            _ => false,
+        }
+    }
+}
+
+/// One MCP tool and what its definition takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpServerUsage {
-    pub name: String,
-    pub tools: Vec<String>,
+pub struct McpToolUsage {
+    pub server: String,
+    /// Without the `mcp__<server>__` prefix.
+    pub tool: String,
     pub tokens: u64,
 }
 
@@ -108,18 +126,11 @@ pub struct ContextReport {
     pub autocompact_at: Option<u64>,
     /// Rows that fill the window now, in the agent's order.
     pub categories: Vec<(Category, u64)>,
-    pub mcp_servers: Vec<McpServerUsage>,
+    pub mcp_tools: Vec<McpToolUsage>,
+    /// Path and tokens.
     pub memory_files: Vec<(String, u64)>,
-    /// How many skills, and their tokens.
-    pub skills: Option<(usize, u64)>,
-}
-
-/// One square of the 10 × 10 grid.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Square {
-    Used(Category),
-    Free,
-    Buffer,
+    /// Name and tokens.
+    pub skills: Vec<(String, u64)>,
 }
 
 /// "26.4k", "739", "1.2M" and "~40" as a count.
@@ -203,6 +214,9 @@ pub fn context_report(text: &str) -> Result<ContextReport, String> {
             "skills" => Category::Skills,
             "messages" => Category::Messages,
             "free space" => Category::Free,
+            "mcp server instructions" => Category::McpInstructions,
+            "mcp tools (deferred)" => Category::McpToolsDeferred,
+            "system tools (deferred)" => Category::SystemToolsDeferred,
             "autocompact buffer" => {
                 buffer = Some(tokens);
                 Category::AutocompactBuffer
@@ -211,213 +225,37 @@ pub fn context_report(text: &str) -> Result<ContextReport, String> {
         };
         categories.push((category, tokens));
     }
-    let mut servers: Vec<McpServerUsage> = Vec::new();
-    for row in table(text, "MCP Tools") {
-        let (Some(tool), Some(server), Some(tokens)) = (
-            row.first(),
-            row.get(1),
-            row.get(2).and_then(|t| parse_tokens(t)),
-        ) else {
-            continue;
-        };
-        let short = tool
-            .strip_prefix(&format!("mcp__{server}__"))
-            .unwrap_or(tool)
-            .to_owned();
-        match servers.iter_mut().find(|s| s.name == *server) {
-            Some(s) => {
-                s.tools.push(short);
-                s.tokens += tokens;
-            }
-            None => servers.push(McpServerUsage {
-                name: (*server).to_owned(),
-                tools: vec![short],
-                tokens,
-            }),
-        }
-    }
+    let mcp_tools = table(text, "MCP Tools")
+        .iter()
+        .filter_map(|row| {
+            let (tool, server) = (row.first()?, row.get(1)?);
+            Some(McpToolUsage {
+                tool: tool
+                    .strip_prefix(&format!("mcp__{server}__"))
+                    .unwrap_or(tool)
+                    .to_owned(),
+                server: (*server).to_owned(),
+                tokens: parse_tokens(row.get(2)?)?,
+            })
+        })
+        .collect();
     let memory_files = table(text, "Memory Files")
         .iter()
         .filter_map(|r| Some((r.get(1)?.to_string(), parse_tokens(r.get(2)?)?)))
         .collect();
-    let skill_rows = table(text, "Skills");
-    let skill_tokens = categories
+    let skills = table(text, "Skills")
         .iter()
-        .find_map(|(c, t)| (*c == Category::Skills).then_some(*t))
-        .unwrap_or_else(|| {
-            skill_rows
-                .iter()
-                .filter_map(|r| parse_tokens(r.get(2)?))
-                .sum()
-        });
+        .filter_map(|r| Some((r.first()?.to_string(), parse_tokens(r.get(2)?)?)))
+        .collect();
     Ok(ContextReport {
         used,
         size,
         autocompact_at: buffer.map(|b| size.saturating_sub(b)),
         categories,
-        mcp_servers: servers,
+        mcp_tools,
         memory_files,
-        skills: (!skill_rows.is_empty()).then_some((skill_rows.len(), skill_tokens)),
+        skills,
     })
-}
-
-/// Rows the agent lists as deferred are not in the window yet.
-fn in_window(category: &Category) -> bool {
-    !matches!(category, Category::Other(name) if name.to_ascii_lowercase().contains("deferred"))
-}
-
-/// The grid: one square per percent of the window, by the largest remainder,
-/// so there are exactly 100.
-pub fn squares(report: &ContextReport) -> Vec<Square> {
-    let parts: Vec<(Square, u64)> = report
-        .categories
-        .iter()
-        .filter(|(c, _)| in_window(c))
-        .map(|(c, t)| {
-            let square = match c {
-                Category::Free => Square::Free,
-                Category::AutocompactBuffer => Square::Buffer,
-                other => Square::Used(other.clone()),
-            };
-            (square, *t)
-        })
-        .collect();
-    let total: u64 = parts.iter().map(|(_, t)| *t).sum();
-    if total == 0 {
-        return vec![Square::Free; 100];
-    }
-    let mut shares: Vec<(usize, u64, u64)> = parts
-        .iter()
-        .enumerate()
-        .map(|(i, (_, t))| (i, t * 100 / total, t * 100 % total))
-        .collect();
-    let mut left = 100 - shares.iter().map(|s| s.1).sum::<u64>();
-    let mut order: Vec<usize> = (0..shares.len()).collect();
-    order.sort_by(|a, b| shares[*b].2.cmp(&shares[*a].2));
-    for i in order {
-        if left == 0 {
-            break;
-        }
-        shares[i].1 += 1;
-        left -= 1;
-    }
-    shares
-        .iter()
-        .flat_map(|(i, n, _)| std::iter::repeat_n(parts[*i].0.clone(), *n as usize))
-        .collect()
-}
-
-/// A kind of tool call and what it put in the context.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolCount {
-    pub name: String,
-    pub calls: u32,
-    /// An estimate: four characters a token.
-    pub tokens: u64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ToolUsage {
-    /// Sorted by tokens, most first.
-    pub tools: Vec<ToolCount>,
-    /// The three largest results: entry index, title, tokens.
-    pub largest: Vec<(usize, String, u64)>,
-    /// What came before the latest compaction (no longer in the window).
-    pub before_compaction: Vec<ToolCount>,
-}
-
-/// The name a tool call is counted under: an MCP tool by its full name.
-pub fn tool_name(call: &crate::ToolCall) -> String {
-    if call.title.starts_with("mcp__") {
-        call.title.clone()
-    } else {
-        call.kind.verb().to_owned()
-    }
-}
-
-pub fn tool_usage(entries: &[Entry]) -> ToolUsage {
-    let last_compaction = entries.iter().rposition(|e| {
-        matches!(
-            e,
-            Entry::Compaction {
-                status: CompactionStatus::Completed,
-                ..
-            }
-        )
-    });
-    let mut now: Vec<ToolCount> = Vec::new();
-    let mut before: Vec<ToolCount> = Vec::new();
-    let mut sizes = Vec::new();
-    for (ix, entry) in entries.iter().enumerate() {
-        let Entry::Tool(call) = entry else { continue };
-        let chars = call.title.chars().count()
-            + call.command.as_ref().map_or(0, |c| c.chars().count())
-            + call.output.iter().map(|o| o.chars().count()).sum::<usize>();
-        let tokens = (chars as u64).div_ceil(4);
-        let into = if last_compaction.is_some_and(|c| ix < c) {
-            &mut before
-        } else {
-            sizes.push((ix, call.title.clone(), tokens));
-            &mut now
-        };
-        let name = tool_name(call);
-        match into.iter_mut().find(|t| t.name == name) {
-            Some(t) => {
-                t.calls += 1;
-                t.tokens += tokens;
-            }
-            None => into.push(ToolCount {
-                name,
-                calls: 1,
-                tokens,
-            }),
-        }
-    }
-    now.sort_by_key(|t| std::cmp::Reverse(t.tokens));
-    before.sort_by_key(|t| std::cmp::Reverse(t.tokens));
-    sizes.sort_by_key(|t| std::cmp::Reverse(t.2));
-    sizes.truncate(3);
-    ToolUsage {
-        tools: now,
-        largest: sizes,
-        before_compaction: before,
-    }
-}
-
-/// What Coris suggests when the context is crowded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Tip {
-    /// A server whose tools fill the window and have not been used.
-    TurnOff { server: String, tokens: u64 },
-    /// The window is nearly full; compacting frees about this much.
-    Compact { frees: u64 },
-}
-
-pub fn context_tip(report: &ContextReport, usage: &ToolUsage, fill: u8) -> Option<Tip> {
-    let used_server = |name: &str| {
-        let prefix = format!("mcp__{name}__");
-        usage.tools.iter().any(|t| t.name.starts_with(&prefix))
-    };
-    if let Some(s) = report
-        .mcp_servers
-        .iter()
-        .filter(|s| s.tokens > 0 && !used_server(&s.name))
-        .max_by_key(|s| s.tokens)
-    {
-        return Some(Tip::TurnOff {
-            server: s.name.clone(),
-            tokens: s.tokens,
-        });
-    }
-    if fill >= 85 {
-        let messages = report
-            .categories
-            .iter()
-            .find_map(|(c, t)| (*c == Category::Messages).then_some(*t))
-            .unwrap_or(0);
-        return Some(Tip::Compact { frees: messages });
-    }
-    None
 }
 
 /// What continuing an ended session sends again (`040` US6).
@@ -970,110 +808,41 @@ mod tests {
         assert_eq!(get(Category::SystemTools), Some(17_400));
         assert_eq!(get(Category::McpTools), Some(739));
         assert_eq!(get(Category::Free), Some(340_600));
-        assert_eq!(r.mcp_servers.len(), 1);
-        assert_eq!(r.mcp_servers[0].name, "claude_ai_Claude_Docs");
-        assert_eq!(r.mcp_servers[0].tools.len(), 8);
-        assert_eq!(r.mcp_servers[0].tools[0], "batch");
+        assert_eq!(r.mcp_tools.len(), 8);
         assert_eq!(
-            r.mcp_servers[0].tokens,
-            161 + 250 + 364 + 492 + 232 + 178 + 318 + 346
+            r.mcp_tools[0],
+            McpToolUsage {
+                server: "claude_ai_Claude_Docs".into(),
+                tool: "batch".into(),
+                tokens: 161,
+            }
         );
         assert_eq!(
             r.memory_files,
             vec![("/Users/me/.claude/CLAUDE.md".to_owned(), 135)]
         );
-        assert_eq!(r.skills.map(|s| s.0), Some(16));
+        assert_eq!(r.skills.len(), 16);
+        assert_eq!(r.skills[0].0, "paseo");
+        assert!(r.skills.iter().all(|(_, tokens)| *tokens > 0));
+    }
+
+    #[test]
+    fn deferred_and_instruction_rows_have_their_own_categories() {
+        let r = context_report(&fixture()).unwrap();
+        let names: Vec<&Category> = r.categories.iter().map(|(c, _)| c).collect();
+        assert!(names.contains(&&Category::McpInstructions));
+        assert!(names.contains(&&Category::McpToolsDeferred));
+        assert!(names.contains(&&Category::SystemToolsDeferred));
+        let deferred: Vec<&Category> = names.into_iter().filter(|c| c.deferred()).collect();
+        assert_eq!(
+            deferred,
+            [&Category::McpToolsDeferred, &Category::SystemToolsDeferred]
+        );
     }
 
     #[test]
     fn a_context_answer_that_is_not_a_report_comes_back_as_text() {
         assert_eq!(context_report("hello"), Err("hello".to_owned()));
         assert!(context_report("Tokens: nope").is_err());
-    }
-
-    #[test]
-    fn the_grid_has_exactly_100_squares() {
-        let r = context_report(&fixture()).unwrap();
-        let grid = squares(&r);
-        assert_eq!(grid.len(), 100);
-        let free = grid.iter().filter(|s| **s == Square::Free).count();
-        let buffer = grid.iter().filter(|s| **s == Square::Buffer).count();
-        assert!((84..=86).contains(&free), "{free}");
-        assert!((7..=9).contains(&buffer), "{buffer}");
-    }
-
-    fn call(id: &str, title: &str, output: &str) -> Entry {
-        Entry::Tool(crate::ToolCall {
-            id: id.into(),
-            kind: crate::ToolKind::Read,
-            title: title.into(),
-            status: ToolStatus::Completed,
-            locations: Vec::new(),
-            command: None,
-            output: vec![output.into()],
-            diffs: Vec::new(),
-            added: 0,
-            removed: 0,
-            started_at: 0,
-            ended_at: None,
-            subagent: None,
-            parent: None,
-        })
-    }
-
-    #[test]
-    fn tool_usage_counts_estimates_and_splits_at_the_compaction() {
-        let entries = vec![
-            call("a", "Read a", &"x".repeat(400)),
-            Entry::Compaction {
-                id: "c".into(),
-                status: CompactionStatus::Completed,
-                summary: String::new(),
-                before: None,
-                after: None,
-            },
-            call("b", "mcp__docs__read", &"y".repeat(40)),
-            call("c", "Read c", &"z".repeat(4000)),
-            call("d", "Read d", &"z".repeat(8)),
-        ];
-        let u = tool_usage(&entries);
-        assert_eq!(u.before_compaction.len(), 1);
-        assert_eq!(u.before_compaction[0].calls, 1);
-        assert_eq!(u.tools[0].name, "Read");
-        assert_eq!(u.tools[0].calls, 2);
-        assert!(
-            u.tools
-                .iter()
-                .any(|t| t.name == "mcp__docs__read" && t.calls == 1)
-        );
-        assert_eq!(u.largest.len(), 3);
-        assert_eq!(u.largest[0].1, "Read c");
-        assert!(u.largest[0].2 >= 1000);
-    }
-
-    #[test]
-    fn the_tip_turns_off_an_unused_server_or_compacts_when_full() {
-        let r = context_report(&fixture()).unwrap();
-        let none = ToolUsage::default();
-        assert_eq!(
-            context_tip(&r, &none, 10),
-            Some(Tip::TurnOff {
-                server: "claude_ai_Claude_Docs".into(),
-                tokens: 2341
-            })
-        );
-        let used = ToolUsage {
-            tools: vec![ToolCount {
-                name: "mcp__claude_ai_Claude_Docs__read".into(),
-                calls: 1,
-                tokens: 5,
-            }],
-            ..Default::default()
-        };
-        assert_eq!(context_tip(&r, &used, 10), None);
-        assert!(matches!(
-            context_tip(&r, &used, 90),
-            Some(Tip::Compact { .. })
-        ));
     }
 }
