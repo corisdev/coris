@@ -3044,7 +3044,7 @@ fn tool_element(
 /// What a tool call names: its command, else its path inside the
 /// session's folder, else its title.
 fn tool_target(call: &ToolCall, workdir: &Path) -> String {
-    match (&call.command, call.targets().first()) {
+    let text = match (&call.command, call.targets().first()) {
         (Some(command), _) => command.clone(),
         (None, Some(path)) => path
             .strip_prefix(workdir)
@@ -3052,6 +3052,15 @@ fn tool_target(call: &ToolCall, workdir: &Path) -> String {
             .display()
             .to_string(),
         (None, None) => call.title.clone(),
+    };
+    // One line, so a script or a heredoc does not break the row: its first
+    // line with text, and "…" when more follows.
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or_default().to_owned();
+    if lines.next().is_some() {
+        first + "\u{2026}"
+    } else {
+        first
     }
 }
 
@@ -3184,13 +3193,14 @@ fn group_line(
         Some(running) => {
             line = line
                 .child(running.kind.verb_ing())
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono.clone())
-                        .child(format!("{}\u{2026}", tool_target(running, &item.workdir))),
-                )
+                .child(div().min_w_0().truncate().font_family(mono.clone()).child({
+                    let target = tool_target(running, &item.workdir);
+                    if target.ends_with('\u{2026}') {
+                        target
+                    } else {
+                        target + "\u{2026}"
+                    }
+                }))
                 .when(item.waiting, |l| {
                     l.child(
                         div()
@@ -4220,7 +4230,7 @@ impl Shell {
 mod tests {
     use coris_agent::{Entry, SendState, TurnRecord};
 
-    use super::{compact_tokens, is_last_reply, status_verb, turn_time};
+    use super::{compact_tokens, is_last_reply, status_verb, tool_target, turn_time};
 
     #[test]
     fn the_status_verb_changes_on_every_tool_call() {
@@ -4278,6 +4288,32 @@ mod tests {
         );
         let (morning, _) = turn_time(at, &jiff::tz::TimeZone::UTC);
         assert_eq!(morning, "8:42 AM");
+    }
+
+    #[test]
+    fn a_command_of_several_lines_shows_its_first_line() {
+        let call = |command: &str| coris_agent::ToolCall {
+            id: "t".into(),
+            kind: coris_agent::ToolKind::Run,
+            title: "Run".into(),
+            status: coris_agent::ToolStatus::Running,
+            locations: Vec::new(),
+            command: Some(command.into()),
+            output: Vec::new(),
+            diffs: Vec::new(),
+            added: 0,
+            removed: 0,
+            started_at: 0,
+            ended_at: None,
+            subagent: None,
+            parent: None,
+        };
+        let dir = std::path::Path::new("/w");
+        assert_eq!(tool_target(&call("cargo test"), dir), "cargo test");
+        assert_eq!(
+            tool_target(&call("\n  cd /w; python3 - <<'EOF'\np='a'\nEOF\n"), dir),
+            "cd /w; python3 - <<'EOF'\u{2026}"
+        );
     }
 
     #[test]
