@@ -5,6 +5,15 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.11] - 2026-12-16
+
+### Features
+
+- **ui:** Dialog levels, toasts and banner places (013) ([`2494b1c`](https://github.com/corisdev/coris/commit/2494b1c4239573a2e4b6e2ce7806a5118a9b8405))
+
+### Tests
+
+- **ui:** Name the author in the shared git test helper ([`eeb4aca`](https://github.com/corisdev/coris/commit/eeb4acaf399f93dec1cec993ee75d104d8ddd7fc))
 ## [0.1.0-alpha.10] - 2026-12-16
 
 ### Features
