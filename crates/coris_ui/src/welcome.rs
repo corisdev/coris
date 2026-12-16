@@ -302,7 +302,11 @@ fn button(
     press: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
 ) -> AnyElement {
     let (bg, border, fg) = if primary {
-        (theme::PRIMARY, theme::PRIMARY, theme::PANEL)
+        (
+            theme::fill(theme::PRIMARY),
+            theme::fill(theme::PRIMARY),
+            theme::ON_FILL,
+        )
     } else {
         (
             theme::ELEVATED,

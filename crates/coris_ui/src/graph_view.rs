@@ -2457,15 +2457,15 @@ impl Shell {
                             .rounded(size(theme::RADIUS_CHECKBOX))
                             .border_1()
                             .border_color(color(if remotes {
-                                theme::PRIMARY
+                                theme::fill(theme::PRIMARY)
                             } else {
                                 theme::BORDER_STRONG
                             }))
                             .when(remotes, |this| {
-                                this.bg(color(theme::PRIMARY)).child(icon(
+                                this.bg(color(theme::fill(theme::PRIMARY))).child(icon(
                                     IconName::Check,
                                     theme::SPACE_10,
-                                    theme::PANEL,
+                                    theme::ON_FILL,
                                 ))
                             }),
                     )

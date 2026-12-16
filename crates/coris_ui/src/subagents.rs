@@ -345,8 +345,8 @@ fn request_box(
             .cursor_pointer()
             .text_size(size(theme::TEXT_SM))
             .when(primary, |b| {
-                b.bg(color(theme::AGENT))
-                    .text_color(color(theme::PANEL))
+                b.bg(color(theme::fill(theme::AGENT)))
+                    .text_color(color(theme::ON_FILL))
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!primary, |b| {

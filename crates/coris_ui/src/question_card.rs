@@ -247,9 +247,9 @@ pub fn question_element(
             .text_size(size(theme::TEXT_SM))
             .font_weight(FontWeight::MEDIUM)
             .when(primary, |b| {
-                b.bg(color(theme::PRIMARY))
-                    .border_color(color(theme::PRIMARY))
-                    .text_color(color(theme::PANEL))
+                b.bg(color(theme::fill(theme::PRIMARY)))
+                    .border_color(color(theme::fill(theme::PRIMARY)))
+                    .text_color(color(theme::ON_FILL))
             })
             .when(!primary, |b| {
                 b.bg(color(theme::ELEVATED))
@@ -561,9 +561,9 @@ fn action(
         .when(on, |b| b.cursor_pointer())
         .when(!on, |b| b.opacity(0.4))
         .when(primary, |b| {
-            b.bg(color(theme::PRIMARY))
-                .border_color(color(theme::PRIMARY))
-                .text_color(color(theme::PANEL))
+            b.bg(color(theme::fill(theme::PRIMARY)))
+                .border_color(color(theme::fill(theme::PRIMARY)))
+                .text_color(color(theme::ON_FILL))
         })
         .when(!primary, |b| {
             b.bg(color(theme::ELEVATED))

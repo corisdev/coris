@@ -2339,15 +2339,15 @@ fn entry_element(
                                 .rounded(size(theme::RADIUS_CHECKBOX))
                                 .border(size(theme::PLAN_CHECKBOX_BORDER))
                                 .border_color(color(if done {
-                                    theme::SUCCESS
+                                    theme::fill(theme::SUCCESS)
                                 } else if current {
                                     theme::AGENT
                                 } else {
                                     theme::SUBTLE
                                 }))
                                 .when(done, |b| {
-                                    b.bg(color(theme::SUCCESS))
-                                        .text_color(color(theme::PANEL))
+                                    b.bg(color(theme::fill(theme::SUCCESS)))
+                                        .text_color(color(theme::ON_FILL))
                                         .text_size(size(theme::TEXT_PLAN_TICK))
                                         .font_weight(FontWeight::BOLD)
                                         .child("\u{2713}")
@@ -3334,9 +3334,9 @@ fn permission_element(
         buttons = buttons.child(
             if primary {
                 button
-                    .bg(color(theme::AGENT))
-                    .border_color(color(theme::AGENT))
-                    .text_color(color(theme::PANEL))
+                    .bg(color(theme::fill(theme::AGENT)))
+                    .border_color(color(theme::fill(theme::AGENT)))
+                    .text_color(color(theme::ON_FILL))
             } else {
                 button
                     .bg(color(theme::ELEVATED))

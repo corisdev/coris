@@ -1440,7 +1440,7 @@ impl Render for NewSession {
                             .items_center()
                             .justify_center()
                             .rounded(size(theme::RADIUS_BUTTON))
-                            .bg(color(theme::AGENT))
+                            .bg(color(theme::fill(theme::AGENT)))
                             .tooltip(|window, cx| {
                                 Tooltip::new("Start session (Enter)").build(window, cx)
                             })
@@ -1450,7 +1450,7 @@ impl Render for NewSession {
                                     |this, _: &ClickEvent, window, cx| this.start(window, cx),
                                 ))
                             })
-                            .child(icon(IconName::ArrowUp, theme::DRAFT_ICON, theme::PANEL))
+                            .child(icon(IconName::ArrowUp, theme::DRAFT_ICON, theme::ON_FILL))
                             .test_support(),
                     ),
             );

@@ -180,8 +180,8 @@ fn update_button(cx: &mut Context<Shell>) -> Option<AnyElement> {
                             .opacity(0.35),
                     ),
                 None => this
-                    .bg(color(theme::PRIMARY))
-                    .text_color(color(theme::PANEL))
+                    .bg(color(theme::fill(theme::PRIMARY)))
+                    .text_color(color(theme::ON_FILL))
                     .cursor_pointer()
                     .hover(|style| style.opacity(0.9)),
             })

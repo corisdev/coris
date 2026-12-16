@@ -640,8 +640,8 @@ fn button(
         .rounded(size(theme::RADIUS_BUTTON))
         .child(label.to_owned());
     let base = if primary {
-        base.bg(color(theme::SUCCESS))
-            .text_color(color(theme::PANEL))
+        base.bg(color(theme::fill(theme::SUCCESS)))
+            .text_color(color(theme::ON_FILL))
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(size(theme::TEXT_TAB))
     } else {
