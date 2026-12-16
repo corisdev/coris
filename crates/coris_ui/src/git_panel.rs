@@ -34,8 +34,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
-    ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, actions, div,
+    ParentElement as _, Pixels, Point, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    actions, anchored, deferred, div,
 };
 
 use crate::dialog::{self, Destructive, Failure};
@@ -44,9 +45,9 @@ use crate::icons::{self, Codicon, codicon};
 use crate::sample;
 #[cfg(test)]
 use crate::sample_repo::SampleRepository;
-use crate::sidebar;
 use crate::theme::{self, color, size};
 use crate::widgets::Fonts;
+use crate::{sidebar, workspace_menu};
 
 actions!(git_panel, [Commit]);
 
@@ -198,6 +199,7 @@ pub struct RepoBlock {
 pub enum Running {
     Commit,
     Sync,
+    Pull,
     /// Push Branch or Publish Branch, of this branch.
     Push(String),
     Fetch,
@@ -212,6 +214,7 @@ impl Running {
         match op {
             Op::Commit(_) => Running::Commit,
             Op::Sync => Running::Sync,
+            Op::Pull => Running::Pull,
             Op::PushBranch(name) => Running::Push(name.clone()),
             Op::Fetch => Running::Fetch,
             Op::Config(ConfigOp::FetchRemote(name)) => Running::FetchRemote(name.clone()),
@@ -224,6 +227,7 @@ impl Running {
     pub fn remote_label(&self) -> Option<String> {
         match self {
             Running::Sync => Some("Synchronizing Changes\u{2026}".to_owned()),
+            Running::Pull => Some("Pulling\u{2026}".to_owned()),
             Running::Push(name) => Some(format!("Pushing {name}\u{2026}")),
             Running::Fetch => Some("Fetching\u{2026}".to_owned()),
             Running::FetchRemote(name) => Some(format!("Fetching {name}\u{2026}")),
@@ -243,6 +247,8 @@ pub struct GitPanel {
     /// Closed group headers (empty path) and tree directories, per
     /// repository root and group.
     pub collapsed: HashSet<(PathBuf, Group, String)>,
+    /// The open More Actions menu: its repository and where it was opened.
+    menu: Option<(RepoId, Point<Pixels>)>,
     /// Bumped by [`GitPanel::set_sources`]: results of older calls are dropped.
     generation: u64,
     subscriptions: Vec<Subscription>,
@@ -375,6 +381,72 @@ pub(crate) enum RefOp {
     Merge(String),
 }
 
+/// An entry of a repository's More Actions menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoreItem {
+    Pull,
+    Push,
+    Fetch,
+    Checkout,
+    StageAll,
+    UnstageAll,
+    DiscardAll,
+    Stash,
+}
+
+impl MoreItem {
+    const GROUPS: [&[MoreItem]; 4] = [
+        &[MoreItem::Pull, MoreItem::Push, MoreItem::Fetch],
+        &[MoreItem::Checkout],
+        &[
+            MoreItem::StageAll,
+            MoreItem::UnstageAll,
+            MoreItem::DiscardAll,
+        ],
+        &[MoreItem::Stash],
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pull => "Pull",
+            Self::Push => "Push",
+            Self::Fetch => "Fetch",
+            Self::Checkout => "Checkout to\u{2026}",
+            Self::StageAll => "Stage All Changes",
+            Self::UnstageAll => "Unstage All Changes",
+            Self::DiscardAll => "Discard All Changes\u{2026}",
+            Self::Stash => "Stash\u{2026}",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Pull => "repo-menu-pull",
+            Self::Push => "repo-menu-push",
+            Self::Fetch => "repo-menu-fetch",
+            Self::Checkout => "repo-menu-checkout",
+            Self::StageAll => "repo-menu-stage-all",
+            Self::UnstageAll => "repo-menu-unstage-all",
+            Self::DiscardAll => "repo-menu-discard-all",
+            Self::Stash => "repo-menu-stash",
+        }
+    }
+
+    /// Whether the entry can act on a repository with this status. Pull
+    /// needs an upstream; Push publishes a branch that has none.
+    fn enabled(self, status: &RepoStatus) -> bool {
+        let any = |group: Group| status.changes.iter().any(|c| coris_git::group(c) == group);
+        match self {
+            Self::Pull => status.head.can_sync(),
+            Self::Push => matches!(status.head, coris_git::Head::Branch { .. }),
+            Self::Fetch | Self::Checkout => true,
+            Self::StageAll | Self::DiscardAll => any(Group::Unstaged),
+            Self::UnstageAll => any(Group::Staged),
+            Self::Stash => !status.changes.is_empty(),
+        }
+    }
+}
+
 /// A git call of one block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Op {
@@ -391,6 +463,7 @@ enum Op {
     },
     Commit(String),
     Sync,
+    Pull,
     StageHunk(FileDiff, usize),
     UnstageHunk(FileDiff, usize),
     DiscardHunk(FileDiff, usize),
@@ -520,6 +593,7 @@ impl Op {
             Op::Stash { scope, message } => repo.stash(*scope, message.as_deref()),
             Op::Commit(message) => repo.commit(message).map(drop),
             Op::Sync => repo.sync(),
+            Op::Pull => repo.pull(),
             Op::CheckoutCommit(id) => repo.checkout_commit(id),
             Op::CherryPick(id) => repo.cherry_pick(id),
             Op::RevertCommit(id) => repo.revert_commit(id),
@@ -576,6 +650,7 @@ impl Op {
             self,
             Op::Status
                 | Op::Sync
+                | Op::Pull
                 | Op::Stash { .. }
                 | Op::Switch(_)
                 | Op::CreateBranch { .. }
@@ -662,6 +737,7 @@ impl GitPanel {
             selected: None,
             changes_open: true,
             collapsed: HashSet::new(),
+            menu: None,
             generation: 0,
             subscriptions: Vec::new(),
         };
@@ -1384,6 +1460,40 @@ impl GitPanel {
         );
     }
 
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn run_more_item(
+        &mut self,
+        ix: usize,
+        item: MoreItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menu(cx);
+        match item {
+            MoreItem::Pull => self.run(ix, Op::Pull, window, cx),
+            MoreItem::Push => {
+                let head = self.repos[ix].status.as_ref().map(|s| s.head.clone());
+                if let Some(coris_git::Head::Branch { name, .. }) = head {
+                    self.run(ix, Op::PushBranch(name), window, cx);
+                }
+            }
+            MoreItem::Fetch => self.run(ix, Op::Fetch, window, cx),
+            MoreItem::Checkout => cx.emit(OpenBranchPicker(ix)),
+            MoreItem::StageAll => self.run(ix, Op::StageAll, window, cx),
+            MoreItem::UnstageAll => self.run(ix, Op::UnstageAll, window, cx),
+            MoreItem::DiscardAll => self.discard_all(ix, None, window, cx),
+            MoreItem::Stash => cx.emit(OpenStashPrompt {
+                repo: ix,
+                scope: StashScope::All,
+            }),
+        }
+    }
+
     /// The Commit button and Ctrl+Enter: commits the trimmed message when
     /// something is staged and nothing conflicts; an empty message focuses
     /// the field instead.
@@ -1484,6 +1594,7 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
     let title = match op {
         _ if rejected => "Push was rejected",
         Op::Sync if *error == GitError::Conflict => "Sync stopped on conflicts",
+        Op::Pull if *error == GitError::Conflict => "Pull stopped on conflicts",
         Op::Status => "Could not read the repository",
         Op::Stage(_) => "Stage failed",
         Op::Unstage(_) => "Unstage failed",
@@ -1494,6 +1605,7 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::Stash { .. } => "Stash failed",
         Op::Commit(_) => "Commit failed",
         Op::Sync => "Sync failed",
+        Op::Pull => "Pull failed",
         Op::StageHunk(..) => "Couldn\u{2019}t stage the hunk",
         Op::UnstageHunk(..) => "Couldn\u{2019}t unstage the hunk",
         Op::DiscardHunk(..) => "Couldn\u{2019}t discard the hunk",
@@ -1877,6 +1989,10 @@ impl GitPanel {
             )
             .child(
                 sidebar::action(format!("more-{name}"), "More Actions", Codicon::Ellipsis)
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.menu = Some((ix, event.position()));
+                        cx.notify();
+                    }))
                     .test_support(),
             )
             .test_support()
@@ -2429,6 +2545,59 @@ impl GitPanel {
             .into_any_element()
     }
 
+    /// A repository's More Actions menu at the pointer, over a backdrop
+    /// that closes it. Every entry waits while a call runs for the block.
+    fn render_menu(&self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let block = &self.repos[ix];
+        let mut list = div()
+            .id("repo-menu")
+            .w(size(theme::MENU_WIDTH))
+            .py(size(theme::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_POPOVER))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .shadow_lg()
+            .occlude()
+            .text_size(size(theme::TEXT_BASE))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)));
+        for (n, group) in MoreItem::GROUPS.into_iter().enumerate() {
+            if n > 0 {
+                list = list.child(workspace_menu::separator());
+            }
+            for &item in group {
+                let enabled = !block.busy && block.status.as_ref().is_some_and(|s| item.enabled(s));
+                list = list.child(workspace_menu::item(
+                    item.id(),
+                    item.label(),
+                    enabled,
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.run_more_item(ix, item, window, cx)
+                    }),
+                ));
+            }
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("repo-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_menu(cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| this.close_menu(cx)),
+                    )
+                    .test_support(),
+            )
+            .child(deferred(anchored().position(at).child(list.test_support())))
+            .into_any_element()
+    }
+
     fn title_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut actions = Vec::new();
         for (view, element, label, glyph) in [
@@ -2509,8 +2678,13 @@ impl Render for GitPanel {
             changes.test_support()
         });
         let open = self.changes_open;
+        let menu = self
+            .menu
+            .filter(|(ix, _)| *ix < self.repos.len())
+            .map(|(ix, at)| self.render_menu(ix, at, cx));
         div()
             .id("changes-view")
+            .relative()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::on_commit))
             .flex_1()
@@ -2528,6 +2702,7 @@ impl Render for GitPanel {
             )
             .children(changes)
             .when(!open, |this| this.child(div().flex_1()))
+            .children(menu)
             .test_support()
     }
 }
@@ -3238,6 +3413,79 @@ pub(crate) mod tests {
         );
         // View Changes waits for the diff view of 005.
         assert!(!present(cx, window, "dialog"));
+    }
+
+    /// A repository's More Actions menu: its entries act on that repository,
+    /// and one that cannot act there does nothing.
+    #[gpui_kit::test]
+    fn more_actions_opens_a_menu_for_the_repository(cx: &mut TestAppContext) {
+        let changes = vec![
+            FileChange::new("a.rs", ChangeKind::Modified, false),
+            FileChange::new("n.rs", ChangeKind::Untracked, false),
+        ];
+        let (window, panel) = open_repo(cx, "x", status(branch(None), changes));
+        assert!(!present(cx, window, "repo-menu"));
+        click(cx, window, "more-x");
+        for item in MoreItem::GROUPS.into_iter().flatten() {
+            assert!(present(cx, window, item.id()), "{}", item.label());
+        }
+
+        // No upstream and nothing staged: Pull and Unstage All wait.
+        click(cx, window, "repo-menu-pull");
+        click(cx, window, "repo-menu-unstage-all");
+        assert!(present(cx, window, "repo-menu"));
+        assert!(!present(cx, window, "dialog"));
+
+        click(cx, window, "repo-menu-stage-all");
+        assert!(
+            !present(cx, window, "repo-menu"),
+            "an entry closes the menu"
+        );
+        assert_eq!(label(cx, window, "group-x-staged"), "Staged Changes 2");
+
+        // A click outside closes it; Discard All asks first, as the header's.
+        click(cx, window, "more-x");
+        with(cx, window, |window, cx| {
+            window.click_at("repo-menu-backdrop", gpui_kit::point(px(4.), px(4.)), cx)
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, window, "repo-menu"));
+        click(cx, window, "more-x");
+        click(cx, window, "repo-menu-unstage-all");
+        click(cx, window, "more-x");
+        click(cx, window, "repo-menu-discard-all");
+        assert_eq!(label(cx, window, "dialog-confirm"), "Discard 2 files");
+        click(cx, window, "dialog-cancel");
+
+        // Checkout and Stash ask the shell for the picker and the prompt.
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let _subscriptions = cx.update(|cx| {
+            let (picker, stash) = (asked.clone(), asked.clone());
+            [
+                cx.subscribe(&panel, move |_, event: &OpenBranchPicker, _| {
+                    picker.borrow_mut().push(format!("checkout {}", event.0))
+                }),
+                cx.subscribe(&panel, move |_, event: &OpenStashPrompt, _| {
+                    stash
+                        .borrow_mut()
+                        .push(format!("stash {} {:?}", event.repo, event.scope))
+                }),
+            ]
+        });
+        click(cx, window, "more-x");
+        click(cx, window, "repo-menu-checkout");
+        click(cx, window, "more-x");
+        click(cx, window, "repo-menu-stash");
+        assert_eq!(*asked.borrow(), ["checkout 0", "stash 0 All"]);
+
+        // With an upstream, Pull runs for this repository.
+        let (window, _) = open_repo(cx, "y", status(branch(Some("origin/main")), Vec::new()));
+        click(cx, window, "more-y");
+        click(cx, window, "repo-menu-pull");
+        assert!(
+            present(cx, window, "dialog"),
+            "the sample repository cannot pull"
+        );
     }
 
     #[gpui_kit::test]

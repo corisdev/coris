@@ -556,6 +556,11 @@ impl Repository for GitRepository {
     }
 
     fn sync(&self) -> Result<(), GitError> {
+        self.pull()?;
+        self.run_git(&["push"], None).map(drop)
+    }
+
+    fn pull(&self) -> Result<(), GitError> {
         let branch = match status::head(&self.repo()?)? {
             Head::Detached { .. } => {
                 return Err(GitError::Command("fatal: not on a branch".into()));
@@ -578,7 +583,7 @@ impl Repository for GitRepository {
                 error
             });
         }
-        self.run_git(&["push"], None).map(drop)
+        Ok(())
     }
 
     fn diff(&self, path: &Path, side: DiffSide) -> Result<FileDiff, GitError> {
