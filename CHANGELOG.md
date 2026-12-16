@@ -5,6 +5,20 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.4] - 2026-12-16
+
+### Features
+
+- **ui:** Full-width user messages and a status line that stays (028) ([`31b5503`](https://github.com/corisdev/coris/commit/31b550315f591cfb1075562729248197d69d8bad))
+
+### Bug fixes
+
+- **ui:** Pass the window tests on linux (018) ([`f398bfb`](https://github.com/corisdev/coris/commit/f398bfb128241e1cae375769f9e83fa6d55d9184))
+- **ui:** Build the visual shots with the new session usage ([`a292758`](https://github.com/corisdev/coris/commit/a29275860874cd6ebb8f5c712cb4bc9891de2930))
+
+### CI
+
+- Run on pull requests and release tags only ([`e5c179d`](https://github.com/corisdev/coris/commit/e5c179dc18ff2ab4a0f296d4f112a72a801858e3))
 ## [0.1.0-alpha.3] - 2026-12-15
 
 ### Features
