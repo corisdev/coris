@@ -5,6 +5,30 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.10] - 2026-12-16
+
+### Features
+
+- **ui:** Update button in the title bar, downloaded on demand (047) ([`8ba7ec3`](https://github.com/corisdev/coris/commit/8ba7ec3662d712a1976429e0c0a32399ec51a85d))
+- **ui:** Context popover from the ring and fitted user bubbles (048) ([`6a37464`](https://github.com/corisdev/coris/commit/6a37464d0c359bea80d2e2a5ce3c0242a74557be))
+- **agent:** Subagents as child sessions, blocks and agent map (049) ([`09059ca`](https://github.com/corisdev/coris/commit/09059caf153be8e725afcf266c52851aec0d6d88))
+- **ui:** List linked worktrees in the source control panel ([`036a9da`](https://github.com/corisdev/coris/commit/036a9da781e84585601f57a747bf77e268de2a8f))
+- **ui:** Image and svg preview, markdown preview (050) ([`4721fd4`](https://github.com/corisdev/coris/commit/4721fd4011a94549209022dd0bc4509e0be900b3))
+- **ui:** Tasks view with runs, tool listing and agent handoff (033) ([`c6b685b`](https://github.com/corisdev/coris/commit/c6b685b73c3329b1009acf4fe373ab9ce43ea7c9))
+- **ui:** List linked worktrees in the tasks view (033) ([`79a6583`](https://github.com/corisdev/coris/commit/79a6583166f6fb76c981e2f2382dfdf081692232))
+- **ui:** Restore sessions as idle and show a cache clock (027) ([`101b383`](https://github.com/corisdev/coris/commit/101b383f2cac804e9851723039c263e351574565))
+- **ui:** Restore the explorer's open folders with the layout (043) ([`e5fc708`](https://github.com/corisdev/coris/commit/e5fc708b8fbcf81389e87161f3738df557a27f90))
+- **ui:** More actions menu for each repository (004) ([`fac2d6c`](https://github.com/corisdev/coris/commit/fac2d6cfa55801612f5e4117de317a66e1f3f0df))
+
+### Bug fixes
+
+- **ui:** Keep a running tool's line to the command's first line ([`2d57b42`](https://github.com/corisdev/coris/commit/2d57b4274bc332638d2a15d68941281861f598fa))
+- **ui:** Draw the interactive rebase newest first (025) ([`883e09f`](https://github.com/corisdev/coris/commit/883e09f2d44f81561141b0149e8f6f05b1c94e9a))
+- **ui:** White labels on deeper accent fills ([`c5510d7`](https://github.com/corisdev/coris/commit/c5510d738eba5a41dad2a5fa9f8aa98a2acb6295))
+
+### Performance
+
+- **git:** Find published commits of a rebase plan in one walk (025) ([`1f4c502`](https://github.com/corisdev/coris/commit/1f4c502e59c8606de5eeb16b8274f77079b25095))
 ## [0.1.0-alpha.9] - 2026-12-16
 
 ### Features
