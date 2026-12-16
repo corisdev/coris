@@ -278,6 +278,28 @@ impl Shell {
         if held {
             window.focus(&self.focus, cx);
         }
+        self.reclaim_lost_focus(window, cx);
+    }
+
+    /// A focused view that is no longer drawn (the composer of a session the
+    /// chat left, a closed pane) leaves the keys with no shell context, so
+    /// ⌘W and the other shell shortcuts do nothing until a click. When the
+    /// focus is still on nothing drawn one render later, the shell takes it
+    /// back; a view focused in this very render is drawn by then.
+    fn reclaim_lost_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx);
+        if focused.as_ref().is_some_and(|h| h.is_rendered(window)) {
+            self.lost_focus.take();
+            return;
+        }
+        match (self.lost_focus.take(), focused) {
+            (Some(seen), Some(now)) if seen == now => window.focus(&self.focus, cx),
+            (_, None) => window.focus(&self.focus, cx),
+            (_, now) => {
+                self.lost_focus.set(now);
+                cx.notify();
+            }
+        }
     }
 
     /// Closes a tab, asking first when it has unsaved changes and the

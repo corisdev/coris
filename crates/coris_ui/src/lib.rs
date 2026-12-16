@@ -413,6 +413,9 @@ pub struct Shell {
     /// Holds the keys when nothing inside has focus, so window-wide
     /// bindings (Ctrl K, Ctrl ,) work from the start (`008`).
     focus: gpui_kit::FocusHandle,
+    /// The focused view that the last render did not find drawn, until the
+    /// next render shows whether it came back (`reclaim_lost_focus`).
+    lost_focus: std::cell::Cell<Option<gpui_kit::FocusHandle>>,
     /// The command palette, while open (`008`).
     palette: Option<Entity<palette::Palette>>,
     /// Each folder's files from the palette's last finished walk, shown at
@@ -588,6 +591,7 @@ impl Shell {
             settings_watched: BTreeSet::new(),
             notices: boot.notices,
             focus: cx.focus_handle(),
+            lost_focus: std::cell::Cell::new(None),
             palette: None,
             file_index: Vec::new(),
             palette_recent: Vec::new(),
