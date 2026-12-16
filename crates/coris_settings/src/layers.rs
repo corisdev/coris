@@ -658,6 +658,20 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_cannot_turn_off_the_quit_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        assert!(s.resolve(None).startup.confirm_quit);
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "startup": { "confirm_quit": false } }"#,
+        );
+        s.add_project(&api);
+        assert!(s.resolve(Some(&api)).startup.confirm_quit);
+    }
+
+    #[test]
     fn the_terminal_shell_comes_from_the_user_layer_alone() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());

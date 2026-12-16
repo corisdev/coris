@@ -8,6 +8,7 @@ The keys the page reads and writes. Existing keys are unchanged; the new ones ar
 |---|---|---|---|---|---|
 | When Coris starts | `startup.open` | `StartupOpen` (`last` \| `welcome`) | `last` | user only | exists |
 | Restore sessions | `startup.restore_sessions` | bool | `true` | user only | **new** |
+| Confirm before quitting | `startup.confirm_quit` | bool | `true` | user only | **new** (`036` FR-007a) |
 | Auto save | `editor.auto_save` | `AutoSave` (`off` \| `after_delay` \| `on_focus_change`) | `off` | layered | exists |
 | Hide ignored files | `files.hide_ignored` | bool | `true` | layered | exists |
 | Confirm before closing unsaved tabs | `editor.confirm_close_unsaved` | bool | `true` | layered | exists |
@@ -28,7 +29,7 @@ The keys the page reads and writes. Existing keys are unchanged; the new ones ar
 The new structs:
 
 ```text
-StartupSettings  { open: StartupOpen, restore_sessions: bool }
+StartupSettings  { open: StartupOpen, restore_sessions: bool, confirm_quit: bool }
 SessionSettings  { default_agent, run_in, worktree_location, branch_prefix, remove_after_merge: bool }
 NotificationSettings { sound: bool }
 UpdateSettings   { channel: UpdateChannel }
