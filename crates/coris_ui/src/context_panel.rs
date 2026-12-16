@@ -93,6 +93,8 @@ pub struct PopoverData {
     pub open: Vec<ContextGroup>,
     /// The conversation has a finished compaction.
     pub compacted: bool,
+    /// The cache clock's words, when the session has a clock (`027` US10.6).
+    pub cache: Option<String>,
 }
 
 pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
@@ -156,6 +158,17 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
             )
     });
     let bar = data.total.map(|(used, window)| bar(report, used, window));
+    let cache = data.cache.clone().map(|words| {
+        div()
+            .id("context-cache")
+            .flex()
+            .justify_between()
+            .text_color(color(theme::MUTED))
+            .aria_label(format!("Cache {words}"))
+            .child("Cache")
+            .child(words)
+            .test_support()
+    });
     let state = match &data.result {
         _ if data.loading => Some(note("context-loading", "Reading the context\u{2026}")),
         _ if data.busy && report.is_none() => {
@@ -246,6 +259,7 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
         .child(header)
         .children(total)
         .children(bar)
+        .children(cache)
         .children(report.and_then(autocompact))
         .children(state)
         .children(report.map(|r| breakdown(r, &data, cx)))

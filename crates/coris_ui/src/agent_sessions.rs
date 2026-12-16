@@ -766,6 +766,7 @@ impl AgentSessions {
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
+            last_turn_ended_at: None,
             closed: false,
             commands: Vec::new(),
         };
@@ -1101,6 +1102,8 @@ impl AgentSessions {
             }
             SessionEvent::SteerFellBack | SessionEvent::Forked { .. } | SessionEvent::Cleared => {}
             SessionEvent::TurnEnded(outcome) => {
+                // For the cache clock (`027` FR-030), however the turn ended.
+                session.info.last_turn_ended_at = Some(now_millis());
                 let next = session.info.queue.after_turn(outcome);
                 self.dirty.insert(id.clone());
                 if let Some(row) = next {
@@ -1629,6 +1632,7 @@ impl AgentSessions {
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
+            last_turn_ended_at: None,
             closed: false,
             commands: Vec::new(),
         };
@@ -2272,8 +2276,10 @@ impl AgentSessions {
         !self.dirty.is_empty() || !self.removed.is_empty()
     }
 
-    /// Restores saved sessions as Done, shown from the saved copy without
-    /// contacting an agent (SC-011). Unreadable ones are skipped.
+    /// Restores saved sessions, shown from the saved copy without
+    /// contacting an agent (SC-011): Idle and not connected when they were
+    /// open with their agent, else as they ended (FR-005a). Unreadable ones
+    /// are skipped.
     pub fn restore(
         &mut self,
         saved: Vec<(String, String)>,
@@ -2576,7 +2582,7 @@ impl crate::Shell {
         }
     }
 
-    /// Lists the saved sessions of the open workspace, shown as Done; not
+    /// Lists the saved sessions of the open workspace, not connected; not
     /// when Restore sessions is off, which keeps them saved (`014` R11).
     pub(crate) fn restore_sessions(
         &mut self,
@@ -5716,10 +5722,14 @@ pub(crate) mod window_tests {
         let id = start(cx, &o, "hello");
         wait_idle(cx, &o, &id);
         let before = entries(cx, &o, &id).len();
+        // A second session, ended by the user before Coris quits.
+        let ended = start(cx, &o, "");
+        wait_idle(cx, &o, &ended);
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| agents_entity.update(cx, |a, cx| a.end(&ended, cx)));
         let shell = o.shell.clone();
         cx.update(|cx| shell.update(cx, |s, cx| s.flush_sessions(cx)));
         // A fresh list, as after a restart: shown from the saved copy.
-        let agents_entity = agents(cx, &o);
         cx.update(|cx| {
             agents_entity.update(cx, |a, _| {
                 a.shutdown_all();
@@ -5731,9 +5741,30 @@ pub(crate) mod window_tests {
             shell.update(cx, |s, cx| s.restore_sessions(w, cx))
         });
         cx.run_until_parked();
-        assert_eq!(state(cx, &o, &id), SessionState::Done);
+        // FR-005a: the one that was open reads Idle with its process
+        // stopped, as after the idle stop; the one the user ended, Ended.
+        assert_eq!(state(cx, &o, &id), SessionState::Idle);
+        assert_eq!(state(cx, &o, &ended), SessionState::Done);
         assert_eq!(entries(cx, &o, &id).len(), before);
-        assert!(present(cx, o.window, &format!("session-{}", id.0)));
+        let row = format!("session-{}", id.0);
+        assert!(present(cx, o.window, &row));
+        assert!(present(
+            cx,
+            o.window,
+            &format!("session-disconnected-{}", id.0)
+        ));
+        assert!(!present(
+            cx,
+            o.window,
+            &format!("session-disconnected-{}", ended.0)
+        ));
+        with(cx, o.window, |w, cx| w.right_click(row.clone(), cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "menu-end"));
+        assert!(present(cx, o.window, "menu-reconnect"));
+        assert!(!present(cx, o.window, "menu-delete"), "only ended sessions");
+        click(cx, o.window, &row);
+        assert!(!present(cx, o.window, "menu-end"));
 
         send(cx, &o, &id, "more");
         wait_idle(cx, &o, &id);
@@ -5791,10 +5822,10 @@ pub(crate) mod window_tests {
         // Another workspace: none of this one's sessions.
         open(cx, other);
         assert!(ids(cx).is_empty());
-        // Back again, as from the welcome screen: its session, as Done.
+        // Back again, as from the welcome screen: its session, as Idle.
         open(cx, proj);
         assert_eq!(ids(cx), std::slice::from_ref(&id));
-        assert_eq!(state(cx, &o, &id), SessionState::Done);
+        assert_eq!(state(cx, &o, &id), SessionState::Idle);
     }
 
     #[gpui_kit::test]
@@ -8783,6 +8814,136 @@ pub(crate) mod window_tests {
         assert!(present(cx, o.window, "context-popover"));
         click(cx, o.window, "context-ring");
         assert!(!present(cx, o.window, "context-popover"));
+    }
+
+    /// `027` US10: the clock before the ring counts from the end of the
+    /// last turn, also across a restart, and asks the agent nothing.
+    #[gpui_kit::test]
+    fn the_cache_clock_counts_from_the_last_turn_and_survives_a_restart(cx: &mut TestAppContext) {
+        // The fake under Claude Code's id: the built-in with a cache window,
+        // its commands replaced by the user's settings.
+        const CLAUDE: &str = r#"{ "agents": { "claude-code": { "name": "Claude Code",
+            "acp": { "program": "/bin/sh" }, "cli": { "program": "/bin/sh" } } } }"#;
+        const EXPIRED: &str =
+            "Prompt cache: likely expired. The next message sends the whole context again.";
+        let script = streaming().local_command("context", CONTEXT_ANSWER);
+        let log = script.clone();
+        let o = open_proj(cx, |proj| {
+            let user = proj.parent().unwrap().join("user");
+            std::fs::create_dir_all(&user).unwrap();
+            std::fs::write(user.join("settings.json"), CLAUDE).unwrap();
+        });
+        fake_agent(cx, &o, script);
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-claude-code");
+        pick(cx, &o, "draft-where", "draft-where-folder");
+        type_task(cx, o.window, "");
+        send_draft(cx, &o);
+        wait_until(cx, "the draft to become a session", |cx| {
+            !present(cx, o.window, "new-session-draft")
+        });
+        let id = selected(cx, &o);
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "cache-clock"), "no turn yet");
+
+        send(cx, &o, &id, "hello");
+        wait_idle(cx, &o, &id);
+        assert_eq!(
+            label_text(cx, &o, "cache-clock"),
+            "Prompt cache: warm for about 59 min"
+        );
+        let calls = log.calls().len();
+        let agents_entity = agents(cx, &o);
+        // The last turn ended `seconds` ago.
+        let ago = |cx: &mut TestAppContext, seconds: u64| {
+            cx.update(|cx| {
+                agents_entity.update(cx, |a, cx| {
+                    let info = &mut a.session_mut(&id).unwrap().info;
+                    info.last_turn_ended_at = Some(now_millis() - seconds * 1000);
+                    a.mark_dirty(&id);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        };
+        ago(cx, 56 * 60 + 30);
+        assert_eq!(
+            label_text(cx, &o, "cache-clock"),
+            "Prompt cache: warm for about 3 min"
+        );
+        ago(cx, 59 * 60 + 30);
+        assert_eq!(
+            label_text(cx, &o, "cache-clock"),
+            "Prompt cache: warm for less than a minute"
+        );
+        ago(cx, 61 * 60);
+        assert_eq!(label_text(cx, &o, "cache-clock"), EXPIRED);
+        // Hidden during a turn, whose requests renew the cache.
+        let set_state = |cx: &mut TestAppContext, state: SessionState| {
+            cx.update(|cx| {
+                agents_entity.update(cx, |a, cx| {
+                    a.session_mut(&id).unwrap().info.state = state;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        };
+        set_state(cx, SessionState::Running);
+        assert!(!present(cx, o.window, "cache-clock"));
+        set_state(cx, SessionState::Idle);
+        assert_eq!(log.calls().len(), calls, "nothing is asked for the clock");
+
+        // The Context popover says the same.
+        click(cx, o.window, "context-ring");
+        assert_eq!(label_text(cx, &o, "context-cache"), "Cache likely expired");
+        click(cx, o.window, "context-close");
+
+        // A restart between two readings: the clock goes on from the saved
+        // end of the turn.
+        ago(cx, 4 * 60 + 30);
+        assert_eq!(
+            label_text(cx, &o, "cache-clock"),
+            "Prompt cache: warm for about 55 min"
+        );
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.flush_sessions(cx)));
+        cx.update(|cx| {
+            agents_entity.update(cx, |a, _| {
+                a.shutdown_all();
+                a.sessions.clear();
+                a.selected = None;
+            })
+        });
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.restore_sessions(w, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(state(cx, &o, &id), SessionState::Idle);
+        assert_eq!(
+            label_text(cx, &o, "cache-clock"),
+            "Prompt cache: warm for about 55 min"
+        );
+    }
+
+    /// `027` FR-031: an agent with no known cache window has no clock; the
+    /// end of its turn is recorded all the same.
+    #[gpui_kit::test]
+    fn an_agent_without_a_cache_window_has_no_clock(cx: &mut TestAppContext) {
+        let o = open_with(cx, streaming(), "", |_| {});
+        let id = start(cx, &o, "hello");
+        wait_idle(cx, &o, &id);
+        let agents_entity = agents(cx, &o);
+        let ended = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .info
+                .last_turn_ended_at
+        });
+        assert!(ended.is_some());
+        assert!(present(cx, o.window, "context-ring"));
+        assert!(!present(cx, o.window, "cache-clock"));
     }
 
     #[gpui_kit::test]

@@ -2652,7 +2652,7 @@ pub(crate) mod tests {
             });
             restore(cx);
             assert_eq!(count(cx), 1);
-            assert_eq!(state(cx, &o, &id), SessionState::Done);
+            assert_eq!(state(cx, &o, &id), SessionState::Idle);
         }
 
         /// A repository folder with the fake agent; sessions get worktrees

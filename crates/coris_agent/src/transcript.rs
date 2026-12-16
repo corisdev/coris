@@ -2,7 +2,7 @@
 
 use crate::compose::prompt_text;
 use crate::conversation::{CompactionStatus, PermissionState, PlanStatus, SendState, ToolStatus};
-use crate::{Entry, SavedSession, SessionId, SessionInfo, SessionUsage};
+use crate::{Entry, RunMode, SavedSession, SessionId, SessionInfo, SessionState, SessionUsage};
 
 /// Longer user messages than this many lines are collapsed (FR-007).
 pub const COLLAPSE_AFTER_LINES: usize = 6;
@@ -304,6 +304,78 @@ impl ReopenNotice {
     }
 }
 
+/// Whether the agent's prompt cache is likely still warm (`027` US10): an
+/// estimate from the end of the last turn, never asked of the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheClock {
+    /// Milliseconds left of the agent's cache window.
+    Warm {
+        left_ms: u64,
+    },
+    Expired,
+}
+
+/// The clock of a session whose last turn ended at `last_turn_ended_at`,
+/// for an agent that keeps its cache `window_minutes`; none without a
+/// window or a finished turn (FR-029, FR-031).
+pub fn cache_clock(
+    window_minutes: Option<u64>,
+    last_turn_ended_at: Option<u64>,
+    now: u64,
+) -> Option<CacheClock> {
+    let window = window_minutes?.saturating_mul(60_000);
+    let elapsed = now.saturating_sub(last_turn_ended_at?);
+    Some(if elapsed < window {
+        CacheClock::Warm {
+            left_ms: window - elapsed,
+        }
+    } else {
+        CacheClock::Expired
+    })
+}
+
+/// A session's clock at `now`: none during a turn, whose requests renew
+/// the cache, for a terminal session and for a read-only copy (US10.4, 5).
+pub fn session_cache_clock(info: &SessionInfo, now: u64) -> Option<CacheClock> {
+    if info.state.is_live_turn() || info.run_mode != RunMode::Chat || info.read_only {
+        return None;
+    }
+    cache_clock(
+        crate::cache_window_minutes(&info.agent_id),
+        info.last_turn_ended_at,
+        now,
+    )
+}
+
+impl CacheClock {
+    /// Five minutes or less are left.
+    pub fn is_ending(&self) -> bool {
+        matches!(self, CacheClock::Warm { left_ms } if *left_ms <= 5 * 60_000)
+    }
+
+    /// "warm for about 42 min", "warm for less than a minute", "likely expired".
+    pub fn label(&self) -> String {
+        match self {
+            CacheClock::Warm { left_ms } if *left_ms < 60_000 => {
+                "warm for less than a minute".into()
+            }
+            CacheClock::Warm { left_ms } => format!("warm for about {} min", left_ms / 60_000),
+            CacheClock::Expired => "likely expired".into(),
+        }
+    }
+
+    /// The clock's tooltip.
+    pub fn tooltip(&self) -> String {
+        match self {
+            CacheClock::Warm { .. } => format!("Prompt cache: {}", self.label()),
+            CacheClock::Expired => {
+                "Prompt cache: likely expired. The next message sends the whole context again."
+                    .into()
+            }
+        }
+    }
+}
+
 /// The copy kept in the history when a conversation is cleared (R8): the
 /// same transcript under a new id, never connected and never in the sidebar.
 pub fn before_clear_copy(saved: &SavedSession, new_id: SessionId) -> SavedSession {
@@ -311,6 +383,9 @@ pub fn before_clear_copy(saved: &SavedSession, new_id: SessionId) -> SavedSessio
     copy.info.id = new_id;
     copy.info.title = format!("{} (before clear)", saved.info.title);
     copy.info.read_only = true;
+    if !copy.info.state.is_ended() {
+        copy.info.state = SessionState::Done;
+    }
     copy.info.closed = true;
     copy.info.connected = false;
     copy.info.agent_session_id = None;
@@ -677,11 +752,80 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_clock_counts_down_from_the_end_of_the_last_turn() {
+        const MIN: u64 = 60_000;
+        let at = |elapsed: u64| cache_clock(Some(60), Some(1_000), 1_000 + elapsed);
+        let label = |elapsed: u64| at(elapsed).unwrap().label();
+        assert_eq!(label(0), "warm for about 60 min");
+        assert_eq!(
+            at(0).unwrap().tooltip(),
+            "Prompt cache: warm for about 60 min"
+        );
+        assert_eq!(label(54 * MIN + 1), "warm for about 5 min");
+        assert!(!at(54 * MIN + 1).unwrap().is_ending());
+        assert_eq!(label(55 * MIN), "warm for about 5 min");
+        assert!(at(55 * MIN).unwrap().is_ending());
+        assert_eq!(label(56 * MIN), "warm for about 4 min");
+        assert_eq!(label(59 * MIN + 30_000), "warm for less than a minute");
+        assert!(at(59 * MIN + 30_000).unwrap().is_ending());
+        assert_eq!(at(60 * MIN), Some(CacheClock::Expired));
+        assert_eq!(label(61 * MIN), "likely expired");
+        assert!(!at(61 * MIN).unwrap().is_ending());
+        assert_eq!(
+            at(61 * MIN).unwrap().tooltip(),
+            "Prompt cache: likely expired. The next message sends the whole context again."
+        );
+        // A clock set back does not lengthen the window.
+        assert_eq!(
+            cache_clock(Some(60), Some(5_000), 1_000),
+            Some(CacheClock::Warm { left_ms: 60 * MIN })
+        );
+        // No window (Codex, the user's agents) or no finished turn: no clock.
+        assert_eq!(cache_clock(None, Some(1_000), 2_000), None);
+        assert_eq!(cache_clock(Some(60), None, 2_000), None);
+        assert_eq!(
+            cache_clock(crate::cache_window_minutes("claude-code"), Some(0), 0),
+            Some(CacheClock::Warm { left_ms: 60 * MIN })
+        );
+        assert_eq!(crate::cache_window_minutes("codex"), None);
+        assert_eq!(crate::cache_window_minutes("mine"), None);
+    }
+
+    #[test]
+    fn a_session_has_no_cache_clock_during_a_turn_in_a_terminal_or_as_a_copy() {
+        let mut info = crate::saved::tests::info();
+        info.state = SessionState::Idle;
+        info.last_turn_ended_at = Some(0);
+        let warm = Some(CacheClock::Warm { left_ms: 3_540_000 });
+        assert_eq!(session_cache_clock(&info, 60_000), warm);
+        // Not connected (restored, idle-stopped): the clock goes on.
+        info.connected = false;
+        assert_eq!(session_cache_clock(&info, 60_000), warm);
+        for live in [SessionState::Running, SessionState::NeedsApproval] {
+            let mut running = info.clone();
+            running.state = live;
+            assert_eq!(session_cache_clock(&running, 60_000), None);
+        }
+        let mut terminal = info.clone();
+        terminal.run_mode = RunMode::Terminal;
+        assert_eq!(session_cache_clock(&terminal, 60_000), None);
+        let mut copy = info.clone();
+        copy.read_only = true;
+        assert_eq!(session_cache_clock(&copy, 60_000), None);
+        let mut codex = info.clone();
+        codex.agent_id = "codex".into();
+        assert_eq!(session_cache_clock(&codex, 60_000), None);
+        info.last_turn_ended_at = None;
+        assert_eq!(session_cache_clock(&info, 60_000), None);
+    }
+
+    #[test]
     fn the_before_clear_copy_is_closed_read_only_and_renamed() {
         let copy = before_clear_copy(&saved(vec![reply("hi")]), SessionId("s-new".into()));
         assert_eq!(copy.info.id, SessionId("s-new".into()));
         assert_eq!(copy.info.title, "Fix rounding (before clear)");
         assert!(copy.info.read_only && copy.info.closed && !copy.info.connected);
+        assert!(copy.info.state.is_ended(), "a copy is never continued");
         assert_eq!(copy.entries.len(), 1);
     }
 

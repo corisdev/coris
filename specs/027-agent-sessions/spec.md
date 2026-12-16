@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-12
 
-**Status**: Implemented (the side-by-side check with the real Claude Code and Codex adapters is still to be walked through); design `b0b3d17` built: User Stories 1b and 8 (FR-025 to FR-028), with the deviations noted under each; design `dae88b2` built: User Story 9
+**Status**: Implemented (the side-by-side check with the real Claude Code and Codex adapters is still to be walked through); design `b0b3d17` built: User Stories 1b and 8 (FR-025 to FR-028), with the deviations noted under each; design `dae88b2` built: User Story 9; the clarifications of 2026-12-17 built: restored sessions read "Idle" (FR-005a) and User Story 10, the cache clock (the check of the cache after a resume with the real Claude Code adapter, T107, is still to be done)
 
 **Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
 
@@ -45,6 +45,12 @@ Direction from the user: take whichever of Zed's and Athas's ACP clients does it
 ### Session 2026-12-14 (design `dae88b2`: counts in the Sessions header)
 
 - Q: Where do "N agents running" and "N needs approval" go now that the title bar loses them? → A: Into the Sessions sidebar header after "SESSIONS": a running count (agent dot and the number) and an orange "N needs you" pill that opens the next waiting session and cycles through several; each hidden at zero (User Story 9). The title bar drops both (`003-main-shell` FR-009).
+
+### Session 2026-12-17 (after comparing Claude Code for VS Code)
+
+- Q: After Coris restarts, every session reads "Ended", which reads as "the agent closed it" or "its cache is gone" (asked by the user after a restart on 2026-12-17). What should a restored session read? → A: "Idle". A chat session that was open with its agent when Coris quit is restored as one whose process the idle stop took (User Story 5, scenario 10): Idle, not connected, continued on its next message. "Ended" is left for sessions the user ended and for terminal sessions, whose program is gone. Claude Code for VS Code brings a conversation back after a reload and has no ended state for it (User Story 5, scenarios 7 and 8; FR-005a; SC-012).
+- Q: How does the user know whether the next message still uses the agent's prompt cache? → A: A cache clock beside the context ring, counted by Coris from the end of the session's last turn against the cache window in the agent's definition; nothing is sent to the agent for it. Claude Code for VS Code shows such a clock (User Story 10; FR-029 to FR-031).
+- Q: Does Coris continue a turn that a restart interrupted, as Claude Code for VS Code does within an hour? → A: No. It would send a prompt the user did not send (FR-018); the turn is restored as cancelled and the user sends the next message.
 
 ## Relation to other specs
 
@@ -229,8 +235,8 @@ The developer stops a turn that goes the wrong way, gives new instructions, and 
 4. **Given** a session, **When** the user chooses "End session" from its menu in the sidebar, **Then** the session is closed with the agent (its process keeps serving the agent's other sessions, and stops when none is left or when idle), the session stays in the sidebar as "Done" with its chat readable, and its composer is disabled.
 5. **Given** an agent process that exits unexpectedly, **When** this happens, **Then** every session of that agent stops its turn, the chat shows the reason and the last lines of the adapter's error output, and the next message (or "Reconnect") starts the process again and continues the conversation when the agent can load it, otherwise offers "Start new conversation"; sessions of other agents are not affected.
 6. **Given** Coris quits with sessions running, **When** the user quits, **Then** Coris asks for confirmation naming the number of running sessions in every window (`036-multi-window`), and on confirmation stops every adapter; worktrees and branches stay on disk. Opening another workspace (a folder, a workspace file, a recent one or a clone) with sessions running asks the same way, "Open <workspace>?", and on confirmation saves and stops them; the opened workspace then lists its own sessions as in scenario 7.
-7. **Given** Coris starts again with the same workspace, **When** the window opens, **Then** the sessions of that workspace are listed again under their folders, each with its chat as it was when Coris quit, in the state "Done"; no adapter starts on its own (constitution III).
-8. **Given** a restored chat session, **When** the user sends a message or presses "Resume", **Then** the adapter starts in the session's directory and, when the agent can load a past conversation, continues that conversation; when it cannot, the chat says "This agent cannot continue a past conversation" and offers "Start new conversation" in the same directory, with the old transcript kept above.
+7. **Given** Coris starts again with the same workspace, **When** the window opens, **Then** the sessions of that workspace are listed again under their folders, each with its chat as it was when Coris quit; no adapter starts on its own (constitution III). A chat session that was open with its agent when Coris quit (Starting, Idle, Running or Needs approval) reads "Idle" and is not connected, with the row mark and the menu ("End session", "Reconnect") of a session whose process the idle stop took (scenario 10); a session the user had ended reads "Ended", a failed one "Failed", and a terminal session "Ended", since its program is gone (clarified 2026-12-17; before, every restored session read "Ended").
+8. **Given** a restored chat session, **When** the user sends a message or presses "Resume" ("Reconnect" on one that reads "Idle"), **Then** the adapter starts in the session's directory and, when the agent can load a past conversation, continues that conversation; when it cannot, the chat says "This agent cannot continue a past conversation" and offers "Start new conversation" in the same directory, with the old transcript kept above.
 9. **Given** a restored session whose worktree no longer exists, **When** it renders, **Then** its row says "worktree removed" and it can be read but not resumed.
 10. **Given** an agent process with no live turn for 30 minutes and an agent that can load past conversations, **When** the time passes, **Then** Coris stops the process to free memory; its sessions stay Idle and reconnect without a word on their next message.
 
@@ -323,6 +329,29 @@ The developer glances at the Sessions header to see how many agents work and pre
 4. **Given** no running session or no waiting session, **When** the header renders, **Then** that count is hidden; the history button stays at the right end.
 5. **Given** the per-session marks (Approve chip, running dot), **When** the counts show, **Then** the marks stay as they are.
 
+---
+
+### User Story 10 - See whether the prompt cache is still warm (Priority: P3)
+
+*Added 2026-12-17. No design screen yet: built from the context ring's parts (`048-chat-context`) until the design draws it. Built. The cache window is looked up by the agent's id rather than kept in its definition, so it holds when the user's settings replace a built-in's commands.*
+
+The developer sees, before typing, whether the next message will still use the agent's prompt cache, so that a session idle for a minute and one idle for two hours are told apart.
+
+**Why this priority**: After the cache expires the next message sends the whole context again at full price (`040-agent-polish` User Story 6); the session's state alone does not say when that is.
+
+**Independent Test**: With the fake agent served under Claude Code's id (a 60-minute cache window), finish a turn: a clock appears before the context ring, titled "Prompt cache: warm for about 59 min". With the time moved on 56 minutes it is yellow; at 61 minutes it reads "likely expired". Quit and start Coris between two of the checks: the clock reads the same as without the restart.
+
+**Acceptance Scenarios**:
+
+1. **Given** a chat session whose agent's definition names a cache window (Claude Code: 60 minutes) and whose last turn has ended, **When** the composer renders, **Then** a clock icon sits before the context ring, in `muted`, with the tooltip "Prompt cache: warm for about <n> min", where n is the window less the time since the last turn ended, in whole minutes rounded down (below one minute: "less than a minute").
+2. **Given** five minutes or less left, **When** it renders, **Then** the clock is in the ring's yellow.
+3. **Given** the window has passed, **When** it renders, **Then** the clock is in `subtle` and its tooltip reads "Prompt cache: likely expired. The next message sends the whole context again."
+4. **Given** a running turn, **When** the composer renders, **Then** the clock is hidden; it starts again from the full window when the turn ends, however the turn ended.
+5. **Given** a session with no finished turn, a terminal session, or an agent whose definition names no cache window (Codex and user-added agents), **When** the composer renders, **Then** there is no clock.
+6. **Given** the Context popover (`048-chat-context`), **When** it opens on a session that has a clock, **Then** a row "Cache" under the total and its bar reads "warm for about <n> min" or "likely expired".
+7. **Given** Coris quits and starts again, or the agent's process is stopped (idle stop, crash), **When** the session renders, **Then** the clock goes on from the saved end of the last turn; it never starts again from the full window without a turn.
+8. **Given** the clock, **When** it runs, **Then** Coris sends nothing to the agent to measure the cache or to keep it warm (FR-018).
+
 ### Edge Cases
 
 - The agent sends a message, tool call or plan update for a session that has ended: it is ignored.
@@ -354,6 +383,7 @@ The developer glances at the Sessions header to see how many agents work and pre
 - **FR-003**: A session MUST be bound to one agent, one workspace folder and one working directory (the folder, or a worktree of it) for its whole life.
 - **FR-004**: All chat sessions of one agent MUST share that agent's adapter process; sessions MUST NOT share conversation state or decisions, and requests from the agent MUST be routed to the session they name. A failing agent process MUST NOT affect sessions of other agents.
 - **FR-005**: A session's state MUST be one of Starting, Idle, Running, Needs approval, Done, Failed, and the session rows and the Sessions header counts (User Story 9) MUST follow it within one second.
+- **FR-005a**: A restored chat session that was open with its agent when Coris quit MUST read Idle and not connected. Done (shown as "Ended") MUST come only from the user's End session, Mark as done or Close session, or from a terminal session whose program exited or was not restored.
 - **FR-006**: Messages, thoughts, plans and tool calls MUST appear in the chat as they arrive, in order.
 - **FR-007**: The user MUST be able to cancel a running turn and to end a session at any time. Ending a session MUST NOT end other sessions of the same agent.
 - **FR-008**: Quitting Coris, or opening another workspace, MUST stop every adapter it started, after confirmation when any session is running; the sessions of one workspace MUST NOT be listed in or saved under another.
@@ -393,10 +423,16 @@ The developer glances at the Sessions header to see how many agents work and pre
 - **FR-028**: The sessions sidebar MUST list Done sessions only in the Done group, collapsed by default, after every folder group.
 - **FR-028a**: A folded folder group MUST still show its selected session and every session waiting for an approval (User Story 4, scenario 9).
 
+**Cache clock**
+
+- **FR-029**: The cache clock MUST be computed only from the time the session's last turn ended, as Coris recorded it, and the cache window in the agent's definition; Coris MUST NOT send any request to measure the cache or to keep it warm (FR-018). Its wording MUST say it is an estimate ("about", "likely"), since no agent reports when its cache expires; it is a time Coris measured, not usage, so FR-021 holds.
+- **FR-030**: The time the last turn ended MUST be saved with the session and restored with it.
+- **FR-031**: A session whose agent's definition names no cache window MUST show no clock.
+
 ### Key Entities
 
-- **Agent**: id, name, ACP command, CLI command, environment, installed state (`docs/ARCHITECTURE.md`, Agents).
-- **Session**: id, agent, folder, working directory (folder or worktree with branch and base), run mode (chat, terminal), title (the agent's title, else the first line of the task or of the first message, else "New session"), the commands the agent offers, state, created time, files changed.
+- **Agent**: id, name, ACP command, CLI command, environment, installed state (`docs/ARCHITECTURE.md`, Agents); for a built-in agent whose cache window is known, that window (User Story 10).
+- **Session**: id, agent, folder, working directory (folder or worktree with branch and base), run mode (chat, terminal), title (the agent's title, else the first line of the task or of the first message, else "New session"), the commands the agent offers, state, created time, the time its last turn ended (User Story 10), files changed.
 - **Conversation entry**: one of user message, agent message, thought, plan, tool call, permission request, notice (stopped, failed, login needed), in arrival order.
 - **Tool call**: id, kind, title, target paths or command, state (pending, running, completed, failed, cancelled), output, diffs.
 - **Permission request**: the tool call it is about, the options the agent offered, state (pending, decided with the chosen option, cancelled).
@@ -414,6 +450,8 @@ The developer glances at the Sessions header to see how many agents work and pre
 - Undoing a permission decision: the protocol cannot take a decision back.
 - Model and effort settings beyond what the agent offers.
 - Usage limits and quotas across sessions; the usage popover shows one session's own report.
+- A cache window for user-added agents in the settings, and checking the clock against the cached tokens an agent reports (User Story 10).
+- Continuing a turn that a restart interrupted (Clarifications 2026-12-17).
 - The `006-new-session` Part A as a separate step: the dialog is built once, with real data.
 
 ## Deviations from the design
@@ -457,6 +495,7 @@ The developer glances at the Sessions header to see how many agents work and pre
 | History (`4ec2942`) | Age of last activity | Age since the session was created (Coris sessions) or the agent's last activity (listed ones) | Coris keeps no last-activity time for its sessions |
 | Status line (`ab12363`) | Last item inside the scrolling transcript | Pinned under the transcript, above the composer, in the transcript's column | The transcript is a virtualised list of entries; at the bottom it looks the same |
 | Status line (`ab12363`) | Hidden while agent text is streaming in | Shown under the last entry for the whole running turn, also while the agent's text streams in | As in Claude Code for VS Code; decided by the user, 2026-12-16 |
+| Cache clock (User Story 10) | No screen | A 15 px clock icon in a 28 × 28 box before the context ring (`muted`, `warning` in the last five minutes, `subtle` once expired) and a row "Cache" under the bar of the Context popover | Asked by the user 2026-12-17, after Claude Code for VS Code; drawn from the ring's parts until the design draws it |
 | Mode menu (`c31c1b2`) | "· workspace default" on one mode, a dot on the button when it differs, "Defaults in Settings" link | None of the three | Workspace defaults for modes belong to `015-settings-permissions`; there is no Settings window to link to yet |
 
 ## Success Criteria *(mandatory)*
@@ -474,6 +513,8 @@ The developer glances at the Sessions header to see how many agents work and pre
 - **SC-009**: After quitting and starting again, every session of the workspace is listed with its full chat, and a session of an agent that can load past conversations continues it on the first message.
 - **SC-010**: Four sessions of the same agent run on one adapter process; Coris itself adds less than 50 MB of memory for them beyond that process.
 - **SC-011**: Opening a restored session shows its full chat within 200 ms without contacting the agent.
+- **SC-012**: After quitting and starting again, no chat session that was open when Coris quit reads "Ended".
+- **SC-013**: The cache clock reads the same before and after a restart, to the minute, and the ACP log shows no request sent for it.
 
 ## Assumptions
 
@@ -481,6 +522,7 @@ The developer glances at the Sessions header to see how many agents work and pre
 - For Claude Code, Coris starts the adapter with `ANTHROPIC_API_KEY` set empty, as Zed does, so the login of the user's `claude` CLI is used rather than a key that happens to be in the environment; an agent entry in the user settings can set it back.
 - An agent's login is done in its own CLI before or during use; Coris passes the user's environment to the adapter so the CLI's stored login is found.
 - Each session's default mode and model are what the agent reports as current; the composer changes them only for that session.
+- Claude Code keeps its prompt cache for 60 minutes after a request on a subscription login; it can be shorter (5 minutes on usage overage), and Coris cannot tell which applies, hence "about". Whether a conversation continued in a new adapter process (after a restart or the idle stop) still uses the cache inside the window is not verified; check it on the first build against the cached tokens reported at the end of the first turn after a resume, and if it does not, the clock MUST read "likely expired" once the session is not connected.
 - Branch names are suggested from the task in lower-case kebab-case, at most 40 characters after the prefix, made unique with a number when taken.
 - Worktree directories are named `<folder>-<branch with / replaced by ->` under the worktree location.
 - Sample session titles, branches and texts in the design are illustrative.
