@@ -532,6 +532,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                             tokens: Some((184_000, 12_000)),
                             cost: Some("$0.84".into()),
                             spent: Some((84, "USD".into())),
+                            ..Default::default()
                         };
                     }
                 })
