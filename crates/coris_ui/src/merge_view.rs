@@ -1585,13 +1585,13 @@ impl MergeView {
                     .shadow_lg()
                     .map(|b| {
                         if all_done {
-                            b.bg(color(theme::PRIMARY))
-                                .border_color(color(theme::PRIMARY))
-                                .text_color(color(theme::PANEL))
+                            b.bg(color(theme::fill(theme::PRIMARY)))
+                                .border_color(color(theme::fill(theme::PRIMARY)))
+                                .text_color(color(theme::ON_FILL))
                                 .child(codicon(
                                     Codicon::Check,
                                     theme::ICON_SIZE_SMALL - 1.,
-                                    theme::PANEL,
+                                    theme::ON_FILL,
                                 ))
                         } else {
                             b.bg(color(theme::ELEVATED))

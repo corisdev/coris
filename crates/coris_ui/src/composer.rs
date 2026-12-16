@@ -772,13 +772,13 @@ pub fn render(
             .items_center()
             .justify_center()
             .rounded(size(theme::RADIUS_CARD))
-            .bg(color(theme::AGENT))
+            .bg(color(theme::fill(theme::AGENT)))
             .cursor_pointer()
             .when(reason.is_some(), |b| b.opacity(theme::DISABLED_OPACITY))
             .child(if live {
-                icon(IconName::Square, theme::ICON_SIZE_SMALL, theme::PANEL)
+                icon(IconName::Square, theme::ICON_SIZE_SMALL, theme::ON_FILL)
             } else {
-                icon(IconName::ArrowUp, theme::ICON_SIZE, theme::PANEL)
+                icon(IconName::ArrowUp, theme::ICON_SIZE, theme::ON_FILL)
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if live {

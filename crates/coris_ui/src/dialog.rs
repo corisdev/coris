@@ -266,15 +266,15 @@ pub fn quit(
                     .rounded(size(theme::RADIUS_CHECKBOX))
                     .border_1()
                     .border_color(color(if checked {
-                        theme::PRIMARY
+                        theme::fill(theme::PRIMARY)
                     } else {
                         theme::BORDER_STRONG
                     }))
                     .when(checked, |this| {
-                        this.bg(color(theme::PRIMARY)).child(icon(
+                        this.bg(color(theme::fill(theme::PRIMARY))).child(icon(
                             IconName::Check,
                             theme::SPACE_10,
-                            theme::PANEL,
+                            theme::ON_FILL,
                         ))
                     }),
             )
@@ -1443,9 +1443,9 @@ fn button(id: &'static str, label: SharedString, fill: u32) -> Button {
         .px(size(theme::SPACE_12))
         .rounded(size(theme::RADIUS_BUTTON))
         .border_1()
-        .border_color(color(fill))
-        .bg(color(fill))
-        .text_color(color(theme::PANEL))
+        .border_color(color(theme::fill(fill)))
+        .bg(color(theme::fill(fill)))
+        .text_color(color(theme::ON_FILL))
         .text_size(size(theme::TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
 }

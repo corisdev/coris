@@ -50,6 +50,22 @@ pub const WARNING: u32 = 0xe5c07b;
 pub const DANGER: u32 = 0xe06c75;
 /// Syntax keyword: keywords, an extra graph lane.
 pub const PURPLE: u32 = 0xc678dd;
+/// The label, icon or tick on a filled accent ([`fill`]).
+pub const ON_FILL: u32 = 0xffffff;
+
+/// The background of a button, badge or ticked box filled with `accent`: a
+/// deeper shade of it, so [`ON_FILL`] reads on it at 4.5:1 or better. The
+/// design drew the panel color on the accent itself, which was hard to read
+/// (user feedback 2026-12-17). Any other color is returned as it is.
+pub const fn fill(accent: u32) -> u32 {
+    match accent {
+        PRIMARY => 0x4470c4,
+        AGENT => 0xa85a14,
+        SUCCESS => 0x35803f,
+        DANGER => 0xb83a44,
+        other => other,
+    }
+}
 /// Approval card: `AGENT` mixed into `BACKGROUND`.
 pub const APPROVAL_BACKGROUND: u32 = 0x38322f;
 pub const APPROVAL_BORDER: u32 = 0x7d6347;
