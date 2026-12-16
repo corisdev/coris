@@ -6133,6 +6133,12 @@ pub(crate) mod window_tests {
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            // No config is read, so name the author here: a CI runner's
+            // account has no full name for Git to fall back on.
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@e")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@e")
             .output()
             .unwrap();
         assert!(
