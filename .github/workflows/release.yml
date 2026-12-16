@@ -2,6 +2,7 @@ name: Release
 
 # Pushing a tag such as v0.1.0 or v0.1.0-alpha.1 builds the app and publishes
 # a GitHub Release. Tags with a pre-release suffix are marked as pre-releases.
+# CI is not repeated here: the tagged commit already passed it on main.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -19,9 +20,6 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -44,7 +42,7 @@ jobs:
           if [[ $version == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi >> "$GITHUB_OUTPUT"
 
   build:
-    needs: [ci, version]
+    needs: [version]
     strategy:
       fail-fast: false
       matrix:
@@ -72,7 +70,10 @@ jobs:
       - run: rustup show && rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          shared-key: release-${{ matrix.target }}
+          # Tags only read the cache that cache-release.yml saves from main.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - run: cargo build --release --locked --target ${{ matrix.target }} -p coris
       - name: Package (macOS)
         if: runner.os == 'macOS'

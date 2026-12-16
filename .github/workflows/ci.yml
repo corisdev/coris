@@ -1,10 +1,13 @@
 name: CI
 
-# Runs on pull requests, and from release.yml when a tag is pushed; a push to
-# a branch runs nothing.
+# Runs on pull requests and on every push to main. Only main writes the Rust
+# cache: PRs and tags can read the default branch's cache but not each other's,
+# so a cache saved from a tag or PR would never be reused.
 on:
+  push:
+    branches: [main]
   pull_request:
-  workflow_call:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -42,6 +45,9 @@ jobs:
       # rustup reads rust-toolchain.toml and installs the pinned toolchain.
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
