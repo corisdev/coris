@@ -26,7 +26,7 @@ use crate::menus::{
 };
 use crate::settings_view::{OpenSettings, SettingsSection};
 use crate::startup::Boot;
-use crate::update_model::{UpdateModel, user_update_settings};
+use crate::update_model::UpdateModel;
 
 /// The state database every window uses, opened once (research R4).
 pub(crate) struct AppState {
@@ -199,9 +199,9 @@ fn quit_flow(restart: Option<SharedString>, cx: &mut App) {
 }
 
 /// Starts the helper as Coris quits: mode `restart` for "Restart to
-/// update", mode `quit` for a Quit with "Install updates automatically" On
-/// and an update ready (`045` FR-007). Only a failed Restart is an error:
-/// a Quit goes on, and the update stays ready for the next start.
+/// update", mode `quit` for a Quit with an update ready, which only the
+/// user's Update downloads (`045` FR-007, `047`). Only a failed Restart is
+/// an error: a Quit goes on, and the update stays ready for the next start.
 fn start_update(restart: bool, cx: &mut App) -> Result<(), String> {
     let Some(model) = UpdateModel::global(cx) else {
         return Ok(());
@@ -213,9 +213,7 @@ fn start_update(restart: bool, cx: &mut App) -> Result<(), String> {
             Err(error) => Err(error),
         };
     }
-    if user_update_settings(cx).is_some_and(|s| s.auto_check) {
-        let _ = model.read(cx).apply_at_exit(ApplyMode::Quit);
-    }
+    let _ = model.read(cx).apply_at_exit(ApplyMode::Quit);
     Ok(())
 }
 
@@ -1147,9 +1145,11 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_quit_applies_the_ready_update_only_with_the_switch_on(cx: &mut TestAppContext) {
+    fn a_quit_applies_the_ready_update_whatever_the_switch_says(cx: &mut TestAppContext) {
         let o = open_with(cx, Script::new(), "", |_| {});
         let started = crate::update_model::tests::ready_to_install(cx, &o.proj().join(".."));
+        // The switch only gates the checks: a ready update is one the user
+        // asked for with Update (`047`).
         o.shell.update(cx, |shell, _| {
             shell
                 .settings
@@ -1168,22 +1168,6 @@ mod tests {
         );
         crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
         cx.run_until_parked();
-        assert!(modes(&started).is_empty());
-
-        o.shell.update(cx, |shell, _| {
-            shell
-                .settings
-                .write(
-                    coris_settings::Scope::User,
-                    "updates.auto_check",
-                    true.into(),
-                )
-                .unwrap();
-        });
-        cx.update(quit);
-        cx.run_until_parked();
-        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
-        cx.run_until_parked();
         assert_eq!(modes(&started), [ApplyMode::Quit]);
 
         // Also with no window open.
@@ -1195,34 +1179,33 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_ready_banner_restarts_and_its_dismiss_hides_it_everywhere(cx: &mut TestAppContext) {
+    fn a_ready_update_shows_restart_in_every_title_bar_and_no_banner(cx: &mut TestAppContext) {
         let o1 = open_with(cx, Script::new(), "", |_| {});
         let o2 = open_second_with(cx, &o1, Script::new());
-        assert!(!present(cx, o1.window, "banner-update"));
+        assert!(!present(cx, o1.window, "title-update"));
         let started = crate::update_model::tests::ready_to_install(cx, &o1.proj().join(".."));
         cx.run_until_parked();
         for o in [&o1, &o2] {
-            assert!(present(cx, o.window, "banner-update"));
-            assert!(present(cx, o.window, "banner-update-action"));
+            assert_eq!(
+                crate::git_panel::tests::label(cx, o.window, "title-update"),
+                "Restart to Update"
+            );
+            assert!(!present(cx, o.window, "banner-update"));
         }
         assert_eq!(
             cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).hint()),
             "Coris 1.1.0 is ready"
         );
-
-        crate::git_panel::tests::click(cx, o2.window, "banner-update-dismiss");
-        assert!(!present(cx, o1.window, "banner-update"));
-        assert!(!present(cx, o2.window, "banner-update"));
-        assert!(ready(cx), "dismissing hides the banner only");
+        assert!(ready(cx));
         assert!(modes(&started).is_empty());
     }
 
     #[gpui_kit::test]
-    fn restart_to_update_on_the_banner_restarts(cx: &mut TestAppContext) {
+    fn restart_to_update_in_the_title_bar_restarts(cx: &mut TestAppContext) {
         let o = open_with(cx, Script::new(), "", |_| {});
         let started = crate::update_model::tests::ready_to_install(cx, &o.proj().join(".."));
         cx.run_until_parked();
-        crate::git_panel::tests::click(cx, o.window, "banner-update-action");
+        crate::git_panel::tests::click(cx, o.window, "title-update");
         cx.run_until_parked();
         assert_eq!(modes(&started), [ApplyMode::Restart]);
     }

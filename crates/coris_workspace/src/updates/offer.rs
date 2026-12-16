@@ -50,8 +50,8 @@ pub enum UpdateState {
     UpToDate,
     /// A manual check did not get an answer.
     CheckFailed(String),
-    /// A newer version: `download` when this install can fetch it and waits
-    /// for the user's Download (switch Off); otherwise a link only.
+    /// A newer version: `download` when this install can fetch it, which it
+    /// does only when the user presses Update (`047`); otherwise a link only.
     Available { offer: Offer, download: bool },
     Downloading {
         offer: Offer,
@@ -72,30 +72,20 @@ pub enum UpdateState {
 /// What a finished check leads to.
 pub struct CheckContext<'a> {
     pub kind: &'a InstallKind,
-    /// "Install updates automatically".
-    pub auto: bool,
     pub manual: bool,
 }
 
 impl UpdateState {
     /// The state after a check that found `found` (`None`: nothing newer,
-    /// or a version the record hides).
+    /// or a version the record hides). Nothing downloads on its own: a
+    /// check only offers (`047`).
     pub fn after_check(found: Option<Offer>, cx: &CheckContext) -> Self {
         match found {
             None if cx.manual => Self::UpToDate,
             None => Self::Idle,
-            Some(offer) if !offer.installable(cx.kind) => Self::Available {
-                offer,
-                download: false,
-            },
-            Some(offer) if cx.auto => Self::Downloading {
-                total: offer.asset.as_ref().map_or(0, |a| a.size),
-                offer,
-                received: 0,
-            },
             Some(offer) => Self::Available {
+                download: offer.installable(cx.kind),
                 offer,
-                download: true,
             },
         }
     }
@@ -284,39 +274,36 @@ mod tests {
         let kind = image();
         let auto = CheckContext {
             kind: &kind,
-            auto: true,
             manual: false,
         };
         assert_eq!(UpdateState::after_check(None, &auto), UpdateState::Idle);
+        // A newer version waits for the user's Update, even on its own check.
         assert_eq!(
             UpdateState::after_check(Some(offer("1.1.0")), &auto),
-            UpdateState::Downloading {
-                offer: offer("1.1.0"),
-                received: 0,
-                total: 42
-            }
-        );
-        let manual_off = CheckContext {
-            kind: &kind,
-            auto: false,
-            manual: true,
-        };
-        assert_eq!(
-            UpdateState::after_check(None, &manual_off),
-            UpdateState::UpToDate
-        );
-        assert_eq!(
-            UpdateState::after_check(Some(offer("1.1.0")), &manual_off),
             UpdateState::Available {
                 offer: offer("1.1.0"),
                 download: true
             }
         );
-        // Announce-only: a link, whatever the switch says.
+        let manual = CheckContext {
+            kind: &kind,
+            manual: true,
+        };
+        assert_eq!(
+            UpdateState::after_check(None, &manual),
+            UpdateState::UpToDate
+        );
+        assert_eq!(
+            UpdateState::after_check(Some(offer("1.1.0")), &manual),
+            UpdateState::Available {
+                offer: offer("1.1.0"),
+                download: true
+            }
+        );
+        // Announce-only: a link.
         let told = InstallKind::Announce(AnnounceReason::SystemPackage);
         let cx = CheckContext {
             kind: &told,
-            auto: true,
             manual: false,
         };
         assert_eq!(

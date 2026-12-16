@@ -61,7 +61,7 @@ added by the milestone that first uses it.
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
-| Updates | `semver` 1, `minisign-verify` 0.3 and `sha2` 0.10, only inside `coris_workspace::updates`: release order, the minisign (ed25519) signature of a release's `SHA256SUMS.txt` against the key built in from `assets/update/coris.pub`, the asset's SHA-256. Requests and downloads are the `curl` CLI, so no HTTP or TLS stack is built in; with "Install updates automatically" on, the release list is read 10 s after start and every 6 hours (`045`) | in use |
+| Updates | `semver` 1, `minisign-verify` 0.3 and `sha2` 0.10, only inside `coris_workspace::updates`: release order, the minisign (ed25519) signature of a release's `SHA256SUMS.txt` against the key built in from `assets/update/coris.pub`, the asset's SHA-256. Requests and downloads are the `curl` CLI, so no HTTP or TLS stack is built in; with "Check for updates automatically" on, the release list is read 10 s after start and every 6 hours; a download starts only from the user's Update (`045`, `047`) | in use |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in
 `rust-toolchain.toml`.
@@ -401,9 +401,10 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 
 ### Updates
 
-Spec `045`. The deciding and verifying live in `coris_workspace::updates`;
-`coris_ui::update_model` holds the one `UpdateModel` of the app (a GPUI
-global), and every window's banner and Settings › General render its
+Specs `045` and `047`. The deciding and verifying live in
+`coris_workspace::updates`; `coris_ui::update_model` holds the one
+`UpdateModel` of the app (a GPUI global), and every window's title bar
+(the Update button), banner and Settings › General render its
 `UpdateState`.
 
 - **Install kind.** `InstallKind::current()` decides once per start whether
@@ -414,17 +415,18 @@ global), and every window's banner and Settings › General render its
   binary, a binary under `/usr`, a tarball, a read-only or translocated
   location, a source build (which also never checks on its own).
 - **Flow.** The model reads GitHub's release list with `curl` (10 s after
-  start, then every 6 hours, while "Install updates automatically" is on; any
-  time on "Check now"), picks the newest release of the channel, downloads its
-  asset, `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` into
+  start, then every 6 hours, while "Check for updates automatically" is on;
+  any time on "Check now"), picks the newest release of the channel and
+  offers it with the title bar's Update button. Only a press on Update
+  downloads its asset, `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` into
   `<data>/update/download/`, verifies the signature, the signed comment
   `coris vV` and the hash, and moves the files to `<data>/update/ready/`
-  with `ready.json` naming the install that owns them. Anything that fails is
-  deleted; a kept ready folder is verified again at every start. The user's
+  with `ready.json` naming the install that owns them, then runs the
+  "Restart to update" flow at once. Anything that fails is deleted; a kept ready folder is verified again at every start. The user's
   choices (24 h dismissal, skipped and failed versions, last check) are the
   `update_state` row of the state database.
 - **Helper.** "Restart to update" (the quit flow, then mode `restart`) or a
-  quit with the switch on (mode `quit`) stages the new app next to the old one,
+  quit with an update ready (mode `quit`) stages the new app next to the old one,
   writes `pending.json` and starts a copy of the running binary as
   `coris --update-helper <pending.json>`. It waits for Coris to exit (end of
   file on its stdin), swaps the app under `swap.lock`, keeps the old one as

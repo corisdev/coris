@@ -1,8 +1,10 @@
 //! The one update model of the app (`045` research R11): it checks the
-//! release list on its own (10 s after start, then every 6 hours) and on
-//! "Check now", downloads and verifies a newer release in the background,
-//! and holds the [`UpdateState`] every window renders. The deciding and the
-//! verifying live in `coris_workspace::updates`.
+//! release list on its own (10 s after start, then every 6 hours, while
+//! "Check for updates automatically" is on) and on "Check now"; a newer
+//! release is downloaded and verified only when the user presses Update,
+//! and Coris then restarts into it (`047`). It holds the [`UpdateState`]
+//! every window renders. The deciding and the verifying live in
+//! `coris_workspace::updates`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -197,19 +199,16 @@ impl UpdateModel {
             found,
             &CheckContext {
                 kind: &self.kind,
-                auto: settings.auto_check,
                 manual,
             },
         );
-        if let UpdateState::Downloading { offer, .. } = &self.state {
-            let offer = offer.clone();
-            self.download(offer, cx);
-        }
         cx.notify();
     }
 
     /// Fetches and verifies `offer` in the background; on success it is
-    /// *Ready*, otherwise *Failed* with the files gone (FR-005).
+    /// *Ready* and Coris restarts into it through the quit flow, which asks
+    /// first when work is running (`047`); otherwise *Failed* with the files
+    /// gone (FR-005).
     pub fn download(&mut self, offer: Offer, cx: &mut Context<Self>) {
         let total = offer.asset.as_ref().map_or(0, |a| a.size);
         self.state = UpdateState::Downloading {
@@ -244,7 +243,11 @@ impl UpdateModel {
         cx: &mut Context<Self>,
     ) {
         self.state = match result {
-            Ok(()) => UpdateState::Ready { offer },
+            Ok(()) => {
+                // Outside this model's update: the quit flow reads it.
+                cx.defer(crate::windows::restart_for_update);
+                UpdateState::Ready { offer }
+            }
             Err((reason, retry)) => {
                 // Nothing unverified is kept (FR-005).
                 self.dir.remove_downloads();
@@ -379,9 +382,10 @@ impl UpdateModel {
         }
     }
 
-    /// The window banner of the state (FR-009): a ready or announced update,
-    /// or a failure, unless its banner was dismissed in the last 24 hours.
-    /// The same in every window.
+    /// The window banner of the state (FR-009): an announced update or a
+    /// failure, unless its banner was dismissed in the last 24 hours. An
+    /// update this install can apply shows in the title bar's Update button
+    /// instead (`047`). The same in every window.
     pub fn banner(&self) -> Option<Banner> {
         let version = self.state.version()?;
         if self.record.banner_hidden(version, (self.now)()) {
@@ -392,11 +396,10 @@ impl UpdateModel {
                 model.update(cx, |m, cx| m.dismiss_banner(cx));
             }
         });
-        // A failure tried again at the next interval shows in the hint only.
+        // The user pressed Update: any failure says why, also one the next
+        // check offers again (`047`).
         if let UpdateState::Failed {
-            version,
-            reason,
-            retry: false,
+            version, reason, ..
         } = &self.state
         {
             return Some(Banner {
@@ -407,33 +410,52 @@ impl UpdateModel {
                 )
             });
         }
-        if let UpdateState::Available { offer, .. } = &self.state {
-            let url = offer.page_url.clone();
-            return Some(Banner {
-                id: "banner-update-available",
-                text: format!("Coris {} is available", offer.version),
-                tone: Tone::Info,
-                action: Some((
-                    "Release notes".into(),
-                    Rc::new(move |_, cx| cx.open_url(&url)),
-                )),
-                dismiss: Some(dismiss),
-            });
-        }
-        let UpdateState::Ready { offer } = &self.state else {
+        let UpdateState::Available {
+            offer,
+            download: false,
+        } = &self.state
+        else {
             return None;
         };
+        let url = offer.page_url.clone();
         Some(Banner {
-            id: "banner-update",
-            text: format!("Coris {} is ready to install", offer.version),
+            id: "banner-update-available",
+            text: format!("Coris {} is available", offer.version),
             tone: Tone::Info,
             action: Some((
-                "Restart to update".into(),
-                // Outside the window that was clicked: the quit flow updates it.
-                Rc::new(|_, cx| cx.defer(crate::windows::restart_for_update)),
+                "Release notes".into(),
+                Rc::new(move |_, cx| cx.open_url(&url)),
             )),
             dismiss: Some(dismiss),
         })
+    }
+
+    /// The title bar's Update button (`047`): its label and, while the
+    /// download runs, how far it is (0.0 to 1.0). `None` when this install
+    /// has nothing to apply.
+    pub fn button(&self) -> Option<(String, Option<f32>)> {
+        match &self.state {
+            UpdateState::Available { download: true, .. } => Some(("Update".to_owned(), None)),
+            UpdateState::Downloading {
+                received, total, ..
+            } => {
+                let percent = (received * 100).checked_div(*total).unwrap_or(0).min(100);
+                Some((format!("Updating {percent}%"), Some(percent as f32 / 100.)))
+            }
+            UpdateState::Ready { .. } => Some(("Restart to Update".to_owned(), None)),
+            _ => None,
+        }
+    }
+
+    /// A press on the Update button: downloads the offer, or restarts into
+    /// one that is ready (a restart the user cancelled, or one kept from an
+    /// earlier run).
+    pub fn press(&mut self, cx: &mut Context<Self>) {
+        match &self.state {
+            UpdateState::Available { download: true, .. } => self.download_offered(cx),
+            UpdateState::Ready { .. } => cx.defer(crate::windows::restart_for_update),
+            _ => {}
+        }
     }
 
     /// × on the banner: hidden in every window for 24 hours.
@@ -468,8 +490,8 @@ impl UpdateModel {
         cx.notify();
     }
 
-    /// "Download" in the Updates row: the offer that waits for the user
-    /// (switch Off) is fetched.
+    /// Update (the title bar's button, or the Updates row's): the offer
+    /// that waits for the user is fetched, then Coris restarts into it.
     pub fn download_offered(&mut self, cx: &mut Context<Self>) {
         if let UpdateState::Available {
             offer,
@@ -799,14 +821,86 @@ pub(crate) mod tests {
         assert!(checked.is_some());
     }
 
+    fn press(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .update(cx, |m, cx| m.press(cx))
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_check_only_offers_and_update_downloads(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let fakes = fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
+        check(cx, &o, false);
+        assert_eq!(fakes.downloads.load(Ordering::SeqCst), 0, "`047`");
+        assert_eq!(banner_id(cx), None, "the title bar's button offers it");
+        let button = cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).button());
+        assert_eq!(button, Some(("Update".to_owned(), None)));
+        press(cx);
+        assert_eq!(fakes.downloads.load(Ordering::SeqCst), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_button_shows_the_download_in_percent_then_restarts(cx: &mut TestAppContext) {
+        open(cx);
+        let offer = Offer {
+            version: "1.1.0".into(),
+            page_url: String::new(),
+            asset: None,
+            sums: None,
+            signature: None,
+        };
+        let button = |cx: &mut TestAppContext, state: UpdateState| {
+            cx.update(|cx| {
+                let model = UpdateModel::global(cx).unwrap();
+                model.update(cx, |m, _| m.state = state);
+                model.read(cx).button()
+            })
+        };
+        let downloading = UpdateState::Downloading {
+            offer: offer.clone(),
+            received: 42,
+            total: 100,
+        };
+        assert_eq!(
+            button(cx, downloading),
+            Some(("Updating 42%".to_owned(), Some(0.42)))
+        );
+        assert_eq!(
+            button(
+                cx,
+                UpdateState::Ready {
+                    offer: offer.clone()
+                }
+            ),
+            Some(("Restart to Update".to_owned(), None))
+        );
+        let announced = UpdateState::Available {
+            offer,
+            download: false,
+        };
+        assert_eq!(button(cx, announced), None, "a banner with a link instead");
+        assert_eq!(button(cx, UpdateState::Idle), None);
+    }
+
     #[gpui_kit::test]
     fn a_failed_download_is_tried_again_and_a_skipped_version_is_not(cx: &mut TestAppContext) {
         let o = open(cx);
         let fakes = fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
         check(cx, &o, false);
+        press(cx);
         assert_eq!(fakes.downloads.load(Ordering::SeqCst), 1);
         assert!(matches!(state(cx), UpdateState::Failed { retry: true, .. }));
+        assert_eq!(banner_id(cx), Some("banner-update-failed"));
         check(cx, &o, false);
+        assert!(matches!(
+            state(cx),
+            UpdateState::Available { download: true, .. }
+        ));
+        press(cx);
         assert_eq!(fakes.downloads.load(Ordering::SeqCst), 2);
         cx.update(|cx| {
             UpdateModel::global(cx)
@@ -844,7 +938,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_signed_download_becomes_ready(cx: &mut TestAppContext) {
+    fn a_signed_download_becomes_ready_and_restarts(cx: &mut TestAppContext) {
         let o = open(cx);
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../coris_workspace/tests/fixtures/updates");
@@ -863,13 +957,24 @@ pub(crate) mod tests {
         };
         let key = std::fs::read_to_string(fixtures.join("test.pub")).unwrap();
         let data = o.dir.join("data");
+        let image = o.dir.join("Coris.AppImage");
+        std::fs::write(&image, b"old").unwrap();
+        let exe = o.dir.join("running-coris");
+        std::fs::write(&exe, b"helper").unwrap();
+        let started = Arc::new(std::sync::Mutex::new(Vec::<updates::Pending>::new()));
+        let record = started.clone();
         cx.update(|cx| {
             UpdateModel::global(cx).unwrap().update(cx, |m, cx| {
-                m.kind = InstallKind::AppImage {
-                    path: PathBuf::from("/nowhere/Coris.AppImage"),
-                };
+                m.current = "1.0.0".into();
+                m.kind = InstallKind::AppImage { path: image };
                 m.key = key;
                 m.dir = UpdateDir::new(&data);
+                m.exe = exe;
+                m.start_helper = Arc::new(move |_, pending| {
+                    let read = serde_json::from_slice(&std::fs::read(pending)?)?;
+                    record.lock().unwrap().push(read);
+                    Ok(())
+                });
                 m.download(offer.clone(), cx);
             })
         });
@@ -879,6 +984,9 @@ pub(crate) mod tests {
         assert_eq!(info.version, "1.1.0");
         assert_eq!(info.kind, "appimage");
         assert!(files.asset.exists());
+        // Nothing runs: Coris restarts into it without a question (`047`).
+        let modes: Vec<_> = started.lock().unwrap().iter().map(|p| p.mode).collect();
+        assert_eq!(modes, [ApplyMode::Restart]);
     }
 
     fn fixtures() -> PathBuf {
@@ -959,8 +1067,8 @@ pub(crate) mod tests {
         assert_eq!(record(cx).failed, None);
         assert_eq!(
             banner_id(cx),
-            None,
-            "a retried failure shows in the hint only"
+            Some("banner-update-failed"),
+            "the user pressed Update: a retried failure says why too"
         );
         assert!(!record(cx).suppresses("1.1.0", false));
     }
