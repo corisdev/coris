@@ -28,6 +28,7 @@ use gpui_kit::{
 };
 
 use crate::graph_view::menu_item;
+use crate::icons::{Codicon, codicon};
 use crate::tasking::RunIn;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, icon, spinning};
@@ -60,6 +61,9 @@ pub struct Tasks {
     pub(crate) listing: Option<Task<()>>,
     /// Folders waiting to be listed again after a change on disk.
     pub(crate) relist: BTreeMap<PathBuf, Task<()>>,
+    /// The listed roots that are linked worktrees, each with the workspace
+    /// folder it belongs to.
+    pub(crate) worktrees: BTreeMap<PathBuf, PathBuf>,
     /// The tools of Refresh that are under way.
     pub(crate) refreshing: Option<Task<()>>,
     /// What went wrong when a source's tool last listed it, by its file.
@@ -89,6 +93,7 @@ impl Tasks {
             tick: None,
             listing: None,
             relist: BTreeMap::new(),
+            worktrees: BTreeMap::new(),
             refreshing: None,
             tool_states: BTreeMap::new(),
             compose_up: BTreeMap::new(),
@@ -589,6 +594,14 @@ fn tree(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(sidebar::twisty(Some(expanded)))
+                    // A linked worktree, marked as the git panel marks it.
+                    .when(tasks.worktrees.contains_key(&listed.root), |this| {
+                        this.child(codicon(
+                            Codicon::Worktree,
+                            theme::ICON_SIZE_SMALL,
+                            theme::MUTED,
+                        ))
+                    })
                     .child(name)
                     .when(!hint.is_empty(), |this| {
                         this.child(muted(hint).font_weight(FontWeight::NORMAL))
@@ -1849,5 +1862,54 @@ pub(crate) mod tests {
         assert!(!present(cx, o.window, "dialog"));
         assert_eq!(states(cx, &o).len(), 2);
         wait_ended(cx, &o);
+    }
+
+    /// A repository with a linked worktree beside it, whose justfile has a
+    /// recipe the folder's does not.
+    fn project_with_worktree(proj: &Path) {
+        use crate::agent_sessions::window_tests::git;
+        rust_project(proj);
+        git(proj, &["init", "-q", "-b", "main"]);
+        git(proj, &["add", "."]);
+        git(proj, &["commit", "-q", "-m", "first"]);
+        git(proj, &["worktree", "add", "-q", "-b", "fix", "../proj-fix"]);
+        let tree = proj.parent().unwrap().join("proj-fix");
+        write(&tree, "justfile", "pass:\n    exit 0\nextra:\n    exit 0\n");
+    }
+
+    #[gpui_kit::test]
+    fn a_linked_worktree_lists_its_own_tasks_and_runs_them_in_place(cx: &mut TestAppContext) {
+        let o = open_proj(cx, project_with_worktree);
+        use_sh(cx, &o);
+        let tree = std::fs::canonicalize(o.dir.path().join("proj-fix")).unwrap();
+        let shell = o.shell.clone();
+        wait_until(cx, "the worktree's listing", move |cx| {
+            cx.update(|cx| shell.read(cx).tasks.folders.len() == 2)
+        });
+        click(cx, o.window, "right-tab-Tasks");
+        let (folder, worktree) = with(cx, o.window, |window, _| {
+            let y = |id: &'static str| window.find(id).bounds().origin.y;
+            (y("tasks-folder-proj"), y("tasks-folder-proj-fix"))
+        });
+        assert!(folder < worktree, "the worktree follows its folder");
+        // Each lists what its own files declare.
+        assert!(present(cx, o.window, "task-proj-fix/justfile/extra"));
+        assert!(!present(cx, o.window, "task-proj/justfile/extra"));
+        assert!(present(cx, o.window, "task-proj/justfile/fail"));
+        assert!(!present(cx, o.window, "task-proj-fix/justfile/fail"));
+
+        // The worktree goes by its folder's trust, and runs in place.
+        click(cx, o.window, "task-run-proj-fix/justfile/extra");
+        assert!(present(cx, o.window, "dialog"));
+        assert!(states(cx, &o).is_empty());
+        click(cx, o.window, "dialog-confirm");
+        let proj = o.proj();
+        assert!(cx.update(|cx| o.shell.read(cx).state.is_trusted(&proj).unwrap()));
+        wait_ended(cx, &o);
+        let (dir, place) = cx.update(|cx| {
+            let run = &o.shell.read(cx).tasks.runs.runs()[0];
+            (run.dir.clone(), run.place.clone())
+        });
+        assert_eq!((dir, place.as_str()), (tree, "proj-fix"));
     }
 }
