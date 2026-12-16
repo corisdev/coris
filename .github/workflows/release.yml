@@ -51,7 +51,8 @@ jobs:
         include:
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          # Pinned: the binary needs the build machine's glibc or newer (046 R3).
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -138,6 +139,11 @@ jobs:
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -rf "dist/$name"
           scripts/package-appimage.sh ${{ matrix.target }} "$VERSION" dist
+          scripts/package-linux.sh ${{ matrix.target }} "$VERSION" dist
+      # Installs, runs and removes the .deb and .rpm in clean containers (046).
+      - name: Check the Linux packages
+        if: runner.os == 'Linux'
+        run: scripts/check-linux-packages.sh "$VERSION" dist
       - uses: actions/upload-artifact@v4
         with:
           name: coris-${{ matrix.target }}
