@@ -1347,6 +1347,7 @@ name = "coris"
 version = "0.1.0-alpha.6"
 dependencies = [
  "coris_ui",
+ "coris_workspace",
 ]
 
 [[package]]
@@ -1440,10 +1441,12 @@ name = "coris_workspace"
 version = "0.1.0-alpha.6"
 dependencies = [
  "coris_settings",
+ "minisign-verify",
  "rusqlite",
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -4738,6 +4741,12 @@ dependencies = [
  "mime",
  "unicase",
 ]
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"

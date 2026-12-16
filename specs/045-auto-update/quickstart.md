@@ -4,7 +4,7 @@
 
 ```sh
 brew install minisign            # or: sudo apt install minisign
-minisign -G -W -p assets/update/coris.pub -s ~/coris-update.key   # -W: no password
+minisign -G -E -W -p assets/update/coris.pub -s ~/coris-update.key   # -E: ed25519, -W: no password
 gh secret set MINISIGN_SECRET_KEY < ~/coris-update.key
 git add assets/update/coris.pub
 ```
@@ -48,7 +48,7 @@ cargo test -p coris_settings               # updates.auto_check default and laye
 ```
 
 The signed fixtures under `crates/coris_workspace/tests/fixtures/updates/` come from a throw-away
-test key (`minisign -G -W -p test.pub -s test.key`; the secret half is not committed, rerun the
+test key (`minisign -G -E -W -p test.pub -s test.key`; the secret half is not committed, rerun the
 command to sign new fixtures); its public half is the one the tests pass to
 `verify`. Expected: valid, wrong key, tampered list, tampered asset, asset not listed, older
 signed comment, missing signature all behave as `contracts/release-assets.md` says.

@@ -110,7 +110,7 @@ crates/coris_ui/src/
 ├── lib.rs                              # `banner()` asks the model; the global
 ├── general_view.rs                     # "Install updates automatically"; the Updates row uses the model
 ├── menus.rs                            # "Check for Updates…" calls the model
-├── startup.rs                          # CORIS_AFTER_UPDATE reopens the last session once
+├── startup.rs                          # --after-update reopens the last session once
 ├── dialog.rs                           # `dialog::quit` gains the restart form
 └── windows.rs                          # `restart_for_update`; apply at quit (both quit paths)
 docs/ARCHITECTURE.md                    # dependencies, install kinds, key location, data flow
@@ -143,7 +143,7 @@ running it does not ask, otherwise `dialog::quit` shows its restart form (R12). 
 
 **Helper** (contract in `contracts/update-helper.md`): waits for end of file on stdin (the parent
 is gone), holds `swap.lock` while it swaps, then either starts the new app with
-`CORIS_AFTER_UPDATE=1` and watches it 10 s (`restart`) or asks `--version` (`quit`). Rollback on
+`--after-update` and watches it 10 s (`restart`) or asks `--version` (`quit`). Rollback on
 failure, deletion of the previous copy on success, `update-result.json` for the next start.
 
 **Install kind** from the running executable and `APPIMAGE`, `managed-by-package-manager` beside the

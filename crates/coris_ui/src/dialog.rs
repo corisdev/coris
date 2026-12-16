@@ -216,20 +216,32 @@ pub type ConfirmQuit = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// "Quit Coris?" (`036` FR-007). With something still running it names
 /// what, and it is always asked; with nothing running it offers "Don't ask
-/// again" (`startup.confirm_quit`).
+/// again" (`startup.confirm_quit`). `restart` names the version of
+/// "Restart to update" (`045` FR-007): "Restart" in place of "Quit", the
+/// version above what runs, and never "Don't ask again".
 pub fn quit(
     agents: usize,
     terminals: usize,
+    restart: Option<SharedString>,
     on_confirm: ConfirmQuit,
     window: &mut Window,
     cx: &mut App,
 ) {
     let running = running_lines(agents, terminals);
     let idle = running.is_empty();
-    let consequence: SharedString = if idle {
-        "Every window of Coris will close.".into()
+    let offer_dont_ask = idle && restart.is_none();
+    let consequence: SharedString = match (&restart, idle) {
+        (Some(version), true) => format!("Coris will restart to install {version}.").into(),
+        (Some(version), false) => {
+            format!("Coris will restart to install {version}. {running}").into()
+        }
+        (None, true) => "Every window of Coris will close.".into(),
+        (None, false) => running.into(),
+    };
+    let (title, verb): (SharedString, SharedString) = if restart.is_some() {
+        ("Restart Coris?".into(), "Restart".into())
     } else {
-        running.into()
+        ("Quit Coris?".into(), "Quit".into())
     };
     let dont_ask = Rc::new(Cell::new(false));
     let cancel_focus = cx.focus_handle();
@@ -278,13 +290,13 @@ pub fn quit(
             .flex_col()
             .gap(size(theme::SPACE_10))
             .child(consequence.clone())
-            .when(idle, |this| this.child(check_box));
+            .when(offer_dont_ask, |this| this.child(check_box));
         let footer = vec![
             cancel_button("Cancel", &cancel_focus),
-            button("dialog-confirm", "Quit".into(), theme::DANGER)
+            button("dialog-confirm", verb.clone(), theme::DANGER)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     window.close_dialog(cx);
-                    on_confirm(idle && flag.get(), window, cx);
+                    on_confirm(offer_dont_ask && flag.get(), window, cx);
                 })
                 .into_any_element(),
         ];
@@ -292,7 +304,7 @@ pub fn quit(
             dialog,
             theme::DIALOG_WIDTH,
             Level::Destructive,
-            "Quit Coris?".into(),
+            title.clone(),
             body.into_any_element(),
             footer,
         )

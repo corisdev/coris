@@ -1,0 +1,44 @@
+# T014a spike, mode adhoc, Wed Dec 16 13:51:00 +07 2026
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+
+## (a) sign v1 with -
+/var/folders/s6/gg2fdf0n42b32x11sypc742c0000gn/T/tmp.agBTOGmmCn/v1/CorisSpike.app: replacing existing signature
+codesign: ok
+# designated => cdhash H"6fa9f69246af9f40b5f21e3ddb52df88a8c28bb8"
+## (a) sign v2 with -
+/var/folders/s6/gg2fdf0n42b32x11sypc742c0000gn/T/tmp.agBTOGmmCn/v2/CorisSpike.app: replacing existing signature
+codesign: ok
+# designated => cdhash H"24ecac6ef5b9b908e62e2c61c2b9a28b4d70fb48"
+
+## phase 1 (v1 first start)
+Did macOS ask about the Documents folder? (y/n)
+  -> y
+## phase 2 (swap by the helper)
+Did a dialog appear? Describe it, or n:
+  -> y
+swap: done
+## phase 3 (v2 first start of its own)
+Did macOS ask about the Documents folder again? (y/n)
+  -> y
+
+## log
+13:51:01 v1 pid 93041: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:51:02 v1 pid 93041: documents: ok, 71 entries
+13:51:04 v1 pid 93176: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:51:04 v1 pid 93176: documents: ok, 71 entries
+13:51:04 v1 pid 93176: helper started; the app exits
+13:51:07 v1 pid 93177: helper: rename target -> .previous: ok
+13:51:07 v1 pid 93177: helper: rename staged -> target: ok
+13:51:07 v2 pid 93246: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:51:07 v2 pid 93246: documents: ok, 71 entries
+13:51:07 v1 pid 93177: helper: new version exited with status 0
+13:51:10 v2 pid 93376: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:51:17 v2 pid 93686: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:51:20 v2 pid 93376: documents: ok, 71 entries
+13:51:20 v2 pid 93686: documents: ok, 71 entries
+## left in /Applications
+/Applications/CorisSpike.app
+/Applications/CorisSpike.app.previous
+(nothing)

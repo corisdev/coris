@@ -266,6 +266,15 @@ impl Shell {
         self.sync_editor_settings(cx);
         self.graph_apply_settings(cx);
         self.refresh_policies(cx);
+        // A ready pre-release goes when Stable would not offer it (`045`).
+        let channel = self
+            .settings
+            .resolve_at(coris_settings::Scope::User)
+            .updates
+            .channel;
+        if let Some(updates) = crate::update_model::UpdateModel::global(cx) {
+            updates.update(cx, |m, cx| m.channel_changed(channel, cx));
+        }
         cx.notify();
     }
 

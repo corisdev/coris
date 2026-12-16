@@ -14,7 +14,7 @@ comment to read `coris v<version>` for the offered version.
 **Why.** Ed25519 as the spec says, in a format with a maintained signing tool in CI (the `minisign`
 package on Ubuntu) and a verifier crate that has no dependencies of its own, so the dependency tree
 barely grows. The signed comment binds the signature to one release, so an older signed list cannot
-be replayed for a newer version (spec US2). A passwordless key (`minisign -G -W`) lives in a
+be replayed for a newer version (spec US2). A passwordless ed25519 key (`minisign -G -E -W`; minisign 2 makes SLH-DSA keys without `-E`, which the `minisign` 0.11 of Ubuntu cannot verify) lives in a
 repository secret; the app never holds a secret.
 
 **Alternatives.** `ed25519-dalek` with a home-made signature file: more code and a format of our
@@ -91,7 +91,7 @@ no second artifact to build, sign or ship.
 **Failure rule.** The new app failing within 10 seconds means it exits with a non-zero status or a
 signal. A clean exit is the user quitting at once and is not a failure (plan adjustment to the spec).
 
-**Two modes.** `restart` ("Restart to update") starts the new app with `CORIS_AFTER_UPDATE=1`
+**Two modes.** `restart` ("Restart to update") starts the new app with `--after-update`
 and watches it. `quit` (switch On, the user quit with an update ready) starts nothing: it runs
 `launch --version` and rolls back unless the answer is the offered version. That catches a binary
 that cannot load or is not the expected build; a version that passes and then fails in its
@@ -118,11 +118,18 @@ yet, so the swap is preceded by a spike (`tasks.md` T014a) on macOS 13 or later:
 (allowed, a system prompt, or `EPERM`). The code handles a refused rename either way: undo,
 `ok: false, refused: true` with a reason that points to System Settings › Privacy & Security › App
 Management, and the model treats that install as announce-only for the rest of the run without
-marking the version failed, so the swap is tried again after the user allows it (spec US2). If the
-spike shows a prompt the user can accept, the reason text says to accept it.
+marking the version failed, so the swap is tried again after the user allows it (spec US2).
 
-**Linux AppImage.** The file is written next to the old one as `<name>.new`, set executable, and
-renamed over the old file after the old one is renamed to `<name>.previous`. Same rollback.
+**Spike result (T014a, macOS 27.2.1, 2026-12-16, `spike/results-*.txt`).** A helper copied to the
+data folder and started by the app renamed `/Applications/CorisSpike.app` to `.previous` and the
+next version into place, then started it, with no `EPERM` and no App Management prompt, for both
+a self-signed and an ad hoc pair. The refused path stays as a fallback (other macOS versions, MDM);
+its reason text is "macOS did not allow Coris to replace itself. Allow Coris in System Settings ›
+Privacy & Security › App Management, then restart Coris." 
+
+**Linux AppImage.** The file is copied into a `.coris-update-<pid>` staging folder next to the old
+one (as the macOS bundle is, so one leftover rule covers both), set executable, and renamed over
+the old file after the old one is renamed to `<name>.previous`. Same rollback.
 
 ## R9. The AppImage
 
@@ -209,7 +216,14 @@ not make the app trusted by Gatekeeper: the first install still needs "Open Anyw
 with the extended key usage *code signing*, subject `Coris Code Signing`, valid 10 years, exported
 as `.p12`. It is not added to any trust store. Whether `codesign` signs with an untrusted
 certificate referenced by hash, and whether the permissions carry over between two versions signed
-with it, is measured in the spike T014a before T028a lands.
+with it, was measured in the spike T014a.
+
+**Spike result (T014a, macOS 27.2.1, 2026-12-16).** `codesign --sign <SHA-1>` signs with the
+untrusted certificate, and both versions get the same designated requirement
+`identifier "dev.coris.CorisSpike" and certificate leaf = H"…"`. After the swap the self-signed v2
+read `~/Documents` without being asked again; the ad hoc pair (a different `cdhash` per build)
+showed a dialog during the swap run and asked for `~/Documents` again. The certificate keeps the
+permissions; ad hoc does not, as expected.
 
 **Alternatives.** Developer ID with notarization: solves the first install too, but costs a paid
 account; a later spec. Ad hoc: the permissions are asked again after every update.

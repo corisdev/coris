@@ -39,25 +39,28 @@ first in `main`, before any UI or settings code, and never opens a window. `main
 
 1. Read the pipe until end of file (the parent has exited).
 2. Create `<data>/update/swap.lock`, then rename `target` to `previous`, then `staged` to
-   `target`, then delete `swap.lock`. On any error (including a rename the system refuses, such as
+   `target`, then delete `swap.lock` and the now empty staging folder (the parent of `staged`). On any error (including a rename the system refuses, such as
    macOS App Management): undo what was done, delete `swap.lock`, write the result below with
    `ok: false` and the reason (plus `refused: true` when the system refused the rename: permission
 denied), and in mode `restart` start `launch` (the old app); go to step 6.
-3. Mode `restart`: start `launch` with the environment variable `CORIS_AFTER_UPDATE=1` (no shell,
+3. Mode `restart`: start `launch` with the argument `--after-update` (no shell,
    no inherited stdin; stdout and stderr to null) and keep its handle. For 10 seconds, poll it. If
    it ends with a non-zero status or a signal, it failed. A clean exit (status 0) is not a failure.
 4. Mode `quit`: run `launch --version` (10 s limit). It failed unless it exits 0 and prints
    `coris <version>` for the offered version.
 5. On failure: rename `target` to `<target>.failed`, `previous` back to `target`, delete
    `.failed`, write `ok: false`, then in mode `restart` start `launch` with
-   `CORIS_AFTER_UPDATE=1`. On success: delete `previous`, write `ok: true`.
+   `--after-update`. On success: delete `previous`, write `ok: true`.
 6. Delete `pending.json` and exit.
 
-The result is written before any app is started, so that app reads it at its own start.
+On a failure the result is written before the old app is started, so that app reads it at its own
+start. On success in mode `restart` it is written after the watch, so the new app reads it at its
+next start (its ready folder is already gone: a kept update that is not newer is deleted).
 
-## `CORIS_AFTER_UPDATE`
+## `--after-update`
 
-A start with this variable set reopens the windows of the last session once, whatever
+An argument, not an environment variable, so the terminals and agents of that run do not
+inherit it. A start with it reopens the windows of the last session once, whatever
 `startup.open` says (spec Clarifications), and does not remove leftovers (the helper is still at
 work). Any other start ignores it. A version older than 045 never receives it: rollback starts the
 version that ran the helper.

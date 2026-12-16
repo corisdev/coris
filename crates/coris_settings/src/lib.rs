@@ -195,11 +195,23 @@ pub enum UpdateChannel {
     Preview,
 }
 
-/// The update check (`014`). User only.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The update check (`014`) and automatic updates (`045`). User only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateSettings {
     pub channel: UpdateChannel,
+    /// "Install updates automatically": check on its own, download, and
+    /// apply a ready update when Coris quits (`045` FR-002).
+    pub auto_check: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            channel: UpdateChannel::Stable,
+            auto_check: true,
+        }
+    }
 }
 
 /// Where a new session works by default.
@@ -446,6 +458,15 @@ mod tests {
         assert_eq!(failed.failed, NotifyWhen::Always);
         assert_eq!(failed.finished, NotifyWhen::Never);
         assert_eq!(settings.updates.channel, UpdateChannel::Stable);
+    }
+
+    #[test]
+    fn automatic_updates_are_on_by_default_and_a_user_file_turns_them_off() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.updates.auto_check);
+        let off: Settings = serde_json::from_str(r#"{"updates": {"auto_check": false}}"#).unwrap();
+        assert!(!off.updates.auto_check);
+        assert_eq!(off.updates.channel, UpdateChannel::Stable);
     }
 
     #[test]

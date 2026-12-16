@@ -26,9 +26,13 @@ pub struct Boot {
 impl Boot {
     /// The windows to open at start: `path` (a folder or a workspace file)
     /// in one; without one, the workspaces of the windows open at quit when
-    /// Settings say so, the focused one flagged; else one welcome window.
-    /// Reads files only.
-    pub fn open_all(path: Option<PathBuf>, app: &AppState) -> Vec<(Self, bool)> {
+    /// Settings say so, or after an update whatever they say (`045`), the
+    /// focused one flagged; else one welcome window. Reads files only.
+    pub fn open_all(
+        path: Option<PathBuf>,
+        after_update: bool,
+        app: &AppState,
+    ) -> Vec<(Self, bool)> {
         // Start-up problems are shown once, by the first window.
         let mut notices = std::mem::take(&mut *app.notices.borrow_mut());
         if let Some(path) = path {
@@ -40,7 +44,7 @@ impl Boot {
             return vec![(Self::start(workspace, settings, notices, app), true)];
         }
         let settings = SettingsStore::new(user_settings_file());
-        let mut windows = reopen_windows(&settings, &app.state);
+        let mut windows = reopen_windows(&settings, &app.state, after_update);
         if windows.is_empty() {
             windows.push((Workspace::default(), true));
         }
@@ -122,7 +126,7 @@ impl Boot {
 }
 
 /// The user's settings file; in tests, one that does not exist.
-fn user_settings_file() -> PathBuf {
+pub(crate) fn user_settings_file() -> PathBuf {
     if cfg!(test) {
         std::env::temp_dir().join("coris-ui-test-user/settings.json")
     } else {
@@ -180,8 +184,8 @@ pub fn open_path(path: &Path) -> Result<Workspace, String> {
 
 /// The most recent workspace that still opens; ones that no longer do are
 /// dropped from the list.
-fn reopen_last(settings: &SettingsStore, state: &StateStore) -> Option<Workspace> {
-    if settings.resolve(None).startup.open != StartupOpen::Last {
+fn reopen_last(settings: &SettingsStore, state: &StateStore, always: bool) -> Option<Workspace> {
+    if !always && settings.resolve(None).startup.open != StartupOpen::Last {
         return None;
     }
     for recent in state.recent(20).ok()? {
@@ -197,15 +201,20 @@ fn reopen_last(settings: &SettingsStore, state: &StateStore) -> Option<Workspace
 
 /// The workspaces of the windows open at the last quit, in order, each with
 /// whether its window was focused; the ones that no longer open are dropped
-/// from the recent list and skipped. Empty with "Welcome" (`036` FR-008).
-fn reopen_windows(settings: &SettingsStore, state: &StateStore) -> Vec<(Workspace, bool)> {
-    if settings.resolve(None).startup.open != StartupOpen::Last {
+/// from the recent list and skipped. Empty with "Welcome" (`036` FR-008),
+/// unless `after_update`: a Restart to update brings the windows back.
+fn reopen_windows(
+    settings: &SettingsStore,
+    state: &StateStore,
+    after_update: bool,
+) -> Vec<(Workspace, bool)> {
+    if !after_update && settings.resolve(None).startup.open != StartupOpen::Last {
         return Vec::new();
     }
     let saved = state.open_windows().unwrap_or_default();
     if saved.is_empty() {
         // A database from before windows were saved: the most recent one.
-        return reopen_last(settings, state)
+        return reopen_last(settings, state, after_update)
             .into_iter()
             .map(|workspace| (workspace, true))
             .collect();
@@ -246,11 +255,11 @@ mod tests {
         touch_recent(&state, &Workspace::single(b.clone())).unwrap();
 
         // Same-second entries still order by insertion.
-        let ws = reopen_last(&settings, &state).unwrap();
+        let ws = reopen_last(&settings, &state, false).unwrap();
         assert_eq!(ws.projects[0].root, std::fs::canonicalize(&b).unwrap());
 
         std::fs::remove_dir(&b).unwrap();
-        let ws = reopen_last(&settings, &state).unwrap();
+        let ws = reopen_last(&settings, &state, false).unwrap();
         assert_eq!(ws.projects[0].root, std::fs::canonicalize(&a).unwrap());
         assert_eq!(
             state.recent(10).unwrap().len(),
@@ -259,7 +268,7 @@ mod tests {
         );
 
         std::fs::remove_dir(&a).unwrap();
-        assert!(reopen_last(&settings, &state).is_none());
+        assert!(reopen_last(&settings, &state, false).is_none());
     }
 
     #[test]
@@ -268,7 +277,7 @@ mod tests {
         let settings = SettingsStore::new(dir.path().join("settings.json"));
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(folder(dir.path(), "a"))).unwrap();
-        assert!(reopen_last(&settings, &state).is_none());
+        assert!(reopen_last(&settings, &state, false).is_none());
     }
 
     fn last_setting(dir: &Path) -> SettingsStore {
@@ -303,7 +312,7 @@ mod tests {
         let root = |w: &(Workspace, bool)| w.0.projects[0].root.clone();
         let canon = |p: &PathBuf| std::fs::canonicalize(p).unwrap();
 
-        let windows = reopen_windows(&settings, &state);
+        let windows = reopen_windows(&settings, &state, false);
         assert_eq!(
             windows.iter().map(root).collect::<Vec<_>>(),
             [canon(&a), canon(&b), canon(&c)]
@@ -314,7 +323,7 @@ mod tests {
         );
 
         std::fs::remove_dir(&b).unwrap();
-        let windows = reopen_windows(&settings, &state);
+        let windows = reopen_windows(&settings, &state, false);
         assert_eq!(
             windows.iter().map(root).collect::<Vec<_>>(),
             [canon(&a), canon(&c)]
@@ -323,7 +332,7 @@ mod tests {
         // None can open: the caller shows the welcome screen.
         std::fs::remove_dir(&a).unwrap();
         std::fs::remove_dir(&c).unwrap();
-        assert!(reopen_windows(&settings, &state).is_empty());
+        assert!(reopen_windows(&settings, &state, false).is_empty());
     }
 
     #[test]
@@ -333,7 +342,7 @@ mod tests {
         let settings = last_setting(dir.path());
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(a.clone())).unwrap();
-        let windows = reopen_windows(&settings, &state);
+        let windows = reopen_windows(&settings, &state, false);
         assert_eq!(windows.len(), 1);
         assert_eq!(
             windows[0].0.projects[0].root,
@@ -348,7 +357,29 @@ mod tests {
         let settings = SettingsStore::new(dir.path().join("settings.json"));
         let state = StateStore::in_memory();
         state.save_open_windows(&[saved(&a, true)]).unwrap();
-        assert!(reopen_windows(&settings, &state).is_empty());
+        assert!(reopen_windows(&settings, &state, false).is_empty());
+    }
+
+    #[test]
+    fn after_a_restart_for_an_update_the_windows_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = folder(dir.path(), "a");
+        let settings = SettingsStore::new(dir.path().join("settings.json"));
+        assert_eq!(settings.resolve(None).startup.open, StartupOpen::Welcome);
+        let state = StateStore::in_memory();
+        state.save_open_windows(&[saved(&a, true)]).unwrap();
+        assert!(reopen_windows(&settings, &state, false).is_empty());
+        let windows = reopen_windows(&settings, &state, true);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(
+            windows[0].0.projects[0].root,
+            std::fs::canonicalize(&a).unwrap()
+        );
+        // From before windows were saved: the most recent one.
+        let state = StateStore::in_memory();
+        touch_recent(&state, &Workspace::single(a)).unwrap();
+        assert!(reopen_windows(&settings, &state, false).is_empty());
+        assert_eq!(reopen_windows(&settings, &state, true).len(), 1);
     }
 
     #[test]
@@ -365,7 +396,7 @@ mod tests {
             .unwrap();
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(a)).unwrap();
-        assert!(reopen_last(&settings, &state).is_none());
+        assert!(reopen_last(&settings, &state, false).is_none());
     }
 
     #[test]
