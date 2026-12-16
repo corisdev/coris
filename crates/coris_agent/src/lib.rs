@@ -64,9 +64,8 @@ pub use registry::{
 pub use review::{ChangeSource, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore};
 pub use saved::SavedSession;
 pub use transcript::{
-    Category, Collapsed, ContextReport, McpServerUsage, ReopenNotice, Square, Tip, ToolCount,
-    ToolUsage, before_clear_copy, collapse, context_fill, context_report, context_tip,
-    entry_markdown, reopen_notice, session_context, squares, to_markdown, tool_name, tool_usage,
+    Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy, collapse,
+    context_fill, context_report, entry_markdown, reopen_notice, session_context, to_markdown,
 };
 pub use worktree::{expand_home, suggest_branch, worktree_dir};
 

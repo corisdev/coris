@@ -240,9 +240,8 @@ pub(crate) fn skill_text(composer: &Entity<TextareaState>, cx: &gpui_kit::App) -
 pub enum ComposerMenu {
     Model,
     Mode,
-    /// The session usage popover of the chat header (`4ec2942`), which
-    /// shares the one-popup rule.
-    Usage,
+    /// The Context popover of the ring (`048`).
+    Context,
     /// The "⋯" menu of the chat header.
     Session,
     /// The agent's commands and skills, opened by a slash or the Commands
@@ -267,16 +266,52 @@ pub(crate) fn size_text(bytes: u64) -> String {
 /// way to remove it, in the warning colour when the agent does not take it
 /// and in `danger` when it cannot be read; the first problem's reason under
 /// them (US4).
-/// The ring's colour and tooltip: grey below 60%, yellow to 80%, then red.
+/// The ring's colour and tooltip: grey below 60%, yellow from 60%, red from
+/// 80% (`ContextUsage.dc.html` card 3).
 pub fn ring_style(percent: u8) -> (u32, String) {
     match percent {
-        0..60 => (theme::SUBTLE, format!("Context {percent}%")),
-        60..=80 => (theme::WARNING, format!("Context {percent}%")),
+        0..60 => (theme::MUTED, format!("{percent}% used")),
+        60..80 => (theme::WARNING, format!("{percent}% used")),
         _ => (
             theme::DANGER,
-            format!("Context {percent}% \u{b7} Compacts soon"),
+            format!("{percent}% used \u{b7} Compacts soon"),
         ),
     }
+}
+
+/// The ring: a track, and an arc from the top, clockwise, for `fraction`.
+fn ring_canvas(fraction: f32, token: u32) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let stroke = gpui_kit::px(theme::CONTEXT_RING_STROKE);
+            let centre = bounds.center();
+            let radius = (bounds.size.width.min(bounds.size.height) - stroke) / 2.;
+            let at = |turn: f32| {
+                let angle = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                gpui_kit::point(
+                    centre.x + radius * angle.cos(),
+                    centre.y + radius * angle.sin(),
+                )
+            };
+            let mut arc = |to: f32, paint: u32| {
+                let steps = (to * 64.).ceil().max(1.) as usize;
+                let mut path = gpui_kit::PathBuilder::stroke(stroke);
+                path.move_to(at(0.));
+                for step in 1..=steps {
+                    path.line_to(at(to * step as f32 / steps as f32));
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color(paint));
+                }
+            };
+            arc(1., theme::BORDER_STRONG);
+            if fraction > 0. {
+                arc(fraction, token);
+            }
+        },
+    )
+    .size(size(theme::CONTEXT_RING))
 }
 
 /// What continuing a reopened session costs, centered above the composer
@@ -622,7 +657,12 @@ pub fn styled_input(input: Textarea, chat_font_size: f32) -> Textarea {
 pub fn render(
     info: &SessionInfo,
     input: &Entity<TextareaState>,
-    (menu, subagents): (Option<ComposerMenu>, &[SubagentRow]),
+    // The open popup, the running sub-agents, and the Context popover's data.
+    (menu, subagents, context): (
+        Option<ComposerMenu>,
+        &[SubagentRow],
+        Option<crate::context_panel::PopoverData>,
+    ),
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
     // Whether it is a side chat, and `chat.font_size`.
@@ -676,34 +716,61 @@ pub fn render(
             }))
             .test_support()
     };
-    let ring = info
-        .usage
-        .context
-        .filter(|(_, size)| *size > 0)
-        .map(|(used, window_size)| {
-            let percent = (used * 100 / window_size).min(100) as u8;
-            let (token, tip) = ring_style(percent);
-            let session = id.clone();
-            div()
-                .id("context-ring")
-                .size(size(theme::CONTEXT_RING))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_2()
-                .border_color(color(token))
-                .cursor_pointer()
-                .text_size(size(theme::TEXT_XS))
-                .text_color(color(token))
-                .aria_label(format!("Context {percent}%"))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .when(percent >= 60, |d| d.child(percent.to_string()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.agents.update(cx, |a, cx| a.open_context(&session, cx));
-                }))
-                .test_support()
-        });
+    let ring = context.map(|data| {
+        let open = menu == Some(ComposerMenu::Context);
+        let share = data
+            .total
+            .map(|(used, window)| (crate::context_panel::percent(used, window), used, window));
+        let (token, tip, label) = match share {
+            Some((percent, used, window)) => {
+                let (token, tip) = ring_style(percent);
+                let (used, window) = (
+                    crate::context_panel::context_tokens(used),
+                    crate::context_panel::context_tokens(window),
+                );
+                (
+                    token,
+                    format!("{tip} \u{b7} {used} / {window}"),
+                    format!("Context: {percent}% used, {used} of {window} tokens"),
+                )
+            }
+            None => (theme::MUTED, "Context".to_owned(), "Context".to_owned()),
+        };
+        let fraction = share.map_or(0., |(p, ..)| f32::from(p) / 100.);
+        let session = id.clone();
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("context-ring")
+                    .size(size(theme::CONTEXT_RING_BUTTON))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(size(theme::RADIUS_BUTTON))
+                    .cursor_pointer()
+                    .when(open, |b| b.bg(color(theme::ELEVATED)))
+                    .hover(|b| b.bg(color(theme::ELEVATED)))
+                    .aria_label(label)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(ring_canvas(fraction, token))
+                    // Not the backdrop's: a second press closes the popover.
+                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation()
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if open {
+                            this.close_composer_menu(&session, cx);
+                        } else {
+                            this.agents.update(cx, |a, cx| a.open_context(&session, cx));
+                        }
+                    }))
+                    .test_support(),
+            )
+            .when(open, |this| {
+                this.child(deferred(crate::context_panel::render(data, cx)))
+            })
+    });
     let model_control = (model.is_some() || effort.is_some()).then(|| {
         let open = menu == Some(ComposerMenu::Model);
         let toggle = id.clone();
@@ -900,7 +967,7 @@ pub fn render(
                         } else {
                             "Composer"
                         })
-                        .pt(size(theme::SPACE_10))
+                        .pt(size(theme::SPACE_8))
                         .pb(size(theme::SPACE_4))
                         .px(size(theme::SPACE_14))
                         .child(styled_input(
@@ -1383,9 +1450,9 @@ fn letter(text: String, token: u32) -> gpui_kit::Div {
         .items_center()
         .justify_center()
         .rounded_full()
-        .border_1()
+        .border(gpui_kit::px(theme::MODE_LETTER_BORDER))
         .border_color(color(token))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(size(theme::MODE_LETTER_TEXT))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -1732,10 +1799,11 @@ mod ring_tests {
 
     #[test]
     fn the_ring_changes_colour_at_60_and_80() {
-        assert_eq!(ring_style(59).0, theme::SUBTLE);
+        assert_eq!(ring_style(59), (theme::MUTED, "59% used".into()));
         assert_eq!(ring_style(60).0, theme::WARNING);
-        assert_eq!(ring_style(80).0, theme::WARNING);
-        assert_eq!(ring_style(81).0, theme::DANGER);
-        assert!(ring_style(95).1.contains("Compacts soon"));
+        assert_eq!(ring_style(79).0, theme::WARNING);
+        assert_eq!(ring_style(80).0, theme::DANGER);
+        assert!(ring_style(80).1.contains("Compacts soon"));
+        assert!(!ring_style(79).1.contains("Compacts soon"));
     }
 }

@@ -257,7 +257,7 @@ From a "⋯" menu at the end of the session header the developer renames the ses
 | Queue | Rows reorder by drag; clicking edits in place | A ↑ button reorders; clicking a row's text takes it back into the composer | Simpler; no drag state needed |
 | Status line | "Sending…" | Only the user bubble says "Sending…" | One place is enough |
 | Edit | Works on any message | Only on messages sent after a reconnect (cursors announced during `session/load` are not kept) | Replay cursors are not reliable |
-| User message | Bubble at most 520 px wide, on the right | The bubble fills the transcript's column; "Show <N> more lines" and "Show less" sit on its right | As in Claude Code for VS Code; decided by the user, 2026-12-16 |
+| User message | Bubble at most 520 px wide, on the right | The bubble fits its text, on the right, at most 85% of the transcript's column; "Show <N> more lines" and "Show less" sit on its right | As in Claude Code for VS Code; decided by the user, 2026-12-16 (`048`) |
 | Retry | Resends the entry | A restored failed entry is retried as a new entry | The saved entry has no live state |
 | Attachments | Thumbnails; read off the main thread | Chips only; files read synchronously at Send (at most 1 MB / 5 MB) | Keeps the UI simple; limits bound the cost |
 | Collapsed message | Click expands | Only the Show more link expands | Avoids clicks that clash with text selection |

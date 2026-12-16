@@ -857,7 +857,6 @@ fn chat_view(
     if !info.done {
         chips = chips.child(done_button(&info.id, cx));
     }
-    chips = chips.child(usage_button(&info, menu, &mono, cx));
     let (side_offered, side_open) = {
         let a = agents.read(cx);
         (
@@ -884,42 +883,34 @@ fn chat_view(
         cx,
     ));
 
-    let (panel, filter) = {
+    let context = {
         let a = agents.read(cx);
-        let s = a.session(&info.id);
-        let filter = s
-            .and_then(|s| s.context.as_ref())
-            .and_then(|c| c.filter.clone());
-        let panel = s.filter(|s| s.context_open).and_then(|s| {
-            let c = s.context.as_ref()?;
-            let usage = coris_agent::tool_usage(s.conversation.entries());
-            let report = match &c.result {
-                Some(crate::agent_sessions::ContextResult::Report(r)) => Some(r),
+        a.session(&info.id).map(|s| {
+            let state = s.context.as_ref();
+            let report = state.and_then(|c| match &c.result {
+                Some(crate::agent_sessions::ContextResult::Report(r)) => Some((r.used, r.size)),
                 _ => None,
-            };
-            let fill = s
-                .info
-                .usage
-                .context
-                .or_else(|| report.map(|r| (r.used, r.size)))
-                .map_or(0, |(used, size)| (used * 100 / size.max(1)).min(100) as u8);
-            let tip = report.and_then(|r| coris_agent::context_tip(r, &usage, fill));
-            Some(crate::context_panel::PanelData {
+            });
+            crate::context_panel::PopoverData {
                 id: info.id.clone(),
-                title: info.title.clone(),
                 agent: info.agent_name.clone(),
-                tab: c.tab,
-                loading: c.loading,
-                busy: c.busy,
-                result: c.result.clone(),
-                at: c.at,
-                usage,
-                tip,
-                can_compact: info.commands.iter().any(|c| c.name == "compact")
-                    && !info.state.is_live_turn(),
-            })
-        });
-        (panel, filter)
+                total: info.usage.context.filter(|(_, size)| *size > 0).or(report),
+                loading: state.is_some_and(|c| c.loading),
+                busy: state.is_some_and(|c| c.busy),
+                result: state.and_then(|c| c.result.clone()),
+                at: state.and_then(|c| c.at),
+                open: state.map(|c| c.open.clone()).unwrap_or_default(),
+                compacted: s.conversation.entries().iter().any(|e| {
+                    matches!(
+                        e,
+                        Entry::Compaction {
+                            status: coris_agent::CompactionStatus::Completed,
+                            ..
+                        }
+                    )
+                }),
+            }
+        })
     };
     let weak_agents = agents.downgrade();
     let shell = cx.entity().downgrade();
@@ -961,12 +952,6 @@ fn chat_view(
             let s = a.session(&sid)?;
             let entries = s.conversation.entries();
             let entry = entries.get(ix)?.clone();
-            // The calls of one tool only, while the context panel filters.
-            if let Some(f) = s.context.as_ref().and_then(|c| c.filter.as_ref())
-                && !matches!(&entry, Entry::Tool(c) if coris_agent::tool_name(c) == *f)
-            {
-                return None;
-            }
             let (review, outcome) = match &entry {
                 Entry::TurnSummary { turn } => {
                     (s.review.files(*turn), s.review_outcome.get(turn).cloned())
@@ -1267,30 +1252,6 @@ fn chat_view(
                 .w_full()
                 .flex_1()
                 .min_h_0()
-                .children(filter.map(|name| {
-                    let session = info.id.clone();
-                    div()
-                        .id("context-filter")
-                        .absolute()
-                        .top(size(theme::SPACE_6))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            chip()
-                                .id("context-filter-chip")
-                                .cursor_pointer()
-                                .child(format!("Only {name} \u{d7}"))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.agents.update(cx, |a, cx| {
-                                        a.set_context_filter(&session, None, cx)
-                                    });
-                                }))
-                                .test_support(),
-                        )
-                        .test_support()
-                }))
                 .child(body)
                 // A scrollbar to drag through a long session (`037`).
                 .vertical_scrollbar(&bar_list)
@@ -1320,7 +1281,6 @@ fn chat_view(
                 })
                 .test_support(),
         )
-        .children(panel.map(|data| crate::context_panel::render(data, cx)))
         .when(still_starting, |this| {
             let id = info.id.clone();
             this.child(
@@ -1375,7 +1335,7 @@ fn chat_view(
                 .child(composer::render(
                     &info,
                     &composer,
-                    (menu, &subagents),
+                    (menu, &subagents, context),
                     (pick, &scroll),
                     (mention.as_ref(), &gone),
                     (side, font),
@@ -1597,7 +1557,7 @@ fn composer_cap(
     .size_full()
 }
 
-/// Tokens as the usage popover writes them: "950", "29k", "1.2M".
+/// Tokens as a compaction line writes them: "950", "29k", "1.2M".
 pub(crate) fn compact_tokens(n: u64) -> String {
     match n {
         0..1_000 => n.to_string(),
@@ -1613,9 +1573,7 @@ pub(crate) fn compact_tokens(n: u64) -> String {
     }
 }
 
-/// The usage button after the header's chips and, when open, its popover
-/// (US7.9–11): what the session works in, and what the agent reported.
-/// "Mark as done" (`027` US8): the double check before the usage button.
+/// "Mark as done" (`027` US8): the double check after the header's chips.
 fn done_button(id: &coris_agent::SessionId, cx: &mut Context<Shell>) -> AnyElement {
     let id = id.clone();
     div()
@@ -1640,263 +1598,6 @@ fn done_button(id: &coris_agent::SessionId, cx: &mut Context<Shell>) -> AnyEleme
             this.mark_session_done(&id, window, cx)
         }))
         .test_support()
-        .into_any_element()
-}
-
-fn usage_button(
-    info: &coris_agent::SessionInfo,
-    menu: Option<composer::ComposerMenu>,
-    mono: &SharedString,
-    cx: &mut Context<Shell>,
-) -> AnyElement {
-    let open = menu == Some(composer::ComposerMenu::Usage);
-    let toggle = info.id.clone();
-    let heading = |text: &'static str| {
-        div()
-            .mb(size(theme::SPACE_6))
-            .text_size(size(theme::TEXT_XS))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color(theme::MUTED))
-            .child(text)
-    };
-    let section = |first: bool| {
-        div()
-            .pt(size(theme::SPACE_12))
-            .px(size(theme::SPACE_14))
-            .pb(size(theme::SPACE_10))
-            .when(!first, |d| {
-                d.border_t_1().border_color(color(theme::BORDER_STRONG))
-            })
-    };
-    let env_row = |glyph: IconName, name: String, detail: String| {
-        div()
-            .h(size(theme::ROW_HEIGHT))
-            .flex()
-            .items_center()
-            .gap(size(theme::SPACE_8))
-            .whitespace_nowrap()
-            .child(icon(glyph, theme::BRANCH_ICON_SIZE, theme::MUTED))
-            .child(
-                div()
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(name),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(mono.clone())
-                    .text_size(size(theme::TEXT_SM))
-                    .text_color(color(theme::MUTED))
-                    .child(detail),
-            )
-    };
-    let value_row = |label: &'static str, note: Option<String>, value: String| {
-        div()
-            .h(size(theme::ROW_HEIGHT_COMPACT + theme::SPACE_2))
-            .flex()
-            .items_center()
-            .gap(size(theme::SPACE_8))
-            .child(div().flex_1().child(label))
-            .children(note.map(|n| {
-                div()
-                    .text_size(size(theme::TEXT_SM))
-                    .text_color(color(theme::MUTED))
-                    .child(n)
-            }))
-            .child(
-                div()
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(value),
-            )
-    };
-    let compact_id = info.id.clone();
-    let compact_now = (coris_agent::context_fill(&info.usage).is_some()
-        && !info.read_only
-        && !info.state.is_live_turn()
-        && info.commands.iter().any(|c| c.name == "compact"))
-    .then(|| {
-        div()
-            .id("usage-compact-now")
-            .aria_label("Compact now")
-            .mt(size(theme::SPACE_6))
-            .cursor_pointer()
-            .text_color(color(theme::PRIMARY))
-            .child("Compact now")
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.run_session_item(&compact_id, crate::session_menu::Item::Compact, window, cx)
-            }))
-            .test_support()
-    });
-    let popover = open.then(|| {
-        let folder = info
-            .folder
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let dir = info.workdir.dir().display().to_string();
-        let dir = match std::env::var("HOME") {
-            Ok(home) if !home.is_empty() && dir.starts_with(&home) => {
-                format!("~{}", &dir[home.len()..])
-            }
-            _ => dir,
-        };
-        let mut env = section(true).child(heading("ENVIRONMENT")).child(env_row(
-            IconName::Folder,
-            folder,
-            dir,
-        ));
-        if let coris_agent::SessionWorkdir::Worktree { branch, base, .. } = &info.workdir {
-            env = env.child(env_row(
-                IconName::GitBranch,
-                branch.clone(),
-                format!("from {base} \u{b7} own worktree"),
-            ));
-        }
-        let usage = &info.usage;
-        let context = usage.context.map(|(used, window)| {
-            let share = if window == 0 {
-                0.
-            } else {
-                (used as f32 / window as f32).min(1.)
-            };
-            section(false)
-                .child(heading("CONTEXT"))
-                .child(
-                    div()
-                        .mb(size(theme::SPACE_8))
-                        .flex()
-                        .items_baseline()
-                        .gap(size(theme::SPACE_6))
-                        .child(
-                            div()
-                                .id("usage-context")
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(theme::FOREGROUND_BRIGHT))
-                                .child(format!("About {} tokens", compact_tokens(used)))
-                                .test_support(),
-                        )
-                        .child(
-                            div()
-                                .text_size(size(theme::TEXT_SM))
-                                .text_color(color(theme::MUTED))
-                                .child(format!(
-                                    "of {} \u{b7} {}%",
-                                    compact_tokens(window),
-                                    (share * 100.).round()
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .h(size(theme::USAGE_BAR_HEIGHT))
-                        .rounded(size(theme::USAGE_BAR_HEIGHT / 2.))
-                        .overflow_hidden()
-                        .bg(color(theme::SUNKEN))
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui_kit::relative(share))
-                                .bg(color(theme::PRIMARY)),
-                        ),
-                )
-                .child({
-                    let session = info.id.clone();
-                    div()
-                        .id("usage-context-details")
-                        .mt(size(theme::SPACE_8))
-                        .cursor_pointer()
-                        .text_size(size(theme::TEXT_SM))
-                        .text_color(color(theme::PRIMARY))
-                        .child("Context details\u{2026}")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.agents.update(cx, |a, cx| a.open_context(&session, cx));
-                        }))
-                        .test_support()
-                })
-                .children(compact_now)
-        });
-        let spent = (usage.tokens.is_some() || usage.cost.is_some()).then(|| {
-            let mut s = section(false).child(heading("USAGE \u{b7} THIS SESSION"));
-            if let Some((input, output)) = usage.tokens {
-                s = s
-                    .child(value_row("Input tokens", None, compact_tokens(input)))
-                    .child(value_row("Output tokens", None, compact_tokens(output)));
-            }
-            // What the agent also reports of the session's turns.
-            if let Some(total) = usage.session_tokens {
-                for (label, value) in [
-                    ("Cache read", total.cache_read),
-                    ("Cache write", total.cache_write),
-                    ("Thought tokens", total.thought),
-                ] {
-                    if let Some(n) = value {
-                        s = s.child(value_row(label, None, compact_tokens(n)));
-                    }
-                }
-            }
-            if let Some(cost) = &usage.cost {
-                s = s.child(value_row(
-                    "Cost",
-                    Some(format!("reported by {}", info.agent_name)),
-                    cost.clone(),
-                ));
-            }
-            s
-        });
-        deferred(
-            div()
-                .id("usage-popover")
-                .absolute()
-                .right_0()
-                .top(size(theme::USAGE_TOP))
-                .w(size(theme::USAGE_WIDTH))
-                .flex()
-                .flex_col()
-                .rounded(size(theme::RADIUS_POPOVER))
-                .border_1()
-                .border_color(color(theme::BORDER_STRONG))
-                .bg(color(theme::ELEVATED))
-                .shadow_lg()
-                .occlude()
-                .text_size(size(theme::TEXT_BASE))
-                .text_color(color(theme::FOREGROUND))
-                .child(env)
-                .children(context)
-                .children(spent)
-                .test_support(),
-        )
-    });
-    div()
-        .relative()
-        .flex()
-        .child(
-            div()
-                .id("session-usage")
-                .w(size(theme::USAGE_BUTTON_WIDTH))
-                .h(size(theme::USAGE_BUTTON_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(size(theme::RADIUS_ICON_BUTTON))
-                .cursor_pointer()
-                .when(open, |b| b.bg(color(theme::ELEVATED)))
-                .hover(|b| b.bg(color(theme::ELEVATED)))
-                .child(icon(
-                    IconName::Gauge,
-                    theme::ICON_SIZE_SMALL,
-                    if open {
-                        theme::FOREGROUND_BRIGHT
-                    } else {
-                        theme::MUTED
-                    },
-                ))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.toggle_composer_menu(&toggle, composer::ComposerMenu::Usage, cx)
-                }))
-                .test_support(),
-        )
-        .children(popover)
         .into_any_element()
 }
 
@@ -2346,13 +2047,16 @@ fn entry_element(
                 .items_end()
                 .gap(size(theme::SPACE_4))
                 .child(
+                    // As wide as its text, at most 85% of the column (`048`).
                     div()
-                        .w_full()
+                        .id(eid("user-bubble", ix))
+                        .max_w(gpui_kit::relative(theme::USER_BUBBLE_MAX_SHARE))
                         .py(size(theme::SPACE_10))
                         .px(size(theme::SPACE_14))
                         .rounded(size(theme::RADIUS_INPUT))
                         .bg(color(theme::SELECTED))
                         .text_size(size(font))
+                        .line_height(size(line_height))
                         .when(sending, |b| b.opacity(theme::OPACITY_SENDING))
                         .children(message.quotes.iter().enumerate().map(|(q, quote)| {
                             div()
@@ -2372,7 +2076,8 @@ fn entry_element(
                                 .child(att.name.clone())
                                 .test_support()
                         }))
-                        .child(user_text(ix, &message.text, item.expanded, shell, sid)),
+                        .child(user_text(ix, &message.text, item.expanded, shell, sid))
+                        .test_support(),
                 )
                 .children(tools)
                 .when(sending, |b| {
@@ -2627,9 +2332,11 @@ fn user_text(
     let selectable =
         |id: &'static str, text: String| gpui_kit::base::SelectableText::new(eid(id, ix), text);
     // Characters on a line of the bubble, for counting wrapped lines: its
-    // text width at the widest column over half the font size, a fair
-    // average for Inter.
-    const COLUMNS: usize = ((theme::CHAT_MAX_WIDTH - 2. * (theme::SPACE_24 + theme::SPACE_14))
+    // widest text width (85% of the widest column, less its padding) over
+    // half the font size, a fair average for Inter.
+    const COLUMNS: usize = (((theme::CHAT_MAX_WIDTH - 2. * theme::SPACE_24)
+        * theme::USER_BUBBLE_MAX_SHARE
+        - 2. * theme::SPACE_14)
         / (theme::TEXT_MESSAGE / 2.)) as usize;
     let Some(folded) = coris_agent::collapse(text, COLUMNS) else {
         return div()

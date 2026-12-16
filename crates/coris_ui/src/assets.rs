@@ -37,7 +37,10 @@ gpui_kit::assets::icon_assets!(
         GitCompare,
         Sparkles,
         ChevronsUpDown,
-        ChevronsDownUp
+        ChevronsDownUp,
+        MessageSquare,
+        Terminal,
+        Shield
     ]
 );
 

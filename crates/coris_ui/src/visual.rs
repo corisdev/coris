@@ -494,13 +494,13 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.run_until_parked();
             waited += 1;
         }
-        // `chat=model`, `chat=mode` and `chat=usage` open that popup; the
-        // usage shown is the design's sample, as the demo reports none.
+        // `chat=model`, `chat=mode` and `chat=context` open that popup; the
+        // context shown is the agent fixture's, as the demo reports none.
         // `chat=history` opens the session history.
         let popup = match query {
             "model" => Some(crate::composer::ComposerMenu::Model),
             "mode" => Some(crate::composer::ComposerMenu::Mode),
-            "usage" => Some(crate::composer::ComposerMenu::Usage),
+            "context" => Some(crate::composer::ComposerMenu::Context),
             "more" => Some(crate::composer::ComposerMenu::Session),
             _ => None,
         };
@@ -523,17 +523,22 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                 })
             });
         }
-        if query == "usage" {
+        if query == "context" {
+            let report = coris_agent::context_report(include_str!(
+                "../../coris_agent/tests/fixtures/context.md"
+            ))
+            .ok();
             cx.update(|cx| {
                 agents.update(cx, |a, _| {
                     if let Some(s) = a.session_mut(&id) {
-                        s.info.usage = coris_agent::SessionUsage {
-                            context: Some((29_000, 200_000)),
-                            tokens: Some((184_000, 12_000)),
-                            cost: Some("$0.84".into()),
-                            spent: Some((84, "USD".into())),
-                            ..Default::default()
-                        };
+                        s.info.usage.context = Some((48_200, 200_000));
+                        s.context = Some(crate::agent_sessions::ContextState {
+                            open: vec![crate::agent_sessions::ContextGroup::Mcp],
+                            loading: false,
+                            busy: false,
+                            result: report.map(crate::agent_sessions::ContextResult::Report),
+                            at: Some(0),
+                        });
                     }
                 })
             });
