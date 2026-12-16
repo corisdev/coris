@@ -5,6 +5,11 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.5] - 2026-12-16
+
+### Tests
+
+- **agent:** Wait for the fork delete after closing a side chat (029) ([`1798bb9`](https://github.com/corisdev/coris/commit/1798bb99ddf16d822a6cd826bc972cf69bbdb643))
 ## [0.1.0-alpha.4] - 2026-12-16
 
 ### Features
