@@ -6,7 +6,7 @@ A release the app can install holds all of these, named for its version `V` (no 
 |---|---|
 | `coris-V-macos-aarch64.zip`, `coris-V-macos-x86_64.zip` | macOS app update (a zip of `Coris.app`, made by `ditto -c -k --keepParent`) |
 | `coris-V-linux-x86_64.AppImage` | Linux AppImage update |
-| `coris-V-linux-x86_64.tar.gz`, `coris_V_linux_x86_64.deb`, `coris-V-linux-x86_64.rpm` | downloads by hand; never fetched by the app |
+| `coris-V-linux-x86_64.tar.gz`, `coris-V-linux-x86_64.deb`, `coris-V-linux-x86_64.rpm` | downloads by hand; never fetched by the app |
 | `SHA256SUMS.txt` | one line per asset above (`<64 hex>␣␣<name>`), made by `shasum -a 256` |
 | `SHA256SUMS.txt.minisig` | minisign signature of `SHA256SUMS.txt`; trusted comment exactly `coris vV` |
 

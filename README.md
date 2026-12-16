@@ -57,17 +57,36 @@ Security → App Management** and restart it.
 
 ### Linux
 
-Download `coris-<version>-linux-x86_64.AppImage`, make it executable and run
-it; it updates itself and does not need `libfuse2`:
+Coris runs on Ubuntu 24.04 and later, Debian 13 and later, Fedora 40 and
+later, and other x86_64 distributions with glibc 2.39 or newer.
+
+On Debian, Ubuntu or Fedora, install the package. It adds Coris to the
+application menu with its logo, puts `coris` on your `PATH` and pulls in the
+libraries it needs:
+
+```sh
+# Debian, Ubuntu
+sudo apt install ./coris-<version>-linux-x86_64.deb
+# Fedora
+sudo dnf install ./coris-<version>-linux-x86_64.rpm
+```
+
+A package does not update itself: Coris tells you when a new version is out,
+and you install the newer file the same way. If you copied the launcher files
+of the tarball into `~/.local` before, remove them so the menu shows the
+package's entry.
+
+Or download `coris-<version>-linux-x86_64.AppImage`, make it executable and
+run it; it updates itself and does not need `libfuse2`:
 
 ```sh
 chmod +x coris-<version>-linux-x86_64.AppImage
 ./coris-<version>-linux-x86_64.AppImage
 ```
 
-Or download `coris-<version>-linux-x86_64.tar.gz`, unpack it and run
-`./coris`. The tarball does not update itself: Coris tells you when a new
-version is out.
+On another distribution, download `coris-<version>-linux-x86_64.tar.gz`,
+unpack it and run `./coris`. The tarball does not update itself: Coris tells
+you when a new version is out.
 
 To list Coris in the launcher with its name and logo, copy three files from
 the unpacked folder (`~/.local/bin` must be on your `PATH`):
