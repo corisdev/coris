@@ -26,9 +26,7 @@ use coris_git::{
     SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1030,14 +1028,14 @@ impl GitPanel {
             }
         }
         if outcome.conflicts {
-            window.push_notification(
-                Notification::warning(if op.is_stash_op() {
-                    "Stash applied with conflicts. Resolve them in Merge Changes; the stash was \
-                     kept."
+            crate::toast::show(
+                crate::toast::Toast::note(if op.is_stash_op() {
+                    "Stash applied with conflicts"
                 } else {
-                    "Changes migrated with conflicts. Resolve them in Merge Changes; the stash \
-                     was kept."
-                }),
+                    "Changes migrated with conflicts"
+                })
+                .detail("Resolve them in Merge Changes; the stash was kept."),
+                window,
                 cx,
             );
         }
@@ -1108,6 +1106,7 @@ impl GitPanel {
         let branch = name.clone();
         dialog::destructive(
             dialog::Destructive {
+                typed: None,
                 title: format!("{name} is not fully merged. Delete it anyway?").into(),
                 names: Vec::new(),
                 consequence: "Its commits that no other branch holds can be lost.".into(),
@@ -1404,6 +1403,7 @@ impl GitPanel {
         });
         dialog::destructive(
             Destructive {
+                typed: None,
                 title: "Discard changes in 1 file?".into(),
                 names: vec![name.into()],
                 consequence: "goes back to the last commit. This can't be undone.".into(),
@@ -1447,6 +1447,7 @@ impl GitPanel {
         });
         dialog::destructive(
             Destructive {
+                typed: None,
                 title: format!("Discard changes in {count} {files}?").into(),
                 names,
                 consequence:

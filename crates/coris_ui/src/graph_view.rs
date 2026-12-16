@@ -18,9 +18,7 @@ use coris_git::{
 };
 use coris_settings::{GraphBranches, GraphSettings};
 use gpui_kit::AppContext as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1439,6 +1437,7 @@ fn confirm_hard_reset(
             let files = if count == 1 { "file" } else { "files" };
             dialog::destructive(
                 dialog::Destructive {
+                    typed: None,
                     title: format!("Discard local changes to {count} {files}?").into(),
                     names: Vec::new(),
                     consequence: "This can\u{2019}t be undone. Untracked files are kept.".into(),
@@ -1759,8 +1758,9 @@ impl Shell {
             None => {
                 self.graph
                     .update(cx, |graph, _| graph.pending_reveal = None);
-                window.push_notification(
-                    Notification::warning(format!("{} is not in the graph", reveal.name)),
+                crate::toast::show(
+                    crate::toast::Toast::note(format!("{} is not in the graph", reveal.name)),
+                    window,
                     cx,
                 );
             }
@@ -1922,6 +1922,7 @@ impl Shell {
         let git = self.git.clone();
         dialog::destructive(
             dialog::Destructive {
+                typed: None,
                 title: format!("Drop {short_id} from {branch}?").into(),
                 names: vec![summary],
                 consequence: "The commits after it are rewritten without it.".into(),
@@ -1998,6 +1999,7 @@ impl Shell {
         let shell = cx.entity();
         dialog::destructive(
             dialog::Destructive {
+                typed: None,
                 title: format!("Delete branch {name}?").into(),
                 names: Vec::new(),
                 consequence: "The branch on the remote is kept.".into(),
@@ -2119,6 +2121,7 @@ impl Shell {
         let title = format!("Drop {}?", stash.name());
         dialog::destructive(
             dialog::Destructive {
+                typed: None,
                 title: title.into(),
                 names: vec![message.into()],
                 consequence: "The stash is deleted. This can\u{2019}t be undone from Coris.".into(),

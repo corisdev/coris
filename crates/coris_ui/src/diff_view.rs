@@ -976,6 +976,7 @@ impl Shell {
             HunkOp::Stage | HunkOp::Unstage => run(window, cx),
             HunkOp::Discard => dialog::destructive(
                 Destructive {
+                    typed: None,
                     title: format!("Discard this change in {name}?").into(),
                     names: Vec::new(),
                     consequence: "This can't be undone.".into(),

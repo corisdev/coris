@@ -12,9 +12,7 @@ use coris_agent::permissions::{
     always_rules, may_loosen,
 };
 use coris_settings::{Scope, SettingsScope};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -224,8 +222,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Err(e) = self.state.set_trusted(&root, trusted) {
-            window.push_notification(
-                Notification::warning(format!("Could not save the trusted folder: {e}")),
+            crate::toast::show(
+                crate::toast::Toast::error(format!("Could not save the trusted folder: {e}")),
+                window,
                 cx,
             );
             return;
@@ -306,8 +305,9 @@ impl Shell {
             .settings
             .write(Scope::User, "permissions.rules", Value::Array(rules));
         if let Err(error) = result {
-            window.push_notification(
-                Notification::warning(format!("Could not save the rule: {error}")),
+            crate::toast::show(
+                crate::toast::Toast::error(format!("Could not save the rule: {error}")),
+                window,
                 cx,
             );
         }

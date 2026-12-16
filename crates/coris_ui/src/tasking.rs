@@ -17,9 +17,7 @@ use coris_project::tasks::{
 };
 use coris_terminal::{ExitState, TerminalId};
 use coris_workspace::{CachedTask, CachedTasks, Layout, PinnedTask};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, Window};
 
 use crate::agent_sessions::SessionView;
@@ -496,10 +494,11 @@ impl Shell {
                         } else {
                             relative.display().to_string()
                         };
-                        window.push_notification(
-                            Notification::warning(format!(
+                        crate::toast::show(
+                            crate::toast::Toast::note(format!(
                                 "{shown} is not in the session\u{2019}s worktree"
                             )),
+                            window,
                             cx,
                         );
                         return;
@@ -791,7 +790,9 @@ impl Shell {
                         self.select_doc(id, window, cx);
                         self.record_place(cx);
                     }
-                    Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+                    Err(e) => {
+                        crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx)
+                    }
                 }
             }
             MenuItem::Pin => {

@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use coris_terminal::{ExitState, ShellProbe, SpawnCommand, TerminalId, resolve_shell};
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
@@ -239,7 +237,7 @@ impl Shell {
         let pane = match TerminalPane::start(&factory, command, window, cx) {
             Ok(pane) => pane,
             Err(e) => {
-                window.push_notification(Notification::warning(e.to_string()), cx);
+                crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx);
                 cx.notify();
                 return None;
             }

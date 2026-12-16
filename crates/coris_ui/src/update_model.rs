@@ -420,6 +420,7 @@ impl UpdateModel {
         let url = offer.page_url.clone();
         Some(Banner {
             id: "banner-update-available",
+            place: crate::banner::Place::Window,
             text: format!("Coris {} is available", offer.version),
             tone: Tone::Info,
             action: Some((

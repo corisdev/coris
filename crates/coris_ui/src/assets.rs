@@ -49,7 +49,9 @@ gpui_kit::assets::icon_assets!(
         ListFilter,
         CopyMinus,
         Wrench,
-        Clock
+        Clock,
+        OctagonAlert,
+        CircleQuestionMark
     ]
 );
 

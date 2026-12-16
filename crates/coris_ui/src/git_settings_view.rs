@@ -347,6 +347,7 @@ impl Shell {
         let remote = name.clone();
         dialog::destructive(
             dialog::Destructive {
+                typed: None,
                 title: format!("Delete remote {name}?").into(),
                 names: Vec::new(),
                 consequence: "Its remote-tracking branches are deleted too. The repository on \

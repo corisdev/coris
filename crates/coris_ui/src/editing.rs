@@ -8,8 +8,6 @@ use coris_project::media::MediaKind;
 use coris_settings::EditorSettings;
 use coris_workspace::groups::Groups;
 use coris_workspace::{Layout, OpenTab};
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Context, Focusable as _, KeyBinding, Window, actions};
 
 use crate::dialog::{self, SaveChanges};
@@ -94,8 +92,9 @@ impl Shell {
             serde_json::Value::Bool(wrap),
         );
         if let Err(error) = written {
-            window.push_notification(
-                Notification::warning(format!("Could not save Word Wrap: {error}")),
+            crate::toast::show(
+                crate::toast::Toast::error(format!("Could not save Word Wrap: {error}")),
+                window,
                 cx,
             );
             return;
@@ -122,7 +121,7 @@ impl Shell {
                 let id = self.doc_here(id, &open, window, cx);
                 self.select_doc(id, window, cx)
             }
-            Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+            Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
         }
     }
 

@@ -3927,7 +3927,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::component::WindowExt as _;
         let result = self.agents.update(cx, |a, cx| {
             if let Some(s) = a.session_mut(id) {
                 s.info.agent_session_id = None;
@@ -3935,10 +3934,7 @@ impl Shell {
             a.reconnect(id, true, cx)
         });
         if let Err(message) = result {
-            window.push_notification(
-                gpui_kit::component::notification::Notification::warning(message),
-                cx,
-            );
+            crate::toast::show(crate::toast::Toast::error(message), window, cx);
         }
     }
 
@@ -3983,7 +3979,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::component::WindowExt as _;
         let current = |shell: &Shell, cx: &App, p: &Path| -> Option<String> {
             let editors = shell.editors.read(cx);
             match editors.find(p).and_then(|d| editors.text(d, cx)) {
@@ -4030,11 +4025,12 @@ impl Shell {
                         None => std::fs::write(&p, &text).map_err(|e| e.to_string()),
                     };
                     if let Err(e) = written {
-                        window.push_notification(
-                            gpui_kit::component::notification::Notification::warning(format!(
+                        crate::toast::show(
+                            crate::toast::Toast::error(format!(
                                 "Could not write {}: {e}",
                                 p.display()
                             )),
+                            window,
                             cx,
                         );
                     }
@@ -4042,10 +4038,9 @@ impl Shell {
                 Ok(None) => {
                     let _ = std::fs::remove_file(&p);
                 }
-                Err(no) => window.push_notification(
-                    gpui_kit::component::notification::Notification::warning(no.to_string()),
-                    cx,
-                ),
+                Err(no) => {
+                    crate::toast::show(crate::toast::Toast::error(no.to_string()), window, cx)
+                }
             }
         }
         self.agents.update(cx, |a, cx| {

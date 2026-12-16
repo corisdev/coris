@@ -1867,6 +1867,7 @@ impl Shell {
         let (id, mode) = (id.clone(), mode.to_owned());
         crate::dialog::destructive(
             crate::dialog::Destructive {
+                typed: None,
                 title: format!("Switch to {name}?").into(),
                 names: Vec::new(),
                 consequence: "The agent will act without asking you first.".into(),

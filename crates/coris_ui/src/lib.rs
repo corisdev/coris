@@ -66,6 +66,7 @@ mod terminals;
 mod theme;
 mod title_bar;
 mod title_menu;
+mod toast;
 mod update_model;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
 pub mod visual;
@@ -87,8 +88,6 @@ use coris_settings::SettingsStore;
 use coris_workspace::{StateStore, WindowMode, WindowPlacement, Workspace};
 use futures::StreamExt as _;
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -223,6 +222,10 @@ pub fn run(path: Option<PathBuf>, after_update: bool) {
 
 /// Points the component library's theme at the design tokens, so the parts
 /// it draws (the composer's input) match the rest of the window.
+/// Where the toasts are drawn: above the component library's dialog layers,
+/// which start at 10 and take one more for each open dialog.
+const TOAST_PRIORITY: usize = 100;
+
 fn apply_theme(cx: &mut App) {
     syntax::register_languages();
     Theme::change(ThemeMode::Dark, None, cx);
@@ -239,6 +242,7 @@ fn apply_theme(cx: &mut App) {
         t.selection = color(theme::SELECTED).into();
         t.title_bar = color(theme::PANEL).into();
         t.title_bar_border = color(theme::BORDER).into();
+        t.overlay = gpui_kit::hsla(0., 0., 0., theme::OVERLAY_OPACITY);
         t.highlight_theme = syntax::one_dark_pro();
     });
 }
@@ -473,6 +477,9 @@ pub struct Shell {
     right_width: f32,
     /// The sidebar whose border is being dragged, and its width before.
     panel_drag: Option<(panels::Side, f32)>,
+    /// Sessions whose permission dialog waits for the open dialog to close,
+    /// oldest first (`013` FR-008c).
+    waiting_permissions: std::collections::VecDeque<coris_agent::SessionId>,
     right_hidden: bool,
     /// The Keymap page and `keymap.json` (`017`).
     keymap: keymap_view::KeymapPage,
@@ -554,7 +561,7 @@ impl Shell {
                 }
                 EditorsEvent::Edited(id) => this.blame_edited(*id, cx),
                 EditorsEvent::Notice(message) => {
-                    window.push_notification(Notification::warning(message.clone()), cx)
+                    crate::toast::show(crate::toast::Toast::note(message.clone()), window, cx)
                 }
             },
         )
@@ -642,6 +649,7 @@ impl Shell {
             sessions_width: coris_workspace::SESSIONS_PANEL.default,
             right_width: coris_workspace::RIGHT_PANEL.default,
             panel_drag: None,
+            waiting_permissions: Default::default(),
             right_hidden: false,
             keymap: keymap_view::KeymapPage::default(),
             general: general_view::GeneralPage::default(),
@@ -1234,6 +1242,27 @@ impl Render for Shell {
             }))
             .children(self.picker_overlay(cx))
             .children(self.palette_overlay(cx))
+            .child(self.toast_layer(window, cx))
+    }
+}
+
+impl Shell {
+    /// The window's toasts (`013`): bottom right, above the right sidebar's
+    /// icon bar, or above the status bar when the sidebar is closed. Drawn
+    /// last, above dialogs too, so a toast can be read while one is open.
+    fn toast_layer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut bottom = theme::STATUS_BAR_HEIGHT + theme::SPACE_12;
+        if self.right_shown(cx) {
+            bottom += theme::SIDEBAR_ICON_BAR_HEIGHT;
+        }
+        gpui_kit::deferred(
+            div()
+                .absolute()
+                .right(size(theme::SPACE_16))
+                .bottom(size(bottom))
+                .child(toast::stack(window, cx)),
+        )
+        .with_priority(TOAST_PRIORITY)
     }
 }
 

@@ -8,9 +8,7 @@ use std::rc::Rc;
 
 use coris_agent::{OutgoingMessage, SessionId, SessionInfo};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, InteractiveElement as _,
@@ -241,7 +239,7 @@ impl Shell {
                     agents.send_message(&id, message, false, cx)
                 });
                 if let Err(message) = result {
-                    window.push_notification(Notification::warning(message), cx);
+                    crate::toast::show(crate::toast::Toast::error(message), window, cx);
                 }
             }
             Item::Archive => {
@@ -319,7 +317,7 @@ impl Shell {
                 cx.update(|window, cx| {
                     if let Err(e) = written {
                         let text = format!("Could not write {}: {e}", path.display());
-                        window.push_notification(Notification::warning(text), cx);
+                        crate::toast::show(crate::toast::Toast::error(text), window, cx);
                     }
                 })
                 .ok();
@@ -352,6 +350,7 @@ impl Shell {
         });
         dialog::destructive(
             Destructive {
+                typed: None,
                 title: "Clear this conversation?".into(),
                 names: Vec::new(),
                 consequence: format!(

@@ -534,6 +534,7 @@ impl crate::Shell {
         let main = main.clone();
         crate::dialog::destructive(
             crate::dialog::Destructive {
+                typed: None,
                 title: "Close the side chat?".into(),
                 names: Vec::new(),
                 consequence: "Its answers are deleted.".into(),

@@ -2,8 +2,13 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission>|toasts|banners]
 //! ```
+//!
+//! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
+//! and `toasts` shows the three toasts of `Notifications.dc.html`, with the
+//! design's sample content (`013`). `banners` ignores the folder: a 400 wide
+//! column with a window, a region and a panel banner.
 //!
 //! `welcome` ignores the folder: no workspace, with the sample rows of
 //! `009` R9.
@@ -31,6 +36,9 @@ use crate::{
 /// sidebar and writes the frame to `out`. Must run on the main thread.
 pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let (view, query) = view.split_once('=').unwrap_or((view, ""));
+    if view == "banners" {
+        return banners(out);
+    }
     let right = match view {
         "search" => RightTab::Search,
         "changes" => RightTab::Changes,
@@ -679,7 +687,50 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             }
         }
     }
-    for _ in 0..20 {
+    if view == "dialog" {
+        cx.update_window(window.into(), |_, window, cx| {
+            sample_dialog(query, window, cx)
+        })
+        .expect("the window is open");
+        // `error-open` shows git's output: a press on Details.
+        if query == "error-open" {
+            cx.run_until_parked();
+            let at = cx
+                .update_window(window.into(), |_, window, _| {
+                    use gpui_kit::test::TestWindowExt as _;
+                    window.find("dialog-details").bounds().center()
+                })
+                .expect("the window is open");
+            cx.simulate_click(window.into(), at, gpui_kit::Modifiers::default());
+        }
+    }
+    if view == "toasts" {
+        use crate::toast::{Toast, show};
+        let nothing: crate::toast::Handler = std::rc::Rc::new(|_, _| {});
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.select_right(RightTab::Changes, cx);
+            });
+            for toast in [
+                Toast::error("Push failed")
+                    .detail("agent/refund \u{b7} remote rejected")
+                    .action("Details", nothing.clone()),
+                Toast::event(
+                    gpui_kit::assets::IconName::Bot,
+                    "Fix flaky cart test finished",
+                )
+                .detail("Codex \u{b7} web \u{b7} 2 files changed")
+                .action("Open", nothing.clone()),
+                Toast::done("Discarded 1 file").action("Undo", nothing.clone()),
+            ] {
+                show(toast, window, cx);
+            }
+        })
+        .expect("the window is open");
+    }
+    // A toast lives 5 s: the dialog and toast shots wait less than that.
+    let settle = if view == "toasts" { 5 } else { 20 };
+    for _ in 0..settle {
         cx.run_until_parked();
         cx.advance_clock(std::time::Duration::from_millis(100));
     }
@@ -687,5 +738,189 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .expect("the window is open");
     cx.run_until_parked();
     let image = cx.capture_screenshot(window.into()).expect("a screenshot");
-    image.save(&out).expect("the screenshot is written");
+    image.save(out).expect("the screenshot is written");
+}
+
+/// One dialog of `Dialogs.dc.html`, with the design's sample content.
+fn sample_dialog(name: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    use crate::dialog;
+    let nothing: dialog::Action = std::rc::Rc::new(|_, _| {});
+    match name {
+        "info" => dialog::info(
+            dialog::Info {
+                title: "Claude Code was updated".into(),
+                lines: vec![
+                    "Version 2.4 is installed. Sessions that are already running keep \
+                     the old version until you restart them."
+                        .into(),
+                ],
+                primary: ("Restart 2 sessions".into(), nothing),
+                later: Some("Later".into()),
+            },
+            window,
+            cx,
+        ),
+        "confirm" => dialog::confirm(
+            dialog::Confirm {
+                title: "Switch to main while an agent is running?".into(),
+                body: "The session \u{201c}Add refund endpoint\u{201d} is working on \
+                       agent/refund in this folder. Switching pauses it."
+                    .into(),
+                confirm: "Pause and switch".into(),
+                dont_ask: true,
+                on_confirm: std::rc::Rc::new(|_, _, _| {}),
+            },
+            window,
+            cx,
+        ),
+        // The design's own example (language servers) belongs to another
+        // spec; this is the warning that exists.
+        "warning" => dialog::trust_git("infra".into(), nothing, window, cx),
+        "destructive" => dialog::destructive(
+            dialog::Destructive {
+                title: "Discard changes in 3 files?".into(),
+                names: vec![
+                    "models.rs,".into(),
+                    "mod.rs".into(),
+                    "and Cargo.toml".into(),
+                ],
+                consequence: "go back to the last commit. This can\u{2019}t be undone.".into(),
+                confirm: "Discard 3 files".into(),
+                on_confirm: nothing,
+                typed: None,
+            },
+            window,
+            cx,
+        ),
+        "typed" => dialog::destructive(
+            dialog::Destructive {
+                title: "Delete worktree and branch?".into(),
+                names: Vec::new(),
+                consequence: "The worktree of \u{201c}Upgrade axum\u{201d} has 2 commits that \
+                              are not merged. They are deleted with the branch."
+                    .into(),
+                confirm: "Delete branch".into(),
+                on_confirm: nothing,
+                typed: Some("agent/axum-up".into()),
+            },
+            window,
+            cx,
+        ),
+        "error" | "error-open" => dialog::failure(
+            dialog::Failure {
+                title: "Push was rejected".into(),
+                message: "The remote has commits that agent/refund does not. Pull first, \
+                          then push again."
+                    .into(),
+                details: " ! [rejected]  agent/refund -> agent/refund\n   (non-fast-forward)\n\
+                          hint: Updates were rejected because the tip\n\
+                          hint: of your branch is behind its remote."
+                    .into(),
+                next: Some(("Pull and retry".into(), nothing)),
+            },
+            window,
+            cx,
+        ),
+        "unsaved" => dialog::save_changes(
+            dialog::SaveChanges {
+                title: "Save changes to orders.rs?".into(),
+                body: "You have unsaved edits in this tab. They are lost if you close it \
+                       without saving."
+                    .into(),
+                save: "Save".into(),
+                on_save: nothing.clone(),
+                on_discard: nothing,
+            },
+            window,
+            cx,
+        ),
+        "permission" => dialog::agent_permission(
+            dialog::AgentPermission {
+                title: "Codex wants to run a command".into(),
+                session: "Fix flaky cart test".into(),
+                folder: "web".into(),
+                detail: Some("cargo sqlx migrate run".into()),
+                on_open: nothing.clone(),
+                on_deny: Some(nothing.clone()),
+                on_allow: Some(nothing),
+            },
+            window,
+            cx,
+        ),
+        other => panic!("no dialog named {other}"),
+    }
+}
+
+/// One banner of each place of `Notifications.dc.html`, in a 400 wide
+/// column: region and panel banners have no state in the app yet (`013`).
+struct SampleBanners;
+
+impl gpui_kit::Render for SampleBanners {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _};
+
+        use crate::banner::{Banner, Place, Tone, render};
+        let banner = |id, place, tone, text: &str, action: &str| Banner {
+            place,
+            tone,
+            action: Some((action.into(), std::rc::Rc::new(|_, _| {}))),
+            dismiss: Some(std::rc::Rc::new(|_, _| {})),
+            ..Banner::warning(id, text.into())
+        };
+        gpui_kit::div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_8))
+            .bg(theme::color(theme::PANEL))
+            .child(render(&banner(
+                "banner-window",
+                Place::Window,
+                Tone::Info,
+                "Coris 0.2.0 is ready to install",
+                "Restart to update",
+            )))
+            .child(render(&banner(
+                "banner-region",
+                Place::Region,
+                Tone::Warning,
+                "This session\u{2019}s worktree was removed outside Coris",
+                "Recreate worktree",
+            )))
+            .child(render(&banner(
+                "banner-panel",
+                Place::Panel,
+                Tone::Warning,
+                "1 merge conflict",
+                "Resolve",
+            )))
+    }
+}
+
+fn banners(out: &Path) {
+    let mut cx = VisualTestAppContext::with_asset_source(
+        gpui_kit::platform::current_platform(false),
+        Arc::new(assets::Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Fonts::install(cx);
+        apply_theme(cx);
+    });
+    let window = cx
+        .open_offscreen_window(size(px(400.), px(160.)), |window, cx| {
+            let view = cx.new(|_| SampleBanners);
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .expect("an off-screen window");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, _| window.refresh())
+        .expect("the window is open");
+    cx.run_until_parked();
+    let image = cx.capture_screenshot(window.into()).expect("a screenshot");
+    image.save(out).expect("the screenshot is written");
 }

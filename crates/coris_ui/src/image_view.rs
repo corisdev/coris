@@ -568,11 +568,7 @@ impl Shell {
             .editors
             .update(cx, |e, cx| e.open_as_text(id, window, cx));
         if let Err(e) = opened {
-            use gpui_kit::component::WindowExt as _;
-            window.push_notification(
-                gpui_kit::component::notification::Notification::warning(e.to_string()),
-                cx,
-            );
+            crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx);
         }
     }
 

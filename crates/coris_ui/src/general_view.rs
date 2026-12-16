@@ -15,9 +15,7 @@ use coris_settings::{
 use coris_workspace::Workspace;
 use coris_workspace::updates::UpdateState;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _,
@@ -373,8 +371,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Err(error) = result {
-            window.push_notification(
-                Notification::warning(format!("Could not save the setting: {error}")),
+            crate::toast::show(
+                crate::toast::Toast::error(format!("Could not save the setting: {error}")),
+                window,
                 cx,
             );
         }

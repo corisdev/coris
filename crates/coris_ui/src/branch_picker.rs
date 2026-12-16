@@ -9,9 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{BranchChoice, StashRef, StashScope, is_valid_branch_name};
 use gpui_kit::AppContext as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, InteractiveElement as _,
@@ -584,8 +582,9 @@ impl Shell {
             let result = task.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(choices) => this.show_picker(repo, choices, start, window, cx),
-                Err(error) => window.push_notification(
-                    Notification::warning(format!("Could not list the branches: {error}")),
+                Err(error) => crate::toast::show(
+                    crate::toast::Toast::error(format!("Could not list the branches: {error}")),
+                    window,
                     cx,
                 ),
             })
