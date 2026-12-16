@@ -127,7 +127,7 @@ docs/ARCHITECTURE.md                   # commit graph: interactive rebase
 |---|---|---|---|
 | Messages | No message field; reword note "stops to edit the message" | A Message field under a reword row or a squash group; the note reads "uses the message below" | FR-004: no editor, the message comes from the screen (research R3). |
 | Legend | "`/` search" | Left out | Not in the spec's scope; the list is a few rows. |
-| "Oldest first ▾" chip | A dropdown | A static label | The order is git's todo order; newest-first would invert squash's "commit above". |
+| "Oldest first ▾" chip | A dropdown | A static label "Newest first" | See spec.md: drawn newest first since 2026-12-17; `coris_git` keeps git's todo order. |
 | Stopped state | Not drawn | Header line with the stop and its reason, Continue and Abort in the footer | US1.4 needs it; the design shows only preparation. |
 | Merges in range | Not drawn | A notice that merges are flattened | `--rebase-merges` is out of scope; git drops merges (research R1). |
 | Start | Always shown enabled | Disabled with a reason for local changes, nothing to rebase, a melding first row, all dropped, or an empty message | git would refuse or fail halfway; refusing earlier changes nothing. |

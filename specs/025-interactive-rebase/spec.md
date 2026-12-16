@@ -17,14 +17,14 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 ## Scope
 
 - `coris_git`: the commits that a rebase onto a given commit would replay, oldest first; running a rebase from a todo list of `pick`, `reword`, `edit`, `squash`, `fixup` and `drop` with the new order and messages, without opening an editor; abort; continue after an `edit` or a conflict.
-- `coris_ui`: the screen of the design: a list of the commits to replay, oldest first, each with an action, drag to reorder, the base commit as the last row, a notice that a force push will be needed when the branch is already published, a keyboard legend, Start Rebase and Abort.
+- `coris_ui`: the screen of the design: a list of the commits to replay, newest first as the Git Graph draws them, each with an action, drag to reorder, the base commit as the last row, a notice that a force push will be needed when the branch is already published, a keyboard legend, Start Rebase and Abort.
 
 ## User Scenarios & Testing
 
 ### User Story 1 - Reorder, squash and drop (Priority: P1)
 
-1. **Given** the menu entry on a commit, **When** the user picks it, **Then** the screen lists the commits between that commit and HEAD, oldest first, all set to `pick`, with the base commit as the last row.
-2. **Given** the list, **When** the user changes an action or drags a row, **Then** the list reflects it and Start Rebase stays enabled only while the first row is not `squash` or `fixup`.
+1. **Given** the menu entry on a commit, **When** the user picks it, **Then** the screen lists the commits between that commit and HEAD, newest first, all set to `pick`, with the base commit as the last row, under the oldest.
+2. **Given** the list, **When** the user changes an action or drags a row, **Then** the list reflects it and Start Rebase stays enabled only while the oldest row (the one above the base) is not `squash` or `fixup`: a melding row melds into the row below it.
 3. **Given** Start Rebase, **When** the rebase runs cleanly, **Then** the screen closes and the graph shows the new history.
 4. **Given** a conflict or an `edit`, **When** the rebase stops, **Then** the user sees which commit stopped, can resolve in the Changes tab, and continue or abort.
 
@@ -41,7 +41,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 |---|---|---|---|
 | Messages | No message field; reword note "stops to edit the message" | A Message field under a reword row or a squash group; the note reads "uses the message below" | FR-004: no editor, the message comes from the screen (research R3). |
 | Legend | "`/` search" | Left out | Not in the spec's scope; the list is a few rows. |
-| "Oldest first ▾" chip | A dropdown | A static label | The order is git's todo order; newest-first would invert squash's "commit above". |
+| "Oldest first ▾" chip | A dropdown | A static label "Newest first" | User feedback 2026-12-17: oldest first over a base drawn last read as a log, so squash on the top row was refused. The rows are drawn newest first, down to the base; `coris_git` keeps git's todo order, and squash and fixup read "melds into the commit below". Up and Down, Alt Up and Down and the drop line of a drag follow the screen. |
 | Stopped state | Not drawn | Header line with the stop and its reason, Continue and Abort in the footer | US1.4 needs it; the design shows only preparation. |
 | Merges in range | Not drawn | A notice that merges are flattened | `--rebase-merges` is out of scope; git drops merges (research R1). |
 | Start | Always shown enabled | Disabled with a reason for local changes, nothing to rebase, a melding first row, all dropped, or an empty message | git would refuse or fail halfway; refusing earlier changes nothing. |

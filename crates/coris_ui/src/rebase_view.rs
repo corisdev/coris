@@ -1,5 +1,5 @@
 //! The Interactive Rebase tab (`specs/025-interactive-rebase`): the commits
-//! a rebase onto a commit would replay, oldest first, each with an action,
+//! a rebase onto a commit would replay, newest first, each with an action,
 //! reordered by keyboard or drag, and the stop of a rebase in progress.
 //!
 //! The rules (cycle, groups, messages, what blocks Start) are
@@ -115,8 +115,8 @@ impl RebaseScreen {
         let mut screen = Self {
             repo,
             plan,
+            selected: todo.as_ref().map_or(0, newest),
             todo,
-            selected: 0,
             stage: Stage::Preparing,
             message_inputs: HashMap::new(),
             error: None,
@@ -269,7 +269,7 @@ impl RebaseScreen {
         };
         self.edit(cx, |todo, selected| {
             todo.reset(&plan);
-            *selected = 0;
+            *selected = newest(todo);
         });
     }
 
@@ -356,9 +356,10 @@ impl RebaseScreen {
             this.update(cx, |this, cx| {
                 match result {
                     Ok(plan) => {
-                        this.todo = Some(RebaseTodo::new(&plan));
+                        let todo = RebaseTodo::new(&plan);
+                        this.selected = newest(&todo);
+                        this.todo = Some(todo);
                         this.plan = Some(plan);
-                        this.selected = 0;
                         this.stage = Stage::Preparing;
                         this.message_inputs.clear();
                     }
@@ -396,17 +397,19 @@ impl RebaseScreen {
         if !self.focus.is_focused(window) || mods.control || mods.platform {
             return;
         }
+        // The rows are drawn newest first: up on the screen is later in the
+        // todo.
         match key {
             "up" if mods.alt => {
                 let at = self.selected;
-                self.edit(cx, |todo, selected| *selected = todo.move_up(at));
+                self.edit(cx, |todo, selected| *selected = todo.move_down(at));
             }
             "down" if mods.alt => {
                 let at = self.selected;
-                self.edit(cx, |todo, selected| *selected = todo.move_down(at));
+                self.edit(cx, |todo, selected| *selected = todo.move_up(at));
             }
-            "up" => self.select(self.selected.saturating_sub(1), cx),
-            "down" => self.select(self.selected + 1, cx),
+            "up" => self.select(self.selected + 1, cx),
+            "down" => self.select(self.selected.saturating_sub(1), cx),
             _ => {
                 let mut chars = key.chars();
                 let action = match (chars.next(), chars.next()) {
@@ -486,6 +489,11 @@ impl RebaseScreen {
 }
 
 // ── Drawing ─────────────────────────────────────────────────────────
+
+/// The row drawn first: the last of the todo.
+fn newest(todo: &RebaseTodo) -> usize {
+    todo.len().saturating_sub(1)
+}
 
 fn action_color(action: RebaseAction) -> u32 {
     match action {
@@ -774,7 +782,7 @@ impl RebaseScreen {
                 .child(
                     chip()
                         .h(size(theme::REBASE_HEADER_CHIP))
-                        .child("Oldest first")
+                        .child("Newest first")
                         .child(div().text_color(color(theme::MUTED)).child("\u{25be}")),
                 )
             })
@@ -943,9 +951,9 @@ impl RebaseScreen {
             .drag_over::<DraggedRebaseRow>(move |style, drag, _, _| {
                 let line = color(theme::PRIMARY);
                 if drag.index > i {
-                    style.border_t_2().border_color(line)
-                } else if drag.index < i {
                     style.border_b_2().border_color(line)
+                } else if drag.index < i {
+                    style.border_t_2().border_color(line)
                 } else {
                     style
                 }
@@ -1073,15 +1081,14 @@ impl RebaseScreen {
             .border_t_1()
             .border_color(color(theme::BORDER));
         if let (Some(plan), Some(todo)) = (&self.plan, &self.todo) {
+            // Newest first, as the Git Graph draws them, down to the base;
+            // a group's message is under its head, the group's last row.
             let groups = todo.groups();
-            for (i, entry) in todo.entries().iter().enumerate() {
+            for (i, entry) in todo.entries().iter().enumerate().rev() {
                 let commit = &plan.commits[entry.commit];
                 list = list.child(self.row(i, commit, entry.action, mono, cx));
-                let ends = groups
-                    .iter()
-                    .find(|g| g.members.last().copied().unwrap_or(g.head) == i);
-                if let Some(group) = ends
-                    && let Some(field) = self.message_field(todo.entries()[group.head].commit)
+                if groups.iter().any(|g| g.head == i)
+                    && let Some(field) = self.message_field(entry.commit)
                 {
                     list = list.child(field);
                 }
@@ -1658,7 +1665,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_menu_opens_the_tab_oldest_first_with_the_base_last(cx: &mut TestAppContext) {
+    fn the_menu_opens_the_tab_newest_first_with_the_base_last(cx: &mut TestAppContext) {
         let o = open_rebase(cx, topic, "base");
         assert!(present(cx, o.window, "rebase"));
         assert!(present(cx, o.window, "center-tab-Rebase"));
@@ -1667,6 +1674,18 @@ mod tests {
             assert_eq!(label(cx, o.window, &format!("rebase-action-{i}")), "pick");
         }
         assert!(present(cx, o.window, "rebase-base"));
+        // Drawn as the Git Graph: the newest on top, the base under the oldest.
+        let tops = with(cx, o.window, |window, _| {
+            [
+                "rebase-row-2",
+                "rebase-row-1",
+                "rebase-row-0",
+                "rebase-base",
+            ]
+            .map(|id| window.find(id).bounds().top())
+        });
+        assert!(tops.is_sorted(), "{tops:?}");
+        assert_eq!(read(cx, &o, |s, _| s.selected), 2, "the top row");
         assert!(!present(cx, o.window, "rebase-published"), "nothing pushed");
         assert_eq!(
             label(cx, o.window, "status-rebase"),
@@ -1710,11 +1729,12 @@ mod tests {
         assert!(!present(cx, o.window, "rebase-problem"));
         assert!(read(cx, &o, |s, cx| s.can_start(cx)));
 
+        // Up on the screen is later in the todo.
         click(cx, o.window, "rebase-row-0");
-        press(cx, &o, "alt-down");
+        press(cx, &o, "alt-up");
         assert_eq!(summaries(cx, &o), ["Add two", "Add one", "Add three"]);
         assert_eq!(read(cx, &o, |s, _| s.selected), 1);
-        press(cx, &o, "down");
+        press(cx, &o, "up");
         press(cx, &o, "d");
         assert_eq!(label(cx, o.window, "rebase-action-2"), "drop");
         assert_eq!(
@@ -1783,6 +1803,26 @@ mod tests {
         with(cx, o.window, |_, _| ());
         assert!(present(cx, o.window, "rebase-problem"));
         assert!(!read(cx, &o, |s, cx| s.can_start(cx)));
+    }
+
+    /// The top row is the newest commit: squash melds it into the row
+    /// below, whose message field takes both messages.
+    #[gpui_kit::test]
+    fn squash_on_the_top_row_melds_it_into_the_row_below(cx: &mut TestAppContext) {
+        let o = open_rebase(cx, topic, "base");
+        press(cx, &o, "s");
+        assert_eq!(label(cx, o.window, "rebase-action-2"), "squash");
+        assert!(!present(cx, o.window, "rebase-problem"));
+        let (row, field) = with(cx, o.window, |window, _| {
+            (
+                window.find("rebase-row-1").bounds(),
+                window.find("rebase-message-1").bounds(),
+            )
+        });
+        assert!(row.bottom() <= field.top(), "the message is under its row");
+        click(cx, o.window, "rebase-start");
+        trust(cx, &o);
+        assert_eq!(subjects(&o), ["Add one", "Add two"]);
     }
 
     #[gpui_kit::test]
