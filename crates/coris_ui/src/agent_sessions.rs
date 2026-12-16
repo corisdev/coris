@@ -5568,6 +5568,27 @@ pub(crate) mod window_tests {
     }
 
     #[gpui_kit::test]
+    fn shell_keys_work_after_leaving_a_session_whose_composer_had_focus(cx: &mut TestAppContext) {
+        let o = open_with(cx, streaming(), "", |_| {});
+        let first = start(cx, &o, "one");
+        wait_idle(cx, &o, &first);
+        let second = start(cx, &o, "two");
+        wait_idle(cx, &o, &second);
+        focus_composer(cx, &o, &second);
+        // The composer that holds the focus is no longer drawn.
+        click(cx, o.window, &format!("session-{}", first.0));
+        assert_eq!(selected(cx, &o), first);
+        cx.run_until_parked();
+        with(cx, o.window, |w, cx| w.press("ctrl-`", cx));
+        cx.run_until_parked();
+        let shell = o.shell.clone();
+        assert_eq!(
+            cx.update(|cx| shell.read(cx).center),
+            crate::CenterTab::Terminal
+        );
+    }
+
+    #[gpui_kit::test]
     fn the_sidebar_shows_each_agents_tightest_limit_and_its_popover(cx: &mut TestAppContext) {
         let mut script = streaming();
         script.quota = Some(vec![(
