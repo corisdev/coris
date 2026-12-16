@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 coris_ui.workspace = true
+coris_workspace.workspace = true
 
 [lints]
 workspace = true

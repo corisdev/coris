@@ -50,6 +50,10 @@ thiserror = "2"
 trash = "5.4"
 # Version order for the update check (`014`), inside `coris_workspace::updates`.
 semver = "1"
+# Automatic updates (`045`), inside `coris_workspace::updates`: the minisign
+# (ed25519) signature of a release's SHA256SUMS.txt, and the hash of its asset.
+minisign-verify = "0.3"
+sha2 = "0.10"
 # System notifications (`014`), only in `coris_ui`. Default features: pure-Rust
 # D-Bus on Linux, the notification center on macOS.
 notify-rust = "4.19"

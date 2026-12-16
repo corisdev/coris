@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
+use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -51,6 +52,12 @@ CREATE TABLE IF NOT EXISTS open_window (
 -- Version 5: where the window closed last was, for a window with no
 -- workspace placement of its own (044).
 CREATE TABLE IF NOT EXISTS last_window (
+  id   INTEGER PRIMARY KEY CHECK (id = 0),
+  json TEXT NOT NULL
+);
+-- Version 6: the user's choices about update versions and the last check
+-- (045 research R6). Never a settings layer.
+CREATE TABLE IF NOT EXISTS update_state (
   id   INTEGER PRIMARY KEY CHECK (id = 0),
   json TEXT NOT NULL
 );
@@ -326,6 +333,32 @@ impl StateStore {
         Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
     }
 
+    /// The update choices and last check (`045`); a missing, unreadable or
+    /// absent row (a newer database) reads as empty.
+    pub fn update_record(&self) -> UpdateRecord {
+        self.conn
+            .query_row("SELECT json FROM update_state", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    /// Saves the update choices; a read-only store saves nothing.
+    pub fn save_update_record(&self, record: &UpdateRecord) -> Result<(), StateError> {
+        if self.read_only {
+            return Ok(());
+        }
+        let json = serde_json::to_string(record)?;
+        self.conn.execute(
+            "INSERT INTO update_state (id, json) VALUES (0, ?1)
+             ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+            params![json],
+        )?;
+        Ok(())
+    }
+
     /// Saves one agent session of a workspace; the JSON is opaque here.
     pub fn save_session(
         &self,
@@ -444,7 +477,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         for table in [
             "recent",
             "layout",
@@ -453,6 +486,7 @@ mod tests {
             "palette_recent",
             "open_window",
             "last_window",
+            "update_state",
         ] {
             store
                 .conn
@@ -576,6 +610,68 @@ mod tests {
         placement.display = None;
         store.save_last_window(&placement).unwrap();
         assert_eq!(store.last_window().unwrap(), Some(placement));
+    }
+
+    #[test]
+    fn a_version_5_database_gains_update_state() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE trusted_folder (path TEXT PRIMARY KEY);
+                 INSERT INTO trusted_folder VALUES ('/kept');
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(!store.is_read_only());
+        assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
+        assert_eq!(store.update_record(), UpdateRecord::default());
+    }
+
+    #[test]
+    fn update_record_round_trip() {
+        let store = StateStore::in_memory();
+        let mut record = UpdateRecord::default();
+        record.skip("1.1.0");
+        record.dismiss("1.2.0", 5);
+        record.fail("1.0.9", false);
+        record.last_checked = Some(1_234);
+        store.save_update_record(&record).unwrap();
+        assert_eq!(store.update_record(), record);
+        record.skipped = None;
+        store.save_update_record(&record).unwrap();
+        assert_eq!(store.update_record(), record);
+    }
+
+    #[test]
+    fn a_bad_update_row_reads_as_empty() {
+        let store = StateStore::in_memory();
+        store
+            .conn
+            .execute(
+                "INSERT INTO update_state (id, json) VALUES (0, 'not json')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.update_record(), UpdateRecord::default());
+    }
+
+    #[test]
+    fn a_read_only_database_keeps_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(store.is_read_only());
+        assert_eq!(store.update_record(), UpdateRecord::default());
+        let mut record = UpdateRecord::default();
+        record.skip("1.1.0");
+        store.save_update_record(&record).unwrap();
+        assert_eq!(store.update_record(), UpdateRecord::default());
     }
 
     #[test]

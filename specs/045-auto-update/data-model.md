@@ -78,7 +78,7 @@ in `update_state.json`; unknown fields are ignored, a bad row reads as empty.
 
 ## Folders under `<data>/update/`
 
-`<asset>.part` while downloading (the *part file*); `ready/` once verified (the *ready folder*);
+`download/<asset>.part` while downloading (the *part file*), with the list and its signature beside it; `ready/` once verified (the *ready folder*);
 `helper`, `pending.json`, `swap.lock`, `update-result.json` around a swap
 (`contracts/update-helper.md`). The *swap staging* folder is made next to the app, never here.
 
@@ -96,7 +96,8 @@ version the current channel would not offer (Preview switched to Stable) is dele
 At start, before the model checks anything. A helper is at work while `pending.json` exists and is
 younger than 30 seconds (it deletes the file as it exits, at most about 11 seconds after it was
 written); then nothing is touched. Otherwise `pending.json`, `swap.lock`, `<target>.previous`,
-`<target>.failed` and `.coris-update-*` staging folders next to the target are removed. A
+`<target>.failed` and `.coris-update-*` staging folders next to the target are removed; a target that was renamed to
+`<target>.previous` and never replaced is renamed back first. A
 `swap.lock` older than 30 seconds is stale and is not waited for. Ages come from the file's
 modified time, so no process needs to be looked up.
 

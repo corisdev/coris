@@ -1,0 +1,44 @@
+# T014a spike, mode selfsigned, Wed Dec 16 13:50:09 +07 2026
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+
+## (a) sign v1 with 2412130AE5C27432F8FA8119B7D09757702998A9
+/var/folders/s6/gg2fdf0n42b32x11sypc742c0000gn/T/tmp.s2r2IRPB5K/v1/CorisSpike.app: replacing existing signature
+codesign: ok
+designated => identifier "dev.coris.CorisSpike" and certificate leaf = H"2412130ae5c27432f8fa8119b7d09757702998a9"
+## (a) sign v2 with 2412130AE5C27432F8FA8119B7D09757702998A9
+/var/folders/s6/gg2fdf0n42b32x11sypc742c0000gn/T/tmp.s2r2IRPB5K/v2/CorisSpike.app: replacing existing signature
+codesign: ok
+designated => identifier "dev.coris.CorisSpike" and certificate leaf = H"2412130ae5c27432f8fa8119b7d09757702998a9"
+
+## phase 1 (v1 first start)
+Did macOS ask about the Documents folder? (y/n)
+  -> y
+## phase 2 (swap by the helper)
+Did a dialog appear? Describe it, or n:
+  -> n
+swap: done
+## phase 3 (v2 first start of its own)
+Did macOS ask about the Documents folder again? (y/n)
+  -> n
+
+## log
+13:50:09 v1 pid 91334: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:50:09 v1 pid 91334: documents: ok, 71 entries
+13:50:12 v1 pid 91414: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:50:12 v1 pid 91414: documents: ok, 71 entries
+13:50:12 v1 pid 91414: helper started; the app exits
+13:50:14 v1 pid 91415: helper: rename target -> .previous: ok
+13:50:14 v1 pid 91415: helper: rename staged -> target: ok
+13:50:14 v2 pid 91496: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:50:14 v2 pid 91496: documents: ok, 71 entries
+13:50:14 v1 pid 91415: helper: new version exited with status 0
+13:50:26 v2 pid 91908: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:50:26 v2 pid 91908: documents: ok, 71 entries
+13:50:50 v2 pid 92673: started as /Applications/CorisSpike.app/Contents/MacOS/CorisSpike
+13:50:50 v2 pid 92673: documents: ok, 71 entries
+## left in /Applications
+/Applications/CorisSpike.app
+/Applications/CorisSpike.app.previous
+(nothing)

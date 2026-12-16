@@ -16,6 +16,7 @@ GPUI, so they are tested without a window. `coris_ui` holds thin views over them
 
 ```
 coris ──► coris_ui ──► (core crates, as panels are built)
+  └─────► coris_workspace (the update helper, before any UI)
                         coris_workspace ──► coris_settings
                         coris_lsp ───────► coris_settings
                         coris_project
@@ -26,10 +27,10 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 
 | Crate | Responsibility | GPUI |
 |---|---|---|
-| `coris` | Binary. Starts the app. | yes |
+| `coris` | Binary. Starts the app; answers `--version` and runs the update helper (`--update-helper`, `045`) before any UI code. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list for the update check (`updates`). | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`). | no |
@@ -60,7 +61,7 @@ added by the milestone that first uses it.
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
-| Update check | `semver` 1, only inside `coris_workspace::updates`: release order, pre-releases included; the request is the `curl` CLI, run only when the user presses "Check now", so no HTTP or TLS stack is built in | in use |
+| Updates | `semver` 1, `minisign-verify` 0.3 and `sha2` 0.10, only inside `coris_workspace::updates`: release order, the minisign (ed25519) signature of a release's `SHA256SUMS.txt` against the key built in from `assets/update/coris.pub`, the asset's SHA-256. Requests and downloads are the `curl` CLI, so no HTTP or TLS stack is built in; with "Install updates automatically" on, the release list is read 10 s after start and every 6 hours (`045`) | in use |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in
 `rust-toolchain.toml`.
@@ -78,7 +79,7 @@ the agents' quota. The `open_window` table keeps the windows to reopen at start-
 (workspace key, path, which one was focused); it is written when the last window
 closes and on Quit. A window's size, position and state (`WindowPlacement`,
 `044-window-placement`) are kept in its workspace's layout, and the window
-closed last in the `last_window` table (schema 5); `coris_ui` opens a window
+closed last in the `last_window` table (schema 5). The `update_state` table (schema 6, `045`) keeps the skipped, dismissed and failed update versions and the time of the last check; `coris_ui` opens a window
 there when a display still holds it. A window is one workspace: an ordered list of folders (projects), as in a
 VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 

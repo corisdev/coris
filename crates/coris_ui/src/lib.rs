@@ -62,6 +62,7 @@ mod terminals;
 mod theme;
 mod title_bar;
 mod title_menu;
+mod update_model;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
 pub mod visual;
 mod welcome;
@@ -157,11 +158,12 @@ pub(crate) fn init_shell_keys(cx: &mut App) {
 }
 
 /// Starts the application and blocks until it quits. `path` is a folder or a
-/// workspace file to open.
-pub fn run(path: Option<PathBuf>) {
+/// workspace file to open. `after_update`: started by the update helper,
+/// which reopens the last session's windows (`045` FR-007).
+pub fn run(path: Option<PathBuf>, after_update: bool) {
     let app = gpui_kit::application().with_assets(assets::Assets);
     app.on_reopen(windows::reopen);
-    app.run(|cx| {
+    app.run(move |cx| {
         gpui_kit::init(cx);
         Fonts::install(cx);
         apply_theme(cx);
@@ -180,7 +182,15 @@ pub fn run(path: Option<PathBuf>) {
         keymap_view::init(cx);
         merge_view::init(cx);
         cx.set_global(windows::AppState::open());
-        let boots = Boot::open_all(path, cx.global::<windows::AppState>());
+        // The automatic checks run only for a release build (`045` US3).
+        let exe = std::env::current_exe().unwrap_or_default();
+        update_model::UpdateModel::install(
+            cx.global::<windows::AppState>().state.clone(),
+            coris_workspace::updates::UpdateDir::new(&coris_workspace::user_data_dir()),
+            !coris_workspace::updates::is_source_build(&exe, cfg!(debug_assertions)),
+            cx,
+        );
+        let boots = Boot::open_all(path, after_update, cx.global::<windows::AppState>());
         let focused = boots.iter().position(|(_, focused)| *focused);
         for (boot, _) in boots {
             open_main_window(boot, cx);
@@ -189,6 +199,20 @@ pub fn run(path: Option<PathBuf>) {
         if let Some(index) = focused {
             cx.defer(move |cx| windows::Windows::activate_nth(index, cx));
         }
+        // An update kept from the last run is verified again (`045`).
+        cx.defer(move |cx| {
+            let settings = update_model::user_update_settings(cx).unwrap_or_default();
+            if let Some(updates) = update_model::UpdateModel::global(cx) {
+                updates.update(cx, |m, cx| {
+                    // A start by the helper leaves its files: it is at work.
+                    if !after_update {
+                        coris_workspace::updates::clean_leftovers(&m.dir, m.kind.target());
+                    }
+                    m.read_result(cx);
+                    m.restore_kept(&settings, cx);
+                });
+            }
+        });
     });
 }
 
@@ -497,6 +521,9 @@ impl Shell {
         .detach();
         let diffs = cx.new(|_| Diffs::new());
         cx.observe(&diffs, |_, _, cx| cx.notify()).detach();
+        if let Some(updates) = update_model::UpdateModel::global(cx) {
+            cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        }
         let graph = cx.new(graph_view::Graph::new);
         cx.observe(&graph, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(
@@ -1292,21 +1319,21 @@ impl Shell {
             } else {
                 format!("{}:{}:{}", error.path.display(), error.line, error.column)
             };
-            return Some(banner::Banner {
-                id: "banner-settings",
-                text: format!("Settings not applied: {place} {}", error.message),
-            });
+            return Some(banner::Banner::warning(
+                "banner-settings",
+                format!("Settings not applied: {place} {}", error.message),
+            ));
         }
         if let Some(error) = self.agents.read(cx).registry_errors.first() {
-            return Some(banner::Banner {
-                id: "banner-agents",
-                text: format!("Agent not added: {error}"),
-            });
+            return Some(banner::Banner::warning(
+                "banner-agents",
+                format!("Agent not added: {error}"),
+            ));
         }
-        self.notices.first().map(|text| banner::Banner {
-            id: "banner-state",
-            text: text.clone(),
-        })
+        if let Some(text) = self.notices.first() {
+            return Some(banner::Banner::warning("banner-state", text.clone()));
+        }
+        update_model::UpdateModel::global(cx)?.read(cx).banner()
     }
 }
 
@@ -1368,6 +1395,20 @@ pub(crate) mod tests {
                     agents_dir: boot.agents_dir.clone(),
                     notices: Default::default(),
                 });
+            }
+            // No automatic check and no real download in a test.
+            if crate::update_model::UpdateModel::global(cx).is_none() {
+                let dir = tempfile::tempdir().unwrap().keep();
+                crate::update_model::UpdateModel::install(
+                    boot.state.clone(),
+                    coris_workspace::updates::UpdateDir::new(&dir),
+                    false,
+                    cx,
+                );
+                let file = boot.settings.user_file().to_path_buf();
+                crate::update_model::UpdateModel::global(cx)
+                    .unwrap()
+                    .update(cx, |m, _| m.settings_file = file);
             }
         });
         // A terminal's threads wake the window from outside the test's own.

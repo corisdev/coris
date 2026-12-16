@@ -395,6 +395,8 @@ pub fn size(token: f32) -> Pixels {
 /// Window banner under the title bar (`Notifications.dc.html`).
 pub const BANNER_HEIGHT: f32 = 34.;
 pub const BANNER_WARNING: u32 = 0x3b372d;
+pub const BANNER_INFO: u32 = 0x2d3b4d;
+pub const BANNER_ICON: f32 = 16.;
 /// The badge of an info dialog (`Dialogs.dc.html`, "Claude Code was updated").
 pub const BADGE_INFO: u32 = 0x2d3b4d;
 

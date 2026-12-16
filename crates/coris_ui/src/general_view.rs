@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use coris_agent::{NoticeKind, PermissionOptionKind, RequestId, SessionId, SessionState};
 use coris_settings::{
@@ -14,6 +13,7 @@ use coris_settings::{
     UpdateChannel,
 };
 use coris_workspace::Workspace;
+use coris_workspace::updates::UpdateState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -29,10 +29,8 @@ use serde_json::{Value, json};
 use crate::Shell;
 use crate::settings_view::short_path;
 use crate::theme::{self, color, size};
+use crate::update_model::UpdateModel;
 use crate::widgets::{Fonts, chip, icon};
-
-/// The release list "Check now" reads (`014` R8).
-const RELEASES_URL: &str = "https://api.github.com/repos/corisdev/coris/releases?per_page=30";
 
 /// Which layer the page shows and writes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -60,23 +58,6 @@ impl GeneralScope {
         }
     }
 }
-
-/// The state of "Check now" for this run.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum UpdateCheck {
-    #[default]
-    NotChecked,
-    Checking,
-    Available {
-        version: String,
-        url: String,
-    },
-    UpToDate,
-    Failed(String),
-}
-
-/// Asks for the release list; replaced in tests.
-pub type ReleaseSource = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
 /// A system notification, before it is sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,8 +92,6 @@ pub struct GeneralPage {
     agent_menu: bool,
     /// The key of the notification row whose menu is open.
     notify_menu: Option<&'static str>,
-    pub update: UpdateCheck,
-    pub release_source: ReleaseSource,
     pub notifier: Notifier,
     /// Where a notification's choice comes back from the system's thread;
     /// the shell takes it when it starts.
@@ -131,8 +110,6 @@ impl Default for GeneralPage {
             prefix: None,
             agent_menu: false,
             notify_menu: None,
-            update: UpdateCheck::NotChecked,
-            release_source: Arc::new(fetch_releases),
             // Tests never reach the system: a window test's background
             // window would post a real, empty banner for every turn.
             notifier: if cfg!(test) {
@@ -163,30 +140,6 @@ impl GeneralPage {
             self.scope = GeneralScope::User;
         }
     }
-}
-
-/// `curl` for the release list (R8): nothing but the request is sent.
-fn fetch_releases() -> Result<String, String> {
-    let output = std::process::Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "10",
-            "-H",
-            "Accept: application/vnd.github+json",
-            RELEASES_URL,
-        ])
-        .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "curl was not found".to_owned(),
-            _ => e.to_string(),
-        })?;
-    if output.status.success() {
-        return String::from_utf8(output.stdout).map_err(|e| e.to_string());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let line = stderr.lines().next().unwrap_or("no reply").trim();
-    Err(line.strip_prefix("curl: ").unwrap_or(line).to_owned())
 }
 
 /// Sends through `notify-rust` in the background; an error is dropped
@@ -608,39 +561,13 @@ impl Shell {
         .detach();
     }
 
-    /// Asks for the release list in the background and shows the result.
+    /// "Check now" and the menu's "Check for Updates…" (`045` FR-014): the
+    /// app's update model checks, and every window shows the result.
     pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        if self.general.update == UpdateCheck::Checking {
-            return;
+        let settings = self.settings.resolve_at(Scope::User).updates;
+        if let Some(model) = UpdateModel::global(cx) {
+            model.update(cx, |model, cx| model.check(true, &settings, cx));
         }
-        self.general.update = UpdateCheck::Checking;
-        let channel = self.settings.resolve_at(Scope::User).updates.channel;
-        let source = self.general.release_source.clone();
-        let task = cx.background_executor().spawn(async move { source() });
-        cx.spawn(async move |this, cx| {
-            let reply = task.await;
-            this.update(cx, |this, cx| {
-                this.general.update = match reply {
-                    Err(reason) => UpdateCheck::Failed(reason),
-                    Ok(json) => match coris_workspace::updates::newest(
-                        &json,
-                        env!("CARGO_PKG_VERSION"),
-                        channel,
-                    ) {
-                        Ok(Some(release)) => UpdateCheck::Available {
-                            version: release.version,
-                            url: release.url,
-                        },
-                        Ok(None) => UpdateCheck::UpToDate,
-                        Err(e) => UpdateCheck::Failed(e.to_string()),
-                    },
-                };
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
     }
 
     /// The page.
@@ -1555,15 +1482,18 @@ impl Shell {
     /// Update channel: the running version or the check's result, Stable /
     /// Preview, and "Check now".
     fn channel_row(&self, s: &Settings, cx: &mut Context<Self>) -> RowSpec {
-        let (text, link) = match &self.general.update {
-            UpdateCheck::NotChecked => (format!("Coris {}", env!("CARGO_PKG_VERSION")), None),
-            UpdateCheck::Checking => ("Checking…".to_owned(), None),
-            UpdateCheck::Available { version, url } => (
-                format!("Coris {version} is available"),
-                Some((version.clone(), url.clone())),
-            ),
-            UpdateCheck::UpToDate => ("Up to date".to_owned(), None),
-            UpdateCheck::Failed(reason) => (format!("Could not check: {reason}"), None),
+        let (text, link) = match UpdateModel::global(cx) {
+            Some(model) => {
+                let model = model.read(cx);
+                let link = match &model.state {
+                    UpdateState::Available { offer, .. } => {
+                        Some((offer.version.clone(), offer.page_url.clone()))
+                    }
+                    _ => None,
+                };
+                (model.hint(), link)
+            }
+            None => (format!("Coris {}", crate::update_model::CURRENT), None),
         };
         let hint = div()
             .flex()
@@ -1685,6 +1615,7 @@ pub(crate) fn field(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use coris_workspace::Workspace;
     use gpui_kit::Focusable as _;
@@ -2171,14 +2102,13 @@ pub(crate) mod tests {
     /// Replaces the release source with `reply`, counting the calls.
     fn stub_releases(
         cx: &mut TestAppContext,
-        o: &Opened,
         reply: Result<String, String>,
     ) -> Arc<std::sync::atomic::AtomicUsize> {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = calls.clone();
         cx.update(|cx| {
-            o.shell.update(cx, |s, _| {
-                s.general.release_source = Arc::new(move || {
+            UpdateModel::global(cx).unwrap().update(cx, |m, _| {
+                m.source = Arc::new(move || {
                     counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     reply.clone()
                 });
@@ -2208,7 +2138,7 @@ pub(crate) mod tests {
     fn check_now_shows_a_newer_release_with_its_link(cx: &mut TestAppContext) {
         let o = open_two(cx, "", json!({}), "");
         let reply = json!([release("v99.0.0", false), release("v0.0.1", false)]).to_string();
-        let counter = stub_releases(cx, &o, Ok(reply));
+        let counter = stub_releases(cx, Ok(reply));
         open_page(cx, &o);
         assert_eq!(
             update_hint(cx, &o),
@@ -2232,15 +2162,15 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn check_now_says_up_to_date_or_why_it_could_not_check(cx: &mut TestAppContext) {
         let o = open_two(cx, "", json!({}), "");
-        stub_releases(cx, &o, Ok(json!([release("v0.0.1", false)]).to_string()));
+        stub_releases(cx, Ok(json!([release("v0.0.1", false)]).to_string()));
         open_page(cx, &o);
         click(cx, o.window, "general-check-now");
         assert_eq!(update_hint(cx, &o), "Up to date");
         assert!(!present(cx, o.window, "general-release-link"));
-        stub_releases(cx, &o, Err("no network".into()));
+        stub_releases(cx, Err("no network".into()));
         click(cx, o.window, "general-check-now");
         assert_eq!(update_hint(cx, &o), "Could not check: no network");
-        stub_releases(cx, &o, Ok("<html>".into()));
+        stub_releases(cx, Ok("<html>".into()));
         click(cx, o.window, "general-check-now");
         assert!(update_hint(cx, &o).starts_with("Could not check: the reply could not be read"));
     }
@@ -2248,14 +2178,19 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn preview_counts_a_pre_release_that_stable_ignores(cx: &mut TestAppContext) {
         let o = open_two(cx, "", json!({}), "");
-        stub_releases(
-            cx,
-            &o,
-            Ok(json!([release("v99.0.0-beta.1", true)]).to_string()),
-        );
+        stub_releases(cx, Ok(json!([release("v99.0.0-beta.1", true)]).to_string()));
         open_page(cx, &o);
         click(cx, o.window, "general-check-now");
-        assert_eq!(update_hint(cx, &o), "Up to date");
+        // Stable counts pre-releases while Coris runs one (`045` R13).
+        let running_a_pre_release = crate::update_model::CURRENT.contains('-');
+        assert_eq!(
+            update_hint(cx, &o),
+            if running_a_pre_release {
+                "Coris 99.0.0-beta.1 is available"
+            } else {
+                "Up to date"
+            }
+        );
         click(cx, o.window, "general-channel-1");
         assert!(read(&user_file(&o)).contains("\"channel\": \"preview\""));
         click(cx, o.window, "general-check-now");

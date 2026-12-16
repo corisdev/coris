@@ -658,6 +658,27 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_cannot_turn_off_automatic_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        assert!(s.resolve(None).updates.auto_check);
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "updates": { "auto_check": false } }"#,
+        );
+        s.add_project(&api);
+        assert!(s.resolve(Some(&api)).updates.auto_check);
+        assert!(matches!(
+            s.write(Scope::Workspace, "updates.auto_check", false.into()),
+            Err(crate::SettingsError::UserOnly { .. })
+        ));
+        user(dir.path(), r#"{ "updates": { "auto_check": false } }"#);
+        s.reload(&dir.path().join("settings.json"));
+        assert!(!s.resolve(Some(&api)).updates.auto_check);
+    }
+
+    #[test]
     fn a_repository_cannot_turn_off_the_quit_question() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());

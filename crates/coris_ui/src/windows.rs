@@ -8,11 +8,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use coris_agent::QuotaPool;
+use coris_workspace::updates::{ApplyMode, UpdateState};
 use coris_workspace::{OpenWindow, StateStore, Workspace, WorkspaceKey, user_data_dir};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Entity, EntityId, Global, PathPromptOptions, WeakEntity, Window,
+    AnyWindowHandle, App, Context, Entity, EntityId, Global, PathPromptOptions, SharedString,
+    WeakEntity, Window,
 };
 
 use crate::Shell;
@@ -24,6 +26,7 @@ use crate::menus::{
 };
 use crate::settings_view::{OpenSettings, SettingsSection};
 use crate::startup::Boot;
+use crate::update_model::{UpdateModel, user_update_settings};
 
 /// The state database every window uses, opened once (research R4).
 pub(crate) struct AppState {
@@ -154,9 +157,29 @@ pub(crate) fn new_window(cx: &mut App) {
 /// terminals of all of them; Cancel at any step keeps every window open
 /// (`036` FR-007). With no window it quits at once.
 pub(crate) fn quit(cx: &mut App) {
+    quit_flow(None, cx);
+}
+
+/// "Restart to update" (`045` FR-007, research R12): the quit flow, which
+/// skips its question when nothing runs, then the helper in mode
+/// `restart`.
+pub(crate) fn restart_for_update(cx: &mut App) {
+    let version = UpdateModel::global(cx).and_then(|m| match &m.read(cx).state {
+        UpdateState::Ready { offer } => Some(SharedString::from(offer.version.clone())),
+        _ => None,
+    });
+    if version.is_some() {
+        quit_flow(version, cx);
+    }
+}
+
+/// `restart` is the version a Restart installs.
+fn quit_flow(restart: Option<SharedString>, cx: &mut App) {
     let windows = Windows::shells(cx);
     if windows.is_empty() {
-        cx.quit();
+        if start_update(restart.is_some(), cx).is_ok() {
+            cx.quit();
+        }
         return;
     }
     // A window with a dialog open comes forward first; quitting waits for
@@ -172,19 +195,45 @@ pub(crate) fn quit(cx: &mut App) {
             return;
         }
     }
-    quit_step(Rc::new(windows), 0, cx);
+    quit_step(Rc::new(windows), 0, restart, cx);
+}
+
+/// Starts the helper as Coris quits: mode `restart` for "Restart to
+/// update", mode `quit` for a Quit with "Install updates automatically" On
+/// and an update ready (`045` FR-007). Only a failed Restart is an error:
+/// a Quit goes on, and the update stays ready for the next start.
+fn start_update(restart: bool, cx: &mut App) -> Result<(), String> {
+    let Some(model) = UpdateModel::global(cx) else {
+        return Ok(());
+    };
+    if restart {
+        return match model.read(cx).apply_at_exit(ApplyMode::Restart) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("no update is ready".into()),
+            Err(error) => Err(error),
+        };
+    }
+    if user_update_settings(cx).is_some_and(|s| s.auto_check) {
+        let _ = model.read(cx).apply_at_exit(ApplyMode::Quit);
+    }
+    Ok(())
 }
 
 /// Asks about the unsaved files of window `index`, then goes on.
-fn quit_step(windows: Rc<Vec<(AnyWindowHandle, Entity<Shell>)>>, index: usize, cx: &mut App) {
+fn quit_step(
+    windows: Rc<Vec<(AnyWindowHandle, Entity<Shell>)>>,
+    index: usize,
+    restart: Option<SharedString>,
+    cx: &mut App,
+) {
     let Some((handle, shell)) = windows.get(index).cloned() else {
-        return quit_after_files(cx);
+        return quit_after_files(restart, cx);
     };
     let next = windows.clone();
     let done: Done = Rc::new(move |_, _, cx| {
-        let next = next.clone();
+        let (next, restart) = (next.clone(), restart.clone());
         // Not inside the window that was just asked.
-        cx.defer(move |cx| quit_step(next, index + 1, cx));
+        cx.defer(move |cx| quit_step(next, index + 1, restart, cx));
     });
     handle
         .update(cx, |_, window, cx| {
@@ -197,10 +246,10 @@ fn quit_step(windows: Rc<Vec<(AnyWindowHandle, Entity<Shell>)>>, index: usize, c
 
 /// Every window's files are settled: one question, which names what still
 /// runs (`036` FR-007). With nothing running, "Don't ask again" may have
-/// turned it off.
-fn quit_after_files(cx: &mut App) {
+/// turned it off; a Restart does not ask then, whatever it says.
+fn quit_after_files(restart: Option<SharedString>, cx: &mut App) {
     let (mut agents, mut terminals) = (0, 0);
-    let mut ask = true;
+    let mut ask = restart.is_none();
     for (_, shell) in Windows::shells(cx) {
         let shell = shell.read(cx);
         agents += shell.agents.read(cx).live_count();
@@ -208,20 +257,21 @@ fn quit_after_files(cx: &mut App) {
         ask &= shell.settings.resolve(None).startup.confirm_quit;
     }
     if !ask && agents == 0 && terminals == 0 {
-        return finish_quit(cx);
+        return finish_quit(restart, cx);
     }
     let Some((handle, shell)) = Windows::shells(cx)
         .into_iter()
         .find(|(handle, _)| Some(*handle) == cx.active_window())
         .or_else(|| Windows::shells(cx).into_iter().next())
     else {
-        return finish_quit(cx);
+        return finish_quit(restart, cx);
     };
     handle
         .update(cx, |_, window, cx| {
             dialog::quit(
                 agents,
                 terminals,
+                restart.clone(),
                 Rc::new(move |dont_ask, window, cx| {
                     if dont_ask {
                         let written = shell.update(cx, |shell, _| {
@@ -243,7 +293,8 @@ fn quit_after_files(cx: &mut App) {
                             return;
                         }
                     }
-                    cx.defer(finish_quit)
+                    let restart = restart.clone();
+                    cx.defer(move |cx| finish_quit(restart, cx))
                 }),
                 window,
                 cx,
@@ -253,8 +304,22 @@ fn quit_after_files(cx: &mut App) {
 }
 
 /// Remembers the windows to reopen, saves and stops every window's
-/// sessions, and quits (research R6 step 1, R9).
-fn finish_quit(cx: &mut App) {
+/// sessions, and quits (research R6 step 1, R9). A Restart whose helper
+/// cannot start says why and keeps everything running.
+fn finish_quit(restart: Option<SharedString>, cx: &mut App) {
+    if let Err(error) = start_update(restart.is_some(), cx) {
+        if let Some((handle, _)) = Windows::shells(cx).into_iter().next() {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.push_notification(
+                        Notification::warning(format!("Could not restart to update: {error}")),
+                        cx,
+                    )
+                })
+                .ok();
+        }
+        return;
+    }
     let open = Windows::open_windows(cx);
     if let Some(app) = cx.try_global::<AppState>() {
         let _ = app.state.save_open_windows(&open);
@@ -384,7 +449,7 @@ impl Windows {
     }
 
     /// The open windows front to back, with their shells.
-    fn shells(cx: &App) -> Vec<(AnyWindowHandle, Entity<Shell>)> {
+    pub(crate) fn shells(cx: &App) -> Vec<(AnyWindowHandle, Entity<Shell>)> {
         let Some(windows) = cx.try_global::<Self>() else {
             return Vec::new();
         };
@@ -1004,5 +1069,158 @@ mod tests {
         cx.update(|cx| open_in_new_window(path.clone(), cx));
         cx.run_until_parked();
         assert_eq!(count(cx), 2, "shown already: brought forward, not opened");
+    }
+
+    fn modes(started: &std::sync::Mutex<Vec<coris_workspace::updates::Pending>>) -> Vec<ApplyMode> {
+        started.lock().unwrap().iter().map(|p| p.mode).collect()
+    }
+
+    fn confirm_quit(cx: &mut TestAppContext, o: &Opened) -> bool {
+        cx.update(|cx| o.shell.read(cx).settings.resolve(None).startup.confirm_quit)
+    }
+
+    fn ready(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| {
+            matches!(
+                UpdateModel::global(cx).unwrap().read(cx).state,
+                UpdateState::Ready { .. }
+            )
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_restart_with_nothing_running_does_not_ask(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let started = crate::update_model::tests::ready_to_install(cx, &o.proj().join(".."));
+        assert!(confirm_quit(cx, &o));
+        cx.update(restart_for_update);
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "dialog"));
+        assert_eq!(modes(&started), [ApplyMode::Restart]);
+        // A Restart never turns off the Quit question.
+        assert!(confirm_quit(cx, &o));
+    }
+
+    #[gpui_kit::test]
+    fn a_restart_with_a_running_agent_asks_without_dont_ask_again(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let one = start(cx, &o, "");
+        wait_idle(cx, &o, &one);
+        let started = crate::update_model::tests::ready_to_install(cx, &o.proj().join(".."));
+        cx.update(restart_for_update);
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog-confirm"));
+        assert!(!present(cx, o.window, "dialog-dont-ask"));
+        assert_eq!(
+            crate::git_panel::tests::label(cx, o.window, "dialog-confirm"),
+            "Restart"
+        );
+        // Cancel keeps everything, and the update stays ready.
+        crate::git_panel::tests::click(cx, o.window, "dialog-cancel");
+        assert!(modes(&started).is_empty());
+        assert!(live(cx, &o, &one) && ready(cx));
+        cx.update(restart_for_update);
+        cx.run_until_parked();
+        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert_eq!(modes(&started), [ApplyMode::Restart]);
+    }
+
+    #[gpui_kit::test]
+    fn a_restart_asks_about_unsaved_files_first(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        modify(cx, &o, "a.rs");
+        let started = crate::update_model::tests::ready_to_install(cx, &o.proj().join(".."));
+        cx.update(restart_for_update);
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog-discard"));
+        crate::git_panel::tests::click(cx, o.window, "dialog-cancel");
+        assert!(modes(&started).is_empty());
+        cx.update(restart_for_update);
+        cx.run_until_parked();
+        crate::git_panel::tests::click(cx, o.window, "dialog-discard");
+        cx.run_until_parked();
+        assert_eq!(modes(&started), [ApplyMode::Restart]);
+    }
+
+    #[gpui_kit::test]
+    fn a_quit_applies_the_ready_update_only_with_the_switch_on(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let started = crate::update_model::tests::ready_to_install(cx, &o.proj().join(".."));
+        o.shell.update(cx, |shell, _| {
+            shell
+                .settings
+                .write(
+                    coris_settings::Scope::User,
+                    "updates.auto_check",
+                    false.into(),
+                )
+                .unwrap();
+        });
+        cx.update(quit);
+        cx.run_until_parked();
+        assert_eq!(
+            crate::git_panel::tests::label(cx, o.window, "dialog-confirm"),
+            "Quit"
+        );
+        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(modes(&started).is_empty());
+
+        o.shell.update(cx, |shell, _| {
+            shell
+                .settings
+                .write(
+                    coris_settings::Scope::User,
+                    "updates.auto_check",
+                    true.into(),
+                )
+                .unwrap();
+        });
+        cx.update(quit);
+        cx.run_until_parked();
+        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert_eq!(modes(&started), [ApplyMode::Quit]);
+
+        // Also with no window open.
+        gpui_kit::AppContext::update_window(cx, o.window.into(), |_, w, _| w.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(quit);
+        assert_eq!(modes(&started), [ApplyMode::Quit, ApplyMode::Quit]);
+    }
+
+    #[gpui_kit::test]
+    fn the_ready_banner_restarts_and_its_dismiss_hides_it_everywhere(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let o2 = open_second_with(cx, &o1, Script::new());
+        assert!(!present(cx, o1.window, "banner-update"));
+        let started = crate::update_model::tests::ready_to_install(cx, &o1.proj().join(".."));
+        cx.run_until_parked();
+        for o in [&o1, &o2] {
+            assert!(present(cx, o.window, "banner-update"));
+            assert!(present(cx, o.window, "banner-update-action"));
+        }
+        assert_eq!(
+            cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).hint()),
+            "Coris 1.1.0 is ready"
+        );
+
+        crate::git_panel::tests::click(cx, o2.window, "banner-update-dismiss");
+        assert!(!present(cx, o1.window, "banner-update"));
+        assert!(!present(cx, o2.window, "banner-update"));
+        assert!(ready(cx), "dismissing hides the banner only");
+        assert!(modes(&started).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn restart_to_update_on_the_banner_restarts(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let started = crate::update_model::tests::ready_to_install(cx, &o.proj().join(".."));
+        cx.run_until_parked();
+        crate::git_panel::tests::click(cx, o.window, "banner-update-action");
+        cx.run_until_parked();
+        assert_eq!(modes(&started), [ApplyMode::Restart]);
     }
 }
