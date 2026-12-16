@@ -31,6 +31,7 @@ mod graph_view;
 mod groups_view;
 mod history;
 mod icons;
+mod image_view;
 mod keymap_view;
 mod mention_menu;
 mod menu_bar;
@@ -399,6 +400,8 @@ pub struct Shell {
     pub(crate) blame: blame_view::BlameState,
     /// The file tab whose right-click menu is open, and where.
     tab_menu: Option<(editor::DocId, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// The zoom menu of an image tab's status bar is open (`050` US2).
+    zoom_menu: bool,
     /// Session groups folded in the sidebar, by `sessions::group_key`.
     collapsed_sessions: BTreeSet<String>,
     /// The sessions sidebar's Done group is open; folded at start (`027`
@@ -599,6 +602,7 @@ impl Shell {
             done_open: false,
             draft: None,
             tab_menu: None,
+            zoom_menu: false,
             blame: blame_view::BlameState::default(),
             history: None,
             agent_usage: None,
@@ -1198,6 +1202,7 @@ impl Render for Shell {
                 } else {
                     el.child(status_bar::render(
                         self.cursor_position(cx),
+                        self.image_status(cx),
                         graph_status,
                         rebase_status,
                         merge_status,
@@ -1266,7 +1271,13 @@ impl Shell {
             id,
             agent,
             crumbs: editor::breadcrumb(&roots, &doc.path),
-            markdown: editor::is_markdown(&doc.path).then_some(doc.preview),
+            preview: editor::has_preview(&doc.path).then_some(doc.preview),
+            picture: doc.picture.clone(),
+            name: doc
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             dir: doc.path.parent().map(Path::to_path_buf).unwrap_or_default(),
             state: doc.state.clone(),
             notice: doc.notice,

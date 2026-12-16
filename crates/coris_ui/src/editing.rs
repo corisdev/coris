@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use coris_project::media::MediaKind;
 use coris_settings::EditorSettings;
 use coris_workspace::groups::Groups;
 use coris_workspace::{Layout, OpenTab};
@@ -153,22 +154,24 @@ impl Shell {
     }
 
     /// Opens `path`; a Markdown file shows rendered when
-    /// `editor.markdown_preview` is on (from the Explorer, Open file in
-    /// Changes and links in a preview).
+    /// `editor.markdown_preview` is on, an SVG always (from the Explorer,
+    /// Open file in Changes and links in a preview).
     pub(crate) fn open_file_preview(
         &mut self,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let svg = MediaKind::of(&path) == Some(MediaKind::Svg);
         self.open_file(path, window, cx);
-        let preview = self.editor_settings().markdown_preview;
+        let preview = svg || self.editor_settings().markdown_preview;
         if let Some(id) = self.active_doc().filter(|_| preview) {
             self.editors.update(cx, |e, cx| e.set_preview(id, true, cx));
         }
     }
 
-    /// Ctrl Shift V: the active Markdown file between rendered and text.
+    /// Ctrl Shift V: the active Markdown or SVG file between rendered and
+    /// text.
     pub(crate) fn toggle_markdown_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_doc() else { return };
         let preview = self.editors.update(cx, |e, cx| {
@@ -541,7 +544,8 @@ impl Shell {
                     id = editors.open_twin(id, window, cx)?;
                 }
                 editors.set_pending_line(id, tab.line);
-                editors.set_preview(id, preview, cx);
+                let svg = MediaKind::of(&path) == Some(MediaKind::Svg);
+                editors.set_preview(id, preview || svg, cx);
                 if tab.pinned {
                     editors.set_pinned(id, true, cx);
                 }

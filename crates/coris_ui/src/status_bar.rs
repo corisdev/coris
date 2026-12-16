@@ -23,6 +23,7 @@ use crate::widgets::{Fonts, dot};
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     position: Option<(u32, u32)>,
+    image: Option<crate::image_view::ImageStatus>,
     graph: Option<GraphStatus>,
     rebase: Option<String>,
     merge: Option<(usize, String)>,
@@ -202,7 +203,12 @@ pub fn render(
                 .child(format!("{} commits shown of {}", g.shown, g.total))
                 .test_support()
         }))
-        .children(position.map(|(line, column)| {
+        .children(
+            image
+                .as_ref()
+                .map(|image| crate::image_view::status(image, cx)),
+        )
+        .children(position.filter(|_| image.is_none()).map(|(line, column)| {
             div()
                 .id("cursor-position")
                 .aria_label(format!("Ln {line}, Col {column}"))

@@ -84,9 +84,12 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn human_size(bytes: u64) -> String {
+/// A file size as Coris shows it: `812 B`, `48.2 KiB`, `3.1 MiB`.
+pub fn human_size(bytes: u64) -> String {
     const MIB: f64 = 1024.0 * 1024.0;
-    if bytes as f64 >= MIB {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes as f64 >= MIB {
         format!("{:.1} MiB", bytes as f64 / MIB)
     } else {
         format!("{:.1} KiB", bytes as f64 / 1024.0)
@@ -295,6 +298,13 @@ pub fn language_for(path: &Path) -> &'static str {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn sizes_read_in_bytes_kib_and_mib() {
+        assert_eq!(human_size(812), "812 B");
+        assert_eq!(human_size(49_357), "48.2 KiB");
+        assert_eq!(human_size(3_250_586), "3.1 MiB");
+    }
 
     fn put(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
         let p = dir.join(name);
