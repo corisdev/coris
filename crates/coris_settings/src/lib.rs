@@ -200,8 +200,8 @@ pub enum UpdateChannel {
 #[serde(default)]
 pub struct UpdateSettings {
     pub channel: UpdateChannel,
-    /// "Install updates automatically": check on its own, download, and
-    /// apply a ready update when Coris quits (`045` FR-002).
+    /// "Check for updates automatically": check on its own, 10 s after
+    /// start and every 6 hours; Off, Coris never checks on its own (`047`).
     pub auto_check: bool,
 }
 

@@ -814,8 +814,8 @@ impl Shell {
                 self.channel_row(&s, cx),
                 self.switch_row(
                     "auto-update",
-                    "Install updates automatically",
-                    "Applied the next time Coris starts",
+                    "Check for updates automatically",
+                    "Off: Coris never checks on its own",
                     "updates.auto_check",
                     s.updates.auto_check,
                     cx,
@@ -1562,7 +1562,7 @@ impl Shell {
                 if *download {
                     actions.push(button(
                         "general-update-download",
-                        "Download",
+                        "Update",
                         on_model(UpdateModel::download_offered),
                     ));
                 }
@@ -2275,7 +2275,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_install_automatically_switch_gates_every_check_but_check_now(cx: &mut TestAppContext) {
+    fn the_check_automatically_switch_gates_every_check_but_check_now(cx: &mut TestAppContext) {
         let o = open_two(cx, "", json!({}), "");
         let fakes = crate::update_model::tests::fake(cx, Ok(update_release()));
         open_page(cx, &o);
@@ -2312,14 +2312,21 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn with_the_switch_on_a_newer_version_downloads_by_itself(cx: &mut TestAppContext) {
+    fn a_newer_version_waits_for_update_in_the_title_bar(cx: &mut TestAppContext) {
         let o = open_two(cx, "", json!({}), "");
         let fakes = crate::update_model::tests::fake(cx, Ok(update_release()));
         open_page(cx, &o);
+        assert!(!present(cx, o.window, "title-update"));
         click(cx, o.window, "general-check-now");
         cx.run_until_parked();
+        assert_eq!(calls(&fakes.downloads), 0, "nothing downloads by itself");
+        assert_eq!(label(cx, o.window, "title-update"), "Update");
+        click(cx, o.window, "title-update");
+        cx.run_until_parked();
         assert_eq!(calls(&fakes.downloads), 1);
-        assert!(!present(cx, o.window, "general-update-download"));
+        // The fake download fails: the banner says why, the button goes.
+        assert!(present(cx, o.window, "banner-update-failed"));
+        assert!(!present(cx, o.window, "title-update"));
     }
 
     #[gpui_kit::test]
@@ -2358,14 +2365,14 @@ pub(crate) mod tests {
         let o = open_two(cx, "", json!({}), "");
         let started = crate::update_model::tests::ready_to_install(cx, o.dir.path());
         open_page(cx, &o);
-        assert!(present(cx, o.window, "banner-update"));
+        assert!(present(cx, o.window, "title-update"));
         assert!(present(cx, o.window, "general-update-restart"));
         let ready = cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).dir.ready());
         assert!(ready.exists());
         click(cx, o.window, "general-update-skip");
         assert_eq!(model_state(cx), UpdateState::Idle);
         assert!(!ready.exists());
-        assert!(!present(cx, o.window, "banner-update"));
+        assert!(!present(cx, o.window, "title-update"));
         assert!(!present(cx, o.window, "general-update-skip"));
         assert!(started.lock().unwrap().is_empty());
     }

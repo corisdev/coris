@@ -1,5 +1,6 @@
 //! Title bar: the command center (Back, Forward and the box
-//! that opens the quick pick), the sidebar toggles and Settings. The mark
+//! that opens the quick pick), the Update button while an update can be
+//! applied (`047`), the sidebar toggles and Settings. The mark
 //! and the session counters left it with design `dae88b2`, the workspace
 //! chip once its items were in the menus (`003` FR-009, `035`).
 
@@ -8,8 +9,9 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    relative,
 };
 
 use coris_workspace::Workspace;
@@ -19,6 +21,7 @@ use crate::Shell;
 use crate::icons::{Codicon, codicon};
 use crate::palette::{BACK_KEY, FORWARD_KEY};
 use crate::theme::{self, color, size};
+use crate::update_model::UpdateModel;
 use crate::widgets::icon;
 
 pub fn render(
@@ -75,6 +78,7 @@ pub fn render(
                         .flex()
                         .items_center()
                         .gap(size(theme::SPACE_2))
+                        .children(update_button(cx))
                         .child(layout_button(
                             "toggle-sessions-sidebar",
                             if sessions_shown {
@@ -136,6 +140,60 @@ pub fn welcome(menu_bar: Option<AnyElement>) -> impl IntoElement {
                     .test_support(),
             ),
         )
+}
+
+/// Update (`047`): downloads the offered version, then restarts into it;
+/// while the download runs it fills from the left and shows how far it is.
+fn update_button(cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let model = UpdateModel::global(cx)?;
+    let (label, progress) = model.read(cx).button()?;
+    let downloading = progress.is_some();
+    Some(
+        div()
+            .id("title-update")
+            .relative()
+            .overflow_hidden()
+            .mr(size(theme::SPACE_6))
+            .h(size(theme::NAV_BUTTON_SIZE - 4.))
+            .px(size(theme::SPACE_10))
+            .flex()
+            .items_center()
+            .rounded(size(theme::RADIUS_BUTTON))
+            .border_1()
+            .border_color(color(theme::PRIMARY))
+            .text_size(size(theme::TEXT_SM))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .aria_label(label.clone())
+            .map(|this| match progress {
+                Some(done) => this
+                    .bg(color(theme::ELEVATED))
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(relative(done))
+                            .bg(color(theme::PRIMARY))
+                            .opacity(0.35),
+                    ),
+                None => this
+                    .bg(color(theme::PRIMARY))
+                    .text_color(color(theme::PANEL))
+                    .cursor_pointer()
+                    .hover(|style| style.opacity(0.9)),
+            })
+            .when(!downloading, |this| {
+                this.on_click(move |_: &ClickEvent, _, cx| {
+                    model.update(cx, |model, cx| model.press(cx))
+                })
+            })
+            .child(div().relative().child(label))
+            .test_support()
+            .into_any_element(),
+    )
 }
 
 /// A button that hides or shows a sidebar, drawn filled while it shows, as
