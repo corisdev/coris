@@ -5,6 +5,11 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.8] - 2026-12-16
+
+### Tests
+
+- **ui:** Send the quit action where the key is not bound (036) ([`2ec0391`](https://github.com/corisdev/coris/commit/2ec0391e7129bbd302806176eeff69b6fccd6cbb))
 ## [0.1.0-alpha.7] - 2026-12-16
 
 ### Features
