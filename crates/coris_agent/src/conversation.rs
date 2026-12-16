@@ -315,14 +315,75 @@ pub struct ToolCall {
     pub parent: Option<String>,
 }
 
-/// A sub-agent the agent started with a tool call (Claude Code's Agent or
-/// Task tool): its type and the prompt it was given (`037`).
+/// A sub-agent the agent started: from Claude Code's Agent (or Task) tool
+/// call (`037`), or a child session the agent reported (`049`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subagent {
     /// Its type, as the agent names it (`general-purpose`, `Explore`, …);
     /// empty when not given.
     pub kind: String,
     pub prompt: String,
+    /// The task, in a few words (the child session's title).
+    #[serde(default)]
+    pub task: String,
+    /// The state the agent reported for the child; `None` follows the
+    /// call's status.
+    #[serde(default)]
+    pub state: Option<SubagentState>,
+    /// The agent can stop this one alone (`capabilities.cancel`).
+    #[serde(default)]
+    pub cancel: bool,
+    /// What it returned to the main agent.
+    #[serde(default)]
+    pub returned: Option<String>,
+    /// The error it ended with.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Its own messages, in order.
+    #[serde(default)]
+    pub messages: Vec<SubagentMessage>,
+}
+
+/// One message of a sub-agent, grown by chunks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentMessage {
+    pub id: Option<String>,
+    pub text: String,
+}
+
+/// Where a sub-agent is (`049` US7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubagentState {
+    Running,
+    /// Waits for the user: a permission or a question.
+    Waiting,
+    Done,
+    Stopped,
+    Failed,
+    /// Not known: after a reload, until the agent reports it again.
+    Unknown,
+}
+
+impl SubagentState {
+    /// Runs or waits.
+    pub fn is_live(self) -> bool {
+        matches!(self, SubagentState::Running | SubagentState::Waiting)
+    }
+}
+
+/// What the agent reported of a child session (`subagent_update`): `None`
+/// keeps what is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentPatch {
+    /// The child session's id, also its tool call's.
+    pub id: String,
+    /// The sub-agent that started it, when not the main agent.
+    pub parent: Option<String>,
+    pub task: Option<String>,
+    pub kind: Option<String>,
+    pub state: Option<SubagentState>,
+    pub error: Option<String>,
+    pub cancel: Option<bool>,
 }
 
 /// The one line consecutive tool calls are drawn as (`Main.dc.html` @
@@ -370,6 +431,32 @@ impl ToolGroup {
 }
 
 impl ToolCall {
+    /// A sub-agent's state as reported, else as its call's status; `None`
+    /// for a call that runs no sub-agent. Waiting comes from the
+    /// conversation ([`Conversation::subagent_state`]).
+    pub fn subagent_state(&self) -> Option<SubagentState> {
+        let agent = self.subagent.as_ref()?;
+        Some(agent.state.unwrap_or(match self.status {
+            ToolStatus::Pending | ToolStatus::Running => SubagentState::Running,
+            ToolStatus::Completed => SubagentState::Done,
+            ToolStatus::Cancelled => SubagentState::Stopped,
+            ToolStatus::Failed => SubagentState::Failed,
+        }))
+    }
+
+    /// What a finished sub-agent returned: the reported answer, else its
+    /// Agent call's output.
+    pub fn subagent_returned(&self) -> Option<String> {
+        let agent = self.subagent.as_ref()?;
+        agent
+            .returned
+            .clone()
+            .or_else(|| {
+                (self.status.is_finished() && agent.state.is_none()).then(|| self.output.join("\n"))
+            })
+            .filter(|t| !t.trim().is_empty())
+    }
+
     /// The paths the call reads or changes: its locations and diff paths.
     pub fn targets(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = self.locations.clone();
@@ -574,6 +661,24 @@ pub enum Update {
     CompactionChunk {
         id: String,
         text: String,
+    },
+    /// A child session the agent reported (`049`): an upsert of its call.
+    Subagent(Box<SubagentPatch>),
+    /// The task the main agent gave a sub-agent.
+    SubagentPrompt {
+        id: String,
+        text: String,
+    },
+    /// What a sub-agent returned to the main agent.
+    SubagentReturned {
+        id: String,
+        text: String,
+    },
+    /// A chunk of a sub-agent's own message.
+    SubagentChunk {
+        id: String,
+        text: String,
+        message_id: Option<String>,
     },
 }
 
@@ -838,6 +943,24 @@ impl Conversation {
             Update::ThoughtChunk { text, message_id } => self.chunk(true, text, message_id, now),
             Update::ToolCall(fields) => self.tool(fields, true, now),
             Update::ToolCallUpdate(fields) => self.tool(fields, false, now),
+            Update::Subagent(patch) => self.subagent(*patch, now),
+            Update::SubagentPrompt { id, text } => {
+                self.with_subagent(&id, |agent| agent.prompt = text)
+            }
+            Update::SubagentReturned { id, text } => {
+                self.with_subagent(&id, |agent| agent.returned = Some(text))
+            }
+            Update::SubagentChunk {
+                id,
+                text,
+                message_id,
+            } => self.with_subagent(&id, |agent| match agent.messages.last_mut() {
+                Some(last) if last.id == message_id => last.text.push_str(&text),
+                _ => agent.messages.push(SubagentMessage {
+                    id: message_id,
+                    text,
+                }),
+            }),
             Update::Plan(items) => self.plan(items),
             Update::PlanRemoved => self.plan(Vec::new()),
             Update::Permission(request) => {
@@ -1211,6 +1334,9 @@ impl Conversation {
             if !new.prompt.is_empty() {
                 known.prompt = new.prompt;
             }
+            if !new.task.is_empty() {
+                known.task = new.task;
+            }
         }
         if fields.parent.is_some() {
             call.parent = fields.parent;
@@ -1241,6 +1367,80 @@ impl Conversation {
         vec![change]
     }
 
+    /// A child session's report: creates its call the first time, then
+    /// patches it; its state also moves the call's status.
+    fn subagent(&mut self, patch: SubagentPatch, now: u64) -> Vec<Change> {
+        let status = patch.state.and_then(|state| match state {
+            SubagentState::Running | SubagentState::Waiting => Some(ToolStatus::Running),
+            SubagentState::Done => Some(ToolStatus::Completed),
+            SubagentState::Stopped => Some(ToolStatus::Cancelled),
+            SubagentState::Failed => Some(ToolStatus::Failed),
+            SubagentState::Unknown => None,
+        });
+        let known = self.tool_call(&patch.id).is_some();
+        let mut changes = self.tool(
+            ToolCallFields {
+                id: patch.id.clone(),
+                title: patch.task.clone(),
+                status: status.or((!known).then_some(ToolStatus::Running)),
+                subagent: Some(Subagent::default()),
+                parent: patch.parent,
+                ..ToolCallFields::default()
+            },
+            false,
+            now,
+        );
+        let Some(Change::Appended(i) | Change::Changed(i)) = changes.first().copied() else {
+            return changes;
+        };
+        if let Entry::Tool(call) = &mut self.entries[i] {
+            // Running again (a message sent to it later): no end yet.
+            if !call.status.is_finished() {
+                call.ended_at = None;
+            }
+            let agent = call.subagent.get_or_insert_with(Subagent::default);
+            if let Some(task) = patch.task {
+                agent.task = task;
+            }
+            if let Some(kind) = patch.kind {
+                agent.kind = kind;
+            }
+            if let Some(state) = patch.state {
+                agent.state = Some(state);
+                if state != SubagentState::Failed {
+                    agent.error = None;
+                }
+            }
+            if patch.error.is_some() {
+                agent.error = patch.error;
+            }
+            if let Some(cancel) = patch.cancel {
+                agent.cancel = cancel;
+            }
+        }
+        changes.truncate(1);
+        changes
+    }
+
+    /// Changes the sub-agent of call `id`, if there is one.
+    fn with_subagent(&mut self, id: &str, f: impl FnOnce(&mut Subagent)) -> Vec<Change> {
+        let found = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, e)| match e {
+                Entry::Tool(t) if t.id == id => t.subagent.as_mut().map(|a| (i, a)),
+                _ => None,
+            });
+        match found {
+            Some((i, agent)) => {
+                f(agent);
+                vec![Change::Changed(i)]
+            }
+            None => Vec::new(),
+        }
+    }
+
     fn plan(&mut self, items: Vec<PlanItem>) -> Vec<Change> {
         match self
             .entries
@@ -1264,15 +1464,50 @@ impl Conversation {
         })
     }
 
-    /// The sub-agents still running, in the order they started (`037`).
+    /// The sub-agents still running or waiting, in the order they started.
     pub fn running_subagents(&self) -> Vec<&ToolCall> {
+        self.subagents()
+            .into_iter()
+            .filter(|t| self.subagent_state(t).is_some_and(SubagentState::is_live))
+            .collect()
+    }
+
+    /// Every sub-agent, in the order they started (`049`).
+    pub fn subagents(&self) -> Vec<&ToolCall> {
         self.entries
             .iter()
             .filter_map(|e| match e {
-                Entry::Tool(t) if t.subagent.is_some() && !t.status.is_finished() => Some(t),
+                Entry::Tool(t) if t.subagent.is_some() => Some(t),
                 _ => None,
             })
             .collect()
+    }
+
+    /// A sub-agent's state: Waiting while a request from it or one of its
+    /// calls is pending, else as [`ToolCall::subagent_state`].
+    pub fn subagent_state(&self, call: &ToolCall) -> Option<SubagentState> {
+        let state = call.subagent_state()?;
+        if state.is_live() && self.subagent_request(&call.id).is_some() {
+            return Some(SubagentState::Waiting);
+        }
+        Some(state)
+    }
+
+    /// The pending permission request of sub-agent `id`: on its call or on
+    /// one of the calls it made.
+    pub fn subagent_request(&self, id: &str) -> Option<&PermissionRequest> {
+        self.entries.iter().find_map(|e| match e {
+            Entry::Permission(p)
+                if p.state == PermissionState::Pending
+                    && (p.tool_call == id
+                        || self
+                            .tool_call(&p.tool_call)
+                            .is_some_and(|t| t.parent.as_deref() == Some(id))) =>
+            {
+                Some(p)
+            }
+            _ => None,
+        })
     }
 
     /// The tool calls the sub-agent of call `parent` made, in order.
@@ -1311,8 +1546,21 @@ impl Conversation {
                     p.state = PermissionState::Cancelled;
                     changes.push(Change::Changed(i));
                 }
-                Entry::Tool(t) if !t.status.is_finished() => {
-                    t.status = ToolStatus::Cancelled;
+                Entry::Tool(t)
+                    if t.subagent_state().is_some_and(SubagentState::is_live)
+                        || !t.status.is_finished() =>
+                {
+                    // A sub-agent may still run in the agent: not known.
+                    if let Some(agent) = t
+                        .subagent
+                        .as_mut()
+                        .filter(|a| a.state.is_none_or(SubagentState::is_live))
+                    {
+                        agent.state = Some(SubagentState::Unknown);
+                    }
+                    if !t.status.is_finished() {
+                        t.status = ToolStatus::Cancelled;
+                    }
                     changes.push(Change::Changed(i));
                 }
                 Entry::Question(q)
@@ -1903,6 +2151,7 @@ mod tests {
             subagent: Some(Subagent {
                 kind: "Explore".into(),
                 prompt: "Find the parser".into(),
+                ..Subagent::default()
             }),
             ..Default::default()
         }));
@@ -1932,6 +2181,162 @@ mod tests {
             status: Some(ToolStatus::Completed),
             ..Default::default()
         }));
+        assert!(c.running_subagents().is_empty());
+    }
+
+    fn child(id: &str, state: Option<SubagentState>) -> Update {
+        Update::Subagent(Box::new(SubagentPatch {
+            id: id.into(),
+            task: Some("Find every caller".into()),
+            kind: Some("Explore".into()),
+            state,
+            cancel: Some(true),
+            ..SubagentPatch::default()
+        }))
+    }
+
+    #[test]
+    fn a_reported_child_is_one_call_with_its_task_prompt_messages_and_answer() {
+        let mut c = Conversation::default();
+        assert_eq!(
+            c.apply_at(child("s1", Some(SubagentState::Running)), 1_000),
+            [Change::Appended(0)]
+        );
+        c.apply(Update::SubagentPrompt {
+            id: "s1".into(),
+            text: "List every caller".into(),
+        });
+        for (text, id) in [("Look", "m1"), ("ing.", "m1"), ("Found 7.", "m2")] {
+            c.apply(Update::SubagentChunk {
+                id: "s1".into(),
+                text: text.into(),
+                message_id: Some(id.into()),
+            });
+        }
+        c.apply(Update::ToolCall(ToolCallFields {
+            parent: Some("s1".into()),
+            ..tool("r")
+        }));
+        let call = c.tool_call("s1").unwrap();
+        let agent = call.subagent.as_ref().unwrap();
+        assert_eq!(call.title, "Find every caller");
+        assert_eq!(call.status, ToolStatus::Running);
+        assert_eq!(
+            (agent.kind.as_str(), agent.prompt.as_str(), agent.cancel),
+            ("Explore", "List every caller", true)
+        );
+        let texts: Vec<_> = agent.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["Looking.", "Found 7."]);
+        assert_eq!(c.running_subagents().len(), 1);
+        assert_eq!(c.calls_of("s1").len(), 1);
+
+        // Ends: the state, the call's status and its end, and the answer.
+        c.apply(Update::SubagentReturned {
+            id: "s1".into(),
+            text: "7 callers".into(),
+        });
+        let changes = c.apply_at(child("s1", Some(SubagentState::Done)), 5_000);
+        assert_eq!(changes, [Change::Changed(0)]);
+        let call = c.tool_call("s1").unwrap();
+        assert_eq!(c.subagent_state(call), Some(SubagentState::Done));
+        assert_eq!(call.status, ToolStatus::Completed);
+        assert_eq!(call.ended_at, Some(5_000));
+        assert_eq!(call.subagent_returned().as_deref(), Some("7 callers"));
+        assert!(c.running_subagents().is_empty());
+
+        // A message sent to it later runs it again.
+        c.apply(child("s1", Some(SubagentState::Running)));
+        let call = c.tool_call("s1").unwrap();
+        assert_eq!(call.status, ToolStatus::Running);
+        assert_eq!(call.ended_at, None);
+    }
+
+    #[test]
+    fn a_child_ends_stopped_or_failed_with_its_error() {
+        let mut c = Conversation::default();
+        c.apply(child("s1", None));
+        c.apply(child("s2", None));
+        c.apply(child("s1", Some(SubagentState::Stopped)));
+        c.apply(Update::Subagent(Box::new(SubagentPatch {
+            id: "s2".into(),
+            state: Some(SubagentState::Failed),
+            error: Some("Rate limited".into()),
+            ..SubagentPatch::default()
+        })));
+        let s1 = c.tool_call("s1").unwrap();
+        let s2 = c.tool_call("s2").unwrap();
+        assert_eq!(s1.status, ToolStatus::Cancelled);
+        assert_eq!(c.subagent_state(s1), Some(SubagentState::Stopped));
+        assert_eq!(c.subagent_state(s2), Some(SubagentState::Failed));
+        assert_eq!(
+            s2.subagent.as_ref().unwrap().error.as_deref(),
+            Some("Rate limited")
+        );
+        // A report with no state keeps the one known.
+        c.apply(Update::Subagent(Box::new(SubagentPatch {
+            id: "s1".into(),
+            cancel: Some(false),
+            ..SubagentPatch::default()
+        })));
+        let s1 = c.tool_call("s1").unwrap();
+        assert_eq!(c.subagent_state(s1), Some(SubagentState::Stopped));
+        assert!(!s1.subagent.as_ref().unwrap().cancel);
+    }
+
+    #[test]
+    fn a_pending_request_of_a_sub_agents_call_makes_it_wait() {
+        let mut c = Conversation::default();
+        c.apply(child("s1", Some(SubagentState::Running)));
+        c.apply(Update::ToolCall(ToolCallFields {
+            parent: Some("s1".into()),
+            ..tool("run")
+        }));
+        c.apply(Update::Permission(request(1, "run")));
+        let call = c.tool_call("s1").unwrap();
+        assert_eq!(c.subagent_state(call), Some(SubagentState::Waiting));
+        assert_eq!(c.subagent_request("s1").map(|p| p.id), Some(RequestId(1)));
+        assert_eq!(c.running_subagents().len(), 1);
+        c.apply(Update::PermissionState {
+            id: RequestId(1),
+            state: PermissionState::Cancelled,
+        });
+        let call = c.tool_call("s1").unwrap();
+        assert_eq!(c.subagent_state(call), Some(SubagentState::Running));
+    }
+
+    #[test]
+    fn an_agent_calls_state_follows_its_status() {
+        let mut c = Conversation::default();
+        c.apply(Update::ToolCall(ToolCallFields {
+            id: "a".into(),
+            status: Some(ToolStatus::Running),
+            subagent: Some(Subagent::default()),
+            ..Default::default()
+        }));
+        let state = |c: &Conversation| c.subagent_state(c.tool_call("a").unwrap());
+        assert_eq!(state(&c), Some(SubagentState::Running));
+        c.apply(Update::ToolCallUpdate(ToolCallFields {
+            id: "a".into(),
+            status: Some(ToolStatus::Completed),
+            output: Some(vec!["Found it".into()]),
+            ..Default::default()
+        }));
+        assert_eq!(state(&c), Some(SubagentState::Done));
+        assert_eq!(
+            c.tool_call("a").unwrap().subagent_returned().as_deref(),
+            Some("Found it")
+        );
+    }
+
+    #[test]
+    fn a_saved_copy_does_not_know_whether_a_sub_agent_still_runs() {
+        let mut c = Conversation::default();
+        c.apply(child("live", Some(SubagentState::Running)));
+        c.apply(child("done", Some(SubagentState::Done)));
+        c.cancel_pending();
+        let state = |id: &str| c.subagent_state(c.tool_call(id).unwrap());
+        assert_eq!(state("live"), Some(SubagentState::Unknown));
+        assert_eq!(state("done"), Some(SubagentState::Done));
         assert!(c.running_subagents().is_empty());
     }
 

@@ -2503,3 +2503,235 @@ fn an_answer_said_twice_is_one_answer() {
     assert_eq!(super::once("one two".into()), "one two");
     assert_eq!(super::once("abab".into()), "ab");
 }
+
+// Sub-agents reported as child sessions (`049`).
+
+fn running() -> serde_json::Value {
+    serde_json::json!({ "state": "running" })
+}
+
+fn subagent(h: &Harness, id: &SessionId, child: &str) -> Option<ToolCall> {
+    h.mirrors.get(id)?.tool_call(child).cloned()
+}
+
+fn until_subagent(h: &mut Harness, id: &SessionId, child: &str) {
+    while subagent(h, id, child).is_none() {
+        h.next().expect("the sub-agent");
+    }
+}
+
+fn cancels(script: &Script) -> Vec<String> {
+    script
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("session/cancel:"))
+        .collect()
+}
+
+#[test]
+fn a_childs_calls_and_messages_join_its_root_marked_with_it() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::child("c1", "Find callers", "Explore", running()),
+            Step::message("main", "c1", "List every caller"),
+            Step::tool("r1", ToolKind::Read, "Read a.rs", ToolStatus::Completed).on("c1"),
+            Step::say("m1", &["found ", "7"]).on("c1"),
+            Step::Title("Child title".into()).on("c1"),
+            Step::message("c1", "main", "7 callers"),
+            Step::child(
+                "c1",
+                "Find callers",
+                "Explore",
+                serde_json::json!({ "state": "idle", "stopReason": "end_turn" }),
+            ),
+            Step::say("", &["done"]),
+        ],
+    );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    let call = subagent(&h, &id, "c1").expect("the sub-agent's call");
+    let agent = call.subagent.as_ref().unwrap();
+    assert_eq!(call.title, "Find callers");
+    assert_eq!(
+        (agent.kind.as_str(), agent.prompt.as_str(), agent.cancel),
+        ("Explore", "List every caller", true)
+    );
+    assert_eq!(agent.returned.as_deref(), Some("7 callers"));
+    assert_eq!(agent.messages.len(), 1);
+    assert_eq!(agent.messages[0].text, "found 7");
+    assert_eq!(
+        h.mirrors[&id].subagent_state(&call),
+        Some(crate::SubagentState::Done)
+    );
+    assert_eq!(
+        subagent(&h, &id, "r1").and_then(|c| c.parent).as_deref(),
+        Some("c1")
+    );
+    // Nothing of the child is the main agent's.
+    assert_eq!(h.agent_text(&id), ["done"]);
+    assert!(!h.seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::Session {
+            event: SessionEvent::Title(_),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_childs_permission_is_asked_in_its_root_on_its_call() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::child("c1", "Check the provider", "general-purpose", running()),
+            Step::ask_command("t1", "cargo tree").on("c1"),
+            Step::say("", &["after"]),
+        ],
+    );
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    let request = h.pending_request(&id);
+    assert_eq!(request.tool_call, "t1");
+    let mirror = &h.mirrors[&id];
+    assert_eq!(
+        mirror
+            .tool_call("t1")
+            .and_then(|c| c.parent.clone())
+            .as_deref(),
+        Some("c1")
+    );
+    assert_eq!(
+        mirror.subagent_state(mirror.tool_call("c1").unwrap()),
+        Some(crate::SubagentState::Waiting)
+    );
+    h.process.decide(&id, request.id, "allow".into());
+    h.until_state(&id, SessionState::Idle);
+    assert!(script.calls().contains(&"permission:AllowOnce".to_owned()));
+}
+
+#[test]
+fn stop_cancels_the_child_alone_and_the_turn_goes_on() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::child("c1", "Find callers", "Explore", running()),
+            Step::Sleep(600),
+            Step::say("", &["main goes on"]),
+        ],
+    );
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    until_subagent(&mut h, &id, "c1");
+    h.process.stop_subagent(&id, "c1");
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(cancels(&script), ["session/cancel:c1"]);
+    assert_eq!(h.agent_text(&id), ["main goes on"]);
+    assert!(
+        !h.entries(&id)
+            .iter()
+            .any(|e| matches!(e, Entry::Notice(Notice::Stopped)))
+    );
+}
+
+#[test]
+fn a_child_that_cannot_be_stopped_alone_stops_the_turn() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::Notify(serde_json::json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "c1",
+                "title": "Find callers",
+                "state": { "state": "running" },
+            })),
+            Step::WaitCancel,
+        ],
+    );
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    until_subagent(&mut h, &id, "c1");
+    h.process.stop_subagents(&id);
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(cancels(&script).len(), 1);
+    assert_ne!(cancels(&script), ["session/cancel:c1"]);
+    assert!(matches!(
+        h.entries(&id).as_slice(),
+        [.., Entry::Notice(Notice::Stopped), Entry::TurnEnd { .. }]
+    ));
+}
+
+#[test]
+fn a_child_working_after_the_turn_starts_no_turn() {
+    let tmp = dir();
+    let mut script = Script::new().on_prompt(
+        "*",
+        vec![Step::child("c1", "In the background", "Explore", running())],
+    );
+    script.after_prompt = vec![
+        Step::tool("r1", ToolKind::Read, "Read a.rs", ToolStatus::Completed).on("c1"),
+        Step::child(
+            "c1",
+            "In the background",
+            "Explore",
+            serde_json::json!({ "state": "idle", "stopReason": "end_turn" }),
+        ),
+    ];
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    while subagent(&h, &id, "c1").is_none_or(|c| !c.status.is_finished()) {
+        h.next().expect("the sub-agent's end");
+    }
+    assert_eq!(
+        subagent(&h, &id, "r1").and_then(|c| c.parent).as_deref(),
+        Some("c1")
+    );
+    let turns = h
+        .seen
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                AgentEvent::Session {
+                    event: SessionEvent::TurnStarted(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(turns, 1);
+    assert_eq!(h.states[&id], SessionState::Idle);
+}
+
+#[test]
+fn children_replayed_unseen_still_find_their_root() {
+    let script = Script::new()
+        .supports_load(
+            true,
+            vec![Step::child("c1", "Find callers", "Explore", running())],
+        )
+        .on_prompt(
+            "*",
+            vec![Step::tool("r2", ToolKind::Read, "Read b.rs", ToolStatus::Completed).on("c1")],
+        );
+    let (mut h, id) = resume(script);
+    h.turn(&id, "go");
+    assert_eq!(
+        subagent(&h, &id, "r2").and_then(|c| c.parent).as_deref(),
+        Some("c1")
+    );
+}

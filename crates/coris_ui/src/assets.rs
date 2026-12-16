@@ -40,7 +40,12 @@ gpui_kit::assets::icon_assets!(
         ChevronsDownUp,
         MessageSquare,
         Terminal,
-        Shield
+        Shield,
+        Bot,
+        Square,
+        CircleDashed,
+        Globe,
+        FileText
     ]
 );
 

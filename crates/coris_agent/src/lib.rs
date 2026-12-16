@@ -46,8 +46,8 @@ pub use compose::{
 pub use conversation::{
     Change, CompactionStatus, Conversation, CursorAnchor, EntityRef, Entry, LoginMethod, Notice,
     PermissionKind, PermissionOption, PermissionOptionKind, PermissionRequest, PermissionState,
-    PlanItem, PlanStatus, ProposedDiff, SendState, Subagent, ToolCall, ToolCallFields, ToolGroup,
-    ToolKind, ToolStatus, TurnRecord, Update,
+    PlanItem, PlanStatus, ProposedDiff, SendState, Subagent, SubagentMessage, SubagentPatch,
+    SubagentState, ToolCall, ToolCallFields, ToolGroup, ToolKind, ToolStatus, TurnRecord, Update,
 };
 pub use driver::{AgentEvent, AgentProcess, HiddenError, ProcessEvent, SessionEvent};
 pub use process::{Spawn, TrafficLog, redact};

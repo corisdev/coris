@@ -175,6 +175,14 @@ pub enum Step {
     /// The agent exits with this code (in process: closes its output).
     Exit(i32),
     Sleep(u64),
+    /// A step played on another session id: a child session (`049`).
+    On {
+        session: String,
+        step: Box<Step>,
+    },
+    /// A `session/update` whose `update` is this JSON, as the schema
+    /// defines it (a `subagent_update`, a `session_message`).
+    Notify(serde_json::Value),
 }
 
 impl Step {
@@ -348,6 +356,39 @@ impl Step {
 
     pub fn complete_link(id: &str) -> Step {
         Step::CompleteLink(id.into())
+    }
+
+    /// This step, played on child session `session`.
+    pub fn on(self, session: &str) -> Step {
+        Step::On {
+            session: session.to_owned(),
+            step: Box::new(self),
+        }
+    }
+
+    /// A `subagent_update` for child `id`: its title and type, whether it
+    /// can be stopped, and its state as the schema writes it
+    /// (`{"state": "running"}`).
+    pub fn child(id: &str, title: &str, kind: &str, state: serde_json::Value) -> Step {
+        Step::Notify(serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": id,
+            "title": title,
+            "description": kind,
+            "capabilities": { "cancel": {} },
+            "state": state,
+        }))
+    }
+
+    /// A `session_message` from `sender` to `recipient`.
+    pub fn message(sender: &str, recipient: &str, text: &str) -> Step {
+        Step::Notify(serde_json::json!({
+            "sessionUpdate": "session_message",
+            "messageId": format!("{sender}>{recipient}"),
+            "senderSessionId": sender,
+            "recipientSessionId": recipient,
+            "content": [{ "type": "text", "text": text }],
+        }))
     }
 
     /// Adds the steps played after an answer of `kind` (`None`: cancelled).
@@ -1368,7 +1409,13 @@ impl Fake {
                 );
             }
         }
+        let root = session;
         while let Some(step) = queue.pop() {
+            let (here, step) = match step {
+                Step::On { session, step } => (session, *step),
+                step => (root.to_owned(), step),
+            };
+            let session = here.as_str();
             match step {
                 Step::WaitCancel => {
                     self.cancelled(session).await;
@@ -1481,6 +1528,12 @@ impl Fake {
     /// One step that needs no answer from the turn's flow.
     async fn play_step(&self, cx: &ConnectionTo<Client>, session: &str, step: &Step) {
         match step {
+            Step::On { session, step } => Box::pin(self.play_step(cx, session, step)).await,
+            Step::Notify(json) => {
+                let update: SessionUpdate =
+                    serde_json::from_value(json.clone()).expect("a session update");
+                self.notify(cx, session, update);
+            }
             Step::UserSay { id, chunks } => {
                 for chunk in chunks {
                     self.notify(

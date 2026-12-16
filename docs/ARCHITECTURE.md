@@ -397,6 +397,19 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   list, alerts and saved sessions; closing it closes and deletes the agent
   session (`session/close`, `session/delete` when offered). Keep moves it
   into the list as an ordinary session and lifts the read-only rule.
+- **Sub-agents (`049`).** Coris announces ACP's draft `subagents` client
+  capability (read in `acp.rs` only). The agent then reports each sub-agent
+  as a child session: `subagent_update` on its parent (title, type, state,
+  whether it can be cancelled alone) and `session_message` for its task and
+  answer. The driver keeps `children` (child id → root session), filled even
+  while a history replays unseen; a child's tool calls, messages,
+  permission requests, questions and file requests go to its root, its
+  calls marked with the child as their parent, and never start a turn. Each
+  sub-agent is one tool call entry of the root's `Conversation` with a
+  `Subagent` (kind, task, prompt, state, answer, messages). Stop sends
+  `session/cancel` for the child alone when it can be, else cancels the
+  turn. Adapters without the capability still mark calls with
+  `_meta.claudeCode.parentToolUseId` (`037`), which gives the same model.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only.
 

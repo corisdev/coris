@@ -209,6 +209,11 @@ pub struct SessionView {
     pub question: Option<QuestionUi>,
     /// The context panel, while open, and what it last learned.
     pub context: Option<ContextState>,
+    /// Sub-agent blocks the user folded or opened, against their default
+    /// (open while they run) (`049`).
+    pub subagents_toggled: BTreeSet<String>,
+    /// The sub-agent whose transcript is open beside the chat.
+    pub subagent_pane: Option<String>,
 }
 
 /// The menu a right-click on a selection opens (US3).
@@ -265,6 +270,8 @@ impl SessionView {
             recalled: None,
             question: None,
             context: None,
+            subagents_toggled: BTreeSet::new(),
+            subagent_pane: None,
         }
     }
 
@@ -326,6 +333,12 @@ impl SessionView {
         let before = self.conversation.entries().len();
         let mut changed = Vec::new();
         let mut asked = false;
+        // A sub-agent's calls and requests are drawn in its block (`049`).
+        let subagents = changes.iter().any(|(_, e)| match e {
+            Entry::Tool(t) => t.subagent.is_some() || t.parent.is_some(),
+            Entry::Permission(_) => true,
+            _ => false,
+        });
         for (change, entry) in changes {
             if let Entry::Permission(request) = &entry
                 && request.state == PermissionState::Pending
@@ -352,6 +365,9 @@ impl SessionView {
         for i in changed {
             self.list.remeasure_items(i.saturating_sub(1)..i + 1);
         }
+        if subagents {
+            self.remeasure_subagents();
+        }
         if after > before {
             self.list.splice(before..before, after - before);
             // The row that was last drew a caret and no toolbar; it now has
@@ -365,6 +381,22 @@ impl SessionView {
         }
         self.redraw_status();
         asked
+    }
+
+    /// The sub-agents' blocks are measured again: their steps, requests and
+    /// the header over them live in other entries.
+    fn remeasure_subagents(&mut self) {
+        let blocks: Vec<usize> = self
+            .conversation
+            .entries()
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, Entry::Tool(t) if t.subagent.is_some()))
+            .map(|(i, _)| i)
+            .collect();
+        for i in blocks {
+            self.list.remeasure_items(i..i + 1);
+        }
     }
 
     /// Whether these changes bring a question that now waits.
@@ -1618,6 +1650,63 @@ impl AgentSessions {
     pub fn cancel(&self, id: &SessionId) {
         if let Some(process) = self.process_of(id) {
             process.cancel(id);
+        }
+    }
+
+    /// Stops sub-agent `child`, or (`None`) every running one; the driver
+    /// stops the turn when the agent cannot stop them alone (`049` US2).
+    pub fn stop_subagent(&self, id: &SessionId, child: Option<&str>) {
+        if let Some(process) = self.process_of(id) {
+            match child {
+                Some(child) => process.stop_subagent(id, child),
+                None => process.stop_subagents(id),
+            }
+        }
+    }
+
+    /// Folds or opens a sub-agent's block.
+    pub fn toggle_subagent(&mut self, id: &SessionId, child: &str, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut(id) {
+            if !s.subagents_toggled.remove(child) {
+                s.subagents_toggled.insert(child.to_owned());
+            }
+            s.remeasure_subagents();
+            cx.notify();
+        }
+    }
+
+    /// Opens a sub-agent's transcript beside the chat (`049` US4).
+    pub fn open_subagent(&mut self, id: &SessionId, child: &str, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut(id) {
+            s.subagent_pane = Some(child.to_owned());
+            s.menu = None;
+            cx.notify();
+        }
+    }
+
+    /// Closes the sub-agent's transcript; false when none was open.
+    pub fn close_subagent(&mut self, id: &SessionId, cx: &mut Context<Self>) -> bool {
+        let closed = self
+            .session_mut(id)
+            .and_then(|s| s.subagent_pane.take())
+            .is_some();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Scrolls the chat to a sub-agent's block (`049` US5).
+    pub fn reveal_subagent(&mut self, id: &SessionId, child: &str, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut(id)
+            && let Some(at) = s
+                .conversation
+                .entries()
+                .iter()
+                .position(|e| matches!(e, Entry::Tool(t) if t.id == child))
+        {
+            s.list.scroll_to_reveal_item(at);
+            cx.notify();
         }
     }
 
@@ -7140,10 +7229,205 @@ pub(crate) mod window_tests {
         );
     }
 
-    /// A running sub-agent shows beside the commands button; its popover
-    /// says what it was asked and what it did (`037`).
+    fn running() -> serde_json::Value {
+        serde_json::json!({ "state": "running" })
+    }
+
+    fn ended() -> serde_json::Value {
+        serde_json::json!({ "state": "idle", "stopReason": "end_turn" })
+    }
+
+    fn subagent_ix(cx: &mut TestAppContext, o: &Opened, id: &SessionId, child: &str) -> usize {
+        index_of(cx, o, id, |e| matches!(e, Entry::Tool(t) if t.id == child))
+    }
+
+    /// A child session is a block where it started, with its type, task,
+    /// counts and last four steps; none of its calls is the main agent's.
+    /// The chip opens the Agent map, whose row opens its transcript
+    /// (`049` US1, US4, US6).
     #[gpui_kit::test]
-    fn running_sub_agents_show_in_the_composer(cx: &mut TestAppContext) {
+    fn a_sub_agent_is_a_block_and_the_agent_map_opens_its_transcript(cx: &mut TestAppContext) {
+        let mut steps = vec![
+            Step::child("c1", "Find every caller", "Explore", running()),
+            Step::message("main", "c1", "List file and line of each caller"),
+        ];
+        for n in 1..=5 {
+            steps.push(
+                Step::tool(
+                    &format!("r{n}"),
+                    ToolKind::Read,
+                    &format!("Read src/f{n}.rs"),
+                    ToolStatus::Completed,
+                )
+                .on("c1"),
+            );
+        }
+        steps
+            .push(Step::tool("r6", ToolKind::Read, "Read src/f6.rs", ToolStatus::Running).on("c1"));
+        steps.push(Step::say("m1", &["Found 7 callers"]).on("c1"));
+        steps.push(Step::WaitCancel);
+        let script = Script::new().on_prompt("go", steps);
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "composer-agent-map"));
+        send(cx, &o, &id, "go");
+        wait_until(cx, "the sub-agent's steps", |cx| {
+            entries(cx, &o, &id)
+                .iter()
+                .any(|e| matches!(e, Entry::Tool(t) if t.id == "r6"))
+                && present(cx, o.window, "composer-agent-map")
+        });
+        let ix = subagent_ix(cx, &o, &id, "c1");
+        assert_eq!(
+            label(cx, o.window, &format!("subagent-{ix}")),
+            "Explore \u{b7} Find every caller"
+        );
+        assert!(
+            label(cx, o.window, &format!("subagent-counts-{ix}")).starts_with("6 tools \u{b7} ")
+        );
+        // The last four steps, and a link to all of them.
+        assert!(!present(cx, o.window, &format!("subagent-step-{ix}-1")));
+        assert!(present(cx, o.window, &format!("subagent-step-{ix}-2")));
+        assert!(present(cx, o.window, &format!("subagent-step-{ix}-5")));
+        assert!(present(cx, o.window, &format!("subagent-all-steps-{ix}")));
+        let r1 = subagent_ix(cx, &o, &id, "r1");
+        assert!(!present(cx, o.window, &format!("entry-{r1}")));
+        assert!(!present(cx, o.window, &format!("tool-group-{r1}")));
+        // Folds and opens.
+        click(cx, o.window, &format!("subagent-toggle-{ix}"));
+        assert!(!present(cx, o.window, &format!("subagent-step-{ix}-5")));
+        click(cx, o.window, &format!("subagent-toggle-{ix}"));
+        assert!(present(cx, o.window, &format!("subagent-step-{ix}-5")));
+
+        assert_eq!(
+            label(cx, o.window, "composer-agent-map"),
+            "Agent map: 1 subagent running"
+        );
+        click(cx, o.window, "composer-agent-map");
+        assert!(present(cx, o.window, "agent-map-main"));
+        assert_eq!(
+            label(cx, o.window, "agent-map-0"),
+            "Explore \u{b7} Find every caller"
+        );
+        click(cx, o.window, "agent-map-0");
+        assert!(!present(cx, o.window, "agent-map"));
+        assert!(present(cx, o.window, "subagent-pane"));
+        assert!(present(cx, o.window, "subagent-pane-prompt"));
+        assert!(present(cx, o.window, "subagent-pane-message-0"));
+        assert!(present(cx, o.window, "subagent-pane-note"));
+        click(cx, o.window, "subagent-pane-close");
+        assert!(!present(cx, o.window, "subagent-pane"));
+        // The arrow opens it too, and Esc closes it.
+        click(cx, o.window, &format!("subagent-open-{ix}"));
+        assert!(present(cx, o.window, "subagent-pane"));
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.press("escape", cx));
+        assert!(!present(cx, o.window, "subagent-pane"));
+
+        // Stop ends the sub-agent alone.
+        click(cx, o.window, &format!("subagent-stop-{ix}"));
+        wait_until(cx, "the child's cancel", |_| {
+            log.calls().iter().any(|c| c == "session/cancel:c1")
+        });
+        assert_eq!(state(cx, &o, &id), SessionState::Running);
+        click(cx, o.window, "composer-send");
+        wait_idle(cx, &o, &id);
+    }
+
+    /// A finished sub-agent folds and says what it returned; a turn of two
+    /// has a header with their states (`049` US1).
+    #[gpui_kit::test]
+    fn finished_sub_agents_fold_and_a_turn_of_two_has_a_header(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt(
+            "go",
+            vec![
+                Step::child("c1", "Find every caller", "Explore", running()),
+                Step::child("c2", "List the tests", "Explore", running()),
+                Step::tool("r1", ToolKind::Read, "Read a.rs", ToolStatus::Completed).on("c2"),
+                Step::message("c2", "main", "3 test files"),
+                Step::child("c2", "List the tests", "Explore", ended()),
+                Step::WaitCancel,
+            ],
+        );
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "go");
+        let c2 = |cx: &mut TestAppContext| {
+            entries(cx, &o, &id).iter().find_map(|e| match e {
+                Entry::Tool(t) if t.id == "c2" => Some(t.status),
+                _ => None,
+            })
+        };
+        wait_until(cx, "the second sub-agent's end", |cx| {
+            c2(cx) == Some(ToolStatus::Completed)
+        });
+        let first = subagent_ix(cx, &o, &id, "c1");
+        let second = subagent_ix(cx, &o, &id, "c2");
+        assert_eq!(
+            label(cx, o.window, &format!("subagents-header-{first}")),
+            "1 running \u{b7} 1 done"
+        );
+        assert!(!present(
+            cx,
+            o.window,
+            &format!("subagents-header-{second}")
+        ));
+        assert!(present(
+            cx,
+            o.window,
+            &format!("subagent-returned-{second}")
+        ));
+        assert!(!present(cx, o.window, &format!("subagent-steps-{second}")));
+        assert!(!present(cx, o.window, &format!("subagent-stop-{second}")));
+        assert!(present(cx, o.window, &format!("subagent-stop-{first}")));
+        assert_eq!(
+            label(cx, o.window, "composer-agent-map"),
+            "Agent map: 1 subagent running"
+        );
+        click(cx, o.window, "composer-send");
+        wait_idle(cx, &o, &id);
+    }
+
+    /// A sub-agent's request is inside its block and answered there; the
+    /// session needs approval (`049` US3).
+    #[gpui_kit::test]
+    fn a_sub_agents_request_is_answered_in_its_block(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt(
+            "go",
+            vec![
+                Step::child("c1", "Check the provider", "general-purpose", running()),
+                Step::ask_command("t1", "cargo tree -i stripe").on("c1"),
+                Step::say("", &["after"]),
+            ],
+        );
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "go");
+        wait_until(cx, "the request", |cx| {
+            state(cx, &o, &id) == SessionState::NeedsApproval
+        });
+        let ix = subagent_ix(cx, &o, &id, "c1");
+        let ask = index_of(cx, &o, &id, |e| matches!(e, Entry::Permission(_)));
+        assert!(present(cx, o.window, &format!("subagent-request-{ix}")));
+        assert!(!present(cx, o.window, &format!("permission-{ask}-1")));
+        assert!(present(cx, o.window, &format!("session-approve-{}", id.0)));
+        click(cx, o.window, &format!("subagent-allow-{ix}"));
+        wait_idle(cx, &o, &id);
+        assert!(log.calls().iter().any(|c| c == "permission:AllowOnce"));
+        assert!(!present(cx, o.window, &format!("subagent-request-{ix}")));
+    }
+
+    /// The sessions list counts a session's sub-agents and lists the
+    /// running ones under the selected session; Claude Code's Agent call
+    /// without child sessions draws the same block, and Stop then stops the
+    /// turn (`049` US2, US5).
+    #[gpui_kit::test]
+    fn agent_calls_are_blocks_and_the_sessions_list_shows_them(cx: &mut TestAppContext) {
         let script = Script::new().on_prompt(
             "go",
             vec![
@@ -7157,31 +7441,43 @@ pub(crate) mod window_tests {
         let o = open_with(cx, script, "", |_| {});
         let id = start(cx, &o, "");
         wait_idle(cx, &o, &id);
-        assert!(!present(cx, o.window, "composer-subagents"));
         send(cx, &o, &id, "go");
-        wait_until(cx, "the sub-agent", |cx| {
-            present(cx, o.window, "composer-subagents")
+        wait_until(cx, "the sub-agent's call", |cx| {
+            entries(cx, &o, &id)
+                .iter()
+                .any(|e| matches!(e, Entry::Tool(t) if t.id == "r1"))
         });
+        let ix = subagent_ix(cx, &o, &id, "a1");
         assert_eq!(
-            label(cx, o.window, "composer-subagents"),
-            "1 sub-agent running"
+            label(cx, o.window, &format!("subagent-{ix}")),
+            "Explore \u{b7} Map the parser"
         );
-        click(cx, o.window, "composer-subagents");
-        assert!(present(cx, o.window, "subagents-menu"));
-        assert!(present(cx, o.window, "subagent-0"));
-        let agents = agents(cx, &o);
-        let row = cx.update(|cx| {
-            let s = agents.read(cx).session(&id).unwrap();
-            let running = s.conversation.running_subagents();
-            crate::composer::SubagentRow::of(running[0], &s.conversation)
-        });
-        assert_eq!(row.kind, "Explore");
-        assert_eq!(row.prompt, "Find where tokens are read");
-        assert_eq!(row.calls, [("Read lexer.rs".to_owned(), true)]);
-        // Stopping the turn ends it, and the button goes.
-        click(cx, o.window, "composer-send");
+        assert!(present(cx, o.window, &format!("subagent-step-{ix}-0")));
+        assert!(present(
+            cx,
+            o.window,
+            &format!("session-subagents-{}", id.0)
+        ));
+        assert!(present(
+            cx,
+            o.window,
+            &format!("session-subagent-0-{}", id.0)
+        ));
+        click(cx, o.window, &format!("session-subagent-0-{}", id.0));
+        // No child session to stop alone: the turn stops.
+        click(cx, o.window, &format!("subagent-stop-{ix}"));
         wait_idle(cx, &o, &id);
-        assert!(!present(cx, o.window, "composer-subagents"));
+        assert!(!present(cx, o.window, "composer-agent-map"));
+        assert!(!present(
+            cx,
+            o.window,
+            &format!("session-subagent-0-{}", id.0)
+        ));
+        assert!(present(
+            cx,
+            o.window,
+            &format!("session-subagents-{}", id.0)
+        ));
     }
 
     /// Each quote goes in at the caret, so several can be answered in one

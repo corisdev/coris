@@ -619,6 +619,11 @@ struct Item {
     /// In a side chat: answers offer Insert, the footer names no agent or
     /// model, and messages cannot be edited (`029`).
     side: bool,
+    /// For a sub-agent's call: its block (`049`).
+    subagent: Option<crate::subagents::Subagent>,
+    /// Over the first sub-agent of a turn that started two or more: all of
+    /// them.
+    subagent_group: Option<Vec<crate::subagents::Subagent>>,
 }
 
 /// The line that opens a finished turn's steps (US2.4).
@@ -642,7 +647,9 @@ fn turn_tools(entries: &[Entry], ix: usize) -> Option<(usize, usize)> {
             .iter()
             .position(|e| matches!(e, Entry::User { .. } | Entry::TurnEnd { .. }))?;
     matches!(entries[end], Entry::TurnEnd { .. }).then_some(())?;
-    let first = (start..end).find(|&i| matches!(entries[i], Entry::Tool(_)))?;
+    // A sub-agent's own calls are drawn in its block (`049`).
+    let first =
+        (start..end).find(|&i| matches!(&entries[i], Entry::Tool(t) if t.parent.is_none()))?;
     Some((first, end))
 }
 
@@ -670,7 +677,7 @@ fn on_timeline(entry: &Entry) -> bool {
 }
 
 /// A click handler that runs `f` on the shell.
-fn act(
+pub(crate) fn act(
     shell: &WeakEntity<Shell>,
     f: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -680,7 +687,7 @@ fn act(
     }
 }
 
-fn eid(prefix: &str, ix: usize) -> ElementId {
+pub(crate) fn eid(prefix: &str, ix: usize) -> ElementId {
     ElementId::Name(format!("{prefix}-{ix}").into())
 }
 
@@ -716,6 +723,36 @@ pub(crate) fn chat(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let view = chat_view(agents.clone(), id, kind, cx);
+    // A sub-agent's transcript takes the side chat's place (`049` US4).
+    let subagent = id.filter(|_| kind != ChatKind::Side).and_then(|id| {
+        let s = agents.read(cx).session(id)?;
+        let call = s.conversation.tool_call(s.subagent_pane.as_deref()?)?;
+        crate::subagents::Subagent::of(call, &s.conversation, false).map(|a| (id.clone(), a))
+    });
+    if let Some((main, agent)) = subagent {
+        let (shell, mono) = (cx.entity().downgrade(), Fonts::mono(cx));
+        return div()
+            .id("chat-with-subagent")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .child(view)
+            .child(
+                div()
+                    .id("subagent-panel")
+                    .w(size(theme::SIDE_CHAT_WIDTH))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .bg(color(theme::PANEL))
+                    .border_l_1()
+                    .border_color(color(theme::BORDER))
+                    .child(crate::subagents::pane(&agent, &shell, &main, &mono))
+                    .test_support(),
+            )
+            .into_any_element();
+    }
     let panel = id.filter(|_| kind != ChatKind::Side).and_then(|id| {
         let side = agents.read(cx).side_chat(id)?;
         Some((id.clone(), side.view.info.id.clone(), side.width))
@@ -794,7 +831,7 @@ fn chat_view(
                 s.conversation
                     .running_subagents()
                     .into_iter()
-                    .map(|c| composer::SubagentRow::of(c, &s.conversation))
+                    .filter_map(|c| crate::subagents::Subagent::of(c, &s.conversation, false))
                     .collect::<Vec<_>>(),
             )
         })
@@ -958,18 +995,49 @@ fn chat_view(
                 }
                 _ => (Vec::new(), None),
             };
-            let is_tool = |i: usize| matches!(entries.get(i), Some(Entry::Tool(_)));
-            let group = matches!(entry, Entry::Tool(_)).then(|| {
-                let first = (0..ix)
+            // A sub-agent's calls and requests are drawn in its block, and
+            // the groups of the main agent's calls run across them (`049`).
+            let conversation = &s.conversation;
+            let subagent_ids: std::collections::HashSet<&str> = conversation
+                .subagents()
+                .into_iter()
+                .map(|t| t.id.as_str())
+                .collect();
+            let of_subagent = |id: &str| {
+                subagent_ids.contains(id)
+                    || conversation
+                        .tool_call(id)
+                        .and_then(|t| t.parent.as_deref())
+                        .is_some_and(|p| subagent_ids.contains(p))
+            };
+            let hidden = |i: usize| match entries.get(i) {
+                Some(Entry::Tool(t)) => t
+                    .parent
+                    .as_deref()
+                    .is_some_and(|p| subagent_ids.contains(p)),
+                Some(Entry::Permission(p)) => of_subagent(&p.tool_call),
+                _ => false,
+            };
+            if hidden(ix) {
+                return None;
+            }
+            let plain = |i: usize| {
+                matches!(entries.get(i), Some(Entry::Tool(t)) if t.subagent.is_none()) && !hidden(i)
+            };
+            let in_run = |i: usize| plain(i) || hidden(i);
+            let group = plain(ix).then(|| {
+                let start = (0..ix)
                     .rev()
-                    .take_while(|&i| is_tool(i))
+                    .take_while(|&i| in_run(i))
                     .last()
                     .unwrap_or(ix);
+                let first = (start..=ix).find(|&i| plain(i)).unwrap_or(ix);
                 let open = s.groups.contains(&first);
                 if first == ix {
-                    let calls: Vec<ToolCall> = entries[ix..]
-                        .iter()
-                        .map_while(|e| match e {
+                    let calls: Vec<ToolCall> = (ix..)
+                        .take_while(|&i| in_run(i))
+                        .filter(|&i| plain(i))
+                        .filter_map(|i| match &entries[i] {
                             Entry::Tool(c) => Some(c.clone()),
                             _ => None,
                         })
@@ -977,13 +1045,42 @@ fn chat_view(
                     let group = ToolGroup::of(&calls.iter().collect::<Vec<_>>());
                     (GroupPlace::First { group, calls, open }, true)
                 } else {
-                    (
-                        GroupPlace::Member {
-                            last: !is_tool(ix + 1),
-                        },
-                        open,
-                    )
+                    let last = !(ix + 1..).take_while(|&i| in_run(i)).any(plain);
+                    (GroupPlace::Member { last }, open)
                 }
+            });
+            let subagent = match &entry {
+                Entry::Tool(call) => crate::subagents::Subagent::of(
+                    call,
+                    conversation,
+                    s.subagents_toggled.contains(&call.id),
+                ),
+                _ => None,
+            };
+            // The turn's sub-agents, over the first of two or more.
+            let subagent_group = subagent.as_ref().and_then(|_| {
+                let start = entries[..ix]
+                    .iter()
+                    .rposition(|e| matches!(e, Entry::User { .. }))
+                    .map_or(0, |i| i + 1);
+                let end = entries[ix..]
+                    .iter()
+                    .position(|e| matches!(e, Entry::User { .. }))
+                    .map_or(entries.len(), |n| ix + n);
+                let calls: Vec<(usize, &ToolCall)> = (start..end)
+                    .filter_map(|i| match &entries[i] {
+                        Entry::Tool(t) if t.subagent.is_some() && t.parent.is_none() => {
+                            Some((i, t))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (calls.len() >= 2 && calls[0].0 == ix).then(|| {
+                    calls
+                        .iter()
+                        .filter_map(|(_, t)| crate::subagents::Subagent::of(t, conversation, false))
+                        .collect()
+                })
             });
             // A closed group's other calls draw nothing.
             let (group, shown) = match group {
@@ -1048,6 +1145,8 @@ fn chat_view(
                 header,
                 last_reply,
                 side,
+                subagent,
+                subagent_group,
                 dimmed: entries[ix + 1..].iter().any(|e| {
                     matches!(
                         e,
@@ -1918,6 +2017,9 @@ enum Mark {
 }
 
 fn timeline_dot(item: &Item) -> Mark {
+    if item.subagent.is_some() {
+        return Mark::Dot(theme::SUBAGENT);
+    }
     match (&item.entry, &item.group) {
         (Entry::Agent { .. }, _) => Mark::Dot(theme::SUBTLE),
         (_, Some(GroupPlace::First { group, calls, .. })) => {
@@ -2702,7 +2804,7 @@ fn is_last_reply(entries: &[Entry], ix: usize) -> bool {
 
 /// When a turn ended, in the given zone: the time under the turn
 /// ("3:42 PM") and its tooltip with the date and the zone.
-fn turn_time(at: u64, tz: &jiff::tz::TimeZone) -> (String, String) {
+pub(crate) fn turn_time(at: u64, tz: &jiff::tz::TimeZone) -> (String, String) {
     let Ok(when) = jiff::Timestamp::from_millisecond(at as i64) else {
         return (String::new(), String::new());
     };
@@ -2724,6 +2826,20 @@ fn tool_element(
     sid: &SessionId,
     mono: &SharedString,
 ) -> AnyElement {
+    if let Some(agent) = &item.subagent {
+        return div()
+            .id(eid("entry", ix))
+            .flex()
+            .flex_col()
+            .children(
+                item.subagent_group
+                    .as_ref()
+                    .map(|all| crate::subagents::group_header(ix, all, shell, sid)),
+            )
+            .child(crate::subagents::block(ix, agent, shell, sid, mono))
+            .test_support()
+            .into_any_element();
+    }
     match &item.group {
         Some(GroupPlace::First { group, calls, open }) => {
             let mut frame = div()
@@ -2857,7 +2973,7 @@ fn compaction_element(
         .into_any_element()
 }
 
-fn chevron(open: bool) -> AnyElement {
+pub(crate) fn chevron(open: bool) -> AnyElement {
     icon(
         if open {
             IconName::ChevronDown
@@ -3746,6 +3862,10 @@ impl Shell {
     ) -> bool {
         // An open popup takes Esc.
         if key == "escape" && self.close_composer_menu(id, cx) {
+            return true;
+        }
+        // Then a sub-agent's transcript (`049` US4).
+        if key == "escape" && self.agents.update(cx, |a, cx| a.close_subagent(id, cx)) {
             return true;
         }
         // Esc in a side chat closes it (`029` US3.1).

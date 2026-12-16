@@ -73,6 +73,10 @@ struct Row {
     /// The oldest request that waits is a question, not a permission.
     asks: bool,
     running_since: Option<std::time::Instant>,
+    /// How many sub-agents the session started, and those that run or wait
+    /// (`049` US5).
+    subagents: usize,
+    live: Vec<crate::subagents::Subagent>,
 }
 
 pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
@@ -93,6 +97,13 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                         _ => false,
                     },
                     running_since: s.running_since,
+                    subagents: s.conversation.subagents().len(),
+                    live: s
+                        .conversation
+                        .running_subagents()
+                        .into_iter()
+                        .filter_map(|c| crate::subagents::Subagent::of(c, &s.conversation, false))
+                        .collect(),
                 })
                 .collect(),
             agents.selected_id().cloned(),
@@ -465,6 +476,31 @@ fn session_row(
                 .child(state(session)),
         )
         .child(detail(session, mono))
+        // The selected session lists its running sub-agents; a click scrolls
+        // the chat to one (`049` US5).
+        .when(selected, |card| {
+            card.children(session.live.iter().enumerate().map(|(n, agent)| {
+                let (sid, child) = (session.info.id.clone(), agent.id.clone());
+                div()
+                    .id(row_id(&format!("session-subagent-{n}"), &session.info.id))
+                    .h(size(theme::SESSIONS_SUBAGENT_ROW))
+                    .pl(size(theme::SESSIONS_SUBAGENT_INDENT - theme::SPACE_12))
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_7))
+                    .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
+                    .text_color(color(theme::FOREGROUND))
+                    .child(crate::subagents::state_icon(agent.state))
+                    .child(div().min_w_0().truncate().child(agent.line()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.select_session(&sid, window, cx);
+                        this.agents
+                            .update(cx, |a, cx| a.reveal_subagent(&sid, &child, cx));
+                    }))
+                    .test_support()
+            }))
+        })
         .when(!session.info.state.is_live_turn(), |card| {
             let id = session.info.id.clone();
             card.child(
@@ -742,6 +778,17 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
         }
         SessionWorkdir::Project(_) => row.child("in your working copy"),
     };
+    if session.subagents > 0 {
+        row = row
+            .child("\u{b7}")
+            .child(icon(IconName::Bot, theme::SESSIONS_BOT, theme::SUBAGENT))
+            .child(
+                div()
+                    .id(row_id("session-subagents", &session.info.id))
+                    .child(session.subagents.to_string())
+                    .test_support(),
+            );
+    }
     let tally = &session.info.changes;
     if tally.added > 0 || tally.removed > 0 {
         row = row
