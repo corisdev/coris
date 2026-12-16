@@ -2417,7 +2417,7 @@ mod tests {
             w.click_with_options(code, ClickOptions::new().with_offset(at).with_count(2), cx)
         });
         cx.run_until_parked();
-        with(cx, o.window, |w, cx| w.press("cmd-c", cx));
+        with(cx, o.window, |w, cx| w.press("secondary-c", cx));
         cx.run_until_parked();
         let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
         assert_eq!(text.as_deref(), Some("line"));
