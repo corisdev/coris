@@ -684,7 +684,8 @@ pub fn task_failure_message(command: &str, code: i32, place: &str, lines: &[Stri
 
 /// The session a task of `folder` sends its failure to (`033` FR-011): the
 /// selected one when it works in that folder, else the folder's session that
-/// was active last. Each session comes with the time of its last activity.
+/// was active last. `folder` may be a session's worktree, whose sessions are
+/// then the ones working in it. Each session comes with the time of its last activity.
 /// Closed, done and read-only sessions, and sessions run in a terminal, are
 /// never a target.
 pub fn task_target<'a>(
@@ -694,7 +695,7 @@ pub fn task_target<'a>(
 ) -> Option<&'a SessionInfo> {
     let mut latest: Option<(&SessionInfo, u64)> = None;
     for (info, active) in sessions {
-        if info.folder != folder
+        if (info.folder != folder && info.workdir.dir() != folder)
             || info.closed
             || info.done
             || info.read_only
@@ -1000,6 +1001,25 @@ mod tests {
         assert_eq!(target(Some("web"), "/w/api").as_deref(), Some("api-new"));
         assert_eq!(target(None, "/w/api").as_deref(), Some("api-new"));
         assert_eq!(target(None, "/w/docs"), None);
+    }
+
+    #[test]
+    fn a_task_of_a_worktree_goes_to_the_session_working_in_it() {
+        let plain = chat_session("plain", "/w/api");
+        let mut tree = chat_session("tree", "/w/api");
+        tree.workdir = SessionWorkdir::Worktree {
+            project: "/w/api".into(),
+            worktree: "/trees/api-fix".into(),
+            branch: "fix".into(),
+            base: "main".into(),
+        };
+        let sessions = [(&plain, 20), (&tree, 10)];
+        let target =
+            |folder: &str| task_target(sessions, None, Path::new(folder)).map(|s| s.id.0.clone());
+        assert_eq!(target("/trees/api-fix").as_deref(), Some("tree"));
+        // Both work for the folder: its latest.
+        assert_eq!(target("/w/api").as_deref(), Some("plain"));
+        assert_eq!(target("/trees/other"), None);
     }
 
     #[test]

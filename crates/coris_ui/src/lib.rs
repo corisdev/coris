@@ -815,6 +815,8 @@ impl Shell {
             .update(cx, |git, cx| git.set_sources(sources, window, cx));
         // The folders or their trust changed: so did the sessions' policies.
         self.refresh_policies(cx);
+        // The Tasks view lists the worktrees the git panel lists.
+        self.sync_tasks(cx);
     }
 
     /// Starts the file watcher; its events arrive in [`Shell::on_fs_event`].

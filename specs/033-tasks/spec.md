@@ -54,6 +54,7 @@ A developer opens the Tasks view and sees, per folder, the tasks the project alr
 8. **Given** Run in terminal, **When** it is pressed, **Then** a new terminal opens in the Terminal tab, in the source's directory, running the command through the user's shell, and the task appears under RUNNING AND RECENT.
 9. **Given** a folder without any known source, **When** the view renders, **Then** the folder row shows "No tasks found".
 10. **Given** the footer, **When** the view renders, **Then** it reads "Read from the files of each folder. Nothing runs until you press Run."
+11. **Given** a folder whose repository has linked worktrees (the ones Source Control lists after it, `git worktree`), **When** the view lists, **Then** each worktree follows its folder as a row of the same level, marked with the worktree icon and named by its directory, with the sources and tasks read from the worktree's own files (at the folder's place inside the repository); Run on one of its tasks runs in the worktree, and the list follows worktrees being added and removed.
 
 ---
 
@@ -174,7 +175,7 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 - **FR-011**: The target session of a task MUST be the session selected in the sessions sidebar when it is bound to the task's folder, else the most recently active session of that folder; with none, the send actions MUST be disabled.
 - **FR-012**: A failure MUST reach a session only on the user's action, as one user message with the command, exit code, folder and at most the last 200 lines / 16 KB of output: "Run and send failures" MUST send it when the run fails, and "Send to agent" MUST only put it in the target session's composer, sending nothing. Coris MUST NOT add any other context (`027` FR-018), and to a session in a turn the message MUST go through the queue of `028`, never as a second prompt.
 - **FR-013**: Task output MUST NOT be logged or sent anywhere else (constitution IV).
-- **FR-016**: "Run and send failures" for a target session on its own worktree MUST run the task in that worktree, at the source's directory relative to its root; every other way of running a task MUST run it in the folder itself. The task tree MUST always be read from the folder.
+- **FR-016**: "Run and send failures" for a target session on its own worktree MUST run the task in that worktree, at the source's directory relative to its root; every other way of running a folder's task MUST run it in the folder itself. A folder's task tree MUST always be read from the folder; a linked worktree's tree (User Story 1, scenario 11) MUST be read from the worktree, its tasks MUST run there, and its target session MUST be a session working in that worktree.
 
 **Boundaries**
 
@@ -204,6 +205,7 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 | Run in… | Submenu not drawn | New Terminal, Active Terminal | The two places a command can run in this milestone |
 | Restricted folders | Not drawn | Run and tool listing ask first with the `004` dialog | Constitution III; same dialog as git's first write |
 | Compose status | "1 of 2 up" shown at once | Shown after Refresh | Asking Docker is running a program; nothing runs on open |
+| Worktrees | Not drawn | A folder's linked worktrees follow it, each with its own tree (decided 2026-12-17) | Same list as Source Control; a task an agent added in its worktree can be seen and run there |
 | Send to agent | One label for the row's button; what it does is not drawn | Fills the session's composer; only "Run and send failures" sends by itself | Output may hold secrets; the user reads it before it goes (Clarifications) |
 
 ## Deviations in the build
@@ -238,4 +240,4 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 - "pyproject scripts" means `[project.scripts]` and the script tables of PDM, Poetry and Hatch, run through the runner the file names.
 - Tasks run through the user's shell with `-c` so pipes and `&&` in scripts work; the shell is the one `020` chooses.
 - Sample folders, tasks and times in the design are illustrative.
-- A session's worktree is Coris's own copy of a workspace folder (`027`): whether it is trusted is the folder's answer, so FR-007 asks about the folder, not the worktree.
+- A session's worktree is Coris's own copy of a workspace folder (`027`): whether it is trusted is the folder's answer, so FR-007 asks about the folder, not the worktree. The same holds for every linked worktree listed after a folder: its tasks, and its tool-listed sources on Refresh, go by the folder's trust and the folder's shell setting.

@@ -118,14 +118,13 @@ impl Shell {
         self.sync_tasks(cx);
         let with_tools =
             |folder: &&FolderTasks| folder.sources.iter().any(|s| s.kind.tool_listed());
-        let untrusted: Vec<PathBuf> = self
-            .tasks
-            .folders
-            .iter()
-            .filter(with_tools)
-            .filter(|folder| !self.state.is_trusted(&folder.root).unwrap_or(false))
-            .map(|folder| folder.root.clone())
-            .collect();
+        let mut untrusted: Vec<PathBuf> = Vec::new();
+        for folder in self.tasks.folders.iter().filter(with_tools) {
+            let owner = self.task_owner(&folder.root);
+            if !self.state.is_trusted(&owner).unwrap_or(false) && !untrusted.contains(&owner) {
+                untrusted.push(owner);
+            }
+        }
         self.list_with_tools(cx);
         if untrusted.is_empty() {
             return;
@@ -163,7 +162,8 @@ impl Shell {
     fn list_with_tools(&mut self, cx: &mut Context<Self>) {
         let mut jobs = Vec::new();
         for folder in &self.tasks.folders {
-            let trusted = self.state.is_trusted(&folder.root).unwrap_or(false);
+            let owner = self.task_owner(&folder.root);
+            let trusted = self.state.is_trusted(&owner).unwrap_or(false);
             for source in &folder.sources {
                 if source.kind.tool_listed() && trusted || source.kind == SourceKind::Compose {
                     jobs.push((
@@ -246,22 +246,52 @@ impl Shell {
         }
     }
 
-    fn task_roots(&self) -> Vec<PathBuf> {
-        self.workspace
-            .projects
-            .iter()
-            .filter(|p| p.available)
-            .map(|p| p.root.clone())
-            .collect()
+    /// Where tasks are listed: each available folder, followed by the linked
+    /// worktrees the git panel lists after it (User Story 1, scenario 11).
+    /// A worktree comes with the folder it belongs to, and is listed at the
+    /// folder's place inside its repository.
+    fn task_places(&self, cx: &App) -> Vec<(PathBuf, Option<PathBuf>)> {
+        let repos = &self.git.read(cx).repos;
+        let mut places = Vec::new();
+        for project in self.workspace.projects.iter().filter(|p| p.available) {
+            places.push((project.root.clone(), None));
+            let main = repos
+                .iter()
+                .find(|b| !b.worktree && b.folder == project.root);
+            let inside = main
+                .and_then(|main| {
+                    let folder = std::fs::canonicalize(&project.root).ok()?;
+                    Some(folder.strip_prefix(&main.root).ok()?.to_path_buf())
+                })
+                .unwrap_or_default();
+            for tree in repos
+                .iter()
+                .filter(|b| b.worktree && b.folder == project.root)
+            {
+                places.push((tree.root.join(&inside), Some(project.root.clone())));
+            }
+        }
+        places
+    }
+
+    /// The workspace folder whose trust and settings a listed root goes by:
+    /// itself, or the folder a worktree belongs to (spec, Assumptions).
+    pub(crate) fn task_owner(&self, root: &Path) -> PathBuf {
+        let owner = self.tasks.worktrees.get(root);
+        owner.cloned().unwrap_or_else(|| root.to_path_buf())
     }
 
     /// Reads every folder's task sources again, off the UI thread. Only
     /// files are read; nothing from a folder runs (FR-001).
     pub(crate) fn sync_tasks(&mut self, cx: &mut Context<Self>) {
-        let roots: Vec<(PathBuf, Vec<CachedSource>)> = self
-            .task_roots()
+        let places = self.task_places(cx);
+        self.tasks.worktrees = places
+            .iter()
+            .filter_map(|(root, owner)| Some((root.clone(), owner.clone()?)))
+            .collect();
+        let roots: Vec<(PathBuf, Vec<CachedSource>)> = places
             .into_iter()
-            .map(|root| {
+            .map(|(root, _)| {
                 let cache = self.task_cache(&root);
                 (root, cache)
             })
@@ -272,6 +302,10 @@ impl Shell {
         self.tasks.relist.clear();
         if let Some(watcher) = &self.watcher {
             for (root, _) in &roots {
+                // A worktree is outside the folders the Explorer watches.
+                if self.tasks.worktrees.contains_key(root) {
+                    let _ = watcher.borrow_mut().watch_dir(root);
+                }
                 let cargo = root.join(".cargo");
                 if cargo.is_dir() {
                     let _ = watcher.borrow_mut().watch_dir(&cargo);
@@ -301,8 +335,10 @@ impl Shell {
     /// listed again, once the changes have settled (FR-005).
     pub(crate) fn tasks_dir_changed(&mut self, dir: &Path, cx: &mut Context<Self>) {
         let Some(root) = self
-            .task_roots()
-            .into_iter()
+            .tasks
+            .folders
+            .iter()
+            .map(|folder| folder.root.clone())
             .find(|root| dir == root || dir == root.join(".cargo"))
         else {
             return;
@@ -360,11 +396,13 @@ impl Shell {
         if find_task(&self.tasks.folders, key).is_none() {
             return;
         }
-        if self.state.is_trusted(&key.folder).unwrap_or(false) {
+        // A worktree goes by the trust of the folder it belongs to.
+        let owner = self.task_owner(&key.folder);
+        if self.state.is_trusted(&owner).unwrap_or(false) {
             self.confirm_task(key, run_in, window, cx);
             return;
         }
-        let name = folder_name(self, &key.folder);
+        let name = folder_name(self, &owner);
         let shell = cx.entity().downgrade();
         let key = key.clone();
         dialog::trust_task(
@@ -373,7 +411,7 @@ impl Shell {
                 shell
                     .update(cx, |this, cx| {
                         // Saved in the user's data, never in the folder.
-                        if let Err(e) = this.state.set_trusted(&key.folder, true) {
+                        if let Err(e) = this.state.set_trusted(&owner, true) {
                             this.notices
                                 .push(format!("Could not save the trusted folder: {e}"));
                         }
@@ -473,8 +511,8 @@ impl Shell {
             }
             RunIn::NewTerminal => {}
         }
-        let Some(pane) = self.open_task_terminal(&command, &key.folder, dir.clone(), window, cx)
-        else {
+        let owner = self.task_owner(&key.folder);
+        let Some(pane) = self.open_task_terminal(&command, &owner, dir.clone(), window, cx) else {
             return;
         };
         let run = self.tasks.runs.start(NewRun {

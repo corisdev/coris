@@ -435,6 +435,9 @@ folder already defines and runs it on the user's click.
   ignored paths skipped). It starts no program: a test lists a folder with
   stub tools on the `PATH` and checks none ran. Source files at a folder's
   root are listed again 300 ms after the watcher reports a change.
+- **Worktrees.** The linked worktrees the git panel lists after a folder
+  follow it in the Tasks view too, each read from its own files and run in
+  place, under the trust and the shell setting of the folder.
 - **Tool-listed sources.** Gradle, Maven, Rake and Mix can only be listed by
   running the tool, which runs the folder's build scripts. That happens on
   Refresh only, in a trusted folder or after the "Trust and continue" dialog
