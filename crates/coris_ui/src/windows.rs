@@ -10,13 +10,14 @@ use std::rc::Rc;
 use coris_agent::QuotaPool;
 use coris_workspace::{OpenWindow, StateStore, Workspace, WorkspaceKey, user_data_dir};
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, EntityId, Global, PathPromptOptions, WeakEntity, Window,
 };
 
 use crate::Shell;
 use crate::agent_sessions::AgentSessions;
-use crate::dialog::{self, Closing};
+use crate::dialog;
 use crate::editing::Done;
 use crate::menus::{
     MenusSent, NewWindow, OpenFolder, OpenRecentEntry, OpenSettingsPage, OpenWorkspace, Quit,
@@ -58,7 +59,9 @@ impl AppState {
 /// The actions that work with any window, or none (contracts/ui.md).
 pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &NewWindow, cx| new_window(cx));
-    cx.on_action(|_: &Quit, cx| quit(cx));
+    // From a key the focused window is being updated: quit asks each window
+    // through its handle, so it waits until that update ends.
+    cx.on_action(|_: &Quit, cx| cx.defer(quit));
     // With no window, the menus that open something open it in a new one;
     // with a window, its own handlers run first.
     cx.on_action(|_: &OpenFolder, cx| pick_and_open(true, cx));
@@ -192,27 +195,56 @@ fn quit_step(windows: Rc<Vec<(AnyWindowHandle, Entity<Shell>)>>, index: usize, c
         .ok();
 }
 
-/// Every window's files are settled: one question for what still runs.
+/// Every window's files are settled: one question, which names what still
+/// runs (`036` FR-007). With nothing running, "Don't ask again" may have
+/// turned it off.
 fn quit_after_files(cx: &mut App) {
     let (mut agents, mut terminals) = (0, 0);
+    let mut ask = true;
     for (_, shell) in Windows::shells(cx) {
         let shell = shell.read(cx);
         agents += shell.agents.read(cx).live_count();
         terminals += shell.busy_terminals(cx);
+        ask &= shell.settings.resolve(None).startup.confirm_quit;
     }
-    if agents == 0 && terminals == 0 {
+    if !ask && agents == 0 && terminals == 0 {
         return finish_quit(cx);
     }
-    let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+    let Some((handle, shell)) = Windows::shells(cx)
+        .into_iter()
+        .find(|(handle, _)| Some(*handle) == cx.active_window())
+        .or_else(|| Windows::shells(cx).into_iter().next())
+    else {
         return finish_quit(cx);
     };
     handle
         .update(cx, |_, window, cx| {
-            dialog::running(
-                Closing::Quit,
+            dialog::quit(
                 agents,
                 terminals,
-                Rc::new(|_, cx| cx.defer(finish_quit)),
+                Rc::new(move |dont_ask, window, cx| {
+                    if dont_ask {
+                        let written = shell.update(cx, |shell, _| {
+                            shell.settings.write(
+                                coris_settings::Scope::User,
+                                "startup.confirm_quit",
+                                false.into(),
+                            )
+                        });
+                        // Not saved: the window stays, so the user sees why
+                        // and quits again.
+                        if let Err(error) = written {
+                            window.push_notification(
+                                Notification::warning(format!(
+                                    "Could not save Don't ask again: {error}"
+                                )),
+                                cx,
+                            );
+                            return;
+                        }
+                    }
+                    cx.defer(finish_quit)
+                }),
                 window,
                 cx,
             )
@@ -878,6 +910,78 @@ mod tests {
         let rows = state.open_windows().unwrap();
         let keys: Vec<_> = rows.iter().map(|r| r.key.clone()).collect();
         assert_eq!(keys, [key1, key2]);
+    }
+
+    #[gpui_kit::test]
+    fn the_quit_key_asks_from_the_chat_and_always_names_what_runs(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let one = start(cx, &o, "");
+        wait_idle(cx, &o, &one);
+        let two = start(cx, &o, "");
+        wait_idle(cx, &o, &two);
+        // The focused composer is left behind by switching sessions.
+        crate::agent_sessions::window_tests::focus_composer(cx, &o, &two);
+        crate::git_panel::tests::click(cx, o.window, &format!("session-{}", one.0));
+        with(cx, o.window, |w, cx| w.press("cmd-q", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog-confirm"));
+        // Something runs: no box to stop asking.
+        assert!(!present(cx, o.window, "dialog-dont-ask"));
+        crate::git_panel::tests::click(cx, o.window, "dialog-cancel");
+        // Turned off, it still asks while sessions run (`036` FR-007).
+        o.shell.update(cx, |shell, _| {
+            shell
+                .settings
+                .write(
+                    coris_settings::Scope::User,
+                    "startup.confirm_quit",
+                    false.into(),
+                )
+                .unwrap();
+        });
+        with(cx, o.window, |w, cx| w.press("cmd-q", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog-confirm"));
+        crate::git_panel::tests::click(cx, o.window, "dialog-cancel");
+    }
+
+    #[gpui_kit::test]
+    fn quit_asks_with_nothing_running_until_dont_ask_again_is_ticked(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let confirm_quit = |cx: &mut TestAppContext| {
+            cx.update(|cx| o.shell.read(cx).settings.resolve(None).startup.confirm_quit)
+        };
+        let quit_key = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, cx| w.press("cmd-q", cx));
+            cx.run_until_parked();
+        };
+        // Nothing runs, and it still asks; Cancel keeps the window.
+        quit_key(cx);
+        assert!(present(cx, o.window, "dialog-dont-ask"));
+        crate::git_panel::tests::click(cx, o.window, "dialog-cancel");
+        assert!(confirm_quit(cx));
+        // Ticked and cancelled: nothing is saved.
+        quit_key(cx);
+        crate::git_panel::tests::click(cx, o.window, "dialog-dont-ask");
+        crate::git_panel::tests::click(cx, o.window, "dialog-cancel");
+        assert!(confirm_quit(cx));
+        // Space unticks it again: confirmed, nothing is saved.
+        quit_key(cx);
+        crate::git_panel::tests::click(cx, o.window, "dialog-dont-ask");
+        with(cx, o.window, |w, cx| w.press("space", cx));
+        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(confirm_quit(cx));
+        // Ticked and confirmed: the next quit does not ask.
+        quit_key(cx);
+        crate::git_panel::tests::click(cx, o.window, "dialog-dont-ask");
+        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(!confirm_quit(cx));
+        quit_key(cx);
+        assert!(!present(cx, o.window, "dialog-confirm"));
     }
 
     #[gpui_kit::test]

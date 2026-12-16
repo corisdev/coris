@@ -325,6 +325,8 @@ pub struct StartupSettings {
     pub open: StartupOpen,
     /// List the saved sessions when a workspace opens (`014`).
     pub restore_sessions: bool,
+    /// Ask before quitting (⌘Q); the dialog's "Don't ask again" turns it off.
+    pub confirm_quit: bool,
 }
 
 impl Default for StartupSettings {
@@ -332,6 +334,7 @@ impl Default for StartupSettings {
         Self {
             open: StartupOpen::Welcome,
             restore_sessions: true,
+            confirm_quit: true,
         }
     }
 }

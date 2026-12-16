@@ -160,15 +160,6 @@ pub fn close_terminal(program: String, on_confirm: Action, window: &mut Window, 
     );
 }
 
-/// What the user is about to do to the running sessions and programs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Closing {
-    /// One window closes (`036` US4.1).
-    Window,
-    /// Every window closes (`027` US5.6, `020`).
-    Quit,
-}
-
 fn agents_line(count: usize) -> String {
     if count == 1 {
         "1 agent session is running and will be stopped.".to_string()
@@ -185,38 +176,129 @@ fn terminals_line(count: usize) -> String {
     }
 }
 
-/// "Close window?" or "Quit Coris?" with the running agent sessions and the
-/// terminals with a program, whichever there are, counted over what closes.
-pub fn running(
-    closing: Closing,
+/// The running agent sessions and the terminals with a program, whichever
+/// there are; empty when nothing runs.
+fn running_lines(agents: usize, terminals: usize) -> String {
+    [
+        (agents > 0).then(|| agents_line(agents)),
+        (terminals > 0).then(|| terminals_line(terminals)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// "Close window?" with the running agent sessions and the terminals with a
+/// program of that window (`036` US4.1).
+pub fn close_window(
     agents: usize,
     terminals: usize,
     on_confirm: Action,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let lines: Vec<String> = [
-        (agents > 0).then(|| agents_line(agents)),
-        (terminals > 0).then(|| terminals_line(terminals)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let (title, confirm) = match closing {
-        Closing::Window => ("Close window?", "Close"),
-        Closing::Quit => ("Quit Coris?", "Quit"),
-    };
     destructive(
         Destructive {
-            title: title.into(),
+            title: "Close window?".into(),
             names: Vec::new(),
-            consequence: lines.join(" ").into(),
-            confirm: confirm.into(),
+            consequence: running_lines(agents, terminals).into(),
+            confirm: "Close".into(),
             on_confirm,
         },
         window,
         cx,
     );
+}
+
+/// What Quit does once confirmed; the flag is the "Don't ask again" box.
+pub type ConfirmQuit = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// "Quit Coris?" (`036` FR-007). With something still running it names
+/// what, and it is always asked; with nothing running it offers "Don't ask
+/// again" (`startup.confirm_quit`).
+pub fn quit(
+    agents: usize,
+    terminals: usize,
+    on_confirm: ConfirmQuit,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let running = running_lines(agents, terminals);
+    let idle = running.is_empty();
+    let consequence: SharedString = if idle {
+        "Every window of Coris will close.".into()
+    } else {
+        running.into()
+    };
+    let dont_ask = Rc::new(Cell::new(false));
+    let cancel_focus = cx.focus_handle();
+    let box_focus = cx.focus_handle();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let checked = dont_ask.get();
+        let (click, flag) = (dont_ask.clone(), dont_ask.clone());
+        let on_confirm = on_confirm.clone();
+        let check_box = div()
+            .id("dialog-dont-ask")
+            .track_focus(&box_focus)
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_6))
+            .cursor_pointer()
+            .child(
+                div()
+                    .size(size(theme::GRAPH_CHECKBOX))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(size(theme::RADIUS_CHECKBOX))
+                    .border_1()
+                    .border_color(color(if checked {
+                        theme::PRIMARY
+                    } else {
+                        theme::BORDER_STRONG
+                    }))
+                    .when(checked, |this| {
+                        this.bg(color(theme::PRIMARY)).child(icon(
+                            IconName::Check,
+                            theme::SPACE_10,
+                            theme::PANEL,
+                        ))
+                    }),
+            )
+            .child("Don't ask again")
+            // Focusable, so Space ticks it as a click does.
+            .on_click(move |_, window, _| {
+                click.set(!click.get());
+                window.refresh();
+            })
+            .test_support();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_10))
+            .child(consequence.clone())
+            .when(idle, |this| this.child(check_box));
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            button("dialog-confirm", "Quit".into(), theme::DANGER)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    window.close_dialog(cx);
+                    on_confirm(idle && flag.get(), window, cx);
+                })
+                .into_any_element(),
+        ];
+        frame(
+            dialog,
+            theme::DIALOG_WIDTH,
+            Level::Destructive,
+            "Quit Coris?".into(),
+            body.into_any_element(),
+            footer,
+        )
+        // Enter confirms the dialog: here that is Cancel.
+        .on_ok(|_, _, _| true)
+    });
 }
 
 /// "Open <workspace>? N agent sessions are running and will be stopped."

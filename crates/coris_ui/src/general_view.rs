@@ -260,6 +260,15 @@ fn is_user_only(key: &str) -> bool {
         .any(|k| key == *k || key.strip_prefix(k).is_some_and(|r| r.starts_with('.')))
 }
 
+/// How the user quits, which the Confirm before quitting row names.
+fn quit_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Asks before ⌘ Q or Coris › Quit Coris closes every window"
+    } else {
+        "Asks before File › Exit closes every window"
+    }
+}
+
 /// "Ctrl S" on Linux, "⌘ S" on macOS.
 fn save_keys() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -668,6 +677,14 @@ impl Shell {
                     "Reopened sessions are paused until you resume them",
                     "startup.restore_sessions",
                     s.startup.restore_sessions,
+                    cx,
+                ),
+                self.switch_row(
+                    "confirm-quit",
+                    "Confirm before quitting",
+                    quit_hint(),
+                    "startup.confirm_quit",
+                    s.startup.confirm_quit,
                     cx,
                 ),
             ],
@@ -1721,6 +1738,12 @@ pub(crate) mod tests {
         assert!(present(cx, o.window, "general-page"));
     }
 
+    fn scroll_page(cx: &mut TestAppContext, o: &Opened, y: f32) {
+        let delta =
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(y)));
+        with(cx, o.window, |w, cx| w.scroll("general-page", delta, cx));
+    }
+
     fn user_file(o: &Opened) -> PathBuf {
         o.dir.path().join("user").join("settings.json")
     }
@@ -2257,6 +2280,8 @@ pub(crate) mod tests {
         assert!(read(&user_file(&o)).contains("\"failed\": \"always\""));
         assert_eq!(label(cx, o.window, "general-failed-chip"), "Always");
         assert_eq!(label(cx, o.window, "general-switch-sound"), "Off");
+        // The switch is below the fold: the page scrolls to it and back.
+        scroll_page(cx, &o, -200.);
         click(cx, o.window, "general-switch-sound");
         assert!(read(&user_file(&o)).contains("\"sound\": true"));
         for gone in ["usage", "crash", "auto"] {
@@ -2265,6 +2290,7 @@ pub(crate) mod tests {
                 "{gone}"
             );
         }
+        scroll_page(cx, &o, 200.);
         click(cx, o.window, "general-scope-folder-0");
         assert!(present(cx, o.window, "general-lock-notifications"));
         assert!(present(cx, o.window, "general-lock-updates"));

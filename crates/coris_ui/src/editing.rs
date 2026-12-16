@@ -407,7 +407,6 @@ impl Shell {
     /// confirmed (`036` US4.1). Cancel at any question stops.
     pub(crate) fn confirm_close(
         &mut self,
-        closing: dialog::Closing,
         then: Done,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -424,8 +423,7 @@ impl Shell {
                 }
                 let shell = cx.entity().downgrade();
                 let then = then.clone();
-                dialog::running(
-                    closing,
+                dialog::close_window(
                     agents,
                     terminals,
                     Rc::new(move |window, cx| {
@@ -444,7 +442,6 @@ impl Shell {
     /// Close Window: asks as above, then closes this window and no other.
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_close(
-            dialog::Closing::Window,
             Rc::new(|this, window, cx| {
                 this.finish_close(cx);
                 window.remove_window();
