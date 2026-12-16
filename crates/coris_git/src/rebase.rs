@@ -68,13 +68,14 @@ impl RebaseAction {
             Self::Pick => "",
             Self::Reword => "uses the message below",
             Self::Edit => "stops here to amend",
-            Self::Squash => "melds into the commit above, messages combined",
-            Self::Fixup => "melds into the commit above, message discarded",
+            Self::Squash => "melds into the commit below, messages combined",
+            Self::Fixup => "melds into the commit below, message discarded",
             Self::Drop => "removed",
         }
     }
 
-    /// `squash` and `fixup`: the commit melds into the one above.
+    /// `squash` and `fixup`: the commit melds into the one before it, drawn
+    /// below it on the screen.
     pub fn melds(self) -> bool {
         matches!(self, Self::Squash | Self::Fixup)
     }
@@ -163,13 +164,16 @@ impl TodoProblem {
             Self::NothingKept => {
                 "Every commit is dropped. Use Reset current branch instead.".to_owned()
             }
-            Self::NoCommitAbove(_) => "The first commit has nothing above to meld into.".to_owned(),
+            Self::NoCommitAbove(_) => {
+                "The oldest commit has nothing below to meld into.".to_owned()
+            }
             Self::EmptyMessage(_) => "Write a message for the commit.".to_owned(),
         }
     }
 }
 
-/// The list the screen edits, oldest first.
+/// The list the screen edits, oldest first (the screen draws it newest
+/// first).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseTodo {
     entries: Vec<TodoEntry>,
@@ -217,7 +221,7 @@ impl RebaseTodo {
     }
 
     /// The next action in [`RebaseAction::ORDER`]. On the first kept row,
-    /// `squash` and `fixup` are skipped to `drop`: there is nothing above.
+    /// `squash` and `fixup` are skipped to `drop`: there is nothing before it.
     pub fn cycle(&mut self, i: usize) {
         let Some(entry) = self.entries.get(i) else {
             return;

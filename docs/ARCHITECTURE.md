@@ -279,7 +279,7 @@ The walk takes a list of branches (empty: all), HEAD's reflog and a
 first-parent mode from the folder's `git.graph` settings; the toolbar's gear
 opens Settings › Git at that folder (`026`).
 The commit menu also opens an Interactive Rebase tab: the commits after the
-chosen one, oldest first, each set to pick, reword, edit, squash, fixup or
+chosen one, drawn newest first, each set to pick, reword, edit, squash, fixup or
 drop, reordered by keyboard or drag. git runs the rebase without an editor:
 Coris writes the todo and the messages into the git directory and uses them as
 the sequence editor and `exec` amend lines. A stop shows the commit and why,

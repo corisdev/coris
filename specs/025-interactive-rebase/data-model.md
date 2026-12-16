@@ -68,7 +68,7 @@ Pure, unit-tested; the screen owns one.
 ```rust
 pub enum TodoProblem {
     NothingKept,            // "Every commit is dropped. Use Reset current branch instead."
-    NoCommitAbove(usize),   // first kept row melds: "The first commit has nothing above to meld into."
+    NoCommitAbove(usize),   // first kept row melds: "The oldest commit has nothing below to meld into."
     EmptyMessage(usize),    // a group needing a message has a blank one
 }
 ```
