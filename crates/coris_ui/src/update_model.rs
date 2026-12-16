@@ -63,6 +63,8 @@ pub(crate) struct UpdateModel {
     pub settings_file: PathBuf,
     store: Rc<StateStore>,
     pub record: UpdateRecord,
+    /// Unix ms now; tests set it.
+    pub now: Rc<dyn Fn() -> i64>,
     /// A check is out; a second one waits for it.
     checking: bool,
 }
@@ -90,6 +92,7 @@ impl UpdateModel {
                 settings_file: crate::startup::user_settings_file(),
                 record: store.update_record(),
                 store,
+                now: Rc::new(now_ms),
                 checking: false,
             };
             if automatic {
@@ -176,7 +179,7 @@ impl UpdateModel {
                 return;
             }
         };
-        self.record.last_checked = Some(now_ms());
+        self.record.last_checked = Some((self.now)());
         if let Some(offer) = &found {
             self.record.for_new_version(&offer.version);
         }
@@ -376,11 +379,12 @@ impl UpdateModel {
         }
     }
 
-    /// The window banner of the state (FR-009): a ready update, unless its
-    /// banner was dismissed in the last 24 hours. The same in every window.
+    /// The window banner of the state (FR-009): a ready or announced update,
+    /// or a failure, unless its banner was dismissed in the last 24 hours.
+    /// The same in every window.
     pub fn banner(&self) -> Option<Banner> {
         let version = self.state.version()?;
-        if self.record.banner_hidden(version, now_ms()) {
+        if self.record.banner_hidden(version, (self.now)()) {
             return None;
         }
         let dismiss: Handler = Rc::new(|_, cx| {
@@ -403,6 +407,19 @@ impl UpdateModel {
                 )
             });
         }
+        if let UpdateState::Available { offer, .. } = &self.state {
+            let url = offer.page_url.clone();
+            return Some(Banner {
+                id: "banner-update-available",
+                text: format!("Coris {} is available", offer.version),
+                tone: Tone::Info,
+                action: Some((
+                    "Release notes".into(),
+                    Rc::new(move |_, cx| cx.open_url(&url)),
+                )),
+                dismiss: Some(dismiss),
+            });
+        }
         let UpdateState::Ready { offer } = &self.state else {
             return None;
         };
@@ -423,16 +440,51 @@ impl UpdateModel {
     pub fn dismiss_banner(&mut self, cx: &mut Context<Self>) {
         if let Some(version) = self.state.version() {
             let version = version.to_owned();
-            self.record.dismiss(&version, now_ms());
+            self.record.dismiss(&version, (self.now)());
             self.save_record();
             cx.notify();
+        }
+    }
+
+    /// "Skip this version": hidden until a newer one ships, and a ready
+    /// copy is deleted (FR-008).
+    pub fn skip_version(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.state,
+            UpdateState::Available { .. } | UpdateState::Ready { .. }
+        ) {
+            return;
+        }
+        if let Some(version) = self.state.version() {
+            let version = version.to_owned();
+            self.record.skip(&version);
+            self.save_record();
+        }
+        let (state, delete) = self.state.skipped();
+        if delete {
+            self.dir.remove_ready();
+        }
+        self.state = state;
+        cx.notify();
+    }
+
+    /// "Download" in the Updates row: the offer that waits for the user
+    /// (switch Off) is fetched.
+    pub fn download_offered(&mut self, cx: &mut Context<Self>) {
+        if let UpdateState::Available {
+            offer,
+            download: true,
+        } = &self.state
+        {
+            let offer = offer.clone();
+            self.download(offer, cx);
         }
     }
 
     /// Stages the ready update and starts the helper, which swaps it in
     /// once Coris has exited (FR-006, FR-007). `Ok(false)`: nothing is ready.
     pub fn apply_at_exit(&self, mode: ApplyMode) -> Result<bool, String> {
-        if !matches!(self.state, UpdateState::Ready { .. }) {
+        if !self.kind.self_updates() || !matches!(self.state, UpdateState::Ready { .. }) {
             return Ok(false);
         }
         let (info, files) = self
@@ -454,7 +506,11 @@ impl UpdateModel {
     pub fn hint(&self) -> String {
         match &self.state {
             UpdateState::Idle => match self.record.last_checked {
-                Some(at) => format!("Coris {} · checked {}", self.current, ago(now_ms() - at)),
+                Some(at) => format!(
+                    "Coris {} · checked {}",
+                    self.current,
+                    ago((self.now)() - at)
+                ),
                 None => format!("Coris {}", self.current),
             },
             UpdateState::Checking { manual: true } => "Checking…".to_owned(),
@@ -547,7 +603,7 @@ pub(crate) fn user_update_settings(cx: &App) -> Option<UpdateSettings> {
     )
 }
 
-pub(crate) fn now_ms() -> i64 {
+fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -591,7 +647,7 @@ pub(crate) mod tests {
         assert_eq!(ago(3 * 86_400_000), "3 days ago");
     }
 
-    fn release(tag: &str) -> serde_json::Value {
+    pub(crate) fn release(tag: &str) -> serde_json::Value {
         let arch = std::env::consts::ARCH;
         let version = tag.trim_start_matches('v');
         let asset = |name: String| json!({ "name": name, "size": 7, "browser_download_url": format!("file:///nowhere/{name}") });
@@ -608,14 +664,14 @@ pub(crate) mod tests {
         })
     }
 
-    struct Fakes {
-        checks: Arc<AtomicUsize>,
-        downloads: Arc<AtomicUsize>,
+    pub(crate) struct Fakes {
+        pub checks: Arc<AtomicUsize>,
+        pub downloads: Arc<AtomicUsize>,
     }
 
     /// A self-updating install whose sources are counters; the download
     /// always fails, so nothing is verified here.
-    fn fake(cx: &mut TestAppContext, reply: Result<String, String>) -> Fakes {
+    pub(crate) fn fake(cx: &mut TestAppContext, reply: Result<String, String>) -> Fakes {
         let checks = Arc::new(AtomicUsize::new(0));
         let downloads = Arc::new(AtomicUsize::new(0));
         let (c, d) = (checks.clone(), downloads.clone());
@@ -650,7 +706,7 @@ pub(crate) mod tests {
         cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).state.clone())
     }
 
-    fn start_timer(cx: &mut TestAppContext) {
+    pub(crate) fn start_timer(cx: &mut TestAppContext) {
         cx.update(|cx| {
             UpdateModel::global(cx)
                 .unwrap()
@@ -1262,5 +1318,156 @@ pub(crate) mod tests {
         });
         assert_eq!(state(cx), UpdateState::Idle);
         assert!(!dir.ready().exists());
+    }
+
+    fn set_kind(cx: &mut TestAppContext, kind: InstallKind) {
+        cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .update(cx, |m, _| m.kind = kind)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_announce_only_install_is_told_and_never_downloads(cx: &mut TestAppContext) {
+        use updates::AnnounceReason::{Other, PackageManaged, SystemPackage};
+        let o = open(cx);
+        // Other: a tarball, a read-only or translocated macOS app, a source
+        // build (whose "Check now" still works).
+        for reason in [PackageManaged, SystemPackage, Other] {
+            let fakes = fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
+            set_kind(cx, InstallKind::Announce(reason));
+            for manual in [false, true] {
+                cx.update(|cx| {
+                    UpdateModel::global(cx)
+                        .unwrap()
+                        .update(cx, |m, _| m.state = UpdateState::Idle)
+                });
+                check(cx, &o, manual);
+                assert!(
+                    matches!(
+                        state(cx),
+                        UpdateState::Available {
+                            download: false,
+                            ..
+                        }
+                    ),
+                    "{reason:?}"
+                );
+            }
+            assert_eq!(fakes.downloads.load(Ordering::SeqCst), 0, "{reason:?}");
+            let applied = cx.update(|cx| {
+                UpdateModel::global(cx)
+                    .unwrap()
+                    .read(cx)
+                    .apply_at_exit(ApplyMode::Quit)
+            });
+            assert_eq!(applied, Ok(false));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_announce_only_install_applies_nothing_at_quit(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let started = ready_to_install(cx, &o.dir);
+        set_kind(cx, InstallKind::Announce(updates::AnnounceReason::Other));
+        let applied = cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .read(cx)
+                .apply_at_exit(ApplyMode::Quit)
+        });
+        assert_eq!(applied, Ok(false));
+        assert!(started.lock().unwrap().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn an_announced_version_has_a_release_notes_banner(cx: &mut TestAppContext) {
+        let o = open(cx);
+        fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
+        set_kind(
+            cx,
+            InstallKind::Announce(updates::AnnounceReason::SystemPackage),
+        );
+        check(cx, &o, false);
+        let (id, text, action) = cx.update(|cx| {
+            let b = UpdateModel::global(cx).unwrap().read(cx).banner().unwrap();
+            (b.id, b.text, b.action.map(|a| a.0))
+        });
+        assert_eq!(id, "banner-update-available");
+        assert_eq!(text, "Coris 99.0.0 is available");
+        assert_eq!(action.as_deref(), Some("Release notes"));
+        assert_eq!(
+            cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).hint()),
+            "Coris 99.0.0 is available"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dismissed_hides_the_banner_for_24_hours(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let clock = Rc::new(std::cell::Cell::new(1_000_000_i64));
+        let c = clock.clone();
+        cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .update(cx, |m, _| m.now = Rc::new(move || c.get()))
+        });
+        fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
+        set_kind(cx, InstallKind::Announce(updates::AnnounceReason::Other));
+        check(cx, &o, false);
+        assert_eq!(banner_id(cx), Some("banner-update-available"));
+        cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .update(cx, |m, cx| m.dismiss_banner(cx))
+        });
+        assert_eq!(banner_id(cx), None);
+        clock.set(clock.get() + updates::DISMISS_MS - 1);
+        assert_eq!(banner_id(cx), None);
+        clock.set(clock.get() + 1);
+        assert_eq!(banner_id(cx), Some("banner-update-available"));
+    }
+
+    #[gpui_kit::test]
+    fn skip_deletes_the_ready_copy_and_survives_a_restart(cx: &mut TestAppContext) {
+        let o = open(cx);
+        ready_to_install(cx, &o.dir);
+        let ready = cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).dir.ready());
+        assert!(ready.exists());
+        cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .update(cx, |m, cx| m.skip_version(cx))
+        });
+        assert_eq!(state(cx), UpdateState::Idle);
+        assert!(!ready.exists());
+        // A new model over the same state database keeps the choice.
+        cx.update(|cx| {
+            let model = UpdateModel::global(cx).unwrap();
+            let (store, dir) = {
+                let m = model.read(cx);
+                (m.store.clone(), m.dir.clone())
+            };
+            UpdateModel::install(store, dir, false, cx);
+        });
+        assert_eq!(record(cx).skipped.as_deref(), Some("1.1.0"));
+        assert!(record(cx).suppresses("1.1.0", false));
+    }
+
+    #[gpui_kit::test]
+    fn download_fetches_the_offer_that_waits_for_the_user(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let fakes = fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
+        write_user(&o, cx, false);
+        check(cx, &o, true);
+        assert_eq!(fakes.downloads.load(Ordering::SeqCst), 0);
+        cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .update(cx, |m, cx| m.download_offered(cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(fakes.downloads.load(Ordering::SeqCst), 1);
     }
 }

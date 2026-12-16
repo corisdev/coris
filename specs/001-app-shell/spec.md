@@ -195,4 +195,4 @@ Filled in during implementation.
 | Icons | Lucide-style SVG paths | VS Code's codicons for actions and twisties, the Material Icon Theme for files and folders (`assets/icons/README.md`) | The user asked for these icon sets. |
 | Files, agent chip on file rows, LSP chip action | "agent" chip on agent-created files; chip toggles the server | Not drawn; chip shows the state only | Agents are M6, the switch is M2 (spec Scope). |
 | Files, selected row | Row of the file open in the editor | Row last clicked | No editor before M2. |
-| Window banner | `Notifications.dc.html` window banner, informational and warning variants | Warning variant only (`3b372d`, 34 high) | Only warnings exist so far. |
+| Window banner | `Notifications.dc.html` window banner, informational and warning variants | Warning variant only (`3b372d`, 34 high) | Only warnings exist so far. The info variant, with an action and a ×, exists since `045-auto-update`. |

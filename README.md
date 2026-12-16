@@ -34,9 +34,9 @@ Download `coris-<version>-macos-<arch>.zip` (`aarch64` for Apple silicon,
 `x86_64` for Intel), unzip it and move `Coris.app` to `/Applications`.
 
 > [!IMPORTANT]
-> **The app is not notarized.** It is signed ad hoc, without an Apple
-> Developer ID, so macOS blocks the first launch with a message that it cannot
-> check the app for malicious software.
+> **The app is not notarized.** It is signed with Coris's own certificate,
+> not an Apple Developer ID, so macOS blocks the first launch with a message
+> that it cannot check the app for malicious software.
 
 To open it the first time, try to open `Coris.app` once, then go to
 **System Settings → Privacy & Security**, click **Open Anyway** and confirm.
@@ -48,11 +48,26 @@ Alternatively, from Terminal:
 xattr -dr com.apple.quarantine /Applications/Coris.app
 ```
 
-An update is a new download, so macOS asks again after each one.
+Coris updates itself when `Coris.app` is in a folder it can write to (such as
+`/Applications`): no new download, and no "Open Anyway" again. The first
+version signed with the Coris certificate may ask once more for the folders
+and permissions you had given; later updates keep them. If macOS refuses to
+let Coris replace itself, allow Coris in **System Settings → Privacy &
+Security → App Management** and restart it.
 
 ### Linux
 
-Download `coris-<version>-linux-x86_64.tar.gz`, unpack it and run `./coris`.
+Download `coris-<version>-linux-x86_64.AppImage`, make it executable and run
+it; it updates itself and does not need `libfuse2`:
+
+```sh
+chmod +x coris-<version>-linux-x86_64.AppImage
+./coris-<version>-linux-x86_64.AppImage
+```
+
+Or download `coris-<version>-linux-x86_64.tar.gz`, unpack it and run
+`./coris`. The tarball does not update itself: Coris tells you when a new
+version is out.
 
 To list Coris in the launcher with its name and logo, copy three files from
 the unpacked folder (`~/.local/bin` must be on your `PATH`):
@@ -65,7 +80,17 @@ install -Dm644 dev.coris.Coris.svg ~/.local/share/icons/hicolor/scalable/apps/de
 
 ### From source
 
-A build on your own machine is not quarantined; see [Build](#build).
+A build on your own machine is not quarantined; see [Build](#build). It never
+checks for updates on its own.
+
+### Updates
+
+Coris looks for a new release 10 seconds after it opens and every 6 hours,
+downloads it in the background and checks its signature before offering it.
+**Restart to update** installs it at once; otherwise it is installed when you
+quit. Turn this off with **Settings → General → Install updates
+automatically**; **Check now** still works. Versions up to 0.1.0-alpha.6
+have no updater: install one with it by hand once.
 
 ## Build
 

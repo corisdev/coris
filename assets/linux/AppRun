@@ -1,0 +1,6 @@
+#!/bin/sh
+# Entry point of the Coris AppImage: runs the binary inside the mounted image.
+# The AppImage runtime sets APPIMAGE to the .AppImage file, which the updater
+# replaces (045 research R5).
+here="$(dirname "$(readlink -f "$0")")"
+exec "$here/usr/bin/coris" "$@"

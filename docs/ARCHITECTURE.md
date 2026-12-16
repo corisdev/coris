@@ -399,6 +399,56 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only.
 
+### Updates
+
+Spec `045`. The deciding and verifying live in `coris_workspace::updates`;
+`coris_ui::update_model` holds the one `UpdateModel` of the app (a GPUI
+global), and every window's banner and Settings › General render its
+`UpdateState`.
+
+- **Install kind.** `InstallKind::current()` decides once per start whether
+  this install may replace itself: a macOS `.app` in a writable folder
+  (`MacApp`) or an AppImage named by `APPIMAGE` in a writable folder
+  (`AppImage`). Everything else is `Announce` and only shows "Coris X is
+  available · Release notes": a `managed-by-package-manager` file beside the
+  binary, a binary under `/usr`, a tarball, a read-only or translocated
+  location, a source build (which also never checks on its own).
+- **Flow.** The model reads GitHub's release list with `curl` (10 s after
+  start, then every 6 hours, while "Install updates automatically" is on; any
+  time on "Check now"), picks the newest release of the channel, downloads its
+  asset, `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` into
+  `<data>/update/download/`, verifies the signature, the signed comment
+  `coris vV` and the hash, and moves the files to `<data>/update/ready/`
+  with `ready.json` naming the install that owns them. Anything that fails is
+  deleted; a kept ready folder is verified again at every start. The user's
+  choices (24 h dismissal, skipped and failed versions, last check) are the
+  `update_state` row of the state database.
+- **Helper.** "Restart to update" (the quit flow, then mode `restart`) or a
+  quit with the switch on (mode `quit`) stages the new app next to the old one,
+  writes `pending.json` and starts a copy of the running binary as
+  `coris --update-helper <pending.json>`. It waits for Coris to exit (end of
+  file on its stdin), swaps the app under `swap.lock`, keeps the old one as
+  `<target>.previous`, then starts the new one (`restart`) or asks it for
+  `--version` (`quit`); a new version that fails at once is rolled back.
+  `update-result.json` tells the next start what happened; leftovers of a
+  cut-off swap are cleaned before the first check.
+- **Keys.** The minisign (Ed25519) public key is `assets/update/coris.pub`,
+  built into the app; the secret key is the repository secret
+  `MINISIGN_SECRET_KEY`, used only by the release workflow, which signs
+  `SHA256SUMS.txt`, creates a draft, checks it with
+  `scripts/verify-release.sh` and only then publishes it. Coris sends no
+  credentials: the only requests are the release list and the asset downloads.
+- **macOS identity.** Release builds are signed with a self-signed code
+  signing certificate (secrets `MACOS_SIGNING_P12`, `MACOS_SIGNING_PASSWORD`)
+  instead of ad hoc: macOS matches privacy permissions and App Management by
+  the designated requirement, which for an ad hoc signature is the binary's
+  hash and so changes with each update; with the certificate it is the bundle
+  id plus the certificate and stays the same. It is not a Developer ID, so the
+  first install still needs "Open Anyway". Local builds stay ad hoc.
+- **Banner.** The window banner has an info variant with an action and a ×
+  next to the warning one: "Coris X is ready to install · Restart to update",
+  "Coris X is available · Release notes", and "Update to X failed" (warning).
+
 ## Milestones
 
 | | Scope | Done when |
