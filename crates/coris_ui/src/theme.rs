@@ -85,8 +85,6 @@ pub const LEFT_SIDEBAR_WIDTH: f32 = coris_workspace::SESSIONS_PANEL.default;
 pub const RIGHT_SIDEBAR_WIDTH: f32 = coris_workspace::RIGHT_PANEL.default;
 /// The transcript and composer column, at most (`037`).
 pub const CHAT_MAX_WIDTH: f32 = 960.;
-/// The user's message bubble.
-pub const MESSAGE_MAX_WIDTH: f32 = 520.;
 /// The command field in the title bar.
 pub const COMMAND_FIELD_WIDTH: f32 = 420.;
 /// Below this the window may clip; no responsive layout is required.
