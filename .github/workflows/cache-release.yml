@@ -3,7 +3,7 @@ name: Cache release
 # Warms the release build cache on main. A tag build cannot read caches saved
 # by other tags, only the default branch's, so without this every release
 # compiles from scratch. Runs when Cargo.lock changes, the moment the cache goes
-# stale, and on demand.
+# stale, except for a release's version bump, and on demand.
 on:
   push:
     branches: [main]
@@ -19,6 +19,9 @@ env:
 
 jobs:
   build:
+    # A version bump changes Cargo.lock too, at the moment the tag build needs
+    # the macOS runners; the tag build still restores the last cache of main.
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release)') }}
     strategy:
       fail-fast: false
       matrix:
