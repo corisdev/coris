@@ -31,7 +31,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`). | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search. | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
@@ -107,6 +107,15 @@ from `StateStore::recent`, the agent registry's entries and the bundled
 install guides (`coris_agent::install_guide`). Clone repository asks for the
 URL in the palette, then a folder, and runs `coris_git::clone_repository`
 (the `git` CLI, no prompt) before opening the clone like any folder.
+
+Pictures (`050-media-preview`): a raster image (png, jpg, gif, webp, bmp,
+ico, tiff) opens as a file tab whose buffer is empty and never saved; its
+bytes are read and decoded off the UI thread into a GPUI `RenderImage`
+(`coris_ui::image_view`), with no dependency beyond GPUI's own `image` and
+`resvg`. An SVG is a text file shown rendered like Markdown: its buffer is
+parsed with GPUI's SVG renderer and drawn at the zoom. A Markdown file preview
+uses the base `TextView` with Coris's own style (VS Code's preview in One
+Dark Pro); the chat keeps the component's.
 
 ### Command palette
 

@@ -13,6 +13,7 @@ pub mod doc;
 mod entries;
 pub mod files;
 mod ignore_rules;
+pub mod media;
 mod read;
 pub mod search;
 mod tree;

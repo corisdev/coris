@@ -1,0 +1,25 @@
+# Implementation Plan: Media preview
+
+**Spec**: `spec.md` · **Branch**: `feat/050-media-preview`
+
+## Approach
+
+- **Core (`coris_project/src/media.rs`, new module)**: `MediaKind { Png, Jpeg, Gif, Webp, Bmp, Ico, Tiff, Svg }` with `MediaKind::of(path)` by extension (any case); `ZOOM_STEPS` and `zoom_in(scale)` / `zoom_out(scale)` (next step strictly above or below, `None` at the ends), `clamp_zoom` (0.1 to 20), `fit_scale(image, view, margin)` (never above 1); `doc::human_size` made public and gives `"812 B"` below 1 KiB. Pure functions, unit tested. No GPUI.
+- **Image tabs**: an image stays an `OpenDoc` (so tabs, pin, groups, twins, rename, restore and disk checks work unchanged) with a new `image: Option<ImageDoc>` (`kind`, `bytes: Option<Arc<gpui::Image>>`, `size: u64`, `zoom: Zoom` where `Zoom::Fit | Zoom::Scale(f32)`, `failed`). Its `EditorState` is empty and read only. `Editors::open` asks `MediaKind::of` before `read_text`: a raster kind reads the bytes on the background executor and builds `Image::from_bytes`; its id is the bytes' hash, so a changed file gets a new image. Save, auto save, format and search skip image docs; the disk check re-reads on Changed and shows the deleted line on Missing.
+- **Image view (`coris_ui/src/image_view.rs`, new)**: a scroll container with an `img(ImageSource::Image)` (raster, GIFs animate on their own) or `img(ImageSource::Render)` (SVG) sized `natural × scale`, centered; a `canvas` behind it paints the checkerboard only in the tiles visible in the content mask; click / Alt-click / Cmd-Ctrl wheel / `PinchEvent` change the zoom and adjust the scroll offset so the point under the pointer stays; Fit is recomputed from the view's bounds every frame, so resizing keeps it. Natural size comes from `RenderImage::size(0)` once decoded (gpui decodes off the UI thread).
+- **SVG**: `editor::has_preview(path)` (Markdown or SVG) replaces `is_markdown` where the preview toggle decides; `FileView.markdown` becomes `preview: Option<PreviewKind>`. A rendered SVG parses the buffer text with `cx.svg_renderer().parse_svg` and rasterizes with `render_parsed(.., SvgSize::Size(device size))`, capped at 8192 px on the long side; the `ParsedSvg` is cached by text hash and the `RenderImage` by (hash, device size), the old one dropped with `window.drop_image`. Its natural size is the 1× raster's size. A parse error shows "This SVG could not be drawn.". usvg never fetches from the network and runs no scripts.
+- **Status bar**: for an image view `status_bar::render` gets `ImageStatus { width, height, bytes, zoom }` in place of the cursor; the zoom label is a menu button (Fit and the steps) that sets the doc's zoom.
+- **Markdown**: `markdown_preview` switches from the component `TextView` to `gpui_kit::base::text::TextView` (same `markdown`, `selectable`, `on_link_click`, `image_source`) with a full base `TextViewStyle` built in `preview_style(cx)`: foreground, link without underline, `with_heading` per level (size, `FOREGROUND_BRIGHT`, H1/H2 bottom border and padding), `with_paragraph_gap(16px)`, code block on `SUNKEN` with padding 16 and radius 4, inline code style, list marker `MUTED`, blockquote 4 px bar and `ELEVATED` 50 %, table/head/cell refinements (transparent, borders, padding, semibold head, `overflow_x: scroll`). Body 14 / 22 and padding 0 26 on the container. Chat and welcome keep the component `TextView`.
+- **Visual check**: `visual.rs` `open=<file>` already opens a file; add `zoom=<n>` to it only if needed for comparing. Screenshots of `README.md`, a png and an svg are compared with VS Code by eye.
+- No new crate, trait or dependency (`image`, `resvg` stay behind gpui). `docs/ARCHITECTURE.md`: the editor section gains image tabs and the `media` module.
+
+## Decisions
+
+- **Image as an `OpenDoc`, not a new `CenterTab`**: `CenterTab::File` is matched in ~60 places (groups, pin, close, restore, rename); a new variant would repeat each. An empty read-only buffer costs nothing.
+- **Bytes through `gpui::Image`, not a path**: a path source is cached by path, so a changed file would keep the old picture; the hash id gives reload for free and lets unsaved SVG text render.
+- **SVG rasterized by Coris, not `ImageSource::Image(Svg)`**: gpui draws an SVG image once at 1× (`to_image_data`), so zoom would blur it.
+- **Base `TextView` for the preview**: the component wrapper only folds sizes, gaps and table/code refinements; heading color and border, link color and the full table look need the base style.
+
+## Constitution check
+
+I: kind detection, zoom steps, fit and size text live in `coris_project::media`; views only draw. II: unit tests for `media`; window tests for opening each kind, click zoom, the status bar menu, the SVG toggle with an unsaved edit and an undecodable file. III: opening an image runs nothing; an SVG fetches nothing and runs no script. V: no protocol types. VI: no new crate, trait or dependency. Deviations from VS Code (soft zoomed pixels, dimmed done tasks, KiB units) are in the spec's Clarifications, not the constitution.

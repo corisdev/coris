@@ -15,6 +15,7 @@ use coris_project::doc::{
     self, DiskState, DiskVersion, OpenError, SavedMark, TextFormat, check_disk, language_for,
     read_text, write_text,
 };
+use coris_project::media::MediaKind;
 use coris_project::search::Matcher;
 use coris_settings::AutoSave;
 use gpui_kit::component::input::{
@@ -29,6 +30,7 @@ use gpui_kit::{
     Task, TestSupportExt as _, Window, div, relative,
 };
 
+use crate::image_view::{Picture, Zoom};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip};
 use crate::{CenterTab, Shell};
@@ -71,8 +73,12 @@ pub struct OpenDoc {
     modified: bool,
     /// Whether the buffer wraps, as last applied.
     wrap: bool,
-    /// A Markdown file shown rendered instead of as text (Ctrl Shift V).
+    /// A Markdown or SVG file shown rendered instead of as text (Ctrl Shift
+    /// V).
     pub preview: bool,
+    /// An image (`050`): a raster file has no text and is always a picture;
+    /// an SVG is one while `preview` is on.
+    pub picture: Option<Picture>,
     /// Kept leftmost, shrunk to its icon and spared by the bulk close
     /// items (`018` FR-019).
     pub pinned: bool,
@@ -268,13 +274,13 @@ impl Editors {
         }
     }
 
-    /// Shows a Markdown file rendered or as text; other files stay text.
-    /// Returns whether it is rendered now.
+    /// Shows a Markdown or SVG file rendered or as text; other files stay
+    /// as they are. Returns whether it is rendered now.
     pub fn set_preview(&mut self, id: DocId, preview: bool, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.doc_mut(id) else {
             return false;
         };
-        doc.preview = preview && is_markdown(&doc.path);
+        doc.preview = preview && has_preview(&doc.path);
         cx.notify();
         doc.preview
     }
@@ -311,6 +317,9 @@ impl Editors {
         if let Some(id) = self.find(path) {
             return Ok(id);
         }
+        if let Some(kind) = MediaKind::of(path).filter(|k| k.is_raster()) {
+            return Ok(self.open_image(path, kind, window, cx));
+        }
         let loaded = read_text(path)?;
         let saved = SavedMark::new(&loaded.text);
         let id = self.add_doc(
@@ -323,6 +332,86 @@ impl Editors {
         cx.emit(EditorsEvent::Changed);
         cx.notify();
         Ok(id)
+    }
+
+    /// Opens a raster image: an empty buffer that is never edited, and the
+    /// picture, decoded off the UI thread.
+    fn open_image(
+        &mut self,
+        path: &Path,
+        kind: MediaKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
+        let disk = doc::disk_version(path).unwrap_or(DiskVersion {
+            modified: None,
+            len: 0,
+        });
+        let marks = (TextFormat::default(), disk, SavedMark::new(""));
+        let id = self.add_doc(path, String::new(), marks, window, cx);
+        if let Some(doc) = self.doc_mut(id) {
+            doc.picture = Some(Picture::new(kind, disk.len));
+        }
+        self.load_picture(id, cx);
+        cx.emit(EditorsEvent::Changed);
+        cx.notify();
+        id
+    }
+
+    /// Reads and decodes the raster file of `id` again.
+    fn load_picture(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some((path, kind)) = self
+            .doc(id)
+            .and_then(|d| Some((d.path.clone(), d.picture.as_ref()?.kind)))
+        else {
+            return;
+        };
+        let task = crate::image_view::load(path, kind, cx);
+        cx.spawn(async move |this, cx| {
+            let image = task.await;
+            this.update(cx, |this, cx| {
+                if let Some(picture) = this.doc(id).and_then(|d| d.picture.clone()) {
+                    picture.set_image(image, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sets the zoom of the image tab `id`.
+    pub fn set_zoom(&mut self, id: DocId, zoom: Zoom, cx: &mut Context<Self>) {
+        if let Some(picture) = self.doc_mut(id).and_then(|d| d.picture.as_mut()) {
+            picture.zoom = zoom;
+            cx.notify();
+        }
+    }
+
+    /// "Open as Text" on an image that could not be decoded: the file as
+    /// any other, or the reason it cannot be shown as text.
+    pub fn open_as_text(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), OpenError> {
+        let Some(doc) = self.doc(id) else {
+            return Ok(());
+        };
+        let loaded = read_text(&doc.path)?;
+        let state = doc.state.clone();
+        let text: SharedString = loaded.text.clone().into();
+        state.update(cx, |state, cx| state.set_value(text, window, cx));
+        let doc = self.doc_mut(id).expect("checked above");
+        if let Some(picture) = doc.picture.take() {
+            picture.release(cx);
+        }
+        doc.format = loaded.format;
+        doc.disk = loaded.disk;
+        doc.saved = SavedMark::new(&loaded.text);
+        cx.notify();
+        Ok(())
     }
 
     /// Opens the file of `id` once more, for another editor group: its own
@@ -339,9 +428,14 @@ impl Editors {
         let (marks, modified, preview) =
             ((doc.format, doc.disk, doc.saved), doc.modified, doc.preview);
         let twin = self.add_doc(&path, text, marks, window, cx);
+        let picture = self
+            .doc(id)
+            .and_then(|d| d.picture.as_ref())
+            .map(Picture::twin);
         if let Some(doc) = self.doc_mut(twin) {
             doc.modified = modified;
             doc.preview = preview;
+            doc.picture = picture;
         }
         cx.emit(EditorsEvent::Changed);
         cx.notify();
@@ -397,6 +491,7 @@ impl Editors {
         let id = DocId(self.next);
         self.next += 1;
         let language = language_for(path);
+        let text_len = text.len() as u64;
         let text: SharedString = text.into();
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -433,6 +528,9 @@ impl Editors {
             modified: false,
             wrap: self.word_wrap,
             preview: false,
+            picture: MediaKind::of(path)
+                .filter(|k| *k == MediaKind::Svg)
+                .map(|k| Picture::new(k, text_len)),
             pinned: false,
             notice: None,
             pending_line: None,
@@ -632,13 +730,21 @@ impl Editors {
     }
 
     pub fn close(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let picture = self.doc(id).and_then(|d| d.picture.clone());
         self.docs.retain(|d| d.id != id);
+        if let Some(picture) = picture {
+            picture.release(cx);
+        }
         cx.emit(EditorsEvent::Changed);
         cx.notify();
     }
 
     pub fn close_all(&mut self, cx: &mut Context<Self>) {
-        self.docs.clear();
+        for doc in std::mem::take(&mut self.docs) {
+            if let Some(picture) = doc.picture {
+                picture.release(cx);
+            }
+        }
         cx.emit(EditorsEvent::Changed);
         cx.notify();
     }
@@ -713,6 +819,10 @@ impl Editors {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else {
             return Ok(());
         };
+        // A raster image has no text to write.
+        if is_raster(doc) {
+            return Ok(());
+        }
         let text = doc.state.read(cx).value().to_string();
         match write_text(&doc.path, &text, &doc.format) {
             Ok(version) => {
@@ -826,6 +936,20 @@ impl Editors {
 
     fn reload_one(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(id) else { return };
+        if is_raster(doc) {
+            let disk = doc::disk_version(&doc.path);
+            let doc = self.doc_mut(id).expect("checked above");
+            if let Some(disk) = disk {
+                doc.disk = disk;
+                if let Some(picture) = doc.picture.as_mut() {
+                    picture.bytes = disk.len;
+                }
+            }
+            doc.notice = None;
+            self.load_picture(id, cx);
+            cx.notify();
+            return;
+        }
         let loaded = match read_text(&doc.path) {
             Ok(loaded) => loaded,
             Err(e) => {
@@ -954,6 +1078,16 @@ pub fn is_markdown(path: &Path) -> bool {
     language_for(path) == "markdown"
 }
 
+/// Whether `path` can be shown rendered or as text: Markdown and SVG.
+pub fn has_preview(path: &Path) -> bool {
+    is_markdown(path) || MediaKind::of(path) == Some(MediaKind::Svg)
+}
+
+/// Whether the tab shows a raster image, which has no text.
+fn is_raster(doc: &OpenDoc) -> bool {
+    doc.picture.as_ref().is_some_and(|p| p.kind.is_raster())
+}
+
 /// What the center column shows for the active file.
 pub struct FileView {
     pub id: DocId,
@@ -964,8 +1098,12 @@ pub struct FileView {
     pub counter: Option<(usize, usize)>,
     /// "Agent change K of N", while agents have pending hunks in the file.
     pub agent: Option<(usize, usize)>,
-    /// For a Markdown file: whether it is shown rendered.
-    pub markdown: Option<bool>,
+    /// For a Markdown or SVG file: whether it is shown rendered.
+    pub preview: Option<bool>,
+    /// For an image (raster, or SVG): its picture.
+    pub picture: Option<Picture>,
+    /// The file's name, for the image view's messages.
+    pub name: String,
     /// The file's folder, which relative image paths start from.
     pub dir: PathBuf,
     /// Git blame of the file (US8).
@@ -994,6 +1132,7 @@ pub fn center_tab_id(tab: CenterTab) -> String {
 pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
     let mono = Fonts::mono(cx);
     let id = view.id;
+    let raster = view.picture.as_ref().is_some_and(|p| p.kind.is_raster());
     let last = view.crumbs.len().saturating_sub(1);
     let mut crumbs = div()
         .id("path-bar")
@@ -1028,7 +1167,7 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                     .test_support(),
             )
         })
-        .when(view.markdown != Some(true), |this| {
+        .when(view.preview != Some(true) && !raster, |this| {
             let on = view.blame.gutter;
             let reason = view.blame_reason.clone();
             this.child(
@@ -1051,7 +1190,7 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                     .test_support(),
             )
         })
-        .when_some(view.markdown, |this, preview| {
+        .when_some(view.preview, |this, preview| {
             let label = if preview {
                 "Show Source"
             } else {
@@ -1177,8 +1316,26 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 // place for Go Back (`008`, R17).
                 .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 .on_key_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
-                .map(|this| match view.markdown {
-                    Some(true) => this.child(markdown_preview(view, cx)),
+                .map(|this| match (view.preview, &view.picture) {
+                    (_, Some(picture)) if raster => {
+                        let focus = view.state.read(cx).focus_handle(cx);
+                        this.child(crate::image_view::render(
+                            id, picture, None, &view.name, &focus, cx,
+                        ))
+                    }
+                    (Some(true), Some(picture)) => {
+                        let focus = view.state.read(cx).focus_handle(cx);
+                        let text = view.state.read(cx).value().to_string();
+                        this.child(crate::image_view::render(
+                            id,
+                            picture,
+                            Some(&text),
+                            &view.name,
+                            &focus,
+                            cx,
+                        ))
+                    }
+                    (Some(true), None) => this.child(markdown_preview(view, cx)),
                     _ => this.child(
                         div()
                             .size_full()
@@ -1269,6 +1426,80 @@ fn preview_link(dir: &Path, url: &str) -> PreviewLink {
     PreviewLink::File(dir.join(path.replace("%20", " ")))
 }
 
+/// VS Code's preview keeps 26 px on each side of the text.
+const MD_SIDE_PADDING: f32 = 26.;
+/// The space under a block, as VS Code's `margin: 0 0 16px`.
+const MD_BLOCK_GAP: f32 = 16.;
+
+/// The look of a Markdown file preview, after VS Code's built-in preview
+/// drawn in One Dark Pro (`050` US4). Tables and inline code look as in
+/// the chat ([`crate::widgets::markdown_table`]).
+fn preview_style(mono: SharedString) -> gpui_kit::base::text::TextViewStyle {
+    use crate::widgets::{markdown_inline_code, markdown_table};
+    use gpui_kit::{FontWeight, StyleRefinement, Styled as _, rems};
+    let c = |token| gpui_kit::Hsla::from(color(token));
+    let (table, table_head, table_cell) = markdown_table();
+    gpui_kit::base::text::TextViewStyle::default()
+        .with_dark(true)
+        .with_foreground(c(theme::FOREGROUND))
+        .with_muted_foreground(c(theme::MUTED))
+        .with_link(c(theme::PRIMARY))
+        .with_selection(c(theme::PRIMARY).opacity(0.25))
+        .with_code_background(c(theme::SUNKEN))
+        .with_border(c(theme::BORDER_STRONG))
+        .with_paragraph_gap(rems(MD_BLOCK_GAP / theme::TEXT_MESSAGE))
+        .with_heading(move |level| {
+            let (em, line) = match level {
+                1 => (2., true),
+                2 => (1.5, true),
+                3 => (1.25, false),
+                4 => (1., false),
+                5 => (0.875, false),
+                _ => (0.85, false),
+            };
+            let text = if level >= 6 {
+                theme::MUTED
+            } else {
+                theme::FOREGROUND_BRIGHT
+            };
+            let heading = StyleRefinement::default()
+                .text_size(size(theme::TEXT_MESSAGE * em))
+                .text_color(c(text))
+                .font_weight(FontWeight::SEMIBOLD);
+            if !line {
+                return heading;
+            }
+            heading
+                .border_b_1()
+                .border_color(c(theme::BORDER_STRONG))
+                .pb(size(theme::TEXT_MESSAGE * em * 0.3))
+                .mb(size(MD_BLOCK_GAP))
+        })
+        .with_code_block(
+            StyleRefinement::default()
+                .bg(c(theme::SUNKEN))
+                .rounded(size(4.))
+                .border_0()
+                .p(size(MD_BLOCK_GAP))
+                .font_family(mono.clone())
+                .text_size(size(theme::TEXT_BASE))
+                .line_height(size(20.)),
+        )
+        .with_inline_code_style(markdown_inline_code(mono))
+        .with_list_style(StyleRefinement::default().text_color(c(theme::MUTED)))
+        .with_blockquote_style(
+            StyleRefinement::default()
+                .border_l(size(4.))
+                .border_color(c(theme::BORDER_STRONG))
+                .bg(c(theme::ELEVATED).opacity(0.5))
+                .px(size(MD_BLOCK_GAP))
+                .text_color(c(theme::MUTED)),
+        )
+        .with_table(table)
+        .with_table_head(table_head)
+        .with_table_cell(table_cell)
+}
+
 /// A Markdown file rendered, from the buffer so unsaved edits show. Images
 /// load only from local files, relative to the file; a remote image is not
 /// fetched, since the repository is untrusted.
@@ -1280,6 +1511,7 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
     // The buffer's focus moves here, so the shell's keys (Ctrl Shift V,
     // Save) still reach it while the text is hidden.
     let focus = view.state.read(cx).focus_handle(cx);
+    let mono = cx.global::<Fonts>().mono.clone();
     div()
         .id("markdown-preview")
         .track_focus(&focus)
@@ -1288,18 +1520,20 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         .font_family(cx.global::<Fonts>().ui.clone())
         .text_size(size(theme::TEXT_MESSAGE))
         .line_height(size(theme::LINE_HEIGHT_MESSAGE))
+        .text_color(color(theme::FOREGROUND))
         .child(
             div()
                 .w_full()
                 .max_w(size(theme::CHAT_MAX_WIDTH))
                 .mx_auto()
-                .px(size(theme::SPACE_24))
+                .px(size(MD_SIDE_PADDING))
                 .py(size(theme::SPACE_16))
                 .child(
-                    gpui_kit::component::text::TextView::markdown(
+                    gpui_kit::base::text::TextView::markdown(
                         SharedString::from(format!("markdown-{}", view.id.0)),
                         text,
                     )
+                    .style(preview_style(mono))
                     .selectable(true)
                     .on_link_click(
                         move |url, _, window, cx| match preview_link(&link_dir, url) {

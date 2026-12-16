@@ -2096,6 +2096,21 @@ fn timeline_rail(above: bool, below: bool, top: f32, bottom: f32, mark: Mark) ->
         })
 }
 
+/// An agent's text: Markdown with the tables and inline code of a file
+/// preview (`050`).
+fn agent_markdown(id: ElementId, text: String, mono: &SharedString) -> TextView {
+    let (table, head, cell) = crate::widgets::markdown_table();
+    TextView::markdown(id, text)
+        .style(
+            gpui_kit::component::text::TextViewStyle::default()
+                .table(table)
+                .table_head(head)
+                .table_cell(cell),
+        )
+        .inline_code_style(crate::widgets::markdown_inline_code(mono.clone()))
+        .selectable(true)
+}
+
 fn entry_element(
     ix: usize,
     item: Item,
@@ -2234,7 +2249,7 @@ fn entry_element(
                 )
                 .text_size(size(font))
                 .line_height(size(line_height))
-                .child(TextView::markdown(eid("agent-text", ix), text.clone()).selectable(true))
+                .child(agent_markdown(eid("agent-text", ix), text.clone(), mono))
                 .when(item.streaming, |this| {
                     this.child(
                         div()

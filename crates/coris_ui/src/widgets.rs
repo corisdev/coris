@@ -165,3 +165,46 @@ pub fn heading(text: impl Into<SharedString>) -> impl IntoElement {
         .text_color(color(theme::MUTED))
         .child(text.into())
 }
+
+/// Markdown tables, in the chat and in a file preview (`050`): no fill,
+/// `BORDER_STRONG` lines around every cell, a semibold header in
+/// `FOREGROUND_BRIGHT`, cells padded 6 × 13, and sideways scrolling when
+/// wider than the text. Returns the table, header and cell refinements.
+pub fn markdown_table() -> (
+    gpui_kit::StyleRefinement,
+    gpui_kit::StyleRefinement,
+    gpui_kit::StyleRefinement,
+) {
+    use gpui_kit::{FontWeight, StyleRefinement, Styled as _};
+    let mut table = StyleRefinement::default()
+        .bg(gpui_kit::transparent_black())
+        .border_color(color(theme::BORDER_STRONG))
+        .rounded(size(0.));
+    table.overflow.x = Some(gpui_kit::Overflow::Scroll);
+    let head = StyleRefinement::default()
+        .bg(gpui_kit::transparent_black())
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .font_weight(FontWeight::SEMIBOLD);
+    let cell = StyleRefinement::default()
+        .px(size(MARKDOWN_CELL_X))
+        .py(size(MARKDOWN_CELL_Y));
+    (table, head, cell)
+}
+
+/// Markdown inline code, in the chat and in a file preview (`050`): mono at
+/// 0.9em in `FOREGROUND_BRIGHT` on `ELEVATED`, radius 3.
+pub fn markdown_inline_code(mono: gpui_kit::SharedString) -> gpui_kit::StyleRefinement {
+    use gpui_kit::{StyleRefinement, Styled as _, rems};
+    StyleRefinement::default()
+        .font_family(mono)
+        .text_size(rems(0.9))
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .bg(color(theme::ELEVATED))
+        .rounded(size(3.))
+        .px(size(4.))
+        .py(size(1.))
+}
+
+/// A Markdown table cell's padding (VS Code: `6px 13px`).
+const MARKDOWN_CELL_X: f32 = 13.;
+const MARKDOWN_CELL_Y: f32 = 6.;
