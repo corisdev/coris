@@ -8,8 +8,6 @@ use std::sync::Arc;
 
 use coris_git::{CommitId, DiffSide, Repository};
 use coris_workspace::palette::binding_label;
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement as _,
@@ -585,9 +583,9 @@ impl Shell {
                     } else {
                         format!("{name} has no later revision")
                     };
-                    window.push_notification(Notification::info(message), cx);
+                    crate::toast::show(crate::toast::Toast::note(message), window, cx);
                 }
-                Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+                Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
             })
             .ok();
         })
@@ -636,7 +634,7 @@ impl Shell {
                     this.graph_reveal(commit, name, window, cx);
                 }
                 Ok(None) => {}
-                Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+                Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
             })
             .ok();
         })

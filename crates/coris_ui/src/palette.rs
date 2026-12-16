@@ -21,9 +21,7 @@ use coris_workspace::palette::{
     command_order, rank, recent_order, score_text,
 };
 use futures::StreamExt as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1817,7 +1815,7 @@ impl Shell {
             && let Err(reason) = (command.available)(self, cx)
         {
             let message = format!("{} is not available: {reason}", command.title());
-            window.push_notification(Notification::warning(message), cx);
+            crate::toast::show(crate::toast::Toast::note(message), window, cx);
             return;
         }
         // A menu item's command runs its action, when the menu would.
@@ -1832,7 +1830,7 @@ impl Shell {
             && !window.is_action_available(&**action, cx)
         {
             let message = format!("{title} is not available now");
-            window.push_notification(Notification::warning(message), cx);
+            crate::toast::show(crate::toast::Toast::note(message), window, cx);
             return;
         }
         // The item takes the focus it needs; the shell holds it meanwhile,
@@ -1875,7 +1873,9 @@ impl Shell {
                         self.select_doc(id, window, cx);
                         self.record_place(cx);
                     }
-                    Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+                    Err(e) => {
+                        crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx)
+                    }
                 }
             }
             ItemKey::Command(id) => {
@@ -2008,7 +2008,9 @@ impl Shell {
                             .update(cx, |editors, _| editors.set_pending_line(id, line));
                         self.select_doc(id, window, cx);
                     }
-                    Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+                    Err(e) => {
+                        crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx)
+                    }
                 }
             }
             Place::Session(id) => self.select_session(&SessionId(id), window, cx),

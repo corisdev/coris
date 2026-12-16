@@ -24,9 +24,7 @@ use coris_agent::{
 use coris_settings::AgentSettings;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{
     Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState, ScrollHandle, px,
 };
@@ -2460,7 +2458,7 @@ impl crate::Shell {
             .map(|s| (s.info.id.clone(), s.conversation.entries().len()));
         let Some((id, from)) = session else {
             let text = format!("Select a session in {} to write the message", ask.name);
-            window.push_notification(Notification::warning(text), cx);
+            crate::toast::show(crate::toast::Toast::note(text), window, cx);
             return;
         };
         let prompt = coris_agent::commit_message_prompt(&ask.patch);
@@ -2469,7 +2467,7 @@ impl crate::Shell {
             .update(cx, |agents, cx| agents.send(&id, prompt, cx));
         match sent {
             Ok(()) => self.asked_message = Some((id, ask.root.clone(), from)),
-            Err(error) => window.push_notification(Notification::warning(error), cx),
+            Err(error) => crate::toast::show(crate::toast::Toast::error(error), window, cx),
         }
     }
 
@@ -2684,7 +2682,6 @@ impl crate::Shell {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::component::WindowExt as _;
         let text = composer.read(cx).value().trim().to_owned();
         let found = self
             .agents
@@ -2705,8 +2702,9 @@ impl crate::Shell {
             // Not clearable (a turn is running, still starting): keep the
             // text and say why instead of dropping it.
             if !self.agents.read(cx).can_clear(&id) {
-                window.push_notification(
-                    Notification::warning("Clear is unavailable while the agent is working."),
+                crate::toast::show(
+                    crate::toast::Toast::note("Clear is unavailable while the agent is working."),
+                    window,
                     cx,
                 );
                 return;
@@ -2764,7 +2762,7 @@ impl crate::Shell {
         let resolved = match self.resolve_mentions(&id, &mentions, cx) {
             Ok(resolved) => resolved,
             Err(reason) => {
-                window.push_notification(Notification::warning(reason), cx);
+                crate::toast::show(crate::toast::Toast::error(reason), window, cx);
                 return;
             }
         };
@@ -2790,7 +2788,7 @@ impl crate::Shell {
                 });
                 composer.update(cx, |c, cx| c.set_value("", window, cx));
             }
-            Err(message) => window.push_notification(Notification::warning(message), cx),
+            Err(message) => crate::toast::show(crate::toast::Toast::error(message), window, cx),
         }
     }
 
@@ -2983,7 +2981,9 @@ impl crate::Shell {
         });
     }
 
-    /// The dialog for a request no pane shows; one at a time (US3.6).
+    /// The dialog for a request no pane shows; one at a time (US3.6). While
+    /// another dialog is open the request waits for it to close (`013`
+    /// FR-008c).
     fn show_permission_elsewhere(
         &mut self,
         id: SessionId,
@@ -2992,10 +2992,16 @@ impl crate::Shell {
     ) {
         use gpui_kit::component::WindowExt as _;
         // A pane of the split shows its card (`011` FR-008).
-        if window.has_active_dialog(cx) || self.shows_session(&id, cx) {
+        if self.shows_session(&id, cx) {
             return;
         }
-        let Some((title, detail, request, allow, deny)) =
+        if window.has_active_dialog(cx) {
+            if !self.waiting_permissions.contains(&id) {
+                self.waiting_permissions.push_back(id);
+            }
+            return;
+        }
+        let Some((title, session, folder, detail, request, allow, deny)) =
             self.agents.read(cx).session(&id).and_then(|s| {
                 let r = s.pending_request()?;
                 let allow = r
@@ -3012,8 +3018,22 @@ impl crate::Shell {
                     .command
                     .clone()
                     .or_else(|| r.diffs.first().map(|d| d.path.display().to_string()));
+                let title = if r.command.is_some() {
+                    format!("{} wants to run a command", s.info.agent_name)
+                } else {
+                    format!("{} \u{b7} {}", s.info.agent_name, r.title)
+                };
+                let folder = s
+                    .info
+                    .folder
+                    .file_name()
+                    .unwrap_or(s.info.folder.as_os_str())
+                    .to_string_lossy()
+                    .into_owned();
                 Some((
-                    format!("{} \u{b7} {}", s.info.agent_name, r.title),
+                    title,
+                    s.info.title.clone(),
+                    folder,
                     detail,
                     r.id,
                     allow,
@@ -3046,6 +3066,8 @@ impl crate::Shell {
         crate::dialog::agent_permission(
             crate::dialog::AgentPermission {
                 title: title.into(),
+                session: session.into(),
+                folder: folder.into(),
                 detail: detail.map(Into::into),
                 on_open,
                 on_deny: decide(deny),
@@ -3054,6 +3076,25 @@ impl crate::Shell {
             window,
             cx,
         );
+    }
+
+    /// After a dialog closed: the oldest waiting request that still needs an
+    /// answer, and whose session is still not on screen, opens its dialog.
+    pub(crate) fn next_permission(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        while let Some(id) = self.waiting_permissions.pop_front() {
+            self.show_permission_elsewhere(id, window, cx);
+            if window.has_active_dialog(cx) {
+                return;
+            }
+        }
     }
 
     pub(crate) fn select_session(
@@ -3108,7 +3149,7 @@ impl crate::Shell {
         cx: &mut Context<Self>,
     ) {
         use crate::sessions::MenuAction;
-        use gpui_kit::component::WindowExt as _;
+
         match action {
             MenuAction::OpenInTerminal => self.open_cli_terminal(id, None, window, cx),
             MenuAction::ShowLog => self.show_acp_log(id, window, cx),
@@ -3116,7 +3157,7 @@ impl crate::Shell {
             MenuAction::Reconnect => {
                 let result = self.agents.update(cx, |a, cx| a.reconnect(id, true, cx));
                 if let Err(message) = result {
-                    window.push_notification(Notification::warning(message), cx);
+                    crate::toast::show(crate::toast::Toast::error(message), window, cx);
                 }
             }
             MenuAction::RemoveWorktree => self.confirm_remove_worktree(id, window, cx),
@@ -3176,6 +3217,7 @@ impl crate::Shell {
         let (shell, id) = (cx.entity().downgrade(), id.clone());
         crate::dialog::destructive(
             crate::dialog::Destructive {
+                typed: None,
                 title: "Mark as done?".into(),
                 names: vec![title.into()],
                 consequence: " is still working. Marking it done ends the session.".into(),
@@ -3215,6 +3257,7 @@ impl crate::Shell {
         let shell = cx.entity().downgrade();
         crate::dialog::destructive(
             crate::dialog::Destructive {
+                typed: None,
                 title: "Remove worktree?".into(),
                 names: vec![worktree.display().to_string().into()],
                 consequence: format!(" will be deleted. The branch {branch} is kept.").into(),
@@ -3241,7 +3284,7 @@ impl crate::Shell {
         cx: &mut Context<Self>,
     ) {
         use coris_git::Repository as _;
-        use gpui_kit::component::WindowExt as _;
+
         let task = cx.background_executor().spawn(async move {
             coris_git::GitRepository::open(&project)
                 .and_then(|repo| repo.remove_worktree(&worktree))
@@ -3251,8 +3294,9 @@ impl crate::Shell {
             this.update_in(cx, |this, window, cx| match result {
                 // The git panel stops listing it.
                 Ok(()) => this.sync_git(window, cx),
-                Err(error) => window.push_notification(
-                    Notification::warning(format!("Could not remove the worktree: {error}")),
+                Err(error) => crate::toast::show(
+                    crate::toast::Toast::error(format!("Could not remove the worktree: {error}")),
+                    window,
                     cx,
                 ),
             })
@@ -3606,7 +3650,6 @@ impl crate::Shell {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::component::WindowExt as _;
         let Some(name) = self
             .agents
             .read(cx)
@@ -3624,7 +3667,7 @@ impl crate::Shell {
                 composer.update(cx, |c, cx| c.set_value(message.text, window, cx));
                 self.select_center(crate::CenterTab::Chat, cx);
             }
-            Err(error) => window.push_notification(Notification::warning(error), cx),
+            Err(error) => crate::toast::show(crate::toast::Toast::error(error), window, cx),
         }
     }
 
@@ -3637,7 +3680,6 @@ impl crate::Shell {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::component::WindowExt as _;
         let agents = self.agents.read(cx);
         let Some(session) = agents.session(id) else {
             return;
@@ -3646,11 +3688,12 @@ impl crate::Shell {
             return;
         };
         let Some(program) = entry.cli().map(Path::to_path_buf) else {
-            window.push_notification(
-                Notification::warning(format!(
+            crate::toast::show(
+                crate::toast::Toast::note(format!(
                     "{} has no command-line program",
                     entry.definition.name
                 )),
+                window,
                 cx,
             );
             return;
@@ -4556,6 +4599,152 @@ pub(crate) mod window_tests {
                 .iter()
                 .any(|c| c.starts_with("permission:Reject"))
         );
+    }
+
+    /// `count` sessions that each ask when sent "go", after one that never
+    /// asks and is the one on screen.
+    fn off_screen_askers(
+        cx: &mut TestAppContext,
+        count: usize,
+    ) -> (Opened, Script, Vec<SessionId>) {
+        let script = asking().on_prompt("quiet", vec![Step::say("q", &["ok"])]);
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let first = start(cx, &o, "quiet");
+        wait_idle(cx, &o, &first);
+        let askers: Vec<SessionId> = (0..count)
+            .map(|_| {
+                let id = start(cx, &o, "");
+                wait_idle(cx, &o, &id);
+                id
+            })
+            .collect();
+        click(cx, o.window, &format!("session-{}", first.0));
+        (o, log, askers)
+    }
+
+    fn ask(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
+        let agents = agents(cx, o);
+        cx.update(|cx| agents.update(cx, |a, cx| a.send(id, "go".into(), cx).unwrap()));
+    }
+
+    /// Whether the session's request has reached the window.
+    fn asked(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> bool {
+        let agents = agents(cx, o);
+        cx.update(|cx| {
+            agents
+                .read(cx)
+                .session(id)
+                .is_some_and(|s| s.pending_request().is_some())
+        })
+    }
+
+    fn decisions(log: &Script) -> Vec<String> {
+        log.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("permission:"))
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn enter_allows_once_only_after_the_dialog_has_been_open_a_moment(cx: &mut TestAppContext) {
+        let (o, log, askers) = off_screen_askers(cx, 1);
+        ask(cx, &o, &askers[0]);
+        wait_until(cx, "the dialog", |cx| present(cx, o.window, "dialog-allow"));
+        // A key typed for something else as the dialog appears decides nothing.
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "dialog-allow"));
+        assert!(decisions(&log).is_empty());
+        cx.executor().advance_clock(Duration::from_millis(600));
+        with(cx, o.window, |w, cx| w.press("enter", cx));
+        wait_idle(cx, &o, &askers[0]);
+        assert_eq!(decisions(&log), ["permission:AllowOnce"]);
+        // Gone once its exit transition has played.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "dialog-allow"));
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_allow_once_works_at_once_and_open_session_shows_the_asker(
+        cx: &mut TestAppContext,
+    ) {
+        let (o, log, askers) = off_screen_askers(cx, 2);
+        ask(cx, &o, &askers[0]);
+        wait_until(cx, "the dialog", |cx| present(cx, o.window, "dialog-allow"));
+        click(cx, o.window, "dialog-allow");
+        wait_idle(cx, &o, &askers[0]);
+        assert_eq!(decisions(&log), ["permission:AllowOnce"]);
+
+        ask(cx, &o, &askers[1]);
+        wait_until(cx, "the dialog", |cx| present(cx, o.window, "dialog-allow"));
+        click(cx, o.window, "dialog-open-session");
+        assert!(!present(cx, o.window, "dialog-allow"));
+        assert_eq!(selected(cx, &o), askers[1]);
+        // Its card still waits for the answer.
+        assert_eq!(decisions(&log).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn two_requests_open_two_dialogs_one_after_the_other(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (o, log, askers) = off_screen_askers(cx, 2);
+        ask(cx, &o, &askers[0]);
+        wait_until(cx, "the first dialog", |cx| {
+            present(cx, o.window, "dialog-allow")
+        });
+        ask(cx, &o, &askers[1]);
+        wait_until(cx, "the second request", |cx| asked(cx, &o, &askers[1]));
+        // Never two at once.
+        let shown = with(cx, o.window, |w, _| w.find_all("dialog-allow").len());
+        assert_eq!(shown, 1);
+        click(cx, o.window, "dialog-deny");
+        wait_idle(cx, &o, &askers[0]);
+        // The one that waited opens now.
+        wait_until(cx, "the second dialog", |cx| {
+            present(cx, o.window, "dialog-allow")
+        });
+        click(cx, o.window, "dialog-allow");
+        wait_idle(cx, &o, &askers[1]);
+        assert_eq!(
+            decisions(&log),
+            ["permission:RejectOnce", "permission:AllowOnce"]
+        );
+        assert!(!present(cx, o.window, "dialog-allow"));
+    }
+
+    #[gpui_kit::test]
+    fn a_waiting_request_that_no_longer_needs_a_dialog_opens_none(cx: &mut TestAppContext) {
+        let (o, log, askers) = off_screen_askers(cx, 2);
+        ask(cx, &o, &askers[0]);
+        wait_until(cx, "the first dialog", |cx| {
+            present(cx, o.window, "dialog-allow")
+        });
+        ask(cx, &o, &askers[1]);
+        wait_until(cx, "the second request", |cx| asked(cx, &o, &askers[1]));
+        // Its session comes on screen while it waits: the card is enough.
+        let (shell, second) = (o.shell.clone(), askers[1].clone());
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.select_session(&second, w, cx))
+        });
+        click(cx, o.window, "dialog-deny");
+        wait_idle(cx, &o, &askers[0]);
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "dialog-allow"));
+        assert_eq!(decisions(&log), ["permission:RejectOnce"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_request_waits_for_any_open_dialog(cx: &mut TestAppContext) {
+        let (o, _, askers) = off_screen_askers(cx, 1);
+        with(cx, o.window, crate::dialog::about);
+        cx.run_until_parked();
+        ask(cx, &o, &askers[0]);
+        wait_until(cx, "the request", |cx| asked(cx, &o, &askers[0]));
+        assert!(!present(cx, o.window, "dialog-allow"));
+        click(cx, o.window, "dialog-confirm");
+        wait_until(cx, "the dialog", |cx| present(cx, o.window, "dialog-allow"));
     }
 
     #[gpui_kit::test]

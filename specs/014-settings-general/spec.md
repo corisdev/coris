@@ -113,7 +113,7 @@ The developer works in another app while an agent runs; the operating system tel
 2. **Given** an event whose setting allows it, **When** a session asks for permission, asks a question, finishes a turn or fails, **Then** a system notification shows the agent, what happened and the session's title with what it wants ("Add refund endpoint · wants to run cargo test -p api refund").
 3. **Given** a notification, **When** the user clicks it, **Then** Coris comes to the front with that session selected.
 4. **Given** a permission notification on a system that allows buttons, **When** the user presses "Allow once", **Then** the request is answered with the agent's allow-once option, exactly as the card's button would, without opening Coris; "Open" brings Coris to the session. No other option (Always allow, Deny) is offered from the notification.
-5. **Given** Coris in the foreground, **When** an event happens, **Then** the in-app toasts stay as they are and the system notification follows the setting (only "Always" shows it).
+5. **Given** Coris in the foreground, **When** an event happens, **Then** the in-app toasts (those of `013-dialogs`) stay as they are and the system notification follows the setting (only "Always" shows it).
 6. **Given** "Play a sound" On, **When** a notification is shown, **Then** the system's notification sound plays with it.
 
 ---

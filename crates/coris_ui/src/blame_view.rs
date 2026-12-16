@@ -13,9 +13,7 @@ use std::time::Duration;
 
 use coris_git::{Blame, CommitId, GitError, age_ago, compact_age};
 use gpui_kit::component::RopeExt as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::EditorState;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, Font, Hsla,
     InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point,
@@ -548,7 +546,7 @@ impl Shell {
             && let Some(reason) = self.blame_unavailable(id)
             && !self.blame.gutter
         {
-            window.push_notification(Notification::warning(reason), cx);
+            crate::toast::show(crate::toast::Toast::note(reason), window, cx);
             return;
         }
         self.blame.gutter = !self.blame.gutter;

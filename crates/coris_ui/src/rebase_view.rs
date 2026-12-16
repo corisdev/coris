@@ -16,9 +16,7 @@ use coris_git::{
 };
 use gpui_kit::AppContext as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -1280,8 +1278,9 @@ impl Shell {
             let result = task.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(plan) => this.set_rebase_screen(repo, Some(plan), window, cx),
-                Err(error) => window.push_notification(
-                    Notification::warning(format!("Could not read the rebase: {error}")),
+                Err(error) => crate::toast::show(
+                    crate::toast::Toast::error(format!("Could not read the rebase: {error}")),
+                    window,
                     cx,
                 ),
             })

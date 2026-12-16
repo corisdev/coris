@@ -1543,11 +1543,12 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                     .ok();
                             }
                             PreviewLink::File(path) => {
-                                use gpui_kit::component::WindowExt as _;
-                                window.push_notification(
-                                    gpui_kit::component::notification::Notification::warning(
-                                        format!("{} does not exist", path.display()),
-                                    ),
+                                crate::toast::show(
+                                    crate::toast::Toast::note(format!(
+                                        "{} does not exist",
+                                        path.display()
+                                    )),
+                                    window,
                                     cx,
                                 );
                             }

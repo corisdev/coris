@@ -132,11 +132,9 @@ impl Shell {
                     .update(cx, |a, cx| a.import(&agent, folder, session, composer, cx));
                 match result {
                     Ok(id) => self.select_session(&id, window, cx),
-                    Err(message) => gpui_kit::component::WindowExt::push_notification(
-                        window,
-                        gpui_kit::component::notification::Notification::warning(message),
-                        cx,
-                    ),
+                    Err(message) => {
+                        crate::toast::show(crate::toast::Toast::error(message), window, cx)
+                    }
                 }
             }
         }

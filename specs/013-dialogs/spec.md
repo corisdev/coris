@@ -20,6 +20,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 - Q: How long does a toast stay, and where do toasts and banners appear? → A: As `Notifications.dc.html` (added to the design one day after this spec was written) says. Toasts: bottom right, 16 from the edge, 340 wide, 12 above the right sidebar's icon bar, or above the status bar when the sidebar is closed; newest at the bottom, at most 3, older ones collapsed into "+N more"; gone after 5 s, paused while hovered; errors stay until dismissed. Banners: a window banner under the title bar, a region banner under the tab bar of the column it concerns, a panel banner as the first item of its panel.
 - Q: Where is "Don't ask again" remembered, and where is the question turned back on? → A: In a setting of the user layer, one per situation, owned by the spec that opens the dialog, and each such setting has a row in Settings that turns the question back on. This is what `036-multi-window` FR-007a built for Quit (`startup.confirm_quit`, Settings › General › Confirm before quitting). A workspace or folder layer can never turn a question off (constitution III).
+- Q: The agent permission dialog opens by itself, and "Allow once" is its default. What if the user is typing and presses Enter as it appears? → A: The dialog ignores Enter for its first 500 ms, so a key meant for another field approves nothing (constitution III). Clicks and Escape work at once. A deviation from the design, which has no such delay.
 - Q: What happens when a second dialog is requested while one is open? → A: One dialog at a time. The user cannot ask for a second one because the open one is modal. A request that arrives by itself (a permission from another session) waits: its session keeps its card and its "needs you" mark, and its dialog opens when the open one closes, oldest first, if the request is still pending and its session is still not on screen. This extends what `027-agent-sessions` built (no dialog while one is open).
 
 ## Two parts
@@ -33,8 +34,10 @@ Other specs landed first and built the pieces they needed, following this spec's
 
 - **Built** in `crates/coris_ui/src/dialog.rs`: the frame with the info, warning, destructive and error levels; the destructive dialog (`004`); the error dialog with collapsible details and Copy (`004`); unsaved changes with three choices (`018`); permission from another session (`027`); Quit with "Don't ask again" (`036`); several form dialogs on the same frame (Add Tag, Rename Branch, Merge, Reset, remotes), which stay with their own specs.
 - **Built** in `crates/coris_ui/src/banner.rs`: the window banner in its warning (`001`) and info (`045`) tones.
-- **Not built**: the typed confirmation; the toast of the design (messages use the component library's notification, without Undo, stacking limit or the design's placement); the region banner and the panel banner as shared pieces; "Don't ask again" as a piece of the frame rather than of the Quit dialog; the queue for requests that arrive while a dialog is open.
-- **To check against this spec**: the focus ring on the default button, focus kept inside and returned on close, one icon shape per level (warning and destructive share one today), and the colors of the permission variant (`approval-border`, `agent`).
+- **Built by this spec** (Part A): the confirm level and "Don't ask again" as a piece of the frame; the typed confirmation; the focus ring on the default button, focus kept inside and returned on close; one icon shape per level; the 500 ms Enter guard and the queue of the permission dialog; the toast (`crates/coris_ui/src/toast.rs`), which replaced every message that used the component library's notification; the three banner places.
+- **Part B, live today**: the destructive dialogs of `004`, `005`, `025` and `027` (discard, delete branch, reset, remove worktree); the error dialog with git's output (`004`: reset, clone); unsaved changes (`018`); permission from another session (`027`); Quit and Close window (`036`); the trust warnings (`004`, `033`); the window banners (`001`, `045`); failure and notice toasts in every panel.
+- **Part B, waiting for its owner**: a caller of the typed confirmation (deleting a worktree with unmerged commits, a force push); a toast with Undo or with a session's event (`Toast::done`, `Toast::event`); a region banner and a panel banner (worktree removed outside, merge in progress); the agent update notice (info level with "Later"); switching a branch an agent works on (confirm level); the language server warning. Each piece is built and tested here; only the tests and the `shot` modes use it until its owner does.
+- **Seen, not changed**: the "ACP log" of `027` opens in the error dialog though nothing failed; it belongs to `027`.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -95,6 +98,7 @@ The developer gets extra protection when much is lost, sees raw output when some
 4. **Given** the unsaved changes variant, **When** it renders, **Then** the warning icon heads "Save changes to <file>?", "Don't save" sits alone on the left of the footer, and Cancel and Save (the default, `primary` fill) sit on the right.
 5. **Given** the agent permission variant, **When** it renders, **Then** the outline is `approval-border`, the icon is `agent` on `approval-background`, the title reads "<agent> wants to run a command", the text names the session and its folder (code font) and says "The session is waiting for your answer.", the command sits in a block in the code font on `sunken` with a `border` outline, and the footer has "Open session" in `primary` at 12 on the left, Deny, and "Allow once" with the `agent` fill and the default focus ring.
 6. **Given** the agent permission variant, **When** the user presses Open session, **Then** the dialog closes and the asking session comes on screen with its permission card (`012-main-window-controls`); Deny and Allow once decide the request as the card's buttons do.
+7. **Given** the agent permission variant, **When** the user presses Enter within 500 ms of its opening, **Then** nothing happens and the dialog stays; after that Enter runs "Allow once". A click on any button and Escape work from the start.
 
 ---
 
@@ -143,7 +147,7 @@ Part B. Each dialog appears for the real event that needs it, with the real name
 - A very long title, file list or command: the text wraps inside the 440 (or 520) width; the code block keeps one line per output line and can scroll.
 - The typed confirmation field matches except for case or spaces: the button stays disabled; only an exact match enables it.
 - The window is narrower than the dialog plus margins: the dialog keeps its width as long as the window's minimum size (1180) allows, which it always does.
-- A dialog opens while a text field has focus: Enter answers the dialog, not the field, because focus is inside the dialog.
+- A dialog opens while a text field has focus: Enter answers the dialog, not the field, because focus is inside the dialog. The agent permission variant, which opens by itself, ignores Enter for its first 500 ms.
 
 ## Requirements *(mandatory)*
 
@@ -170,6 +174,7 @@ Part B. Each dialog appears for the real event that needs it, with the real name
 - **FR-010**: Each owning spec MUST open the level it names; a dialog MUST NOT be used where the action can be undone, which gets a toast with Undo instead.
 - **FR-011**: The agent permission variant MUST appear only when the asking session is not on screen, and its decision MUST go back to that session only (constitution III).
 - **FR-010a**: "Don't ask again" MUST be saved only when the user confirms, only in the user layer, in a setting the owning spec names, and that setting MUST be shown in Settings. The destructive level, and any question asked because work is running, MUST NOT offer it.
+- **FR-011a**: The agent permission variant MUST ignore Enter for the first 500 ms after it opens, so that a key typed for something else never approves a request (constitution III).
 - **FR-012**: Error details MUST show the output as received, and MUST NOT contain credentials that Coris added (constitution IV); Coris adds none.
 
 ### Key Entities
@@ -186,10 +191,13 @@ Deciding which situations open a dialog (each owning spec does); the content of 
 
 ## Deviations from the design
 
-To be filled in during implementation.
-
 | Where | Design | Built | Why |
 |---|---|---|---|
+| Agent permission dialog | Enter runs "Allow once" as soon as the dialog shows | Enter is ignored for the first 500 ms | The dialog opens by itself; an Enter meant for the composer must not approve a command (constitution III) |
+| Destructive icon | A triangle, as the warning level | An octagon with "!" | FR-002: color is never the only signal, so each level has its own shape |
+| Warning sample | "Turn on language servers for infra?" with a "Trust this folder" box | The `shot` mode shows "Trust infra and run git?" | The language server warning belongs to `007`/`012`; the trust warning is the one that exists |
+| Region and panel banners | Shown in the session column and the Source Control panel | Built and tested as places of `banner.rs`; no slot in the shell | No state supplies one yet; the owning spec places it where its state lives (constitution VI) |
+| Sample content | In `sample.rs` | In the `shot` modes of `visual.rs` | It has one use, the screenshots; `sample.rs` is the shell's placeholder data |
 
 ## Success Criteria *(mandatory)*
 
@@ -201,6 +209,7 @@ To be filled in during implementation.
 - **SC-004**: A window test shows the typed confirmation's button enabled only when the text matches exactly.
 - **SC-006**: Window tests show a toast gone after 5 s and still there while hovered, an error toast that stays until dismissed, and a fourth toast collapsing the oldest into "+1 more".
 - **SC-007**: A window test shows two permission requests from two sessions that are not on screen opening two dialogs one after the other, never two at once, and no second dialog when the second request was answered meanwhile.
+- **SC-007a**: A window test shows Enter doing nothing in the first 500 ms of the agent permission dialog and allowing once after it.
 - **SC-008**: At 1440×900 the toast stack and the three banners match `Notifications.dc.html` within 1 px.
 - **SC-009**: No message in the app uses a look other than the dialog, toast and banner of this spec.
 - **SC-005** (Part B): For every dialog an owning spec opens, the level, default button and wording follow this spec.

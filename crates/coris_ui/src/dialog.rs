@@ -1,22 +1,25 @@
-//! Dialogs of `Dialogs.dc.html` that the git panel needs: the destructive
-//! level (Discard changes), the error level (a git call that failed), and
-//! the forms of the Git Graph's commit menu (Add Tag, Merge, Reset) built on
-//! the same frame.
+//! The dialogs of `Dialogs.dc.html` (`013-dialogs`): one frame in six
+//! levels (info, confirm, warning, destructive, error, agent permission),
+//! their variants, and the forms other specs built on the same frame (Add
+//! Tag, Rename Branch, remotes, Merge, Reset).
 //!
-//! Built on the component library's dialog, which the window's root renders.
-//! Element ids follow `013-dialogs`: `dialog` for the box, `dialog-cancel`
-//! and `dialog-confirm` for its buttons, `dialog-details` for the toggle of
-//! the error output. Enter runs the default button and Escape cancels; the
-//! default of the destructive level is Cancel.
+//! Built on the component library's dialog, which the window's root renders:
+//! it is modal, keeps the focus inside and gives it back on close. Element
+//! ids: `dialog` for the box, `dialog-cancel` and `dialog-confirm` for its
+//! buttons, `dialog-details` for the toggle of the error output. The default
+//! button has the focus when the dialog opens and Enter runs it; Escape
+//! cancels. The default of the warning and destructive levels is Cancel.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use coris_git::{RemoteEdit, ResetMode, is_valid_branch_name, is_valid_tag_name};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{AppContext as _, base::Disableable as _};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::FocusableExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::Dialog;
@@ -24,7 +27,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, FocusHandle, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div,
+    StyledText, TestSupportExt as _, TextRun, Window, div, font,
 };
 
 use crate::theme::{self, color, size};
@@ -41,6 +44,14 @@ pub type NameAction = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub type RemoteAction = Rc<dyn Fn(RemoteEdit, &mut Window, &mut App)>;
 /// A step that may refuse: `false` when it did nothing.
 type Attempt = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+/// What a confirm dialog does once confirmed; the flag is its "Don't ask
+/// again" box.
+pub type Confirmed = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// How long the agent permission dialog ignores Enter after it opens: it
+/// opens by itself, and a key typed for something else must not approve a
+/// request (`013` FR-011a).
+const PERMISSION_ENTER_DELAY: Duration = Duration::from_millis(500);
 
 /// "Discard changes in 1 file?": the safe choice is the default.
 pub struct Destructive {
@@ -51,6 +62,28 @@ pub struct Destructive {
     /// The button that destroys, named after what it destroys.
     pub confirm: SharedString,
     pub on_confirm: Action,
+    /// The typed confirmation: the name to type, exactly, before `confirm`
+    /// works. For loss beyond the working tree.
+    pub typed: Option<SharedString>,
+}
+
+/// Something happened and nothing is at risk: one primary action, and
+/// "Later" when the action can wait.
+pub struct Info {
+    pub title: SharedString,
+    pub lines: Vec<SharedString>,
+    pub primary: (SharedString, Action),
+    pub later: Option<SharedString>,
+}
+
+/// A choice with a side effect: the primary action is the default.
+pub struct Confirm {
+    pub title: SharedString,
+    pub body: SharedString,
+    pub confirm: SharedString,
+    /// Offer "Don't ask again"; its state is `on_confirm`'s flag.
+    pub dont_ask: bool,
+    pub on_confirm: Confirmed,
 }
 
 /// "Save changes to <file>?": Save is the default; Cancel and Escape leave
@@ -80,69 +113,223 @@ pub fn destructive(d: Destructive, window: &mut Window, cx: &mut App) {
         consequence,
         confirm,
         on_confirm,
+        typed,
     } = d;
-    let cancel_focus = cx.focus_handle();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let mut body = div().flex().flex_wrap().gap_x(size(theme::SPACE_4));
-        for name in &names {
-            body = body.child(
-                div()
-                    .font_family(Fonts::mono(cx))
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(name.clone()),
-            );
-        }
-        let body = body.child(consequence.clone());
-        let on_confirm = on_confirm.clone();
-        let footer = vec![
-            cancel_button("Cancel", &cancel_focus),
-            button("dialog-confirm", confirm.clone(), theme::DANGER)
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    window.close_dialog(cx);
-                    on_confirm(window, cx);
-                })
-                .into_any_element(),
-        ];
-        frame(
-            dialog,
-            theme::DIALOG_WIDTH,
-            Level::Destructive,
-            title.clone(),
-            body.into_any_element(),
-            footer,
+    let [cancel_focus, confirm_focus] = handles(cx);
+    let field = typed
+        .as_ref()
+        .map(|_| cx.new(|cx| InputState::new(window, cx)));
+    // The button follows the field as it is typed in.
+    let typing = field.as_ref().map(|field| {
+        Rc::new(
+            window.subscribe(field, cx, |_, event: &InputEvent, window, _| {
+                if matches!(event, InputEvent::Change) {
+                    window.refresh();
+                }
+            }),
         )
-        // Enter confirms the dialog: here that is Cancel.
-        .on_ok(|_, _, _| true)
     });
+    open(
+        &cancel_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let _keep = typing.clone();
+            let matches = match (&typed, &field) {
+                (Some(name), Some(field)) => field.read(cx).value().as_ref() == name.as_ref(),
+                _ => true,
+            };
+            let body = div()
+                .flex()
+                .flex_col()
+                .child(named_text("", &names, &consequence, cx))
+                .when_some(field.clone(), |this, field| {
+                    this.child(
+                        div()
+                            .mt(size(theme::SPACE_12))
+                            .mb(size(theme::SPACE_6))
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child("Type the branch name to confirm"),
+                    )
+                    .child(
+                        div()
+                            .id("dialog-typed")
+                            .h(size(theme::DIALOG_INPUT_HEIGHT))
+                            .font_family(Fonts::mono(cx))
+                            .child(Input::new(&field))
+                            .test_support(),
+                    )
+                });
+            let on_confirm = on_confirm.clone();
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", confirm.clone(), theme::DANGER)
+                        .disabled(!matches)
+                        .when(!matches, |this| {
+                            this.opacity(theme::DIALOG_DISABLED_OPACITY)
+                        })
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            on_confirm(window, cx);
+                        }),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Destructive,
+                    title: title.clone(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            // Enter runs the default: here that is Cancel. Closed here, not by
+            // answering `true`: the library then loses the focus to return.
+            .on_ok(|_, window, cx| {
+                close(window, cx);
+                false
+            })
+        },
+    );
+}
+
+/// Something happened; nothing is at risk.
+pub fn info(d: Info, window: &mut Window, cx: &mut App) {
+    let Info {
+        title,
+        lines,
+        primary: (label, action),
+        later,
+    } = d;
+    let [later_focus, primary_focus] = handles(cx);
+    open(
+        &primary_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, _| {
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_4))
+                .children(lines.clone());
+            let (click, enter) = (action.clone(), action.clone());
+            let mut footer = Vec::new();
+            if let Some(later) = &later {
+                footer.push((
+                    later_focus.clone(),
+                    button("dialog-cancel", later.clone(), theme::ELEVATED)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .border_color(color(theme::BORDER_STRONG))
+                        .on_click(|_: &ClickEvent, window, cx| close(window, cx)),
+                ));
+            }
+            footer.push((
+                primary_focus.clone(),
+                button("dialog-confirm", label.clone(), theme::PRIMARY).on_click(
+                    move |_: &ClickEvent, window, cx| {
+                        close(window, cx);
+                        click(window, cx);
+                    },
+                ),
+            ));
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Info,
+                    title: title.clone(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            // Enter runs the primary action. This dialog closes first: the
+            // action may open another, which closing on return would close.
+            .on_ok(move |_, window, cx| {
+                close(window, cx);
+                enter(window, cx);
+                false
+            })
+        },
+    );
+}
+
+/// A choice with a side effect the user may not expect.
+pub fn confirm(d: Confirm, window: &mut Window, cx: &mut App) {
+    let Confirm {
+        title,
+        body,
+        confirm,
+        dont_ask,
+        on_confirm,
+    } = d;
+    let flag = Rc::new(Cell::new(false));
+    let [cancel_focus, confirm_focus] = handles(cx);
+    let box_focus = cx.focus_handle().tab_stop(true);
+    open(
+        &confirm_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, _| {
+            let (click, enter) = (on_confirm.clone(), on_confirm.clone());
+            let (clicked, entered) = (flag.clone(), flag.clone());
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", confirm.clone(), theme::PRIMARY).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            click(clicked.get(), window, cx);
+                        },
+                    ),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Confirm,
+                    title: title.clone(),
+                    body: div().child(body.clone()).into_any_element(),
+                    footer_left: dont_ask.then(|| check_box(&flag, &box_focus)),
+                    footer,
+                },
+                window,
+            )
+            // As `info`: close first, then act.
+            .on_ok(move |_, window, cx| {
+                close(window, cx);
+                enter(entered.get(), window, cx);
+                false
+            })
+        },
+    );
 }
 
 /// Help › About Coris (`035` FR-013): the name, the version and the
 /// licence, with OK.
 pub fn about(window: &mut Window, cx: &mut App) {
-    let ok_focus = cx.focus_handle();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(size(theme::SPACE_4))
-            .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
-            .child("Licensed under Apache-2.0.");
-        let footer = vec![
-            button("dialog-confirm", "OK".into(), theme::PRIMARY)
-                .track_focus(&ok_focus)
-                .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
-                .into_any_element(),
-        ];
-        frame(
-            dialog,
-            theme::DIALOG_WIDTH,
-            Level::Info,
-            "Coris".into(),
-            body.into_any_element(),
-            footer,
-        )
-        .on_ok(|_, _, _| true)
-    });
+    info(
+        Info {
+            title: "Coris".into(),
+            lines: vec![
+                format!("Version {}", env!("CARGO_PKG_VERSION")).into(),
+                "Licensed under Apache-2.0.".into(),
+            ],
+            primary: ("OK".into(), Rc::new(|_, _| {})),
+            later: None,
+        },
+        window,
+        cx,
+    );
 }
 
 /// "Close terminal? <program> is still running."
@@ -154,6 +341,7 @@ pub fn close_terminal(program: String, on_confirm: Action, window: &mut Window, 
             consequence: " is still running.".into(),
             confirm: "Close".into(),
             on_confirm,
+            typed: None,
         },
         window,
         cx,
@@ -205,112 +393,67 @@ pub fn close_window(
             consequence: running_lines(agents, terminals).into(),
             confirm: "Close".into(),
             on_confirm,
+            typed: None,
         },
         window,
         cx,
     );
 }
 
-/// What Quit does once confirmed; the flag is the "Don't ask again" box.
-pub type ConfirmQuit = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-
 /// "Quit Coris?" (`036` FR-007). With something still running it names
-/// what, and it is always asked; with nothing running it offers "Don't ask
-/// again" (`startup.confirm_quit`). `restart` names the version of
-/// "Restart to update" (`045` FR-007): "Restart" in place of "Quit", the
-/// version above what runs, and never "Don't ask again".
+/// what, in the destructive level, and it is always asked. With nothing
+/// running nothing is lost: the confirm level, with "Don't ask again"
+/// (`startup.confirm_quit`). `restart` names the version of "Restart to
+/// update" (`045` FR-007): "Restart" in place of "Quit", the version above
+/// what runs, and never "Don't ask again".
 pub fn quit(
     agents: usize,
     terminals: usize,
     restart: Option<SharedString>,
-    on_confirm: ConfirmQuit,
+    on_confirm: Confirmed,
     window: &mut Window,
     cx: &mut App,
 ) {
     let running = running_lines(agents, terminals);
-    let idle = running.is_empty();
-    let offer_dont_ask = idle && restart.is_none();
-    let consequence: SharedString = match (&restart, idle) {
-        (Some(version), true) => format!("Coris will restart to install {version}.").into(),
-        (Some(version), false) => {
-            format!("Coris will restart to install {version}. {running}").into()
-        }
-        (None, true) => "Every window of Coris will close.".into(),
-        (None, false) => running.into(),
-    };
     let (title, verb): (SharedString, SharedString) = if restart.is_some() {
         ("Restart Coris?".into(), "Restart".into())
     } else {
         ("Quit Coris?".into(), "Quit".into())
     };
-    let dont_ask = Rc::new(Cell::new(false));
-    let cancel_focus = cx.focus_handle();
-    let box_focus = cx.focus_handle();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let checked = dont_ask.get();
-        let (click, flag) = (dont_ask.clone(), dont_ask.clone());
-        let on_confirm = on_confirm.clone();
-        let check_box = div()
-            .id("dialog-dont-ask")
-            .track_focus(&box_focus)
-            .flex()
-            .items_center()
-            .gap(size(theme::SPACE_6))
-            .cursor_pointer()
-            .child(
-                div()
-                    .size(size(theme::GRAPH_CHECKBOX))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(size(theme::RADIUS_CHECKBOX))
-                    .border_1()
-                    .border_color(color(if checked {
-                        theme::fill(theme::PRIMARY)
-                    } else {
-                        theme::BORDER_STRONG
-                    }))
-                    .when(checked, |this| {
-                        this.bg(color(theme::fill(theme::PRIMARY))).child(icon(
-                            IconName::Check,
-                            theme::SPACE_10,
-                            theme::ON_FILL,
-                        ))
-                    }),
-            )
-            .child("Don't ask again")
-            // Focusable, so Space ticks it as a click does.
-            .on_click(move |_, window, _| {
-                click.set(!click.get());
-                window.refresh();
-            })
-            .test_support();
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(size(theme::SPACE_10))
-            .child(consequence.clone())
-            .when(offer_dont_ask, |this| this.child(check_box));
-        let footer = vec![
-            cancel_button("Cancel", &cancel_focus),
-            button("dialog-confirm", verb.clone(), theme::DANGER)
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    window.close_dialog(cx);
-                    on_confirm(offer_dont_ask && flag.get(), window, cx);
-                })
-                .into_any_element(),
-        ];
-        frame(
-            dialog,
-            theme::DIALOG_WIDTH,
-            Level::Destructive,
-            title.clone(),
-            body.into_any_element(),
-            footer,
-        )
-        // Enter confirms the dialog: here that is Cancel.
-        .on_ok(|_, _, _| true)
-    });
+    if running.is_empty() {
+        let body: SharedString = match &restart {
+            Some(version) => format!("Coris will restart to install {version}.").into(),
+            None => "Every window of Coris will close.".into(),
+        };
+        confirm(
+            Confirm {
+                title,
+                body,
+                confirm: verb,
+                dont_ask: restart.is_none(),
+                on_confirm,
+            },
+            window,
+            cx,
+        );
+        return;
+    }
+    let consequence: SharedString = match &restart {
+        Some(version) => format!("Coris will restart to install {version}. {running}").into(),
+        None => running.into(),
+    };
+    destructive(
+        Destructive {
+            title,
+            names: Vec::new(),
+            consequence,
+            confirm: verb,
+            on_confirm: Rc::new(move |window, cx| on_confirm(false, window, cx)),
+            typed: None,
+        },
+        window,
+        cx,
+    );
 }
 
 /// "Open <workspace>? N agent sessions are running and will be stopped."
@@ -329,16 +472,21 @@ pub fn open_with_agents(
             consequence: agents_line(count).into(),
             confirm: "Open".into(),
             on_confirm,
+            typed: None,
         },
         window,
         cx,
     );
 }
 
-/// An agent's permission request for a session no pane shows (`013`,
-/// `027` US3.6): Open session, Deny, Allow once.
+/// An agent's permission request for a session no pane shows (`013`
+/// US3.5, `027` US3.6): Open session, Deny, Allow once.
 pub struct AgentPermission {
+    /// "<agent> wants to run a command".
     pub title: SharedString,
+    /// The asking session's title, and its folder.
+    pub session: SharedString,
+    pub folder: SharedString,
     /// The command or the file, in the code font.
     pub detail: Option<SharedString>,
     pub on_open: Action,
@@ -349,73 +497,108 @@ pub struct AgentPermission {
 pub fn agent_permission(d: AgentPermission, window: &mut Window, cx: &mut App) {
     let AgentPermission {
         title,
+        session,
+        folder,
         detail,
         on_open,
         on_deny,
         on_allow,
     } = d;
-    let open_focus = cx.focus_handle();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    let [deny_focus, allow_focus] = handles(cx);
+    let open_focus = cx.focus_handle().tab_stop(true);
+    let default = match (&on_allow, &on_deny) {
+        (Some(_), _) => allow_focus.clone(),
+        (None, Some(_)) => deny_focus.clone(),
+        (None, None) => open_focus.clone(),
+    };
+    let opened = cx.background_executor().now();
+    open(&default, window, cx, move |dialog, window, cx| {
+        let mono = Fonts::mono(cx);
         let body = div()
             .flex()
             .flex_col()
-            .gap(size(theme::SPACE_6))
+            .gap(size(theme::SPACE_10))
+            .child(named_text(
+                &format!("In \u{201c}{session}\u{201d} \u{b7} "),
+                std::slice::from_ref(&folder),
+                ". The session is waiting for your answer.",
+                cx,
+            ))
             .children(detail.clone().map(|text| {
                 div()
                     .py(size(theme::SPACE_6))
                     .px(size(theme::SPACE_10))
                     .rounded(size(theme::RADIUS_BUTTON))
+                    .border_1()
+                    .border_color(color(theme::BORDER))
                     .bg(color(theme::SUNKEN))
-                    .font_family(Fonts::mono(cx))
+                    .font_family(mono)
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(text)
             }));
         let (open, deny, allow) = (on_open.clone(), on_deny.clone(), on_allow.clone());
-        let mut footer = vec![
-            button(
-                "dialog-open-session",
-                "Open session".into(),
-                theme::ELEVATED,
-            )
-            .text_color(color(theme::FOREGROUND_BRIGHT))
-            .border_color(color(theme::BORDER_STRONG))
+        let enter = on_allow.clone();
+        let link = div()
+            .id("dialog-open-session")
             .track_focus(&open_focus)
-            .on_click(move |_: &ClickEvent, window, cx| {
-                window.close_dialog(cx);
+            .cursor_pointer()
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::PRIMARY))
+            .child("Open session")
+            .on_click(move |_, window, cx| {
+                close(window, cx);
                 open(window, cx);
             })
-            .into_any_element(),
-        ];
+            .test_support();
+        let mut footer = Vec::new();
         if let Some(deny) = deny {
-            footer.push(
+            footer.push((
+                deny_focus.clone(),
                 button("dialog-deny", "Deny".into(), theme::ELEVATED)
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .border_color(color(theme::BORDER_STRONG))
                     .on_click(move |_: &ClickEvent, window, cx| {
-                        window.close_dialog(cx);
+                        close(window, cx);
                         deny(window, cx);
-                    })
-                    .into_any_element(),
-            );
+                    }),
+            ));
         }
         if let Some(allow) = allow {
-            footer.push(
-                button("dialog-allow", "Allow once".into(), theme::AGENT)
-                    .on_click(move |_: &ClickEvent, window, cx| {
-                        window.close_dialog(cx);
+            footer.push((
+                allow_focus.clone(),
+                button("dialog-allow", "Allow once".into(), theme::AGENT).on_click(
+                    move |_: &ClickEvent, window, cx| {
+                        close(window, cx);
                         allow(window, cx);
-                    })
-                    .into_any_element(),
-            );
+                    },
+                ),
+            ));
         }
         frame(
             dialog,
-            theme::DIALOG_WIDTH,
-            Level::Warning,
-            title.clone(),
-            body.into_any_element(),
-            footer,
+            Frame {
+                width: theme::DIALOG_WIDTH,
+                level: Level::Permission,
+                title: title.clone(),
+                body: body.into_any_element(),
+                footer_left: Some(link.into_any_element()),
+                footer,
+            },
+            window,
         )
-        .on_ok(|_, _, _| true)
+        // Enter allows once, but not in the first moments: the dialog opened
+        // by itself, perhaps under a key meant for another field.
+        .on_ok(move |_, window, cx| {
+            if cx.background_executor().now().duration_since(opened) < PERMISSION_ENTER_DELAY {
+                return false;
+            }
+            close(window, cx);
+            if let Some(allow) = &enter {
+                allow(window, cx);
+            }
+            false
+        })
     });
 }
 
@@ -472,14 +655,12 @@ pub fn run_task(
     window: &mut Window,
     cx: &mut App,
 ) {
-    destructive(
-        Destructive {
-            title: "Run this task?".into(),
-            names: vec![command.into()],
-            consequence: format!(" will run in {dir}.").into(),
-            confirm: "Run".into(),
-            on_confirm,
-        },
+    warning(
+        "Run this task?".into(),
+        vec![command.into()],
+        format!(" will run in {dir}.").into(),
+        "Run",
+        on_confirm,
         window,
         cx,
     );
@@ -494,35 +675,68 @@ fn trust(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let cancel_focus = cx.focus_handle();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let on_confirm = on_confirm.clone();
-        let footer = vec![
-            cancel_button("Cancel", &cancel_focus),
-            button(
-                "dialog-confirm",
-                "Trust and continue".into(),
-                theme::ELEVATED,
+    warning(
+        title,
+        Vec::new(),
+        body.into(),
+        "Trust and continue",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// A risk the user can accept: Cancel is the default and the accepting
+/// button is neutral.
+fn warning(
+    title: SharedString,
+    names: Vec<SharedString>,
+    text: SharedString,
+    confirm: &'static str,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let [cancel_focus, confirm_focus] = handles(cx);
+    open(
+        &cancel_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let on_confirm = on_confirm.clone();
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", confirm.into(), theme::ELEVATED)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .border_color(color(theme::BORDER_STRONG))
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            on_confirm(window, cx);
+                        }),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Warning,
+                    title: title.clone(),
+                    body: named_text("", &names, &text, cx).into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
             )
-            .text_color(color(theme::FOREGROUND_BRIGHT))
-            .border_color(color(theme::BORDER_STRONG))
-            .on_click(move |_: &ClickEvent, window, cx| {
-                window.close_dialog(cx);
-                on_confirm(window, cx);
+            // Enter runs the default: here that is Cancel. Closed here, not by
+            // answering `true`: the library then loses the focus to return.
+            .on_ok(|_, window, cx| {
+                close(window, cx);
+                false
             })
-            .into_any_element(),
-        ];
-        frame(
-            dialog,
-            theme::DIALOG_WIDTH,
-            Level::Warning,
-            title.clone(),
-            div().child(body).into_any_element(),
-            footer,
-        )
-        // Enter confirms the dialog: here that is Cancel.
-        .on_ok(|_, _, _| true)
-    });
+        },
+    );
 }
 
 pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
@@ -533,50 +747,57 @@ pub fn save_changes(d: SaveChanges, window: &mut Window, cx: &mut App) {
         on_save,
         on_discard,
     } = d;
-    window.open_dialog(cx, move |dialog, _, _| {
-        let body = div().child(body.clone());
-        let save_label = save.clone();
+    let [discard_focus, cancel_focus, save_focus] = handles(cx);
+    open(&save_focus.clone(), window, cx, move |dialog, window, _| {
         let discard = on_discard.clone();
-        let save = on_save.clone();
-        let enter = on_save.clone();
-        let footer = vec![
-            button(
-                "dialog-discard",
-                "Don\u{2019}t save".into(),
-                theme::ELEVATED,
-            )
-            .text_color(color(theme::FOREGROUND_BRIGHT))
-            .border_color(color(theme::BORDER_STRONG))
-            .on_click(move |_: &ClickEvent, window, cx| {
-                window.close_dialog(cx);
-                discard(window, cx);
-            })
-            .into_any_element(),
-            div().flex_1().into_any_element(),
-            button("dialog-cancel", "Cancel".into(), theme::ELEVATED)
+        let (click, enter) = (on_save.clone(), on_save.clone());
+        // The choice that loses work sits apart, away from the default.
+        let dont_save = ringed(
+            (
+                discard_focus.clone(),
+                button(
+                    "dialog-discard",
+                    "Don\u{2019}t save".into(),
+                    theme::ELEVATED,
+                )
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .border_color(color(theme::BORDER_STRONG))
-                .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
-                .into_any_element(),
-            button("dialog-confirm", save_label, theme::PRIMARY)
                 .on_click(move |_: &ClickEvent, window, cx| {
-                    window.close_dialog(cx);
-                    save(window, cx);
-                })
-                .into_any_element(),
+                    close(window, cx);
+                    discard(window, cx);
+                }),
+            ),
+            window,
+        );
+        let footer = vec![
+            cancel_button("Cancel", &cancel_focus),
+            (
+                save_focus.clone(),
+                button("dialog-confirm", save.clone(), theme::PRIMARY).on_click(
+                    move |_: &ClickEvent, window, cx| {
+                        close(window, cx);
+                        click(window, cx);
+                    },
+                ),
+            ),
         ];
         frame(
             dialog,
-            theme::DIALOG_WIDTH,
-            Level::Warning,
-            title.clone(),
-            body.into_any_element(),
-            footer,
+            Frame {
+                width: theme::DIALOG_WIDTH,
+                level: Level::Warning,
+                title: title.clone(),
+                body: div().child(body.clone()).into_any_element(),
+                footer_left: Some(dont_save),
+                footer,
+            },
+            window,
         )
-        // Enter runs the default button.
+        // Enter runs the default button, Save. As `info`: close first.
         .on_ok(move |_, window, cx| {
+            close(window, cx);
             enter(window, cx);
-            true
+            false
         })
     });
 }
@@ -602,81 +823,102 @@ pub fn switch_refused(d: SwitchRefused, window: &mut Window, cx: &mut App) {
         on_migrate,
         on_force,
     } = d;
-    let cancel_focus = cx.focus_handle();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let mono = Fonts::mono(cx);
-        let mut list = div().flex().flex_col().mt(size(theme::SPACE_6));
-        for file in files.iter().take(10) {
-            list = list.child(
-                div()
-                    .font_family(mono.clone())
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(file.clone()),
-            );
-        }
-        if files.len() > 10 {
-            list = list.child(
-                div()
-                    .text_color(color(theme::MUTED))
-                    .child(format!("and {} more", files.len() - 10)),
-            );
-        }
-        let body = div()
-            .flex()
-            .flex_col()
-            .child("Your local changes would be overwritten:")
-            .child(list);
-        let (stash, migrate, force) = (on_stash.clone(), on_migrate.clone(), on_force.clone());
-        let count = files.len();
-        let footer = vec![
-            cancel_button("Cancel", &cancel_focus),
-            button("dialog-stash", "Stash & Switch".into(), theme::ELEVATED)
-                .text_color(color(theme::FOREGROUND_BRIGHT))
-                .border_color(color(theme::BORDER_STRONG))
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    window.close_dialog(cx);
-                    stash(window, cx);
-                })
-                .into_any_element(),
-            button("dialog-migrate", "Migrate Changes".into(), theme::ELEVATED)
-                .text_color(color(theme::FOREGROUND_BRIGHT))
-                .border_color(color(theme::BORDER_STRONG))
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    window.close_dialog(cx);
-                    migrate(window, cx);
-                })
-                .into_any_element(),
-            button("dialog-force", "Force Switch".into(), theme::ELEVATED)
-                .text_color(color(theme::DANGER))
-                .border_color(color(theme::BORDER_STRONG))
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    window.close_dialog(cx);
-                    let files = if count == 1 { "file" } else { "files" };
-                    destructive(
-                        Destructive {
-                            title: format!("Discard local changes to {count} {files}?").into(),
-                            names: Vec::new(),
-                            consequence: "This can't be undone.".into(),
-                            confirm: "Discard and switch".into(),
-                            on_confirm: force.clone(),
-                        },
-                        window,
-                        cx,
-                    );
-                })
-                .into_any_element(),
-        ];
-        frame(
-            dialog,
-            theme::DIALOG_WIDTH_WIDE,
-            Level::Warning,
-            format!("Switch to {branch}?").into(),
-            body.into_any_element(),
-            footer,
-        )
-        // Enter confirms the dialog: here that is Cancel.
-        .on_ok(|_, _, _| true)
-    });
+    let [cancel_focus, stash_focus, migrate_focus, force_focus] = handles(cx);
+    open(
+        &cancel_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let mono = Fonts::mono(cx);
+            let mut list = div().flex().flex_col().mt(size(theme::SPACE_6));
+            for file in files.iter().take(10) {
+                list = list.child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(file.clone()),
+                );
+            }
+            if files.len() > 10 {
+                list = list.child(
+                    div()
+                        .text_color(color(theme::MUTED))
+                        .child(format!("and {} more", files.len() - 10)),
+                );
+            }
+            let body = div()
+                .flex()
+                .flex_col()
+                .child("Your local changes would be overwritten:")
+                .child(list);
+            let (stash, migrate, force) = (on_stash.clone(), on_migrate.clone(), on_force.clone());
+            let count = files.len();
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    stash_focus.clone(),
+                    button("dialog-stash", "Stash & Switch".into(), theme::ELEVATED)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .border_color(color(theme::BORDER_STRONG))
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            stash(window, cx);
+                        }),
+                ),
+                (
+                    migrate_focus.clone(),
+                    button("dialog-migrate", "Migrate Changes".into(), theme::ELEVATED)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .border_color(color(theme::BORDER_STRONG))
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            migrate(window, cx);
+                        }),
+                ),
+                (
+                    force_focus.clone(),
+                    button("dialog-force", "Force Switch".into(), theme::ELEVATED)
+                        .text_color(color(theme::DANGER))
+                        .border_color(color(theme::BORDER_STRONG))
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            let files = if count == 1 { "file" } else { "files" };
+                            destructive(
+                                Destructive {
+                                    title: format!("Discard local changes to {count} {files}?")
+                                        .into(),
+                                    names: Vec::new(),
+                                    consequence: "This can't be undone.".into(),
+                                    confirm: "Discard and switch".into(),
+                                    on_confirm: force.clone(),
+                                    typed: None,
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH_WIDE,
+                    level: Level::Warning,
+                    title: format!("Switch to {branch}?").into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            // Enter runs the default: here that is Cancel. Closed here, not by
+            // answering `true`: the library then loses the focus to return.
+            .on_ok(|_, window, cx| {
+                close(window, cx);
+                false
+            })
+        },
+    );
 }
 
 pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
@@ -686,15 +928,19 @@ pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
         details,
         next,
     } = f;
-    let open = Rc::new(Cell::new(false));
+    let expanded = Rc::new(Cell::new(false));
     let close_focus = cx.focus_handle();
     let next_focus = cx.focus_handle();
     let has_next = next.is_some();
-    let focus_next = next_focus.clone();
+    let default = if has_next {
+        next_focus.clone()
+    } else {
+        close_focus.clone()
+    };
     let on_ok = next.as_ref().map(|(_, action)| action.clone());
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let is_open = open.get();
-        let toggle = open.clone();
+    open(&default, window, cx, move |dialog, window, cx| {
+        let is_open = expanded.get();
+        let toggle = expanded.clone();
         let copied = details.clone();
         let output = div()
             .mt(size(theme::SPACE_12))
@@ -742,33 +988,43 @@ pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     copied.to_string(),
                                 ));
-                            }),
+                            })
+                            .test_support(),
                     ),
             )
             .when(is_open, |this| {
+                // As received: one line per output line, never reflowed.
                 this.child(
                     div()
+                        .id("dialog-output")
+                        .max_h(size(theme::DIALOG_DETAILS_MAX_HEIGHT))
+                        .overflow_scroll()
                         .px(size(theme::SPACE_10))
                         .py(size(theme::SPACE_8))
                         .font_family(Fonts::mono(cx))
                         .text_size(size(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND))
-                        .child(details.clone()),
+                        .children(details.lines().map(|line| {
+                            div()
+                                .whitespace_nowrap()
+                                .child(if line.is_empty() { " " } else { line }.to_owned())
+                        }))
+                        .test_support(),
                 )
             });
         let body = div().flex().flex_col().child(message.clone()).child(output);
         let mut footer = vec![cancel_button("Close", &close_focus)];
         if let Some((label, action)) = &next {
             let action = action.clone();
-            footer.push(
-                button("dialog-confirm", label.clone(), theme::PRIMARY)
-                    .track_focus(&next_focus)
-                    .on_click(move |_: &ClickEvent, window, cx| {
-                        window.close_dialog(cx);
+            footer.push((
+                next_focus.clone(),
+                button("dialog-confirm", label.clone(), theme::PRIMARY).on_click(
+                    move |_: &ClickEvent, window, cx| {
+                        close(window, cx);
                         action(window, cx);
-                    })
-                    .into_any_element(),
-            );
+                    },
+                ),
+            ));
         }
         let width = if is_open {
             theme::DIALOG_WIDTH_WIDE
@@ -778,23 +1034,26 @@ pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
         let on_ok = on_ok.clone();
         frame(
             dialog,
-            width,
-            Level::Error,
-            title.clone(),
-            body.into_any_element(),
-            footer,
+            Frame {
+                width,
+                level: Level::Error,
+                title: title.clone(),
+                body: body.into_any_element(),
+                footer_left: None,
+                footer,
+            },
+            window,
         )
-        // Enter runs the next step when there is one, else closes.
+        // Enter runs the next step when there is one, else closes. As
+        // `info`: close first, then act.
         .on_ok(move |_, window, cx| {
+            close(window, cx);
             if let Some(action) = &on_ok {
                 action(window, cx);
             }
-            true
+            false
         })
     });
-    if has_next {
-        focus_next.focus(window, cx);
-    }
 }
 
 /// Add Tag: a name and an optional message for the commit `short_id`.
@@ -834,7 +1093,7 @@ pub fn add_tag(d: AddTag, window: &mut Window, cx: &mut App) {
             }
             done.set(true);
             let note = message.read(cx).value().trim().to_owned();
-            window.close_dialog(cx);
+            close(window, cx);
             on_add(text, (!note.is_empty()).then_some(note), window, cx);
             true
         })
@@ -852,9 +1111,9 @@ pub fn add_tag(d: AddTag, window: &mut Window, cx: &mut App) {
         },
     );
     let typing = Rc::new(typing);
-    let cancel_focus = cx.focus_handle();
+    let [cancel_focus, confirm_focus] = handles(cx);
     let (field, note) = (name.clone(), message.clone());
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let _keep = typing.clone();
         let text = field.read(cx).value().trim().to_owned();
         let error = tag_error(&text);
@@ -884,20 +1143,26 @@ pub fn add_tag(d: AddTag, window: &mut Window, cx: &mut App) {
         let enter = submit.clone();
         let footer = vec![
             cancel_button("Cancel", &cancel_focus),
-            button("dialog-confirm", "Add Tag".into(), theme::PRIMARY)
-                .disabled(!valid)
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    add(window, cx);
-                })
-                .into_any_element(),
+            (
+                confirm_focus.clone(),
+                button("dialog-confirm", "Add Tag".into(), theme::PRIMARY)
+                    .disabled(!valid)
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        add(window, cx);
+                    }),
+            ),
         ];
         frame(
             dialog,
-            theme::DIALOG_WIDTH,
-            Level::Info,
-            format!("Add tag at {short_id}").into(),
-            body.into_any_element(),
-            footer,
+            Frame {
+                width: theme::DIALOG_WIDTH,
+                level: Level::Info,
+                title: format!("Add tag at {short_id}").into(),
+                body: body.into_any_element(),
+                footer_left: None,
+                footer,
+            },
+            window,
         )
         // Enter adds the tag when the name is valid. `submit` closes this
         // dialog itself, before the write may open the trust dialog, so the
@@ -940,7 +1205,7 @@ pub fn rename_branch(d: RenameBranch, window: &mut Window, cx: &mut App) {
                 return false;
             }
             done.set(true);
-            window.close_dialog(cx);
+            close(window, cx);
             on_rename(text, window, cx);
             true
         })
@@ -958,9 +1223,9 @@ pub fn rename_branch(d: RenameBranch, window: &mut Window, cx: &mut App) {
         },
     );
     let typing = Rc::new(typing);
-    let cancel_focus = cx.focus_handle();
+    let [cancel_focus, confirm_focus] = handles(cx);
     let field = name.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let _keep = typing.clone();
         let text = field.read(cx).value().trim().to_owned();
         let error = is_valid_branch_name(&text).err().map(|e| e.to_string());
@@ -982,20 +1247,26 @@ pub fn rename_branch(d: RenameBranch, window: &mut Window, cx: &mut App) {
         let (click, enter) = (submit.clone(), submit.clone());
         let footer = vec![
             cancel_button("Cancel", &cancel_focus),
-            button("dialog-confirm", "Rename".into(), theme::PRIMARY)
-                .disabled(!usable(&text))
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    click(window, cx);
-                })
-                .into_any_element(),
+            (
+                confirm_focus.clone(),
+                button("dialog-confirm", "Rename".into(), theme::PRIMARY)
+                    .disabled(!usable(&text))
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        click(window, cx);
+                    }),
+            ),
         ];
         frame(
             dialog,
-            theme::DIALOG_WIDTH,
-            Level::Info,
-            format!("Rename branch {old}").into(),
-            body.into_any_element(),
-            footer,
+            Frame {
+                width: theme::DIALOG_WIDTH,
+                level: Level::Info,
+                title: format!("Rename branch {old}").into(),
+                body: body.into_any_element(),
+                footer_left: None,
+                footer,
+            },
+            window,
         )
         // As Add Tag: `submit` closes this dialog itself.
         .on_ok(move |_, window, cx| {
@@ -1069,7 +1340,7 @@ pub fn remote_form(d: RemoteForm, window: &mut Window, cx: &mut App) {
                 return false;
             }
             done.set(true);
-            window.close_dialog(cx);
+            close(window, cx);
             on_save(edit, window, cx);
             true
         })
@@ -1092,13 +1363,13 @@ pub fn remote_form(d: RemoteForm, window: &mut Window, cx: &mut App) {
         })
         .collect();
     let subscriptions = Rc::new(subscriptions);
-    let cancel_focus = cx.focus_handle();
+    let [cancel_focus, confirm_focus] = handles(cx);
     let (title, confirm): (SharedString, SharedString) = match &current {
         Some(c) => (format!("Edit remote {}", c.name).into(), "Save".into()),
         None => ("Add remote".into(), "Add remote".into()),
     };
     let fields = (name.clone(), fetch, push);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let _keep = subscriptions.clone();
         let edit = read(cx);
         let valid = !edit.name.is_empty() && !edit.fetch_url.is_empty();
@@ -1126,20 +1397,26 @@ pub fn remote_form(d: RemoteForm, window: &mut Window, cx: &mut App) {
         let (click, enter) = (submit.clone(), submit.clone());
         let footer = vec![
             cancel_button("Cancel", &cancel_focus),
-            button("dialog-confirm", confirm.clone(), theme::PRIMARY)
-                .disabled(!valid)
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    click(window, cx);
-                })
-                .into_any_element(),
+            (
+                confirm_focus.clone(),
+                button("dialog-confirm", confirm.clone(), theme::PRIMARY)
+                    .disabled(!valid)
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        click(window, cx);
+                    }),
+            ),
         ];
         frame(
             dialog,
-            theme::DIALOG_WIDTH,
-            Level::Info,
-            title.clone(),
-            body.into_any_element(),
-            footer,
+            Frame {
+                width: theme::DIALOG_WIDTH,
+                level: Level::Info,
+                title: title.clone(),
+                body: body.into_any_element(),
+                footer_left: None,
+                footer,
+            },
+            window,
         )
         // `submit` closes this dialog before the write, which may open the
         // trust dialog; closing again here would close that one.
@@ -1168,49 +1445,57 @@ pub fn merge(d: Merge, window: &mut Window, cx: &mut App) {
         summary,
         on_merge,
     } = d;
-    let cancel_focus = cx.focus_handle();
-    let merge_focus = cx.focus_handle();
-    let focus = merge_focus.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(size(theme::SPACE_6))
-            .child(
-                div()
-                    .font_family(Fonts::mono(cx))
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(summary.clone()),
+    let [cancel_focus, merge_focus] = handles(cx);
+    open(
+        &merge_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_6))
+                .child(
+                    div()
+                        .font_family(Fonts::mono(cx))
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(summary.clone()),
+                )
+                .child("A merge commit is created even when a fast-forward is possible.");
+            let (click, enter) = (on_merge.clone(), on_merge.clone());
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    merge_focus.clone(),
+                    button("dialog-confirm", "Merge".into(), theme::PRIMARY).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            click(window, cx);
+                        },
+                    ),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Info,
+                    title: format!("Merge {short_id} into {branch}?").into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
             )
-            .child("A merge commit is created even when a fast-forward is possible.");
-        let (click, enter) = (on_merge.clone(), on_merge.clone());
-        let footer = vec![
-            cancel_button("Cancel", &cancel_focus),
-            button("dialog-confirm", "Merge".into(), theme::PRIMARY)
-                .track_focus(&merge_focus)
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    window.close_dialog(cx);
-                    click(window, cx);
-                })
-                .into_any_element(),
-        ];
-        frame(
-            dialog,
-            theme::DIALOG_WIDTH,
-            Level::Info,
-            format!("Merge {short_id} into {branch}?").into(),
-            body.into_any_element(),
-            footer,
-        )
-        // Enter merges. This dialog closes first, since the merge may open
-        // the trust dialog, which closing on return would close instead.
-        .on_ok(move |_, window, cx| {
-            window.close_dialog(cx);
-            enter(window, cx);
-            false
-        })
-    });
-    focus.focus(window, cx);
+            // Enter merges. This dialog closes first, since the merge may open
+            // the trust dialog, which closing on return would close instead.
+            .on_ok(move |_, window, cx| {
+                close(window, cx);
+                enter(window, cx);
+                false
+            })
+        },
+    );
 }
 
 /// Reset: the mode to reset the current branch to the commit with.
@@ -1230,146 +1515,300 @@ pub fn reset(d: Reset, window: &mut Window, cx: &mut App) {
         on_reset,
     } = d;
     let mode = Rc::new(Cell::new(ResetMode::Mixed));
-    let cancel_focus = cx.focus_handle();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let chosen = mode.get();
-        let option =
-            |id: &'static str, value: ResetMode, name: &'static str, note: &'static str| {
-                let picked = chosen == value;
-                let mode = mode.clone();
-                let tint = if value == ResetMode::Hard {
-                    theme::DANGER
-                } else {
-                    theme::FOREGROUND_BRIGHT
+    let [cancel_focus, confirm_focus] = handles(cx);
+    open(
+        &cancel_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, _| {
+            let chosen = mode.get();
+            let option =
+                |id: &'static str, value: ResetMode, name: &'static str, note: &'static str| {
+                    let picked = chosen == value;
+                    let mode = mode.clone();
+                    let tint = if value == ResetMode::Hard {
+                        theme::DANGER
+                    } else {
+                        theme::FOREGROUND_BRIGHT
+                    };
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .gap(size(theme::SPACE_8))
+                        .py(size(theme::SPACE_4))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .size(size(theme::GRAPH_CHECKBOX))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(color(if picked {
+                                    theme::PRIMARY
+                                } else {
+                                    theme::BORDER_STRONG
+                                }))
+                                .when(picked, |this| {
+                                    this.child(
+                                        div()
+                                            .size(size(theme::SPACE_6))
+                                            .rounded_full()
+                                            .bg(color(theme::PRIMARY)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(color(tint))
+                                .child(name),
+                        )
+                        .child(div().text_color(color(theme::MUTED)).child(note))
+                        .on_click(move |_: &ClickEvent, window, _| {
+                            mode.set(value);
+                            window.refresh();
+                        })
+                        .test_support()
                 };
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .gap(size(theme::SPACE_8))
-                    .py(size(theme::SPACE_4))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .size(size(theme::GRAPH_CHECKBOX))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(color(if picked {
-                                theme::PRIMARY
-                            } else {
-                                theme::BORDER_STRONG
-                            }))
-                            .when(picked, |this| {
-                                this.child(
-                                    div()
-                                        .size(size(theme::SPACE_6))
-                                        .rounded_full()
-                                        .bg(color(theme::PRIMARY)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(color(tint))
-                            .child(name),
-                    )
-                    .child(div().text_color(color(theme::MUTED)).child(note))
-                    .on_click(move |_: &ClickEvent, window, _| {
-                        mode.set(value);
-                        window.refresh();
-                    })
-                    .test_support()
+            let body = div()
+                .flex()
+                .flex_col()
+                .child(option(
+                    "dialog-reset-soft",
+                    ResetMode::Soft,
+                    "Soft",
+                    "keep all changes, staged",
+                ))
+                .child(option(
+                    "dialog-reset-mixed",
+                    ResetMode::Mixed,
+                    "Mixed",
+                    "keep changes, unstaged",
+                ))
+                .child(option(
+                    "dialog-reset-hard",
+                    ResetMode::Hard,
+                    "Hard",
+                    "discard all changes to tracked files",
+                ));
+            let (on_reset, mode) = (on_reset.clone(), mode.clone());
+            let fill = if chosen == ResetMode::Hard {
+                theme::DANGER
+            } else {
+                theme::PRIMARY
             };
-        let body = div()
-            .flex()
-            .flex_col()
-            .child(option(
-                "dialog-reset-soft",
-                ResetMode::Soft,
-                "Soft",
-                "keep all changes, staged",
-            ))
-            .child(option(
-                "dialog-reset-mixed",
-                ResetMode::Mixed,
-                "Mixed",
-                "keep changes, unstaged",
-            ))
-            .child(option(
-                "dialog-reset-hard",
-                ResetMode::Hard,
-                "Hard",
-                "discard all changes to tracked files",
-            ));
-        let (on_reset, mode) = (on_reset.clone(), mode.clone());
-        let fill = if chosen == ResetMode::Hard {
-            theme::DANGER
-        } else {
-            theme::PRIMARY
-        };
-        let footer = vec![
-            cancel_button("Cancel", &cancel_focus),
-            button("dialog-confirm", "Reset".into(), fill)
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    window.close_dialog(cx);
-                    on_reset(mode.get(), window, cx);
-                })
-                .into_any_element(),
-        ];
-        frame(
-            dialog,
-            theme::DIALOG_WIDTH,
-            Level::Warning,
-            format!("Reset {branch} to {short_id}?").into(),
-            body.into_any_element(),
-            footer,
-        )
-        // Enter confirms the dialog: here that is Cancel.
-        .on_ok(|_, _, _| true)
-    });
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", "Reset".into(), fill).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            on_reset(mode.get(), window, cx);
+                        },
+                    ),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Warning,
+                    title: format!("Reset {branch} to {short_id}?").into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            // Enter runs the default: here that is Cancel. Closed here, not by
+            // answering `true`: the library then loses the focus to return.
+            .on_ok(|_, window, cx| {
+                close(window, cx);
+                false
+            })
+        },
+    );
 }
 
 #[derive(Clone, Copy)]
 enum Level {
     Info,
+    Confirm,
     Warning,
     Destructive,
     Error,
+    Permission,
 }
 
-fn frame(
-    dialog: Dialog,
+/// What `frame` lays out.
+struct Frame {
     width: f32,
     level: Level,
     title: SharedString,
     body: AnyElement,
-    footer: Vec<AnyElement>,
-) -> Dialog {
+    /// What sits apart on the left of the footer: a check box, "Don't
+    /// save", "Open session".
+    footer_left: Option<AnyElement>,
+    /// The buttons on the right, each with the focus handle its ring follows.
+    footer: Vec<(FocusHandle, Button)>,
+}
+
+/// Opens a dialog with the focus on its default button.
+fn open(
+    default: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+) {
+    window.open_dialog(cx, build);
+    default.focus(window, cx);
+}
+
+/// Closes the dialog on top and lets what waited for it go on.
+fn close(window: &mut Window, cx: &mut App) {
+    window.close_dialog(cx);
+    closed(window, cx);
+}
+
+/// After a dialog closed: a permission request that waited for it may open
+/// its own (`013` FR-008c).
+fn closed(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    window.defer(cx, move |window, cx| {
+        let shell = crate::windows::Windows::shells(cx)
+            .into_iter()
+            .find(|(open, _)| *open == handle);
+        if let Some((_, shell)) = shell {
+            shell.update(cx, |shell, cx| shell.next_permission(window, cx));
+        }
+    });
+}
+
+fn handles<const N: usize>(cx: &mut App) -> [FocusHandle; N] {
+    std::array::from_fn(|_| cx.focus_handle())
+}
+
+/// A dialog's sentence with names in the code font: `before`, the names,
+/// then `after`. One text, so it wraps as a sentence does.
+fn named_text(before: &str, names: &[SharedString], after: &str, cx: &App) -> StyledText {
+    let fonts = cx.global::<Fonts>();
+    let named = names.join(" ");
+    // A space after the names, unless there are none or punctuation follows.
+    let joint = if named.is_empty() || after.starts_with([' ', '.', ',']) {
+        ""
+    } else {
+        " "
+    };
+    let run = |len, family: &SharedString, token| TextRun {
+        len,
+        font: font(family.clone()),
+        color: color(token).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let runs = [
+        run(before.len(), &fonts.ui, theme::FOREGROUND),
+        run(named.len(), &fonts.mono, theme::FOREGROUND_BRIGHT),
+        run(joint.len() + after.len(), &fonts.ui, theme::FOREGROUND),
+    ];
+    StyledText::new(format!("{before}{named}{joint}{after}"))
+        .with_runs(runs.into_iter().filter(|run| run.len > 0).collect())
+}
+
+/// "Don't ask again", for the left of a footer; `flag` holds its state.
+fn check_box(flag: &Rc<Cell<bool>>, focus: &FocusHandle) -> AnyElement {
+    let checked = flag.get();
+    let flag = flag.clone();
+    div()
+        .id("dialog-dont-ask")
+        .track_focus(focus)
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .cursor_pointer()
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .child(
+            div()
+                .size(size(theme::GRAPH_CHECKBOX))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_CHECKBOX))
+                .border_1()
+                .border_color(color(if checked {
+                    theme::fill(theme::PRIMARY)
+                } else {
+                    theme::SUBTLE
+                }))
+                .bg(color(if checked {
+                    theme::fill(theme::PRIMARY)
+                } else {
+                    theme::SUNKEN
+                }))
+                .when(checked, |this| {
+                    this.child(icon(IconName::Check, theme::SPACE_10, theme::ON_FILL))
+                }),
+        )
+        .child("Don\u{2019}t ask again")
+        // Focusable, so Space ticks it as a click does.
+        .on_click(move |_, window, _| {
+            flag.set(!flag.get());
+            window.refresh();
+        })
+        .test_support()
+        .into_any_element()
+}
+
+fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
+    let Frame {
+        width,
+        level,
+        title,
+        body,
+        footer_left,
+        footer,
+    } = frame;
+    // No "Don't ask again" where work is lost (`013` FR-006).
+    debug_assert!(!(matches!(level, Level::Destructive) && footer_left.is_some()));
+    // One shape per level: color is never the only signal.
     let glyph = match level {
         Level::Info => IconName::Info,
-        Level::Destructive | Level::Warning => IconName::TriangleAlert,
+        Level::Confirm => IconName::CircleQuestionMark,
+        Level::Warning => IconName::TriangleAlert,
+        Level::Destructive => IconName::OctagonAlert,
         Level::Error => IconName::CircleX,
+        Level::Permission => IconName::SquareTerminal,
     };
     let (badge, tint) = match level {
-        Level::Info => (theme::BADGE_INFO, theme::PRIMARY),
-        Level::Warning => (theme::BANNER_WARNING, theme::WARNING),
+        Level::Info | Level::Confirm => (theme::PRIMARY_TINT, theme::PRIMARY),
+        Level::Warning => (theme::WARNING_TINT, theme::WARNING),
         Level::Destructive | Level::Error => (theme::REMOVED_BACKGROUND, theme::DANGER),
+        Level::Permission => (theme::APPROVAL_BACKGROUND, theme::AGENT),
+    };
+    let outline = match level {
+        Level::Permission => theme::APPROVAL_BORDER,
+        _ => theme::BORDER_STRONG,
     };
     dialog
         .w(size(width))
         .p_0()
         .close_button(false)
         .bg(color(theme::PANEL))
-        .border_color(color(theme::BORDER_STRONG))
+        .border_color(color(outline))
         .rounded(size(theme::RADIUS_DIALOG))
+        // Escape, and Enter where it only closes, end here.
+        .on_close(|_, window, cx| closed(window, cx))
         .child(
-            // The library's dialog element carries the id `dialog`.
+            // The library's `dialog` is the whole layer; this is the box.
             div()
+                .id("dialog-box")
                 .flex()
                 .flex_col()
                 .text_size(size(theme::TEXT_BASE))
@@ -1407,7 +1846,11 @@ fn frame(
                                         .text_color(color(theme::FOREGROUND_BRIGHT))
                                         .child(title),
                                 )
-                                .child(body),
+                                .child(
+                                    div()
+                                        .line_height(size(theme::DIALOG_LINE_HEIGHT))
+                                        .child(body),
+                                ),
                         ),
                 )
                 .child(
@@ -1419,21 +1862,50 @@ fn frame(
                         .px(size(theme::SPACE_18))
                         .border_t_1()
                         .border_color(color(theme::BORDER))
+                        .children(footer_left)
                         .child(div().flex_1())
-                        .children(footer),
-                ),
+                        .children(footer.into_iter().map(|button| ringed(button, window))),
+                )
+                .test_support(),
         )
 }
 
-/// The neutral button that closes the dialog and does nothing else; it
-/// takes the focus when the dialog opens.
-fn cancel_button(label: &'static str, focus: &FocusHandle) -> AnyElement {
-    button("dialog-cancel", label.into(), theme::ELEVATED)
-        .text_color(color(theme::FOREGROUND_BRIGHT))
-        .border_color(color(theme::BORDER_STRONG))
-        .track_focus(focus)
-        .on_click(|_: &ClickEvent, window, cx| window.close_dialog(cx))
+/// A footer button with the focus ring of the design around it while it
+/// has the focus: 2 px of `primary`, 2 px away, taking no room.
+fn ringed((focus, button): (FocusHandle, Button), window: &Window) -> AnyElement {
+    let focused = focus.is_focused(window);
+    let away = size(-2. * theme::FOCUS_RING);
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(button.track_focus(&focus).focus_ring(false))
+        .when(focused, |this| {
+            this.child(
+                div()
+                    .id("dialog-ring")
+                    .absolute()
+                    .top(away)
+                    .left(away)
+                    .right(away)
+                    .bottom(away)
+                    .rounded(size(theme::RADIUS_BUTTON + 2. * theme::FOCUS_RING))
+                    .border_2()
+                    .border_color(color(theme::PRIMARY))
+                    .test_support(),
+            )
+        })
         .into_any_element()
+}
+
+/// The neutral button that closes the dialog and does nothing else.
+fn cancel_button(label: &'static str, focus: &FocusHandle) -> (FocusHandle, Button) {
+    (
+        focus.clone(),
+        button("dialog-cancel", label.into(), theme::ELEVATED)
+            .text_color(color(theme::FOREGROUND_BRIGHT))
+            .border_color(color(theme::BORDER_STRONG))
+            .on_click(|_: &ClickEvent, window, cx| close(window, cx)),
+    )
 }
 
 fn button(id: &'static str, label: SharedString, fill: u32) -> Button {
@@ -1448,4 +1920,405 @@ fn button(id: &'static str, label: SharedString, fill: u32) -> Button {
         .text_color(color(theme::ON_FILL))
         .text_size(size(theme::TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, WindowHandle, px};
+
+    use super::*;
+    use crate::git_panel::tests::{click, present, with};
+
+    fn window(cx: &mut TestAppContext) -> WindowHandle<Root> {
+        crate::tests::open(cx, 1440., 900.).0
+    }
+
+    fn show(
+        cx: &mut TestAppContext,
+        window: WindowHandle<Root>,
+        f: impl FnOnce(&mut Window, &mut App),
+    ) {
+        with(cx, window, f);
+        cx.run_until_parked();
+    }
+
+    fn press(cx: &mut TestAppContext, window: WindowHandle<Root>, key: &'static str) {
+        with(cx, window, |w, cx| w.press(key, cx));
+        cx.run_until_parked();
+    }
+
+    /// A callback that counts its runs.
+    fn counter() -> (Rc<Cell<u32>>, Action) {
+        let count = Rc::new(Cell::new(0));
+        let seen = count.clone();
+        (count, Rc::new(move |_, _| seen.set(seen.get() + 1)))
+    }
+
+    /// Whether the focus ring is around the button `id`.
+    fn ring_on(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) -> bool {
+        with(cx, window, |w, _| {
+            let (Some(ring), Some(button)) = (w.try_find("dialog-ring"), w.try_find(id)) else {
+                return false;
+            };
+            ring.bounds().contains(&button.bounds().center())
+        })
+    }
+
+    fn sample_destructive(on_confirm: Action, typed: Option<&'static str>) -> Destructive {
+        Destructive {
+            title: "Discard changes in 3 files?".into(),
+            names: vec!["orders.rs".into()],
+            consequence: " go back to the last commit.".into(),
+            confirm: "Discard 3 files".into(),
+            on_confirm,
+            typed: typed.map(Into::into),
+        }
+    }
+
+    fn sample_failure(next: Option<Action>) -> Failure {
+        Failure {
+            title: "Push failed".into(),
+            message: "Pull first, then push again.".into(),
+            details: "! [rejected]  agent/refund -> agent/refund\nhint: Updates were rejected"
+                .into(),
+            next: next.map(|action| ("Pull and retry".into(), action)),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_overlay_is_black_at_half(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let overlay = with(cx, window, |_, cx| {
+            use gpui_kit::component::ActiveTheme as _;
+            cx.theme().overlay
+        });
+        assert_eq!(overlay, gpui_kit::hsla(0., 0., 0., 0.5));
+    }
+
+    #[gpui_kit::test]
+    fn each_level_has_its_buttons_and_only_confirm_offers_dont_ask(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let (_, action) = counter();
+        show(cx, window, |w, cx| {
+            info(
+                Info {
+                    title: "Claude Code was updated".into(),
+                    lines: vec!["Version 2.4 is installed.".into()],
+                    primary: ("Restart 2 sessions".into(), action),
+                    later: Some("Later".into()),
+                },
+                w,
+                cx,
+            )
+        });
+        assert!(present(cx, window, "dialog"));
+        assert!(present(cx, window, "dialog-cancel"));
+        assert!(ring_on(cx, window, "dialog-confirm"));
+        assert!(!present(cx, window, "dialog-dont-ask"));
+        press(cx, window, "escape");
+        assert!(!present(cx, window, "dialog-confirm"));
+
+        for dont_ask in [true, false] {
+            show(cx, window, move |w, cx| {
+                confirm(
+                    Confirm {
+                        title: "Switch to main?".into(),
+                        body: "Switching pauses the session.".into(),
+                        confirm: "Pause and switch".into(),
+                        dont_ask,
+                        on_confirm: Rc::new(|_, _, _| {}),
+                    },
+                    w,
+                    cx,
+                )
+            });
+            assert_eq!(present(cx, window, "dialog-dont-ask"), dont_ask);
+            press(cx, window, "escape");
+        }
+
+        let (_, action) = counter();
+        show(cx, window, |w, cx| {
+            destructive(sample_destructive(action, None), w, cx)
+        });
+        assert!(present(cx, window, "dialog-confirm"));
+        assert!(!present(cx, window, "dialog-dont-ask"));
+        assert!(ring_on(cx, window, "dialog-cancel"));
+    }
+
+    #[gpui_kit::test]
+    fn confirm_reports_the_box_on_confirm_and_nothing_on_cancel(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let seen: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
+        let open = |cx: &mut TestAppContext, seen: Rc<Cell<Option<bool>>>| {
+            show(cx, window, move |w, cx| {
+                confirm(
+                    Confirm {
+                        title: "Quit Coris?".into(),
+                        body: "Every window of Coris will close.".into(),
+                        confirm: "Quit".into(),
+                        dont_ask: true,
+                        on_confirm: Rc::new(move |flag, _, _| seen.set(Some(flag))),
+                    },
+                    w,
+                    cx,
+                )
+            });
+        };
+        open(cx, seen.clone());
+        click(cx, window, "dialog-dont-ask");
+        click(cx, window, "dialog-cancel");
+        assert_eq!(seen.get(), None);
+
+        open(cx, seen.clone());
+        click(cx, window, "dialog-confirm");
+        assert_eq!(seen.get(), Some(false));
+
+        open(cx, seen.clone());
+        click(cx, window, "dialog-dont-ask");
+        press(cx, window, "enter");
+        assert_eq!(seen.get(), Some(true));
+        assert!(!present(cx, window, "dialog-confirm"));
+    }
+
+    #[gpui_kit::test]
+    fn enter_runs_the_default_and_escape_cancels(cx: &mut TestAppContext) {
+        let window = window(cx);
+        // (opens the dialog, whether Enter runs its action)
+        type Open = fn(Action, &mut Window, &mut App);
+        let cases: [(&str, Open, bool); 6] = [
+            (
+                "info",
+                |action, w, cx| {
+                    info(
+                        Info {
+                            title: "Updated".into(),
+                            lines: Vec::new(),
+                            primary: ("Restart".into(), action),
+                            later: Some("Later".into()),
+                        },
+                        w,
+                        cx,
+                    )
+                },
+                true,
+            ),
+            (
+                "confirm",
+                |action, w, cx| {
+                    confirm(
+                        Confirm {
+                            title: "Switch?".into(),
+                            body: "".into(),
+                            confirm: "Pause and switch".into(),
+                            dont_ask: false,
+                            on_confirm: Rc::new(move |_, w, cx| action(w, cx)),
+                        },
+                        w,
+                        cx,
+                    )
+                },
+                true,
+            ),
+            (
+                "warning",
+                |action, w, cx| trust_git("infra".into(), action, w, cx),
+                false,
+            ),
+            (
+                "destructive",
+                |action, w, cx| destructive(sample_destructive(action, None), w, cx),
+                false,
+            ),
+            (
+                "error",
+                |action, w, cx| failure(sample_failure(Some(action)), w, cx),
+                true,
+            ),
+            (
+                "unsaved",
+                |action, w, cx| {
+                    save_changes(
+                        SaveChanges {
+                            title: "Save changes to orders.rs?".into(),
+                            body: "They are lost if you close it without saving.".into(),
+                            save: "Save".into(),
+                            on_save: action,
+                            on_discard: Rc::new(|_, _| panic!("not discarded")),
+                        },
+                        w,
+                        cx,
+                    )
+                },
+                true,
+            ),
+        ];
+        for (name, open, enter_runs) in cases {
+            let (count, action) = counter();
+            show(cx, window, move |w, cx| open(action, w, cx));
+            assert!(present(cx, window, "dialog"), "{name} opens");
+            press(cx, window, "enter");
+            assert!(
+                !present(cx, window, "dialog-cancel"),
+                "{name}: Enter closes"
+            );
+            assert_eq!(count.get(), u32::from(enter_runs), "{name}: Enter");
+
+            let (count, action) = counter();
+            show(cx, window, move |w, cx| open(action, w, cx));
+            press(cx, window, "escape");
+            assert!(
+                !present(cx, window, "dialog-cancel"),
+                "{name}: Escape closes"
+            );
+            assert_eq!(count.get(), 0, "{name}: Escape runs nothing");
+        }
+        // An error with no next step: Enter closes it.
+        show(cx, window, |w, cx| failure(sample_failure(None), w, cx));
+        assert!(ring_on(cx, window, "dialog-cancel"));
+        press(cx, window, "enter");
+        assert!(!present(cx, window, "dialog-cancel"));
+    }
+
+    #[gpui_kit::test]
+    fn tab_moves_the_ring_between_the_dialogs_own_buttons(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let (count, action) = counter();
+        show(cx, window, |w, cx| {
+            destructive(sample_destructive(action, None), w, cx)
+        });
+        assert!(ring_on(cx, window, "dialog-cancel"));
+        press(cx, window, "tab");
+        assert!(ring_on(cx, window, "dialog-confirm"));
+        press(cx, window, "tab");
+        assert!(ring_on(cx, window, "dialog-cancel"), "Tab wraps inside");
+        press(cx, window, "shift-tab");
+        assert!(ring_on(cx, window, "dialog-confirm"));
+        // Enter is the default's, wherever the focus is: Cancel.
+        press(cx, window, "enter");
+        assert_eq!(count.get(), 0);
+        assert!(!present(cx, window, "dialog-confirm"));
+    }
+
+    #[gpui_kit::test]
+    fn focus_returns_to_where_it_was(cx: &mut TestAppContext) {
+        let window = window(cx);
+        click(cx, window, "new-session");
+        let before = with(cx, window, |w, cx| w.focused(cx));
+        assert!(before.is_some());
+        let (count, action) = counter();
+        show(cx, window, |w, cx| {
+            destructive(sample_destructive(action, None), w, cx)
+        });
+        assert_ne!(with(cx, window, |w, cx| w.focused(cx)), before);
+        // Enter answers the dialog, not the field that had the focus.
+        press(cx, window, "enter");
+        assert_eq!(count.get(), 0);
+        assert!(present(cx, window, "new-session-draft"));
+        // The focus comes back when the dialog's exit transition ends.
+        crate::agent_sessions::window_tests::wait_until(cx, "the focus to return", |cx| {
+            with(cx, window, |w, cx| w.focused(cx)) == before
+        });
+
+        // The same through a button.
+        let (_, action) = counter();
+        show(cx, window, |w, cx| {
+            destructive(sample_destructive(action, None), w, cx)
+        });
+        click(cx, window, "dialog-cancel");
+        crate::agent_sessions::window_tests::wait_until(cx, "the focus to return", |cx| {
+            with(cx, window, |w, cx| w.focused(cx)) == before
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_typed_confirmation_needs_the_exact_name(cx: &mut TestAppContext) {
+        let window = window(cx);
+        for (typed, works) in [
+            ("", false),
+            ("agent/Axum", false),
+            ("agent/axum ", false),
+            ("agent/axu", false),
+            ("agent/axum", true),
+        ] {
+            let (count, action) = counter();
+            show(cx, window, |w, cx| {
+                destructive(sample_destructive(action, Some("agent/axum")), w, cx)
+            });
+            click(cx, window, "dialog-typed");
+            with(cx, window, |w, cx| w.input(typed, cx));
+            cx.run_until_parked();
+            click(cx, window, "dialog-confirm");
+            assert_eq!(count.get(), u32::from(works), "typed {typed:?}");
+            if !works {
+                press(cx, window, "escape");
+            }
+            assert!(!present(cx, window, "dialog-typed"));
+        }
+        // A matching name does not make Enter destroy: Cancel is the default.
+        let (count, action) = counter();
+        show(cx, window, |w, cx| {
+            destructive(sample_destructive(action, Some("agent/axum")), w, cx)
+        });
+        click(cx, window, "dialog-typed");
+        with(cx, window, |w, cx| w.input("agent/axum", cx));
+        cx.run_until_parked();
+        press(cx, window, "enter");
+        assert_eq!(count.get(), 0);
+        assert!(!present(cx, window, "dialog-typed"));
+    }
+
+    #[gpui_kit::test]
+    fn error_details_widen_the_dialog_and_copy_the_output(cx: &mut TestAppContext) {
+        let window = window(cx);
+        show(cx, window, |w, cx| failure(sample_failure(None), w, cx));
+        let width = |cx: &mut TestAppContext| {
+            // The box, with its outline of 1 on each side.
+            with(cx, window, |w, _| {
+                w.find("dialog-box").bounds().size.width + px(2.)
+            })
+        };
+        assert_eq!(width(cx), px(theme::DIALOG_WIDTH));
+        click(cx, window, "dialog-details");
+        assert_eq!(width(cx), px(theme::DIALOG_WIDTH_WIDE));
+        assert!(present(cx, window, "dialog-output"));
+        click(cx, window, "dialog-copy");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(
+            copied.as_deref(),
+            Some("! [rejected]  agent/refund -> agent/refund\nhint: Updates were rejected")
+        );
+        click(cx, window, "dialog-details");
+        assert_eq!(width(cx), px(theme::DIALOG_WIDTH));
+    }
+
+    #[gpui_kit::test]
+    fn dont_save_discards_and_escape_does_neither(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let open = |cx: &mut TestAppContext, save: Action, discard: Action| {
+            show(cx, window, move |w, cx| {
+                save_changes(
+                    SaveChanges {
+                        title: "Save changes to orders.rs?".into(),
+                        body: "They are lost if you close it without saving.".into(),
+                        save: "Save".into(),
+                        on_save: save,
+                        on_discard: discard,
+                    },
+                    w,
+                    cx,
+                )
+            });
+        };
+        let ((saved, save), (discarded, discard)) = (counter(), counter());
+        open(cx, save.clone(), discard.clone());
+        assert!(ring_on(cx, window, "dialog-confirm"));
+        click(cx, window, "dialog-discard");
+        assert_eq!((saved.get(), discarded.get()), (0, 1));
+        open(cx, save, discard);
+        press(cx, window, "escape");
+        assert_eq!((saved.get(), discarded.get()), (0, 1));
+        assert!(!present(cx, window, "dialog-discard"));
+    }
 }

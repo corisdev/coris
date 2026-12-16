@@ -374,6 +374,13 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   an agent.
 - **Terminal.** Any agent's CLI can also run in an embedded terminal, for
   features only its own interface has. This also works when an adapter breaks.
+- **Dialogs and toasts.** Spec `013`. Every dialog is built on one frame in
+  `coris_ui/src/dialog.rs` (level, icon, default button with the focus ring,
+  footer); a new dialog is a function there, not a new shape. Messages inside
+  the window go through `coris_ui/src/toast.rs` (`toast::show`), never the
+  component library's notification: at most three show, an error stays until
+  dismissed, and they wait while a dialog is open. System notifications
+  (below) are separate and unchanged.
 - **Notifications.** `coris_agent::notice_for` decides from a session's old
   and new state, whether it is on screen and whether the window is active,
   when a system notification is sent: approval needed off screen, a turn
@@ -509,7 +516,8 @@ Specs `045` and `047`. The deciding and verifying live in
   hash and so changes with each update; with the certificate it is the bundle
   id plus the certificate and stays the same. It is not a Developer ID, so the
   first install still needs "Open Anyway". Local builds stay ad hoc.
-- **Banner.** The window banner has an info variant with an action and a ×
+- **Banner.** A banner (`banner.rs`, spec `013`) has a place: the window,
+  a region or a panel; a panel banner is inset and has no ×. The window banner has an info variant with an action and a ×
   next to the warning one: "Coris X is ready to install · Restart to update",
   "Coris X is available · Release notes", and "Update to X failed" (warning).
 

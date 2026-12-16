@@ -1671,6 +1671,7 @@ impl MergeView {
         };
         crate::dialog::destructive(
             crate::dialog::Destructive {
+                typed: None,
                 title: format!(
                     "Complete the merge of {} with unhandled conflicts?",
                     self.name()
@@ -2085,11 +2086,7 @@ impl crate::Shell {
                     this.select_center(crate::CenterTab::Merge(id), cx);
                 }
                 Err(error) => {
-                    use gpui_kit::component::WindowExt as _;
-                    window.push_notification(
-                        gpui_kit::component::notification::Notification::warning(error.to_string()),
-                        cx,
-                    );
+                    crate::toast::show(crate::toast::Toast::error(error.to_string()), window, cx);
                 }
             })
             .ok();
@@ -2129,11 +2126,7 @@ impl crate::Shell {
                         cx.notify();
                     }),
                     Err(why) => {
-                        use gpui_kit::component::WindowExt as _;
-                        window.push_notification(
-                            gpui_kit::component::notification::Notification::warning(why),
-                            cx,
-                        );
+                        crate::toast::show(crate::toast::Toast::error(why), window, cx);
                     }
                 }
             }
@@ -2164,11 +2157,9 @@ impl crate::Shell {
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            use gpui_kit::component::WindowExt as _;
-                            window.push_notification(
-                                gpui_kit::component::notification::Notification::warning(
-                                    e.to_string(),
-                                ),
+                            crate::toast::show(
+                                crate::toast::Toast::error(e.to_string()),
+                                window,
                                 cx,
                             );
                         }
@@ -2232,11 +2223,7 @@ impl crate::Shell {
                 self.select_center(crate::CenterTab::Diff(tab), cx);
             }
             MergeEvent::Failed(message) => {
-                use gpui_kit::component::WindowExt as _;
-                window.push_notification(
-                    gpui_kit::component::notification::Notification::error(message.clone()),
-                    cx,
-                );
+                crate::toast::show(crate::toast::Toast::error(message.clone()), window, cx);
                 view.update(cx, |view, _| view.completing = false);
             }
         }
@@ -2339,8 +2326,6 @@ impl crate::Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_kit::component::WindowExt as _;
-        use gpui_kit::component::notification::Notification;
         let Some(view) = self.merge(MergeId(tag as usize)).cloned() else {
             return;
         };
@@ -2359,7 +2344,7 @@ impl crate::Shell {
             }
         };
         if let Some(notice) = notice {
-            window.push_notification(Notification::warning(notice), cx);
+            crate::toast::show(crate::toast::Toast::error(notice), window, cx);
         }
     }
 

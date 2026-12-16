@@ -269,6 +269,27 @@ pub const DIALOG_ICON_SIZE: f32 = 32.;
 pub const DIALOG_ICON_GLYPH: f32 = 18.;
 pub const RADIUS_DIALOG: f32 = 12.;
 pub const TEXT_DIALOG_TITLE: f32 = 15.;
+/// The body text of a dialog: 13 at a line height of 1.55.
+pub const DIALOG_LINE_HEIGHT: f32 = 20.;
+/// The raw output of the error dialog scrolls past this height.
+pub const DIALOG_DETAILS_MAX_HEIGHT: f32 = 240.;
+/// The field of the typed confirmation.
+pub const DIALOG_INPUT_HEIGHT: f32 = 30.;
+/// The destructive button while the typed text does not match.
+pub const DIALOG_DISABLED_OPACITY: f32 = 0.45;
+/// The focus ring of a dialog button: its width, and its distance.
+pub const FOCUS_RING: f32 = 2.;
+/// The backdrop of a dialog: black at 50%.
+pub const OVERLAY_OPACITY: f32 = 0.5;
+/// The round icon of the info and confirm levels, and of the warning level.
+pub const PRIMARY_TINT: u32 = 0x2d3b4d;
+pub const WARNING_TINT: u32 = 0x3b372d;
+
+/// Toasts (`Notifications.dc.html`): the stack bottom right.
+pub const TOAST_WIDTH: f32 = 340.;
+pub const TOAST_MIN_HEIGHT: f32 = 40.;
+pub const TOAST_ICON: f32 = 16.;
+pub const RADIUS_TOAST: f32 = 8.;
 
 /// The commit graph (`SourceControl.dc.html`): header and row heights, the
 /// graph column and its lanes, the text columns and the action bar.
@@ -419,11 +440,13 @@ pub fn size(token: f32) -> Pixels {
 
 /// Window banner under the title bar (`Notifications.dc.html`).
 pub const BANNER_HEIGHT: f32 = 34.;
-pub const BANNER_WARNING: u32 = 0x3b372d;
-pub const BANNER_INFO: u32 = 0x2d3b4d;
+pub const BANNER_WARNING: u32 = WARNING_TINT;
+pub const BANNER_INFO: u32 = PRIMARY_TINT;
 pub const BANNER_ICON: f32 = 16.;
+/// The outline of a panel banner.
+pub const BANNER_WARNING_BORDER: u32 = 0x6b5f3c;
 /// The badge of an info dialog (`Dialogs.dc.html`, "Claude Code was updated").
-pub const BADGE_INFO: u32 = 0x2d3b4d;
+pub const BADGE_INFO: u32 = PRIMARY_TINT;
 
 /// The composer starts at 2 rows and grows with its text up to the whole
 /// rows that fit in this share of the chat's height, then scrolls inside.

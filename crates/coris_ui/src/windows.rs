@@ -11,7 +11,6 @@ use coris_agent::QuotaPool;
 use coris_workspace::updates::{ApplyMode, UpdateState};
 use coris_workspace::{OpenWindow, StateStore, Workspace, WorkspaceKey, user_data_dir};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, EntityId, Global, PathPromptOptions, SharedString,
     WeakEntity, Window,
@@ -282,10 +281,11 @@ fn quit_after_files(restart: Option<SharedString>, cx: &mut App) {
                         // Not saved: the window stays, so the user sees why
                         // and quits again.
                         if let Err(error) = written {
-                            window.push_notification(
-                                Notification::warning(format!(
+                            crate::toast::show(
+                                crate::toast::Toast::error(format!(
                                     "Could not save Don't ask again: {error}"
                                 )),
+                                window,
                                 cx,
                             );
                             return;
@@ -309,8 +309,9 @@ fn finish_quit(restart: Option<SharedString>, cx: &mut App) {
         if let Some((handle, _)) = Windows::shells(cx).into_iter().next() {
             handle
                 .update(cx, |_, window, cx| {
-                    window.push_notification(
-                        Notification::warning(format!("Could not restart to update: {error}")),
+                    crate::toast::show(
+                        crate::toast::Toast::error(format!("Could not restart to update: {error}")),
+                        window,
                         cx,
                     )
                 })
@@ -1026,6 +1027,13 @@ mod tests {
         // Nothing runs, and it still asks; Cancel keeps the window.
         quit_key(cx);
         assert!(present(cx, o.window, "dialog-dont-ask"));
+        // Nothing is lost, so Quit is the default (`013`): the ring is on it.
+        let ring_on_quit = with(cx, o.window, |w, _| {
+            w.find("dialog-ring")
+                .bounds()
+                .contains(&w.find("dialog-confirm").bounds().center())
+        });
+        assert!(ring_on_quit);
         crate::git_panel::tests::click(cx, o.window, "dialog-cancel");
         assert!(confirm_quit(cx));
         // Ticked and cancelled: nothing is saved.

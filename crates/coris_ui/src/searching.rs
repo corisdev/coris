@@ -1,10 +1,8 @@
 //! What the shell does with the Search tab (`specs/010-search`): feed it the
 //! folders, open a match in the editor, and the keys that reach it.
 
-use gpui_kit::component::WindowExt as _;
 #[cfg(target_os = "macos")]
 use gpui_kit::component::input::Replace;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Context, KeyBinding, Window, actions};
 
 use crate::editing::CONTEXT;
@@ -76,7 +74,7 @@ impl Shell {
         let id = match opened {
             Ok(id) => id,
             Err(e) => {
-                window.push_notification(Notification::warning(e.to_string()), cx);
+                crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx);
                 return;
             }
         };

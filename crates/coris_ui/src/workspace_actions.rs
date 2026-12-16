@@ -9,8 +9,6 @@ use coris_project::FsEvent;
 use coris_workspace::{
     Layout, LayoutTab, ProjectId, WORKSPACE_FILE_EXTENSION, Workspace, WorkspaceError,
 };
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{Context, PathPromptOptions, SharedString, Window};
 
 use crate::dialog;
@@ -57,12 +55,13 @@ impl Shell {
                     || path.display().to_string(),
                     |n| n.to_string_lossy().into(),
                 );
-                window.push_notification(
-                    Notification::warning(format!("{name} is already in this workspace")),
+                crate::toast::show(
+                    crate::toast::Toast::note(format!("{name} is already in this workspace")),
+                    window,
                     cx,
                 );
             }
-            Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+            Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
         }
     }
 
@@ -127,7 +126,7 @@ impl Shell {
                 self.sync_settings_watches();
                 cx.notify();
             }
-            Err(e) => window.push_notification(Notification::warning(e.to_string()), cx),
+            Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
         }
     }
 
@@ -484,7 +483,7 @@ impl Shell {
             docs,
             Rc::new(move |this, window, cx| match opened.clone() {
                 Ok(workspace) => this.confirm_agents_then_open(workspace, window, cx),
-                Err(message) => window.push_notification(Notification::warning(message), cx),
+                Err(message) => crate::toast::show(crate::toast::Toast::error(message), window, cx),
             }),
             window,
             cx,
@@ -548,7 +547,7 @@ impl Shell {
         cx.spawn_in(window, async move |_, cx| {
             if let Err(e) = task.await {
                 cx.update(|window, cx| {
-                    window.push_notification(Notification::warning(e.to_string()), cx)
+                    crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx)
                 })
                 .ok();
             }
@@ -588,6 +587,7 @@ impl Shell {
         let handle = cx.entity().downgrade();
         dialog::destructive(
             dialog::Destructive {
+                typed: None,
                 title: format!("Delete {what}?").into(),
                 names: vec![name.into()],
                 consequence: "will be moved to the Trash.".into(),
@@ -613,7 +613,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Err(e) = coris_project::trash_entry(root, rel) {
-            window.push_notification(Notification::warning(e.to_string()), cx);
+            crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx);
             return;
         }
         let abs = root.join(rel);
