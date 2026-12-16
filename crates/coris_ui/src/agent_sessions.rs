@@ -6115,7 +6115,7 @@ pub(crate) mod window_tests {
         pick(cx, &o, "draft-agent", "draft-agent-fake");
         click(cx, o.window, "draft-branch");
         with(cx, o.window, |w, cx| w.click("branch-field", cx));
-        with(cx, o.window, |w, cx| w.press("cmd-a", cx));
+        with(cx, o.window, |w, cx| w.press("secondary-a", cx));
         type_task(cx, o.window, "agent/one");
         send_draft(cx, &o);
         assert!(present(cx, o.window, "new-session-error"));
@@ -7202,12 +7202,12 @@ pub(crate) mod window_tests {
                 ))],
             })
         });
-        with(cx, o.window, |w, cx| w.press("cmd-v", cx));
+        with(cx, o.window, |w, cx| w.press("secondary-v", cx));
         cx.run_until_parked();
         assert!(present(cx, o.window, "draft-attachment-0"));
         click(cx, o.window, "draft-attachment-remove-0");
         assert!(!present(cx, o.window, "draft-attachment-0"));
-        with(cx, o.window, |w, cx| w.press("cmd-v", cx));
+        with(cx, o.window, |w, cx| w.press("secondary-v", cx));
         cx.run_until_parked();
         assert!(present(cx, o.window, "draft-attachment-0"));
 
@@ -7243,7 +7243,7 @@ pub(crate) mod window_tests {
             })
         });
         focus_composer(cx, &o, &id);
-        with(cx, o.window, |w, cx| w.press("cmd-v", cx));
+        with(cx, o.window, |w, cx| w.press("secondary-v", cx));
         cx.run_until_parked();
         assert!(present(cx, o.window, "attachment-0"));
         let agents_entity = agents(cx, &o);
@@ -7770,7 +7770,7 @@ pub(crate) mod window_tests {
         // A message of several lines: Up walks its lines before going back.
         let caret =
             |cx: &mut TestAppContext| cx.update(|cx| composer.read(cx).cursor_position().line);
-        with(cx, o.window, |w, cx| w.press("cmd-a", cx));
+        with(cx, o.window, |w, cx| w.press("secondary-a", cx));
         press_key(cx, &o, "backspace");
         type_in(cx, &o, "a");
         press_key(cx, &o, "shift-enter");

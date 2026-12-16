@@ -1590,7 +1590,9 @@ mod tests {
         click(cx, o.window, "files-row-proj-README.md");
         assert!(present(cx, o.window, "markdown-preview"));
         assert_eq!(label(cx, o.window, "markdown-toggle"), "Show Source");
-        with(cx, o.window, |w, cx| w.press(PREVIEW_TEST_KEY, cx));
+        for key in PREVIEW_TEST_KEY.split(' ') {
+            with(cx, o.window, |w, cx| w.press(key, cx));
+        }
         cx.run_until_parked();
         assert!(!present(cx, o.window, "markdown-preview"));
         assert_eq!(label(cx, o.window, "markdown-toggle"), "Open Preview");
@@ -1609,7 +1611,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     const PREVIEW_TEST_KEY: &str = "cmd-shift-v";
     #[cfg(not(target_os = "macos"))]
-    const PREVIEW_TEST_KEY: &str = "ctrl-shift-v";
+    const PREVIEW_TEST_KEY: &str = "ctrl-k v";
 
     #[gpui_kit::test]
     fn alt_z_toggles_word_wrap_in_the_user_settings_and_every_buffer(cx: &mut TestAppContext) {
