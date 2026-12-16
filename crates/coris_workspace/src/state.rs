@@ -909,6 +909,8 @@ mod tests {
         assert_eq!(store.load_layout(&key).unwrap(), None);
         let mut layout = Layout {
             right_tab: LayoutTab::Changes,
+            expanded: vec![("/p/api".into(), PathBuf::from("src/routes"))],
+            collapsed_folders: vec!["/p/web".into()],
             selected: Some(("/p/api".into(), PathBuf::from("src/main.rs"))),
             ..Layout::default()
         };

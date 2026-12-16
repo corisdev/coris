@@ -31,7 +31,7 @@
 ### User Story 3 - Explorer (Priority: P1)
 
 - Opening or switching to a file, from anywhere, opens the Explorer's folders down to it, selects it and scrolls to it (VS Code's `explorer.autoReveal`).
-- A workspace opens with every folder closed: the open folders are no longer saved in the layout (they were, `003`); only the selection is.
+- A workspace opens with the Explorer as it was closed (user feedback 2026-12-17, replacing "every folder closed"): the open directories, the closed folders and the selection are saved in the layout, with the open file tabs. A directory that is gone is dropped.
 
 ### User Story 4 - Menus on Linux and Windows (Priority: P1)
 
@@ -42,8 +42,7 @@
 
 - Linux and Windows draw the menus in the title bar (design `2a56330` draws none).
 - The draft starts its agent before the first message (`027` FR-025).
-- The Explorer no longer restores open folders.
 
 ## Requirements
 
-- **FR-001** Window tests: the draft's pasted image goes with the first message; the draft lists the warm session's commands without a prompt sent, and starts nothing in an untrusted folder; opening a file reveals it; the reopened workspace shows folders closed; the menu bar opens menus, runs an item, opens a submenu and closes on Esc and on its name.
+- **FR-001** Window tests: the draft's pasted image goes with the first message; the draft lists the warm session's commands without a prompt sent, and starts nothing in an untrusted folder; opening a file reveals it; the reopened workspace shows the folders open and closed as they were; the menu bar opens menus, runs an item, opens a submenu and closes on Esc and on its name.
