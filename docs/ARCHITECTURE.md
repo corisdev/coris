@@ -449,6 +449,31 @@ global), and every window's banner and Settings › General render its
   next to the warning one: "Coris X is ready to install · Restart to update",
   "Coris X is available · Release notes", and "Update to X failed" (warning).
 
+### Linux packages
+
+Spec `046`. The Linux release assets are the tarball, the AppImage
+(`scripts/package-appimage.sh`), and a `.deb` and `.rpm`
+(`scripts/package-linux.sh`), all from one binary built on the pinned
+`ubuntu-24.04` runner, so they need glibc 2.39 at most (Ubuntu 24.04+,
+Debian 13+, Fedora 40+); `ubuntu-latest` would raise that floor with each
+runner image.
+
+- **Packages.** nfpm (a pinned release, checked by SHA-256 like
+  `appimagetool`; no Rust dependency) builds both formats from
+  `assets/linux/nfpm.yaml`: `/usr/bin/coris`, the launcher entry, the icon and
+  the license, with `assets/linux/postinst.sh` refreshing the desktop and icon
+  caches. Dependencies are the libraries the binary links (deb by package
+  name, rpm by soname) plus the Vulkan loader and Wayland client it opens at
+  run time. A package install is under `/usr`, so it is an announce-only
+  install kind; it ships no `managed-by-package-manager` marker.
+- **Checks.** `package-linux.sh` refuses a binary that links a library the
+  packages do not declare, or that asks for a glibc above 2.39.
+  `scripts/check-linux-packages.sh` installs each package without its
+  recommendations in clean `ubuntu:24.04`, `debian:trixie` and `fedora:43`
+  containers, runs `coris --version`, checks the files and the pre-release
+  version order, and removes it; the release job fails before any release is
+  created if a step fails. `scripts/verify-release.sh` requires both files.
+
 ## Milestones
 
 | | Scope | Done when |
