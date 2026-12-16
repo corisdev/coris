@@ -83,6 +83,8 @@ pub struct Source {
     pub trusted: bool,
     /// `None`: open the block when its first status has changes.
     pub expanded: Option<bool>,
+    /// A linked worktree of a repository listed before it.
+    pub worktree: bool,
 }
 
 impl Source {
@@ -96,14 +98,17 @@ impl Source {
             folder: PathBuf::from(name),
             trusted: true,
             expanded: Some(expanded),
+            worktree: false,
         }
     }
 }
 
 /// One source per repository among the workspace's available folders, in
 /// folder order; a repository holding several folders is listed once, under
-/// the first. `trusted` tells whether a folder is trusted. Reads only: opening
-/// a repository runs nothing from it.
+/// the first. After a repository come its linked worktrees that are not
+/// folders themselves, as in VS Code, under the trust of its folder.
+/// `trusted` tells whether a folder is trusted. Reads only: opening a
+/// repository runs nothing from it.
 pub fn sources(projects: &[(String, PathBuf)], trusted: impl Fn(&Path) -> bool) -> Vec<Source> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -122,9 +127,40 @@ pub fn sources(projects: &[(String, PathBuf)], trusted: impl Fn(&Path) -> bool) 
             folder: folder.clone(),
             trusted: trusted(folder),
             expanded: None,
+            worktree: false,
         });
     }
-    out
+    let mut all = Vec::new();
+    for source in out {
+        let trees = source.repo.worktrees().unwrap_or_default();
+        let (folder, trusted) = (source.folder.clone(), source.trusted);
+        // The main working tree comes first; a folder that is a linked
+        // worktree does not list its siblings.
+        let main = trees.first().is_some_and(|tree| {
+            std::fs::canonicalize(&tree.path).is_ok_and(|path| path == source.root)
+        });
+        all.push(source);
+        for tree in trees.into_iter().skip(1).filter(|_| main) {
+            let Ok(repo) = coris_git::GitRepository::open(&tree.path) else {
+                continue;
+            };
+            let root =
+                std::fs::canonicalize(repo.root()).unwrap_or_else(|_| repo.root().to_owned());
+            if !seen.insert(root.clone()) {
+                continue;
+            }
+            all.push(Source {
+                name: file_name(&tree.path),
+                repo: Arc::new(repo),
+                root,
+                folder: folder.clone(),
+                trusted,
+                expanded: None,
+                worktree: true,
+            });
+        }
+    }
+    all
 }
 
 pub struct RepoBlock {
@@ -135,6 +171,8 @@ pub struct RepoBlock {
     pub folder: PathBuf,
     /// Git may write here without asking first.
     pub trusted: bool,
+    /// A linked worktree: its header shows the worktree icon.
+    pub worktree: bool,
     /// Open the block when the first status has changes (real repositories).
     pub auto_expand: bool,
     /// The files changed while a call was running: read the status again.
@@ -597,6 +635,7 @@ fn block(name: String, source: Source) -> RepoBlock {
         root: source.root,
         folder: source.folder,
         trusted: source.trusted,
+        worktree: source.worktree,
         auto_expand: source.expanded.is_none(),
         stale: false,
         status: None,
@@ -1675,7 +1714,9 @@ impl GitPanel {
             div()
                 .id(id(format!("repo-toggle-{name}")))
                 .h(size(theme::TREE_ROW_HEIGHT))
-                .flex_shrink_0()
+                // A long name gives way with the branch instead of pushing
+                // it under the buttons.
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_5))
@@ -1684,9 +1725,18 @@ impl GitPanel {
                 .aria_label(name.clone())
                 .aria_expanded(open)
                 .child(sidebar::twisty(Some(open)))
-                .child(small_icon(Codicon::Repo, theme::MUTED))
+                .child(small_icon(
+                    if block.worktree {
+                        Codicon::Worktree
+                    } else {
+                        Codicon::Repo
+                    },
+                    theme::MUTED,
+                ))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name.clone()),
@@ -1723,6 +1773,7 @@ impl GitPanel {
             div()
                 .id(id(format!("branch-{name}")))
                 .min_w_0()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(size(3.))
@@ -3231,6 +3282,66 @@ pub(crate) mod tests {
 
         click(cx, window, "stage-all-api");
         assert!(present(cx, window, "file-api-staged-src/models.rs"));
+    }
+
+    /// A repository's linked worktrees follow it, as VS Code lists them; a
+    /// worktree that is a folder itself keeps its own place and name.
+    #[test]
+    fn linked_worktrees_follow_their_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "main"]);
+        std::fs::write(work.join("a.txt"), "a\n").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "first"]);
+        git(
+            &work,
+            &["worktree", "add", "-q", "-b", "one", "../work-one"],
+        );
+        git(
+            &work,
+            &["worktree", "add", "-q", "-b", "two", "../work-two"],
+        );
+        let one = dir.path().join("work-one");
+
+        let listed = |projects: &[(String, PathBuf)]| {
+            sources(projects, |folder| folder == work)
+                .into_iter()
+                .map(|s| (s.name, s.worktree, s.trusted, s.folder))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(&[("work".to_owned(), work.clone())]),
+            [
+                ("work".to_owned(), false, true, work.clone()),
+                ("work-one".to_owned(), true, true, work.clone()),
+                ("work-two".to_owned(), true, true, work.clone()),
+            ]
+        );
+        assert_eq!(
+            listed(&[
+                ("mine".to_owned(), one.clone()),
+                ("work".to_owned(), work.clone())
+            ]),
+            [
+                ("mine".to_owned(), false, false, one.clone()),
+                ("work".to_owned(), false, true, work.clone()),
+                ("work-two".to_owned(), true, true, work.clone()),
+            ]
+        );
+        // Opened alone, a linked worktree does not bring its siblings.
+        assert_eq!(listed(&[("mine".to_owned(), one.clone())]).len(), 1);
     }
 
     #[test]

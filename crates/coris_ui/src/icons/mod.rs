@@ -74,6 +74,7 @@ pub enum Codicon {
     Tag,
     Unfold,
     WholeWord,
+    Worktree,
 }
 
 macro_rules! codicons {
@@ -148,6 +149,7 @@ codicons! {
     Tag => "tag",
     Unfold => "unfold",
     WholeWord => "whole-word",
+    Worktree => "worktree",
 }
 
 const CODICON_PREFIX: &str = "icons/codicons/";

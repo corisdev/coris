@@ -554,7 +554,8 @@ impl Shell {
         cx.observe(&editors, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                // Trust given in another window while this one was behind.
+                // Trust given in another window, or a worktree made outside,
+                // while this one was behind.
                 this.refresh_trust(window, cx);
                 // The menus are this window's now (`036` FR-010).
                 this.sync_menus(window, cx);
@@ -770,17 +771,18 @@ impl Shell {
             .collect()
     }
 
-    /// Reads trust again; the git panel and the sessions' policies follow
-    /// when another window changed it.
+    /// Reads trust and the worktrees again; the git panel and the sessions'
+    /// policies follow when another window changed trust, or a worktree was
+    /// added or removed outside.
     fn refresh_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.trusted_now() != self.trusted_seen {
+        let sources = self.git_sources();
+        let shown = self.git.read(cx).repos.iter().map(|b| &b.root);
+        if self.trusted_now() != self.trusted_seen || !shown.eq(sources.iter().map(|s| &s.root)) {
             self.sync_git(window, cx);
         }
     }
 
-    /// Gives the git panel one repository per workspace folder in a repository.
-    pub(crate) fn sync_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.trusted_seen = self.trusted_now();
+    fn git_sources(&self) -> Vec<git_panel::Source> {
         let projects: Vec<(String, PathBuf)> = self
             .workspace
             .projects
@@ -788,10 +790,16 @@ impl Shell {
             .filter(|p| p.available)
             .map(|p| (p.name.clone(), p.root.clone()))
             .collect();
-        let state = &self.state;
-        let sources = git_panel::sources(&projects, |folder| {
-            state.is_trusted(folder).unwrap_or(false)
-        });
+        git_panel::sources(&projects, |folder| {
+            self.state.is_trusted(folder).unwrap_or(false)
+        })
+    }
+
+    /// Gives the git panel one repository per workspace folder in a
+    /// repository, each followed by its linked worktrees.
+    pub(crate) fn sync_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.trusted_seen = self.trusted_now();
+        let sources = self.git_sources();
         self.git
             .update(cx, |git, cx| git.set_sources(sources, window, cx));
         // The folders or their trust changed: so did the sessions' policies.

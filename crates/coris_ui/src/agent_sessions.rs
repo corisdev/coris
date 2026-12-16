@@ -3240,16 +3240,17 @@ impl crate::Shell {
             coris_git::GitRepository::open(&project)
                 .and_then(|repo| repo.remove_worktree(&worktree))
         });
-        cx.spawn_in(window, async move |_, cx| {
-            if let Err(error) = task.await {
-                cx.update(|window, cx| {
-                    window.push_notification(
-                        Notification::warning(format!("Could not remove the worktree: {error}")),
-                        cx,
-                    )
-                })
-                .ok();
-            }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                // The git panel stops listing it.
+                Ok(()) => this.sync_git(window, cx),
+                Err(error) => window.push_notification(
+                    Notification::warning(format!("Could not remove the worktree: {error}")),
+                    cx,
+                ),
+            })
+            .ok();
         })
         .detach();
     }
@@ -3429,6 +3430,8 @@ impl crate::Shell {
             let result = task.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => {
+                    // The git panel lists the new worktree.
+                    this.sync_git(window, cx);
                     let workdir = SessionWorkdir::Worktree {
                         project: request.folder.clone(),
                         worktree: path,
