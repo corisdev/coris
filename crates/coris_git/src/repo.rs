@@ -826,36 +826,62 @@ impl Repository for GitRepository {
             }
         }
 
-        // Remote branches that already hold a planned commit (research R6).
+        // Remote branches that already hold a planned commit (research R6):
+        // one walk from every remote tip down to `onto`, children before
+        // parents, each commit handing the branches that reach it (a bit
+        // each) to its parents. A walk per branch took seconds in a
+        // repository with hundreds of them.
         let mut published = std::collections::HashSet::new();
         let mut published_on = Vec::new();
         if !oids.is_empty() {
             let planned: std::collections::HashSet<git2::Oid> = oids.iter().copied().collect();
+            let mut tips = Vec::new();
             for reference in repo.references_glob("refs/remotes/*").map_err(git_error)? {
                 let reference = reference.map_err(git_error)?;
                 if matches!(reference.symbolic_target(), Ok(Some(_))) {
                     continue;
                 }
-                let (Some(tip), Some(name)) = (reference.target(), reference.shorthand().ok())
-                else {
-                    continue;
-                };
-                let name = name.to_owned();
-                let mut walk = repo.revwalk().map_err(git_error)?;
-                walk.push(tip).map_err(git_error)?;
-                walk.hide(onto_oid).map_err(git_error)?;
-                let mut holds = false;
-                for oid in walk {
-                    let oid = oid.map_err(git_error)?;
-                    if planned.contains(&oid) {
-                        published.insert(oid);
-                        holds = true;
-                    }
-                }
-                if holds {
-                    published_on.push(name);
+                if let (Some(tip), Ok(name)) = (reference.target(), reference.shorthand()) {
+                    tips.push((tip, name.to_owned()));
                 }
             }
+            let words = tips.len().div_ceil(64);
+            let mut reach = std::collections::HashMap::<git2::Oid, Vec<u64>>::new();
+            let mut walk = repo.revwalk().map_err(git_error)?;
+            walk.set_sorting(git2::Sort::TOPOLOGICAL)
+                .map_err(git_error)?;
+            for (i, (tip, _)) in tips.iter().enumerate() {
+                // A remote ref that is not a commit holds nothing planned.
+                if walk.push(*tip).is_ok() {
+                    reach.entry(*tip).or_insert_with(|| vec![0; words])[i / 64] |= 1 << (i % 64);
+                }
+            }
+            walk.hide(onto_oid).map_err(git_error)?;
+            let mut holders = vec![0u64; words];
+            for oid in walk {
+                let oid = oid.map_err(git_error)?;
+                let Some(bits) = reach.remove(&oid) else {
+                    continue;
+                };
+                if planned.contains(&oid) {
+                    published.insert(oid);
+                    for (all, own) in holders.iter_mut().zip(&bits) {
+                        *all |= own;
+                    }
+                }
+                for parent in repo.find_commit(oid).map_err(git_error)?.parent_ids() {
+                    let seen = reach.entry(parent).or_insert_with(|| vec![0; words]);
+                    for (theirs, own) in seen.iter_mut().zip(&bits) {
+                        *theirs |= own;
+                    }
+                }
+            }
+            published_on = tips
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| holders[i / 64] & (1 << (i % 64)) != 0)
+                .map(|(_, (_, name))| name)
+                .collect();
         }
 
         let planned = |commit: &git2::Commit<'_>, published: bool| {
