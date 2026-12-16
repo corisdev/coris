@@ -1991,6 +1991,13 @@ fn closing_a_side_chat_cancels_closes_and_deletes_its_fork() {
     });
     // The source still works.
     h.turn(&source, "one");
+    // `session/delete` follows the close reply and may land after the turn.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !log.calls().iter().any(|c| c.starts_with("session/delete:"))
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let calls = log.calls();
     for call in ["session/cancel:", "session/close:", "session/delete:"] {
         assert!(
