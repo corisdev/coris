@@ -5199,12 +5199,12 @@ pub(crate) mod window_tests {
         wait_until(cx, "the verb", |cx| present(cx, o.window, "status-verb"));
         click(cx, o.window, "composer-send");
         wait_idle(cx, &o, &id);
-        // Hidden while the agent's text streams in and while a card waits.
+        // Shown while the agent's text streams in, hidden while a card waits.
         send(cx, &o, &id, "say");
         wait_until(cx, "the text", |cx| {
             matches!(entries(cx, &o, &id).last(), Some(Entry::Agent { .. }))
         });
-        assert!(!present(cx, o.window, "chat-status"));
+        assert!(present(cx, o.window, "chat-status"));
         click(cx, o.window, "composer-send");
         wait_idle(cx, &o, &id);
         send(cx, &o, &id, "ask");
@@ -6771,6 +6771,24 @@ pub(crate) mod window_tests {
             label(cx, o.window, &format!("show-more-{user}")),
             "Show 5 more lines"
         );
+        // The message fills the column; the toggle sits on its right.
+        let (entry, more, composer) = with(cx, o.window, |w, _| {
+            (
+                w.find(format!("entry-{user}")).bounds(),
+                w.find(format!("show-more-{user}")).bounds(),
+                w.find("composer".to_owned()).bounds(),
+            )
+        });
+        // The composer's box is inset by the column's padding.
+        let pad = gpui_kit::px(crate::theme::SPACE_24);
+        assert_eq!(
+            (entry.left(), entry.right()),
+            (composer.left() + pad, composer.right() - pad)
+        );
+        assert!(
+            entry.right() - more.right() < gpui_kit::px(2. * crate::theme::SPACE_14),
+            "{entry:?} {more:?}"
+        );
         click(cx, o.window, &format!("show-more-{user}"));
         assert!(present(cx, o.window, &format!("show-less-{user}")));
         click(cx, o.window, &format!("show-less-{user}"));
@@ -6980,15 +6998,9 @@ pub(crate) mod window_tests {
         send(cx, &o, &id, "first");
         turn_done(cx, &o, &id);
         let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
-        // The bubble sits on the right; its text ends 14 px from its edge.
+        // The bubble fills the column; its text starts 14 px from its edge.
         let entry = format!("entry-{user}");
-        let width = with(cx, o.window, |w, _| {
-            f32::from(w.find(entry.clone()).bounds().size.width)
-        });
-        let on_text = (
-            width - crate::theme::SPACE_14 - 6.,
-            crate::theme::SPACE_10 + 6.,
-        );
+        let on_text = (crate::theme::SPACE_14 + 6., crate::theme::SPACE_10 + 6.);
         select_and_right_click(cx, &o, &entry, on_text);
         assert!(present(cx, o.window, "selection-copy"));
         assert!(!present(cx, o.window, "selection-quote"));

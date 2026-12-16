@@ -456,7 +456,7 @@ The developer glances at the Sessions header to see how many agents work and pre
 | Shots | — | `shot … chat=history` and `chat=usage` (the latter with the design's sample usage, as the fake reports none there); compared with `Main.dc.html` @ `4ec2942` | |
 | History (`4ec2942`) | Age of last activity | Age since the session was created (Coris sessions) or the agent's last activity (listed ones) | Coris keeps no last-activity time for its sessions |
 | Status line (`ab12363`) | Last item inside the scrolling transcript | Pinned under the transcript, above the composer, in the transcript's column | The transcript is a virtualised list of entries; at the bottom it looks the same |
-| Status line (`ab12363`) | Hidden while agent text is streaming in | Hidden while the agent's text is the last entry (its caret shows) | ACP does not say when a message is complete |
+| Status line (`ab12363`) | Hidden while agent text is streaming in | Shown under the last entry for the whole running turn, also while the agent's text streams in | As in Claude Code for VS Code; decided by the user, 2026-12-16 |
 | Mode menu (`c31c1b2`) | "· workspace default" on one mode, a dot on the button when it differs, "Defaults in Settings" link | None of the three | Workspace defaults for modes belong to `015-settings-permissions`; there is no Settings window to link to yet |
 
 ## Success Criteria *(mandatory)*

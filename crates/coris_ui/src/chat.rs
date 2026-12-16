@@ -2099,16 +2099,11 @@ fn status_verb(since: std::time::Instant, calls: usize) -> &'static str {
     STATUS_VERBS[(h.finish() as usize).wrapping_add(calls) % STATUS_VERBS.len()]
 }
 
-/// The status line while a turn runs; none while the agent's text streams
-/// in (its caret shows the work) or while a permission card waits.
+/// The status line while a turn runs, under the last entry even while the
+/// agent's text streams in; none while a permission card waits.
 fn status(s: &crate::agent_sessions::SessionView) -> Option<std::time::Instant> {
     let since = s.running_since?;
-    let entries = s.conversation.entries();
-    if s.info.state != SessionState::Running || matches!(entries.last(), Some(Entry::Agent { .. }))
-    {
-        return None;
-    }
-    Some(since)
+    (s.info.state == SessionState::Running).then_some(since)
 }
 
 /// The status line's text: compaction, else the verb. The running tool is
@@ -2352,7 +2347,7 @@ fn entry_element(
                 .gap(size(theme::SPACE_4))
                 .child(
                     div()
-                        .max_w(size(theme::MESSAGE_MAX_WIDTH))
+                        .w_full()
                         .py(size(theme::SPACE_10))
                         .px(size(theme::SPACE_14))
                         .rounded(size(theme::RADIUS_INPUT))
@@ -2632,29 +2627,34 @@ fn user_text(
     let selectable =
         |id: &'static str, text: String| gpui_kit::base::SelectableText::new(eid(id, ix), text);
     // Characters on a line of the bubble, for counting wrapped lines: its
-    // text width over half the font size, a fair average for Inter.
-    const COLUMNS: usize =
-        ((theme::MESSAGE_MAX_WIDTH - 2. * theme::SPACE_14) / (theme::TEXT_MESSAGE / 2.)) as usize;
+    // text width at the widest column over half the font size, a fair
+    // average for Inter.
+    const COLUMNS: usize = ((theme::CHAT_MAX_WIDTH - 2. * (theme::SPACE_24 + theme::SPACE_14))
+        / (theme::TEXT_MESSAGE / 2.)) as usize;
     let Some(folded) = coris_agent::collapse(text, COLUMNS) else {
         return div()
             .child(selectable("user-text", text.to_owned()))
             .into_any_element();
     };
     let sid = sid.clone();
+    // On the right of the bubble, as in Claude Code.
     let toggle = move |label: String, id: &'static str| {
         let sid = sid.clone();
-        link(eid(id, ix), label.clone())
-            .aria_label(label)
-            .on_click(act(shell, move |this, _, cx| {
-                this.toggle_entry(&sid, ix, cx)
-            }))
+        div().flex().justify_end().child(
+            link(eid(id, ix), label.clone())
+                .aria_label(label)
+                .on_click(act(shell, move |this, _, cx| {
+                    this.toggle_entry(&sid, ix, cx)
+                }))
+                .test_support(),
+        )
     };
     if expanded {
         return div()
             .flex()
             .flex_col()
             .child(selectable("user-text", text.to_owned()))
-            .child(toggle("Show less".into(), "show-less").test_support())
+            .child(toggle("Show less".into(), "show-less"))
             .into_any_element();
     }
     div()
@@ -2665,7 +2665,10 @@ fn user_text(
                 .opacity(theme::OPACITY_COLLAPSED)
                 .child(selectable("user-text-head", folded.head)),
         )
-        .child(toggle(format!("Show {} more lines", folded.hidden), "show-more").test_support())
+        .child(toggle(
+            format!("Show {} more lines", folded.hidden),
+            "show-more",
+        ))
         .child(selectable("user-text-last", folded.last))
         .into_any_element()
 }
