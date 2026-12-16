@@ -5,6 +5,25 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.7] - 2026-12-16
+
+### Features
+
+- **workspace:** Download, verify and apply updates (045) ([`302b799`](https://github.com/corisdev/coris/commit/302b799c4c31c9a4cb3e0ec996a7304c35891b03))
+- **release:** Sign releases, ship an appimage, settings controls (045) ([`84da813`](https://github.com/corisdev/coris/commit/84da8134e6163fdf572360c9f78252ef0248ec12))
+
+### Bug fixes
+
+- **ui:** Give the shell the keys back when its focus is lost (008) ([`30a1326`](https://github.com/corisdev/coris/commit/30a13266a9e37bfcedb4bf8310612f746fa1c37d))
+- **ui:** Quit from the key and always confirm it (036) ([`8efb056`](https://github.com/corisdev/coris/commit/8efb05669773adc40e2e044ef1a7efb7cb6d5dee))
+
+### Specifications
+
+- **spec:** Automatic updates (045) ([`fd8be9a`](https://github.com/corisdev/coris/commit/fd8be9aaa783605f6c97043867628d6393dfd59c))
+
+### CI
+
+- Cache rust builds from main so tags start warm ([`6dca092`](https://github.com/corisdev/coris/commit/6dca0928f788ecaf3119e156829ece467bbf1f51))
 ## [0.1.0-alpha.5] - 2026-12-16
 
 ### Tests
