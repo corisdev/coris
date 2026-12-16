@@ -27,6 +27,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use crate::Shell;
+use crate::banner::Handler;
 use crate::settings_view::short_path;
 use crate::theme::{self, color, size};
 use crate::update_model::UpdateModel;
@@ -809,7 +810,17 @@ impl Shell {
         let updates = self.general_section(
             "updates",
             "UPDATES AND PRIVACY · USER ONLY",
-            vec![self.channel_row(&s, cx)],
+            vec![
+                self.channel_row(&s, cx),
+                self.switch_row(
+                    "auto-update",
+                    "Install updates automatically",
+                    "Applied the next time Coris starts",
+                    "updates.auto_check",
+                    s.updates.auto_check,
+                    cx,
+                ),
+            ],
             cx,
         );
 
@@ -1479,10 +1490,11 @@ impl Shell {
         RowSpec::new(id, name, hint, Some(key), control)
     }
 
-    /// Update channel: the running version or the check's result, Stable /
-    /// Preview, and "Check now".
+    /// Update channel: the running version or the check's result, the
+    /// state's actions (`045` User Story 4), Stable / Preview, and "Check
+    /// now".
     fn channel_row(&self, s: &Settings, cx: &mut Context<Self>) -> RowSpec {
-        let (text, link) = match UpdateModel::global(cx) {
+        let (text, link, state) = match UpdateModel::global(cx) {
             Some(model) => {
                 let model = model.read(cx);
                 let link = match &model.state {
@@ -1491,9 +1503,13 @@ impl Shell {
                     }
                     _ => None,
                 };
-                (model.hint(), link)
+                (model.hint(), link, model.state.clone())
             }
-            None => (format!("Coris {}", crate::update_model::CURRENT), None),
+            None => (
+                format!("Coris {}", crate::update_model::CURRENT),
+                None,
+                UpdateState::Idle,
+            ),
         };
         let hint = div()
             .flex()
@@ -1519,11 +1535,70 @@ impl Shell {
             None => hint.child(text.clone()),
         };
         let enabled = self.general.scope == GeneralScope::User;
+        let button = |id: &'static str, label: &'static str, run: Handler| {
+            chip()
+                .id(id)
+                .h(size(theme::FIELD_HEIGHT))
+                .px(size(theme::SPACE_10))
+                .rounded(size(theme::RADIUS_BUTTON))
+                .text_size(size(theme::TEXT_SM))
+                .child(label)
+                .when(enabled, |c| {
+                    c.cursor_pointer()
+                        .on_click(move |_: &ClickEvent, window, cx| run(window, cx))
+                })
+                .test_support()
+        };
+        let on_model = |f: fn(&mut UpdateModel, &mut Context<UpdateModel>)| -> Handler {
+            Rc::new(move |_, cx| {
+                if let Some(model) = UpdateModel::global(cx) {
+                    model.update(cx, f);
+                }
+            })
+        };
+        let mut actions = Vec::new();
+        let offered = match &state {
+            UpdateState::Available { offer, download } => {
+                if *download {
+                    actions.push(button(
+                        "general-update-download",
+                        "Download",
+                        on_model(UpdateModel::download_offered),
+                    ));
+                }
+                Some(offer)
+            }
+            UpdateState::Ready { offer } => {
+                actions.push(button(
+                    "general-update-restart",
+                    "Restart to update",
+                    // Outside this view: the quit flow updates it.
+                    Rc::new(|_, cx| cx.defer(crate::windows::restart_for_update)),
+                ));
+                Some(offer)
+            }
+            _ => None,
+        };
+        if let Some(offer) = offered {
+            let url = offer.page_url.clone();
+            actions.push(button(
+                "general-update-notes",
+                "Release notes",
+                Rc::new(move |_, cx| cx.open_url(&url)),
+            ));
+            actions.push(button(
+                "general-update-skip",
+                "Skip this version",
+                on_model(UpdateModel::skip_version),
+            ));
+        }
+        let check_now = cx.entity().downgrade();
         let control = div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(size(theme::SPACE_8))
+            .children(actions)
             .child(self.segmented(
                 "channel",
                 "updates.channel",
@@ -1531,21 +1606,15 @@ impl Shell {
                 usize::from(s.updates.channel == UpdateChannel::Preview),
                 cx,
             ))
-            .child(
-                chip()
-                    .id("general-check-now")
-                    .h(size(theme::FIELD_HEIGHT))
-                    .px(size(theme::SPACE_10))
-                    .rounded(size(theme::RADIUS_BUTTON))
-                    .text_size(size(theme::TEXT_SM))
-                    .child("Check now")
-                    .when(enabled, |c| {
-                        c.cursor_pointer().on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.check_for_updates(cx)),
-                        )
-                    })
-                    .test_support(),
-            )
+            .child(button(
+                "general-check-now",
+                "Check now",
+                Rc::new(move |_, cx| {
+                    check_now
+                        .update(cx, |this, cx| this.check_for_updates(cx))
+                        .ok();
+                }),
+            ))
             .into_any_element();
         let mut spec = RowSpec::new(
             "channel",
@@ -2195,6 +2264,110 @@ pub(crate) mod tests {
         assert!(read(&user_file(&o)).contains("\"channel\": \"preview\""));
         click(cx, o.window, "general-check-now");
         assert_eq!(update_hint(cx, &o), "Coris 99.0.0-beta.1 is available");
+    }
+
+    fn model_state(cx: &mut TestAppContext) -> UpdateState {
+        cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).state.clone())
+    }
+
+    fn update_release() -> String {
+        json!([crate::update_model::tests::release("v99.0.0")]).to_string()
+    }
+
+    #[gpui_kit::test]
+    fn the_install_automatically_switch_gates_every_check_but_check_now(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        let fakes = crate::update_model::tests::fake(cx, Ok(update_release()));
+        open_page(cx, &o);
+        assert_eq!(label(cx, o.window, "general-switch-auto-update"), "On");
+        click(cx, o.window, "general-switch-auto-update");
+        assert!(read(&user_file(&o)).contains("\"auto_check\": false"));
+        assert_eq!(label(cx, o.window, "general-switch-auto-update"), "Off");
+        crate::update_model::tests::start_timer(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(13 * 60 * 60));
+        cx.run_until_parked();
+        assert_eq!(calls(&fakes.checks), 0, "no request on its own (SC-004)");
+        click(cx, o.window, "general-check-now");
+        assert_eq!(calls(&fakes.checks), 1);
+    }
+
+    #[gpui_kit::test]
+    fn with_the_switch_off_check_now_offers_a_download(cx: &mut TestAppContext) {
+        let o = open_two(
+            cx,
+            r#"{ "updates": { "auto_check": false } }"#,
+            json!({}),
+            "",
+        );
+        let fakes = crate::update_model::tests::fake(cx, Ok(update_release()));
+        open_page(cx, &o);
+        click(cx, o.window, "general-check-now");
+        assert!(present(cx, o.window, "general-update-download"));
+        assert!(present(cx, o.window, "general-update-skip"));
+        assert_eq!(calls(&fakes.downloads), 0, "nothing downloads by itself");
+        click(cx, o.window, "general-update-download");
+        cx.run_until_parked();
+        assert_eq!(calls(&fakes.downloads), 1);
+    }
+
+    #[gpui_kit::test]
+    fn with_the_switch_on_a_newer_version_downloads_by_itself(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        let fakes = crate::update_model::tests::fake(cx, Ok(update_release()));
+        open_page(cx, &o);
+        click(cx, o.window, "general-check-now");
+        cx.run_until_parked();
+        assert_eq!(calls(&fakes.downloads), 1);
+        assert!(!present(cx, o.window, "general-update-download"));
+    }
+
+    #[gpui_kit::test]
+    fn an_announced_version_links_its_release_notes_and_writes_nothing(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        let fakes = crate::update_model::tests::fake(cx, Ok(update_release()));
+        cx.update(|cx| {
+            UpdateModel::global(cx).unwrap().update(cx, |m, _| {
+                m.kind = coris_workspace::updates::InstallKind::Announce(
+                    coris_workspace::updates::AnnounceReason::SystemPackage,
+                )
+            })
+        });
+        open_page(cx, &o);
+        click(cx, o.window, "general-check-now");
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "banner-update-available"));
+        assert!(!present(cx, o.window, "general-update-download"));
+        click(cx, o.window, "banner-update-available-action");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.test/v99.0.0")
+        );
+        click(cx, o.window, "general-update-notes");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.test/v99.0.0")
+        );
+        assert_eq!(calls(&fakes.downloads), 0);
+        let dir = cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).dir.clone());
+        assert!(!dir.downloads().exists() && !dir.ready().exists());
+    }
+
+    #[gpui_kit::test]
+    fn skip_this_version_hides_a_ready_update_and_deletes_it(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        let started = crate::update_model::tests::ready_to_install(cx, o.dir.path());
+        open_page(cx, &o);
+        assert!(present(cx, o.window, "banner-update"));
+        assert!(present(cx, o.window, "general-update-restart"));
+        let ready = cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).dir.ready());
+        assert!(ready.exists());
+        click(cx, o.window, "general-update-skip");
+        assert_eq!(model_state(cx), UpdateState::Idle);
+        assert!(!ready.exists());
+        assert!(!present(cx, o.window, "banner-update"));
+        assert!(!present(cx, o.window, "general-update-skip"));
+        assert!(started.lock().unwrap().is_empty());
     }
 
     #[gpui_kit::test]

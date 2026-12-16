@@ -1,8 +1,10 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 or v0.1.0-alpha.1 builds the app and publishes
-# a GitHub Release. Tags with a pre-release suffix are marked as pre-releases.
-# CI is not repeated here: the tagged commit already passed it on main.
+# Pushing a tag such as v0.1.0 or v0.1.0-alpha.1 builds the app, signs
+# SHA256SUMS.txt, creates a draft GitHub Release, verifies the draft's assets
+# as the app will, and only then publishes it (045 research R10). Tags with a
+# pre-release suffix are marked as pre-releases. CI is not repeated here: the
+# tagged commit already passed it on main.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -75,9 +77,56 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - run: cargo build --release --locked --target ${{ matrix.target }} -p coris
+      # The self-signed certificate gives every release the same identity, so
+      # macOS keeps its permissions across updates (045 research R15).
+      - name: Import the signing certificate (macOS)
+        if: runner.os == 'macOS'
+        env:
+          P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "::error::The secret MACOS_SIGNING_P12 is not set"
+            exit 1
+          fi
+          kc="$RUNNER_TEMP/coris-signing.keychain-db"
+          kc_password=$(openssl rand -hex 24)
+          echo "CORIS_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+          security create-keychain -p "$kc_password" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kc_password" "$kc"
+          (umask 077; printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/coris.p12")
+          security import "$RUNNER_TEMP/coris.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/coris.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_password" "$kc" > /dev/null
+          keychains=("$kc")
+          while read -r line; do keychains+=("$(tr -d '"' <<< "$line")"); done \
+            < <(security list-keychains -d user)
+          security list-keychains -d user -s "${keychains[@]}"
+          # The certificate is not trusted by the system, so look it up
+          # without -v and sign with its SHA-1.
+          identity=$(security find-identity -p codesigning "$kc" | awk '$1 == "1)" { print $2; exit }')
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_SIGNING_P12 holds no code signing identity"
+            exit 1
+          fi
+          echo "CORIS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: scripts/package-macos.sh ${{ matrix.target }} "$VERSION" dist
+        run: |
+          scripts/package-macos.sh ${{ matrix.target }} "$VERSION" dist
+          check=$(mktemp -d)
+          ditto -x -k dist/coris-"$VERSION"-macos-*.zip "$check"
+          requirement=$(codesign -d -r- "$check/Coris.app" 2>&1)
+          echo "$requirement"
+          if ! grep -q 'certificate leaf' <<< "$requirement" || grep -q cdhash <<< "$requirement"; then
+            echo "::error::Coris.app is not signed with the Coris certificate"
+            exit 1
+          fi
+      - name: Remove the signing keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: |
+          if [ -n "${CORIS_KEYCHAIN:-}" ]; then security delete-keychain "$CORIS_KEYCHAIN" || true; fi
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -88,6 +137,7 @@ jobs:
           cp assets/brand/coris-app-icon.svg "dist/$name/dev.coris.Coris.svg"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -rf "dist/$name"
+          scripts/package-appimage.sh ${{ matrix.target }} "$VERSION" dist
       - uses: actions/upload-artifact@v4
         with:
           name: coris-${{ matrix.target }}
@@ -99,6 +149,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,6 +166,27 @@ jobs:
           shasum -a 256 -- * > ../SHA256SUMS.txt
           mv ../SHA256SUMS.txt .
           cat SHA256SUMS.txt
+      # The app installs only what this signature covers (045 FR-005, FR-010).
+      - name: Sign the checksums
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::The secret MINISIGN_SECRET_KEY is not set"
+            exit 1
+          fi
+          if [ "$(cat assets/update/coris.pub)" = "UNSET" ]; then
+            echo "::error::assets/update/coris.pub is the placeholder"
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          key="$RUNNER_TEMP/coris-update.key"
+          (umask 077; printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
+          minisign -S -s "$key" -m dist/SHA256SUMS.txt -x dist/SHA256SUMS.txt.minisig \
+            -t "coris v$VERSION"
+          rm -f "$key"
+          minisign -V -p assets/update/coris.pub -m dist/SHA256SUMS.txt -x dist/SHA256SUMS.txt.minisig
       - name: Release notes
         uses: orhun/git-cliff-action@v4
         with:
@@ -127,4 +200,35 @@ jobs:
           name: Coris ${{ env.TAG }}
           body_path: RELEASE_NOTES.md
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          draft: true
           files: dist/*
+
+  # Downloads the draft's assets back and checks them as the app will.
+  verify:
+    needs: [release]
+    runs-on: ubuntu-latest
+    permissions:
+      # A draft is visible only with write access.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+      - run: scripts/verify-release.sh "$TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
+  publish:
+    needs: [verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: gh release edit "$TAG" --draft=false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

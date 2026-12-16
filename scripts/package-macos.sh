@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Wraps a built coris binary in Coris.app and zips it.
 # Usage: scripts/package-macos.sh <target-triple> <version> <out-dir>
-# The app is signed ad hoc (no Developer ID), not notarized: Gatekeeper still
-# asks once, but the bundle is consistent, so macOS does not call it damaged.
+# With CORIS_SIGN_IDENTITY set (the release workflow: the SHA-1 of the
+# self-signed Coris certificate) the app is signed with it, so every release
+# keeps the same identity and macOS keeps its permissions across updates
+# (045 research R15); otherwise it is signed ad hoc. Neither is a Developer
+# ID and the app is not notarized: Gatekeeper still asks once, but the bundle
+# is consistent, so macOS does not call it damaged.
 set -euo pipefail
 
 target=${1:?target}
@@ -48,8 +52,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature over the whole bundle, after its last change.
-codesign --force --deep --sign - "$app"
+# One signature over the whole bundle, after its last change.
+codesign --force --deep --sign "${CORIS_SIGN_IDENTITY:--}" "$app"
 codesign --verify --deep --strict "$app"
 
 mkdir -p "$out"

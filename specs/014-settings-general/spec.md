@@ -24,7 +24,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 ### Session 2026-12-13
 
 - Q: Are "Send anonymous usage data" and "Send crash reports" built, and where would they send? → A: neither row is built; Coris sends no usage data and no crash reports (a deviation from the design).
-- Q: How far do updates go, with no update mechanism yet? → A: checking only. "Update channel" shows the running version, Stable / Preview chooses whether pre-releases count, and "Check now" asks GitHub Releases for a newer version and offers a link to download it; nothing is downloaded or installed, and "Install updates automatically" is not built.
+- Q: How far do updates go, with no update mechanism yet? → A: checking only. "Update channel" shows the running version, Stable / Preview chooses whether pre-releases count, and "Check now" asks GitHub Releases for a newer version and offers a link to download it; nothing is downloaded or installed, and "Install updates automatically" is not built. Replaced by `045-auto-update`, which checks on its own and builds the switch.
 - Q: How real are the notification rows, with no system notifications in Coris yet? → A: real system notifications through `notify-rust` (macOS and Linux), sent when a session not on screen needs approval and when a session finishes or fails while Coris is in the background; "Play a sound" uses the notification's default system sound; the chips name "System notification" and open no menu.
 - Q: Does "Remove worktree after merge" remove worktrees by itself? → A: yes, safely: when Coris reads the branches again (fetch, refresh, start), a session's worktree is removed if its branch is merged into the session's base, the worktree has no uncommitted changes and the session is not running; the branch is kept and a notice says what was removed.
 - Q: Does the "Default agent ▾" chip open a menu, though the design does not draw one? → A: yes, a dropdown listing the registry's agents (built-in and user-added), those not installed dimmed as in New session; the notification chips open nothing (a deviation from the design).
@@ -165,7 +165,7 @@ Part B. Each control reads its resolved value, writes changes to the selected sc
 - **FR-007**: Each setting MUST take effect in the feature that owns it, as User Story 4 lists, without restarting Coris, except "When Coris starts", which by its meaning acts at the next start.
 - **FR-008**: Coris MUST NOT send usage data or crash reports; the page has no rows for them (Clarification 2026-12-13, constitution IV).
 - **FR-009**: Nothing from a folder MUST run because of a setting on this page (constitution III).
-- **FR-010**: Coris MUST contact the network for updates only when "Check now" is pressed, and MUST send nothing but the request for the release list.
+- **FR-010**: Coris MUST contact the network for updates only when "Check now" is pressed, and MUST send nothing but the request for the release list. Replaced by `045-auto-update` FR-002.
 - **FR-011**: System notifications MUST go through one dependency, `notify-rust`, pinned in `[workspace.dependencies]` and used only in `coris_ui`; when the system refuses a notification, Coris carries on without it.
 - **FR-012**: (card 7) Each event MUST be decided by its own setting, Always / When Coris is in the background / Never, kept in the user layer only.
 - **FR-013**: A notification's "Allow once" MUST answer only the request it was shown for and only if that request is still pending; a request already decided or cancelled MUST NOT be answered again.

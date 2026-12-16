@@ -136,9 +136,10 @@ the old file after the old one is renamed to `<name>.previous`. Same rollback.
 **Decision.** `scripts/package-appimage.sh` builds an `AppDir` (`AppRun` = the binary, the existing
 `dev.coris.Coris.desktop`, the icon from `assets/brand`) and runs `appimagetool` (a pinned release,
 checked against a pinned SHA-256, run with `--appimage-extract-and-run` so the runner needs no FUSE).
-Recent `appimagetool` releases embed the static type 2 runtime, which mounts with `fusermount3`
-or extracts itself and does not need `libfuse2` on the user's machine; the pinned release must be
-one of those (checked in T035 on a current Ubuntu without `libfuse2`).
+`appimagetool` 1.9 downloads the latest static type 2 runtime unless one is given, so the script
+also pins the runtime (`type2-runtime` release `20251108`, SHA-256 checked) and passes it with
+`--runtime-file`. That runtime mounts with `fusermount3` or extracts itself and does not need
+`libfuse2` on the user's machine (checked in T035 on a current Ubuntu without `libfuse2`).
 No libraries are bundled: it needs the same system libraries as the tarball and the packages, as
 the other Linux downloads do. x86_64 only (spec Assumptions).
 
