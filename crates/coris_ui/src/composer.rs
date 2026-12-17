@@ -308,6 +308,13 @@ pub(crate) fn skill_text(composer: &Entity<TextareaState>, cx: &gpui_kit::App) -
     }
 }
 
+/// What the `/mcp` command adds to the composer (`052`): the popover
+/// above it, and the slash menu typed with "/mcp" in place of the usual one.
+pub struct McpParts {
+    pub popover: Option<gpui_kit::AnyElement>,
+    pub slash: Option<gpui_kit::Div>,
+}
+
 /// Which composer popup is open; one at a time (`Main.dc.html` @ `c31c1b2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerMenu {
@@ -324,6 +331,8 @@ pub enum ComposerMenu {
     Mention,
     /// The Agent map: the main agent and its running sub-agents (`049`).
     AgentMap,
+    /// The MCP servers popover of `/mcp` (`052`).
+    Mcp,
 }
 
 /// A size for a chip: "480 B", "12.3 KB", "1.5 MB".
@@ -731,10 +740,11 @@ pub fn render(
     info: &SessionInfo,
     input: &Entity<TextareaState>,
     // The open popup, the running sub-agents, and the Context popover's data.
-    (menu, subagents, context): (
+    (menu, subagents, context, mcp): (
         Option<ComposerMenu>,
         &[crate::subagents::Subagent],
         Option<crate::context_panel::PopoverData>,
+        McpParts,
     ),
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
@@ -971,10 +981,17 @@ pub fn render(
     });
     // The commands menu opens above the whole field, so the text being
     // typed stays in view while it filters.
+    let McpParts {
+        popover: mcp_popover,
+        slash: mcp_slash,
+    } = mcp;
     let commands_popup = commands_open.then(|| {
         let text = skill_text(input, cx);
         let shell = cx.entity().downgrade();
         let sid = id.clone();
+        if let Some(slash) = mcp_slash {
+            return commands_popup(slash).into_any_element();
+        }
         commands_popup(commands_menu(
             &listed_commands(info, &text),
             pick,
@@ -991,6 +1008,7 @@ pub fn render(
                     .ok();
             }),
         ))
+        .into_any_element()
     });
     // "N agents" after the agent picker while sub-agents run (`049` US6).
     let map_open = menu == Some(ComposerMenu::AgentMap) && !subagents.is_empty();
@@ -1055,6 +1073,7 @@ pub fn render(
                 .rounded(size(theme::RADIUS_COMPOSER))
                 .bg(color(theme::SUNKEN))
                 .children(commands_popup)
+                .children(mcp_popover)
                 .children(agent_map_popup)
                 .children(mention_popup)
                 .child(
@@ -1188,7 +1207,7 @@ fn paste_handler(
 }
 
 /// The frame of a composer popup, opening upward from its button.
-fn popup(id: &'static str, width: f32) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(crate) fn popup(id: &'static str, width: f32) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
         .absolute()
@@ -1616,6 +1635,10 @@ impl Shell {
     /// Closes the session's popup; false when none was open.
     pub(crate) fn close_composer_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) -> bool {
         self.agents.update(cx, |a, cx| {
+            if a.mcp_back(id) {
+                cx.notify();
+                return true;
+            }
             let open = a
                 .session_mut(id)
                 .and_then(|s| {
@@ -1665,6 +1688,10 @@ impl Shell {
                 s.command_pick = 0;
                 s.command_scroll.scroll_to_item(0);
                 cx.notify();
+                // The servers listed under "/mcp" are read, at no cost.
+                if text.starts_with("/mcp") && a.mcp_wants_read(&id) {
+                    a.mcp_run(&id, Vec::new(), cx);
+                }
             } else if matches!(
                 s.menu,
                 Some(ComposerMenu::Commands) | Some(ComposerMenu::Mention)
@@ -1716,9 +1743,12 @@ impl Shell {
             return;
         }
         self.agents.update(cx, |a, cx| {
+            let Some(text) = a.session(id).map(|s| skill_text(&s.composer, cx)) else {
+                return;
+            };
+            let mcp = a.mcp_slash_rows(id, &text).map(|r| r.len());
             let Some(s) = a.session_mut(id) else { return };
-            let text = skill_text(&s.composer, cx);
-            let count = listed_commands(&s.info, &text).len();
+            let count = mcp.unwrap_or_else(|| listed_commands(&s.info, &text).len());
             if count == 0 {
                 return;
             }
@@ -1741,6 +1771,14 @@ impl Shell {
         if s.menu != Some(ComposerMenu::Commands) {
             return false;
         }
+        if self
+            .agents
+            .read(cx)
+            .mcp_slash_rows(id, &skill_text(&s.composer, cx))
+            .is_some()
+        {
+            return false;
+        }
         let value = s.composer.read(cx).value().to_string();
         let word = value.trim();
         if !word.starts_with('/') || word.contains(char::is_whitespace) {
@@ -1760,6 +1798,9 @@ impl Shell {
     ) -> bool {
         if self.agents.read(cx).session(id).and_then(|s| s.menu) == Some(ComposerMenu::Mention) {
             return self.pick_mention(id, ix, window, cx);
+        }
+        if self.pick_mcp_slash(id, ix, window, cx) {
+            return true;
         }
         let picked = self.agents.update(cx, |a, cx| {
             let s = a.session_mut(id)?;

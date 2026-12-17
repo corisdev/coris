@@ -864,3 +864,12 @@ pub const TEXT_MCP_ADD: f32 = 12.5;
 pub const TEXT_MCP_MONO: f32 = 11.5;
 pub const TEXT_MCP_NAME: f32 = 15.;
 pub const MCP_ADD_CHOICE_HEIGHT: f32 = 34.;
+/// The `/mcp` popover (`052`, `McpComposer.dc.html` @ `7c0beff`).
+pub const MCP_POPOVER_WIDTH: f32 = 520.;
+pub const MCP_POPOVER_LIST_HEIGHT: f32 = 330.;
+/// A server still connecting, and Add server's form (`McpComposer.dc.html`
+/// @ `7c0beff`).
+pub const MCP_CONNECTING: u32 = 0xd19a66;
+pub const MCP_ADD_LABEL_WIDTH: f32 = 64.;
+pub const MCP_ADD_FIELD_HEIGHT: f32 = 28.;
+pub const MCP_ADD_SWITCH_HEIGHT: f32 = 26.;

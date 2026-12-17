@@ -920,6 +920,15 @@ fn chat_view(
         cx,
     ));
 
+    let mcp = composer::McpParts {
+        popover: crate::mcp_popover::mcp_popup(&agents, &info.id, cx),
+        slash: (menu == Some(composer::ComposerMenu::Commands))
+            .then(|| {
+                let text = composer::skill_text(&composer, cx);
+                crate::mcp_popover::mcp_slash_menu(&agents, &info.id, &text, pick, cx)
+            })
+            .flatten(),
+    };
     let context = {
         let a = agents.read(cx);
         a.session(&info.id).map(|s| {
@@ -1111,6 +1120,10 @@ fn chat_view(
                 }
             }
             if !shown {
+                return None;
+            }
+            // The sign-in page the popover opens is not asked as a card (`052`).
+            if matches!(&entry, Entry::Question(q) if s.mcp.signing_request() == Some(q.id)) {
                 return None;
             }
             let timeline = on_timeline(&entry).then(|| {
@@ -1434,10 +1447,11 @@ fn chat_view(
                 .children(composer::reopen_notice(&info))
                 .children(composer::context_notice(&info, cx))
                 .children(servers_notice(&agents, &info.id, cx))
+                .children(crate::mcp_popover::mcp_notice_card(&agents, &info.id, cx))
                 .child(composer::render(
                     &info,
                     &composer,
-                    (menu, &subagents, context),
+                    (menu, &subagents, context, mcp),
                     (pick, &scroll),
                     (mention.as_ref(), &gone),
                     (side, font),

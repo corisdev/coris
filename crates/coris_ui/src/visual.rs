@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission>|toasts|banners]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission>|toasts|banners]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -646,6 +646,53 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                     }
                 })
             });
+        }
+        // `chat=mcp` opens the `/mcp` popover over servers as Claude Code
+        // reports them, `chat=mcp-add` its Add server form (`052`;
+        // `McpComposer.dc.html` @ `7c0beff`).
+        if query == "mcp" || query == "mcp-add" {
+            let init = coris_agent::mcp::session::parse_init(&serde_json::json!({
+                "type": "system",
+                "subtype": "init",
+                "mcp_servers": [
+                    { "name": "github", "status": "connected", "source": "project" },
+                    { "name": "linear", "status": "needs-auth", "source": "project" },
+                    { "name": "postgres", "status": "failed", "source": "project" },
+                    { "name": "claude.ai Claude Docs", "status": "connected", "source": "claudeai" },
+                ],
+                "tools": [
+                    "mcp__github__create_issue", "mcp__github__list_pulls",
+                    "mcp__claude_ai_Claude_Docs__read",
+                ],
+            }))
+            .expect("an init");
+            cx.update_window(window.into(), |_, window, cx| {
+                agents.update(cx, |a, cx| {
+                    if let Some(s) = a.session_mut(&id) {
+                        s.info.commands.push(coris_agent::SlashCommand {
+                            name: "mcp".into(),
+                            description: "Manage MCP servers".into(),
+                            hint: None,
+                        });
+                        s.mcp.errors = coris_agent::mcp::session::parse_status_markdown(
+                            "**Failed**\n- `postgres`: DATABASE\\_URL is not set",
+                        );
+                    }
+                    a.mcp_init(&id, init, cx);
+                    a.open_mcp(&id, crate::mcp_popover::McpPage::List, window, cx);
+                    if query == "mcp-add" {
+                        a.open_mcp_add(&id, window, cx);
+                        if let Some(form) = a.session(&id).and_then(|s| s.mcp.add.as_ref()) {
+                            let (name, value) = (form.name.clone(), form.value.clone());
+                            name.update(cx, |i, cx| i.set_value("docs-search", window, cx));
+                            value.update(cx, |i, cx| {
+                                i.set_value("npx -y @acme/docs-mcp", window, cx)
+                            });
+                        }
+                    }
+                })
+            })
+            .expect("the window is open");
         }
         // `chat=agents` opens the fake agent's usage popover.
         if query == "agents" {

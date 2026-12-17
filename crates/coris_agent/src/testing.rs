@@ -183,6 +183,16 @@ pub enum Step {
     /// A `session/update` whose `update` is this JSON, as the schema
     /// defines it (a `subagent_update`, a `session_message`).
     Notify(serde_json::Value),
+    /// An extension notification: its method and params (`_claude/sdkMessage`).
+    Ext(String, serde_json::Value),
+    /// The adapter's sign-in of an MCP server (`052` R4): a URL elicitation
+    /// "Authenticate with MCP server <server>"; once accepted, waits until
+    /// [`Script::finish_sign_in`], marks the server connected and completes
+    /// the link. A decline leaves the server needing sign-in.
+    SignIn {
+        server: String,
+        url: String,
+    },
 }
 
 impl Step {
@@ -490,8 +500,66 @@ pub struct Script {
     pub mcp_http: bool,
     #[serde(default)]
     pub mcp_sse: bool,
+    /// The servers Claude Code reports for a session (`052`): the fake then
+    /// answers `/mcp`, `/mcp reconnect|enable|disable` like the adapter does.
+    #[serde(default)]
+    pub mcp_live: Vec<FakeMcp>,
     #[serde(skip)]
     log: Arc<Mutex<Vec<String>>>,
+    #[serde(skip)]
+    live: Arc<Mutex<LiveState>>,
+}
+
+/// One MCP server of the fake Claude Code (`052`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FakeMcp {
+    pub name: String,
+    /// `connected`, `failed`, `needs-auth`, `pending` or `disabled`.
+    pub status: String,
+    /// `project`, `user`, `local`, `claudeai`…
+    pub source: String,
+    pub tools: Vec<String>,
+    pub error: Option<String>,
+    /// The page a sign-in opens, for a server that needs it.
+    pub auth_url: Option<String>,
+}
+
+impl FakeMcp {
+    pub fn new(name: &str, status: &str, source: &str) -> Self {
+        FakeMcp {
+            name: name.into(),
+            status: status.into(),
+            source: source.into(),
+            ..FakeMcp::default()
+        }
+    }
+
+    pub fn tools(mut self, tools: &[&str]) -> Self {
+        self.tools = tools.iter().map(|t| t.to_string()).collect();
+        self
+    }
+
+    pub fn error(mut self, error: &str) -> Self {
+        self.error = Some(error.into());
+        self
+    }
+
+    pub fn auth_url(mut self, url: &str) -> Self {
+        self.auth_url = Some(url.into());
+        self
+    }
+}
+
+/// What the fake Claude Code holds while it runs: its servers, whether a
+/// session asked for `system/init` messages, and the sign-ins the test let
+/// finish.
+#[derive(Debug, Default)]
+struct LiveState {
+    servers: Vec<FakeMcp>,
+    emit_init: bool,
+    finished: Vec<String>,
+    /// Steps played after the current turn's response.
+    after_turn: Vec<Step>,
 }
 
 /// A quota pool the fake reports: its label and its meters `(label,
@@ -616,6 +684,35 @@ impl Script {
     ) {
         let json = serde_json::json!({ "servers": servers, "meta": meta });
         self.record(format!("mcp:{method}:{json}"));
+        let asked = meta
+            .and_then(|m| m.get("claudeCode"))
+            .and_then(|c| c.get("emitRawSDKMessages"))
+            .is_some_and(|e| !e.is_null() && *e != serde_json::json!(false));
+        if asked {
+            self.live.lock().expect("live state").emit_init = true;
+        }
+    }
+
+    /// Claude Code's MCP servers for the session (`052`).
+    pub fn mcp_live(mut self, servers: Vec<FakeMcp>) -> Self {
+        self.mcp_live = servers;
+        self
+    }
+
+    /// The user finished signing in `server` in the browser: its pending
+    /// [`Step::SignIn`] completes.
+    pub fn finish_sign_in(&self, server: &str) {
+        self.live
+            .lock()
+            .expect("live state")
+            .finished
+            .push(server.to_owned());
+    }
+
+    /// The fake's server `name` as it is now.
+    pub fn mcp_status(&self, name: &str) -> Option<FakeMcp> {
+        let live = self.live.lock().expect("live state");
+        live.servers.iter().find(|s| s.name == name).cloned()
     }
 
     fn steps(&self, prompt: &str) -> Vec<Step> {
@@ -899,6 +996,7 @@ fn serve(script: Script, wire: Wire) -> std::thread::JoinHandle<()> {
         exit,
         stderr,
     } = wire;
+    script.live.lock().expect("live state").servers = script.mcp_live.clone();
     let fake = Fake {
         script,
         cancels: Arc::default(),
@@ -1153,7 +1251,7 @@ async fn run_fake(
                     .insert(id.clone(), CancelSignal::default());
                 f6.turns.fetch_add(1, Ordering::Relaxed);
                 let f = f6.clone();
-                let steps = f6.script.steps(&text);
+                let steps = f6.live_turn(&id, &text, f6.script.steps(&text));
                 let cx2 = cx.clone();
                 cx.spawn(async move {
                     let cx = cx2;
@@ -1168,6 +1266,15 @@ async fn run_fake(
                         Ok(stop) => responder.respond(PromptResponse::new(stop).usage(usage)),
                         Err(error) => responder.respond_with_error(error),
                     };
+                    let after = std::mem::take(&mut f.script.live.lock().expect("live state").after_turn);
+                    for step in &after {
+                        match step {
+                            Step::SignIn { server, url } => {
+                                f.sign_in(&cx, &id, server, url).await;
+                            }
+                            step => f.play_step(&cx, &id, step).await,
+                        }
+                    }
                     if !f.script.after_prompt.is_empty()
                         && !f.after_played.swap(true, Ordering::Relaxed)
                     {
@@ -1393,6 +1500,126 @@ impl Fake {
         self.notify(cx, session, SessionUpdate::CursorUpdate(update));
     }
 
+    /// The steps of a turn of the fake Claude Code (`052`): its servers'
+    /// `system/init` first when a session asked for it, and for `/mcp …` the
+    /// adapter's own answer in place of the script's steps.
+    fn live_turn(&self, session: &str, text: &str, steps: Vec<Step>) -> Vec<Step> {
+        let mut live = self.script.live.lock().expect("live state");
+        if live.servers.is_empty() {
+            return steps;
+        }
+        let mut turn = Vec::new();
+        if live.emit_init {
+            turn.push(Step::Ext(
+                "_claude/sdkMessage".into(),
+                fake_init(session, &live.servers),
+            ));
+        }
+        let Some(command) = text.strip_prefix("/mcp") else {
+            turn.extend(steps);
+            return turn;
+        };
+        let mut lines = Vec::new();
+        let mut words = command.split_whitespace();
+        let (action, name) = (words.next(), words.next());
+        let mut after = Vec::new();
+        let targets: Vec<usize> = (0..live.servers.len())
+            .filter(|&i| match name {
+                Some(n) => live.servers[i].name == n,
+                None => !matches!(live.servers[i].status.as_str(), "connected" | "disabled"),
+            })
+            .collect();
+        for i in targets {
+            let server = &mut live.servers[i];
+            match action {
+                Some("reconnect") => match server.status.as_str() {
+                    "pending" => {
+                        server.status = "connected".into();
+                    }
+                    "needs-auth" => {
+                        lines.push(format!(
+                            "- Couldn't reconnect `{}`: Server status: needs-auth",
+                            server.name
+                        ));
+                        if let Some(url) = server.auth_url.clone() {
+                            after.push(Step::SignIn {
+                                server: server.name.clone(),
+                                url,
+                            });
+                        }
+                    }
+                    "failed" => lines.push(format!(
+                        "- Couldn't reconnect `{}`: {}",
+                        server.name,
+                        escape_md(server.error.as_deref().unwrap_or("failed"))
+                    )),
+                    _ => {}
+                },
+                Some("enable") if server.status == "disabled" => {
+                    server.status = "connected".into();
+                    lines.push(format!("- Enabled `{}`", server.name));
+                }
+                Some("disable") if server.status != "disabled" => {
+                    server.status = "disabled".into();
+                    lines.push(format!("- Disabled `{}`", server.name));
+                }
+                _ => {}
+            }
+        }
+        live.after_turn.extend(after);
+        let mut answer = lines.join("\n");
+        if !answer.is_empty() {
+            answer.push_str("\n\n");
+        }
+        answer.push_str(&fake_mcp_markdown(&live.servers));
+        turn.push(Step::say("local", &[&answer]));
+        // What the script adds to `/mcp`: the titles the adapter derives.
+        turn.extend(steps);
+        turn
+    }
+
+    /// The adapter's sign-in of an MCP server: the URL elicitation, then the
+    /// wait for [`Script::finish_sign_in`] and `elicitation/complete`.
+    async fn sign_in(&self, cx: &ConnectionTo<Client>, session: &str, server: &str, url: &str) {
+        let id = format!("mcp-oauth-{server}");
+        let request: CreateElicitationRequest = serde_json::from_value(serde_json::json!({
+            "mode": "url",
+            "sessionId": session,
+            "message": format!("Authenticate with MCP server {server}"),
+            "url": url,
+            "elicitationId": id,
+        }))
+        .expect("an elicitation request");
+        let answer = cx.send_request(request).block_task().await;
+        let accepted = answer
+            .ok()
+            .and_then(|r| serde_json::to_value(r).ok())
+            .is_some_and(|v| v.get("action").and_then(|a| a.as_str()) == Some("accept"));
+        self.script.record(format!(
+            "signin:{server}:{}",
+            if accepted { "accepted" } else { "declined" }
+        ));
+        if !accepted {
+            return;
+        }
+        for _ in 0..3000 {
+            let done = {
+                let mut live = self.script.live.lock().expect("live state");
+                let done = live.finished.iter().any(|f| f == server);
+                if done && let Some(s) = live.servers.iter_mut().find(|s| s.name == server) {
+                    s.status = "connected".into();
+                }
+                done
+            };
+            if done {
+                let _ = cx.send_notification(CompleteElicitationNotification::new(id));
+                self.script.record(format!("signin:{server}:complete"));
+                return;
+            }
+            let _ = crate::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     fn notify(&self, cx: &ConnectionTo<Client>, session: &str, update: SessionUpdate) {
         let _ = cx.send_notification(SessionNotification::new(session.to_owned(), update));
     }
@@ -1559,6 +1786,7 @@ impl Fake {
                         Err(_) => "question:error".to_owned(),
                     });
                 }
+                Step::SignIn { server, url } => self.sign_in(cx, session, &server, &url).await,
                 Step::Exit(code) => {
                     (self.wire.exit)(code);
                     return Ok(AcpStopReason::EndTurn);
@@ -1577,6 +1805,11 @@ impl Fake {
                 let update: SessionUpdate =
                     serde_json::from_value(json.clone()).expect("a session update");
                 self.notify(cx, session, update);
+            }
+            Step::Ext(method, params) => {
+                if let Ok(message) = UntypedMessage::new(method, params.clone()) {
+                    let _ = cx.send_notification(message);
+                }
             }
             Step::UserSay { id, chunks } => {
                 for chunk in chunks {
@@ -1834,9 +2067,119 @@ impl Fake {
             | Step::RefusePrompt(_)
             | Step::Ask { .. }
             | Step::Elicit(_)
+            | Step::SignIn { .. }
             | Step::AskPermission { .. } => {}
         }
     }
+}
+
+/// Claude Code's tool prefix of a server: every character outside
+/// `[A-Za-z0-9_-]` becomes `_`.
+fn fake_prefix(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("mcp__{safe}__")
+}
+
+/// The `system/init` message of a turn, as the adapter forwards it.
+fn fake_init(session: &str, servers: &[FakeMcp]) -> serde_json::Value {
+    let tools: Vec<String> = servers
+        .iter()
+        .filter(|s| s.status == "connected")
+        .flat_map(|s| {
+            s.tools
+                .iter()
+                .map(|t| format!("{}{t}", fake_prefix(&s.name)))
+        })
+        .collect();
+    serde_json::json!({
+        "sessionId": session,
+        "message": {
+            "type": "system",
+            "subtype": "init",
+            "mcp_servers": servers
+                .iter()
+                .map(|s| serde_json::json!({ "name": s.name, "status": s.status, "source": s.source }))
+                .collect::<Vec<_>>(),
+            "tools": tools,
+        },
+    })
+}
+
+fn escape_md(text: &str) -> String {
+    text.replace('_', "\\_")
+}
+
+/// The answer of `/mcp`, in the adapter's Markdown (`052` research R2).
+fn fake_mcp_markdown(servers: &[FakeMcp]) -> String {
+    if servers.is_empty() {
+        return "No MCP servers are configured.".into();
+    }
+    let groups = [
+        ("failed", "Failed", "failed"),
+        ("needs-auth", "Needs authentication", "needs authentication"),
+        ("pending", "Connecting", "connecting"),
+        ("connected", "Connected", "connected"),
+        ("disabled", "Disabled", "disabled"),
+    ];
+    let count = |status: &str| servers.iter().filter(|s| s.status == status).count();
+    let parts: Vec<String> = groups
+        .iter()
+        .filter(|(status, ..)| count(status) > 0)
+        .map(|(status, _, word)| format!("{} {word}", count(status)))
+        .collect();
+    let mut blocks = vec![format!(
+        "**MCP servers:** {} ({})",
+        servers.len(),
+        parts.join(", ")
+    )];
+    for (status, heading, _) in &groups[..4] {
+        let members: Vec<String> = servers
+            .iter()
+            .filter(|s| s.status == *status)
+            .map(|s| match *status {
+                "failed" => match &s.error {
+                    Some(e) => format!("- `{}`: {}", s.name, escape_md(e)),
+                    None => format!("- `{}`", s.name),
+                },
+                "connected" => match s.tools.len() {
+                    0 => format!("- `{}`", s.name),
+                    1 => format!("- `{}`: 1 tool", s.name),
+                    n => format!("- `{}`: {n} tools", s.name),
+                },
+                _ => format!("- `{}`", s.name),
+            })
+            .collect();
+        if !members.is_empty() {
+            blocks.push(format!("**{heading}**\n{}", members.join("\n")));
+        }
+    }
+    let disabled: Vec<String> = servers
+        .iter()
+        .filter(|s| s.status == "disabled")
+        .map(|s| format!("`{}`", s.name))
+        .collect();
+    if !disabled.is_empty() {
+        blocks.push(format!("**Disabled:** {}", disabled.join(", ")));
+    }
+    if servers
+        .iter()
+        .any(|s| !matches!(s.status.as_str(), "connected" | "disabled"))
+    {
+        blocks.push(
+            "Run `/mcp reconnect <server>` to reconnect one server, or `/mcp reconnect` to reconnect every server that is not connected and not disabled."
+                .into(),
+        );
+    }
+    blocks.join("\n\n")
 }
 
 fn acp_kind(kind: ToolKind) -> AcpToolKind {
@@ -1873,6 +2216,29 @@ fn acp_option_kind(kind: PermissionOptionKind) -> AcpOptionKind {
 
 #[cfg(test)]
 mod tests {
+
+    /// The fake answers `/mcp` in the adapter's own Markdown (`052` R2).
+    #[test]
+    fn the_fake_mcp_answer_is_the_adapters_markdown() {
+        let servers = vec![
+            FakeMcp::new("spike-missing", "failed", "project")
+                .error("ENOENT: no such file or directory, posix_spawn '/nonexistent/spike-mcp'"),
+            FakeMcp::new("spike-http", "needs-auth", "project"),
+            FakeMcp::new("claude.ai Claude Docs", "connected", "claudeai").tools(&[
+                "batch", "create", "delete", "export", "guide", "query", "read", "update", "x",
+            ]),
+        ];
+        assert_eq!(
+            fake_mcp_markdown(&servers),
+            "**MCP servers:** 3 (1 failed, 1 needs authentication, 1 connected)\n\n**Failed**\n- `spike-missing`: ENOENT: no such file or directory, posix\\_spawn '/nonexistent/spike-mcp'\n\n**Needs authentication**\n- `spike-http`\n\n**Connected**\n- `claude.ai Claude Docs`: 9 tools\n\nRun `/mcp reconnect <server>` to reconnect one server, or `/mcp reconnect` to reconnect every server that is not connected and not disabled."
+        );
+        let init = fake_init("s", &servers);
+        assert_eq!(init["message"]["mcp_servers"][1]["status"], "needs-auth");
+        assert_eq!(
+            init["message"]["tools"][0],
+            "mcp__claude_ai_Claude_Docs__batch"
+        );
+    }
     use super::*;
 
     #[test]

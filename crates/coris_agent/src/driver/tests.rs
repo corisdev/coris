@@ -2856,7 +2856,13 @@ fn mcp_servers_go_with_load_and_resume_and_none_without_set_mcp() {
         let other = h.open(tmp.path());
         let sent = mcp_sent(&script, "new");
         assert_eq!(sent["servers"], serde_json::json!([]));
-        assert!(sent["meta"].is_null());
+        // Only Claude Code's `system/init` forwarding: no tool is hidden.
+        assert_eq!(
+            sent["meta"],
+            serde_json::json!({ "claudeCode": {
+                "emitRawSDKMessages": [{ "type": "system", "subtype": "init" }]
+            } })
+        );
         h.process.close(&other);
     }
 }
@@ -2906,4 +2912,150 @@ fn a_turned_off_mcp_tool_is_refused_before_the_policy() {
     ));
     assert_eq!(h.agent_text(&id).concat(), "refused");
     assert!(log.calls().contains(&"permission:RejectOnce".to_owned()));
+}
+
+/// Claude Code with three MCP servers that offers `/mcp` (`052` T007).
+fn with_live_mcp() -> Script {
+    use crate::testing::FakeMcp;
+    Script::new()
+        .mcp_live(vec![
+            FakeMcp::new("docs", "needs-auth", "project").auth_url("https://auth.example/docs"),
+            FakeMcp::new("pg", "failed", "user").error("DATABASE_URL is not set."),
+            FakeMcp::new("files", "connected", "project").tools(&["read", "write"]),
+        ])
+        .on_prompt(
+            "go",
+            vec![
+                Step::Commands(vec![("mcp".into(), "Manage MCP servers".into(), None)]),
+                Step::say("a1", &["ok"]),
+            ],
+        )
+}
+
+fn init_events(h: &Harness) -> Vec<crate::mcp::session::Init> {
+    h.seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                event: SessionEvent::McpInit(init),
+                ..
+            } => Some(init.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// T006 and T007: sessions ask for `system/init`, a hidden `/mcp` reads the
+/// servers at no turn, and nothing of it joins the conversation.
+#[test]
+fn a_hidden_mcp_reads_the_servers_and_stays_out_of_the_conversation() {
+    let tmp = dir();
+    let script = with_live_mcp();
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    let new = mcp_sent(&log, "new");
+    assert_eq!(
+        new["meta"]["claudeCode"]["emitRawSDKMessages"],
+        serde_json::json!([{ "type": "system", "subtype": "init" }])
+    );
+    h.turn(&id, "go");
+    // The turn's own init: three servers, with their tools.
+    let inits = init_events(&h);
+    assert_eq!(inits.len(), 1);
+    assert_eq!(inits[0].servers.len(), 3);
+    assert!(inits[0].tools.contains(&"mcp__files__read".to_owned()));
+
+    std::thread::sleep(Duration::from_millis(100));
+    while let Ok(event) = h.events.try_recv() {
+        h.seen.push(event);
+    }
+    let (entries, seen) = (h.entries(&id).len(), h.seen.len());
+    let text = answer_of(h.process.hidden(&id, "/mcp")).unwrap();
+    assert!(text.contains("**MCP servers:** 3"), "{text}");
+    assert!(text.contains("DATABASE\\_URL is not set."), "{text}");
+    while let Ok(event) = h.events.try_recv() {
+        h.seen.push(event);
+    }
+    assert_eq!(
+        h.entries(&id).len(),
+        entries,
+        "nothing joins the transcript"
+    );
+    assert_eq!(init_events(&h).len(), 2, "its init reaches the UI");
+    assert!(!h.seen[seen..].iter().any(|e| matches!(
+        e,
+        AgentEvent::Session {
+            event: SessionEvent::TurnStarted(_) | SessionEvent::TurnEnded(_),
+            ..
+        }
+    )));
+    // An action is the agent's own command; the list that follows shows it.
+    let after = answer_of(h.process.hidden(&id, "/mcp disable files")).unwrap();
+    assert!(after.contains("Disabled `files`"), "{after}");
+    assert!(after.contains("**Disabled:** `files`"), "{after}");
+    assert_eq!(h.states[&id], SessionState::Idle);
+}
+
+/// T007: the title the agent derives from a hidden `/mcp` is dropped; the
+/// one of the first real turn is kept.
+#[test]
+fn a_title_derived_from_a_hidden_mcp_does_not_name_the_session() {
+    let tmp = dir();
+    let mut script = with_live_mcp()
+        .on_prompt("/mcp", vec![Step::Title("/mcp".into())])
+        .on_prompt("hello", vec![Step::Title("Greeting".into())]);
+    script.before_new = vec![Step::Commands(vec![("mcp".into(), String::new(), None)])];
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    answer_of(h.process.hidden(&id, "/mcp")).unwrap();
+    h.turn(&id, "hello");
+    let titles: Vec<String> = h
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                event: SessionEvent::Title(t),
+                ..
+            } => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["Greeting"]);
+}
+
+/// T006: an agent message that tells a server failed is a notice, not text.
+#[test]
+fn a_failed_mcp_server_notice_is_an_event_and_not_conversation_text() {
+    let tmp = dir();
+    let notice = Step::Notify(serde_json::json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "\n\n> **MCP server \"pg\" failed to start:** Its tools are unavailable in this session. DATABASE_URL is not set.\n\n" },
+        "_meta": { "claudeCode": { "kind": "mcpServerStatus", "server": "pg", "status": "failed" } },
+    }));
+    let script = Script::new().on_prompt("go", vec![notice, Step::say("a1", &["ok"])]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    let notices: Vec<_> = h
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                event: SessionEvent::McpNotice(n),
+                ..
+            } => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].servers, ["pg"]);
+    assert_eq!(
+        notices[0].error.as_deref(),
+        Some("DATABASE_URL is not set.")
+    );
+    assert_eq!(h.agent_text(&id).concat(), "ok");
 }

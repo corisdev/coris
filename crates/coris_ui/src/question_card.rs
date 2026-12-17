@@ -81,6 +81,9 @@ fn clock(ms: u64) -> String {
         .unwrap_or_default()
 }
 
+/// What the adapter asks to sign in an MCP server: the server follows.
+pub(crate) const MCP_SIGN_IN: &str = "Authenticate with MCP server ";
+
 pub fn question_element(
     ix: usize,
     request: &QuestionRequest,
@@ -599,7 +602,13 @@ fn server_card(
     };
     let mut body = div().flex().flex_col().gap(size(theme::SPACE_10));
     let mut buttons = div().flex().gap(size(theme::SPACE_8)).justify_end();
+    // The sign-in an MCP server of the session asks for (`052`).
+    let signs_in = match &request.body {
+        QuestionBody::Link { .. } => request.message.strip_prefix(MCP_SIGN_IN),
+        _ => None,
+    };
     let title = match &request.body {
+        QuestionBody::Link { .. } if signs_in.is_some() => "Sign in to an MCP server",
         QuestionBody::Link { .. } => "A server needs a page opened",
         QuestionBody::Unsupported => "Coris cannot show this form",
         _ => "MCP server needs details",
@@ -607,8 +616,22 @@ fn server_card(
     body = body.child(
         div()
             .text_color(color(theme::FOREGROUND_BRIGHT))
-            .child(request.message.clone()),
+            .child(match signs_in {
+                Some(name) => format!("{name} needs you to sign in"),
+                None => request.message.clone(),
+            }),
     );
+    if signs_in.is_some() {
+        body = body.child(
+            div()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(
+                    "Its tools stay off in this session until you do. \
+                     The page opens in your browser.",
+                ),
+        );
+    }
     match &request.body {
         QuestionBody::Form(fields) => {
             let errors = card.form.errors(fields);
@@ -750,8 +773,25 @@ fn server_card(
             );
             let web = url.starts_with("https://") || url.starts_with("http://");
             let (shell, sid, url) = (shell.clone(), sid.clone(), url.clone());
-            buttons = buttons.child(decline("Decline")).child(
-                action(ix, "question-open", "Open in browser", "", true, web)
+            buttons = buttons
+                .child(decline(if signs_in.is_some() {
+                    "Not now"
+                } else {
+                    "Decline"
+                }))
+                .child(
+                    action(
+                        ix,
+                        "question-open",
+                        if signs_in.is_some() {
+                            "Open sign-in page"
+                        } else {
+                            "Open in browser"
+                        },
+                        "",
+                        true,
+                        web,
+                    )
                     .on_click(move |_, window, cx| {
                         if web {
                             cx.open_url(&url);
@@ -774,7 +814,7 @@ fn server_card(
                         }
                     })
                     .test_support(),
-            );
+                );
             let _ = opened;
         }
         _ => {

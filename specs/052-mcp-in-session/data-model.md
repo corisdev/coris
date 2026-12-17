@@ -40,19 +40,19 @@ String` gives the text; every action but `Read` is followed by a `Read`.
 
 ## PendingSignIn (in `coris_ui`, per session)
 
-`server`, `started: Instant`, `state: Asking | Waiting { url, elicitation } | Done | Cancelled |
-TimedOut`.
+`server`, `started` (Unix ms), `state: Asking | Waiting { request, url } | Refused { url }`; the
+sign-in ends by being removed.
 
 ```text
-Asking ─link request “Authenticate with MCP server <server>”→ Waiting (page opened)
-Waiting ─link_done→ Read → Connected → Done (notice “Signed in to <server> · N tools ready”)
-Waiting ─Cancel→ decline → Cancelled (row: Needs sign-in)
-Asking|Waiting ─10 min→ TimedOut (decline if a request is open)
+Asking ─link request “Authenticate with MCP server <server>”→ Waiting (accepted, page opened)
+Asking ─same request, not http(s)→ Refused (declined; address shown, not opened)
+Waiting ─link_done→ removed, Read (notice “Signed in to <server> · N tools ready”)
+Asking|Waiting ─Cancel or 10 min→ removed (row: Needs sign-in; an accepted link cannot be declined)
 ```
 
 ## McpNotice (session event)
 
-`servers: Vec<String>`, `status: LiveStatus`, `text: String` (the adapter's text, the error), from a
+`servers: Vec<String>`, `status: LiveStatus`, `error: Option<String>` (what the adapter said after “Its tools are unavailable in this session.”), from a
 chunk whose `_meta.claudeCode.kind` is `mcpServerStatus`. Two or more servers with one error are
 one notice (the adapter groups them already).
 

@@ -449,6 +449,27 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   matching `toolName` or the title forms `mcp__<server>__<tool>`,
   `<server>/<tool>`, `<server>.<tool>` and `<server>: <tool>` (research R3).
   Add server is a mode of the palette, as Clone Repository is.
+  - **In a session (`052`).** `/mcp` opens a popover over the composer
+    (`mcp_popover.rs`, state in `SessionView.mcp`). Claude Code loads
+    `<folder>/.mcp.json` and its own settings itself; Coris never reads,
+    writes or approves them and never sees their tokens. The status comes
+    from the agent: `mcp()` always asks the adapter for the raw
+    `system/init` message (`_meta.claudeCode.emitRawSDKMessages`), which
+    arrives as `_claude/sdkMessage` at the start of each turn and becomes
+    `SessionEvent::McpInit` (servers, status, source, tools), and from a
+    hidden `/mcp` (the hidden-command path of `040`, zero model tokens)
+    whose Markdown gives the errors. Reconnect, Turn off and Turn on for
+    this session are hidden `/mcp reconnect|disable|enable <name>`, run
+    after a turn when one is live. Their titles are dropped
+    (`hidden_only`) so a session is never named "/mcp". Sign-in is the
+    adapter's URL elicitation "Authenticate with MCP server <name>":
+    with the popover waiting (`PendingSignIn`) the request is accepted
+    and opened at once and not drawn as a card; unrequested, it is the
+    usual link card with sign-in texts. `elicitation/complete` reads the
+    servers again. A failure the adapter reports in an agent message
+    (`_meta.claudeCode.kind = mcpServerStatus`) is `SessionEvent::McpNotice`,
+    not conversation text. An agent without `/mcp` lists what Coris
+    passed, with no status. Parsing lives in `coris_agent::mcp::session`.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only. The one exception
   (constitution 1.1.0) is an MCP server's secret, allowed only in the OS
