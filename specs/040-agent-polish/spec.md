@@ -203,7 +203,9 @@ usually without the prompt cache. The user sees that before typing.
    Coris starts, a session in the Done group, or one whose agent was stopped by the idle stop),
    **And** its last context size is known, **Then** centered, muted text in the chat above the
    composer reads, for example: "Continuing this session sends about 84k tokens of earlier
-   context (42% of the window) again, likely without the cache." When the agent has reported a cost for this session, a
+   context (42% of the window) again, likely without the cache." While the session's prompt
+   cache clock (`027` US10) is still warm, the end reads "again, likely from the cache (warm for
+   about 28 min)." instead. When the agent has reported a cost for this session, a
    second line says what it has cost so far ("So far this session cost $0.84."); no cost is
    ever computed from a price list.
 2. **Given** the last context size is unknown, **Then** no notice is shown.

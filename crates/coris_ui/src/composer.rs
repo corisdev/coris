@@ -404,7 +404,10 @@ pub fn reopen_notice(info: &SessionInfo) -> Option<impl IntoElement + use<>> {
         return None;
     }
     let notice = coris_agent::reopen_notice(&info.usage)?;
-    let (first, second) = notice.lines();
+    let (first, second) = notice.lines(coris_agent::session_cache_clock(
+        info,
+        coris_agent::now_millis(),
+    ));
     Some(
         div()
             .id("reopen-notice")

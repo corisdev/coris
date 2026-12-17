@@ -290,10 +290,18 @@ impl ReopenNotice {
     }
 
     /// The two lines of the notice; the second only with a reported cost.
-    pub fn lines(&self) -> (String, Option<String>) {
+    /// While the session's `cache` clock is warm the context likely comes
+    /// from the cache, so the first line says so instead.
+    pub fn lines(&self, cache: Option<CacheClock>) -> (String, Option<String>) {
+        let cache = match cache {
+            Some(clock @ CacheClock::Warm { .. }) => {
+                format!("likely from the cache ({})", clock.label())
+            }
+            _ => "likely without the cache".into(),
+        };
         (
             format!(
-                "Continuing this session sends about {} tokens of earlier context ({}% of the window) again, likely without the cache.",
+                "Continuing this session sends about {} tokens of earlier context ({}% of the window) again, {cache}.",
                 self.tokens_text(),
                 self.percent
             ),
@@ -919,17 +927,30 @@ mod tests {
         assert_eq!(reopen_notice(&usage(Some((5, 0)), None)), None);
         let n = reopen_notice(&usage(Some((84_200, 200_000)), None)).unwrap();
         assert_eq!((n.tokens, n.percent), (84_200, 42));
-        let (first, second) = n.lines();
+        let (first, second) = n.lines(None);
         assert!(first.contains("about 84k tokens") && first.contains("(42% of the window)"));
+        assert!(first.ends_with("again, likely without the cache."));
         assert_eq!(second, None);
+        assert!(
+            n.lines(Some(CacheClock::Expired))
+                .0
+                .ends_with("again, likely without the cache.")
+        );
+        assert!(
+            n.lines(Some(CacheClock::Warm {
+                left_ms: 28 * 60_000 + 30_000
+            }))
+            .0
+            .ends_with("again, likely from the cache (warm for about 28 min).")
+        );
         let (_, second) = reopen_notice(&usage(Some((900, 1000)), Some("$0.84")))
             .unwrap()
-            .lines();
+            .lines(None);
         assert_eq!(second.as_deref(), Some("So far this session cost $0.84."));
         assert!(
             reopen_notice(&usage(Some((900, 1000)), None))
                 .unwrap()
-                .lines()
+                .lines(None)
                 .0
                 .contains("about 900 tokens")
         );
