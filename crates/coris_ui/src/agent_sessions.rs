@@ -8470,6 +8470,8 @@ pub(crate) mod window_tests {
             text.contains("about 84k tokens") && text.contains("42%"),
             "{text}"
         );
+        // The fake agent keeps no cache window, so no clock says it is warm.
+        assert!(text.ends_with("likely without the cache."), "{text}");
         send(cx, &o, &id, "go");
         wait_until(cx, "the notice to go", |cx| {
             !present(cx, o.window, "reopen-notice")
