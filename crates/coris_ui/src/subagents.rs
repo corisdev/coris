@@ -601,9 +601,19 @@ pub(crate) fn block(
                 .child(header)
                 .children(body),
         );
+    // Folded, it is three lines of one paragraph: the clamp counts wrapped
+    // lines, not the text's own. Open, it is all of it. A click on it folds
+    // and opens it with the block.
+    let (returned_sid, returned_id) = (sid.clone(), agent.id.clone());
     let returned = agent.returned.as_ref().filter(|_| !live).map(|text| {
+        let text = if agent.open {
+            text.trim().to_owned()
+        } else {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
         div()
             .id(eid("subagent-returned", ix))
+            .cursor_pointer()
             .ml(size(theme::SUBAGENT_RETURNED_INSET))
             .mt(size(theme::SPACE_4))
             .py(size(theme::SPACE_6))
@@ -612,8 +622,13 @@ pub(crate) fn block(
             .border_color(color(theme::SELECTED))
             .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
             .text_color(color(theme::MUTED))
-            .line_clamp(3)
-            .child(format!("Returned: \u{201c}{}\u{201d}", text.trim()))
+            .when(!agent.open, |d| d.text_ellipsis().line_clamp(3))
+            .child(format!("Returned: \u{201c}{text}\u{201d}"))
+            .on_click(act(shell, move |this, _, cx| {
+                this.agents.update(cx, |a, cx| {
+                    a.toggle_subagent(&returned_sid, &returned_id, cx)
+                });
+            }))
             .test_support()
     });
     div()

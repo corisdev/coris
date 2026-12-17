@@ -7575,7 +7575,7 @@ pub(crate) mod window_tests {
                 Step::child("c1", "Find every caller", "Explore", running()),
                 Step::child("c2", "List the tests", "Explore", running()),
                 Step::tool("r1", ToolKind::Read, "Read a.rs", ToolStatus::Completed).on("c2"),
-                Step::message("c2", "main", "3 test files"),
+                Step::message("c2", "main", "3 test files\n\na.rs\nb.rs\nc.rs\nd.rs\ne.rs"),
                 Step::child("c2", "List the tests", "Explore", ended()),
                 Step::WaitCancel,
             ],
@@ -7610,6 +7610,19 @@ pub(crate) mod window_tests {
             &format!("subagent-returned-{second}")
         ));
         assert!(!present(cx, o.window, &format!("subagent-steps-{second}")));
+        // What it returned is three lines folded, all of it open.
+        let returned = format!("subagent-returned-{second}");
+        let height = |cx: &mut TestAppContext| {
+            let id = returned.clone();
+            with(cx, o.window, |w, _| w.find(id).bounds().size.height)
+        };
+        let folded = height(cx);
+        click(cx, o.window, &returned);
+        assert!(present(cx, o.window, &format!("subagent-steps-{second}")));
+        assert!(height(cx) > folded);
+        click(cx, o.window, &returned);
+        assert!(!present(cx, o.window, &format!("subagent-steps-{second}")));
+        assert_eq!(height(cx), folded);
         assert!(!present(cx, o.window, &format!("subagent-stop-{second}")));
         assert!(present(cx, o.window, &format!("subagent-stop-{first}")));
         assert_eq!(
