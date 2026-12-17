@@ -730,7 +730,7 @@ pub(crate) fn render_menu(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyE
                             cx.notify();
                         }))
                     } else {
-                        this.opacity(theme::DISABLED_OPACITY)
+                        this.opacity(theme::DISABLED_OPACITY).cursor_default()
                     }
                 })
                 .test_support(),

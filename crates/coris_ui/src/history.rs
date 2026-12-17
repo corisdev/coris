@@ -402,6 +402,7 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                         div()
                             .id(ElementId::Name(format!("history-unarchive-{index}").into()))
                             .aria_label("Unarchive")
+                            .cursor_pointer()
                             .text_size(size(theme::TEXT_SM))
                             .text_color(color(theme::PRIMARY))
                             .child("Unarchive")

@@ -908,6 +908,7 @@ impl RebaseScreen {
             .border_b_1()
             .border_color(color(theme::PANEL))
             .whitespace_nowrap()
+            .cursor_pointer()
             .when(selected, |r| r.bg(color(theme::SELECTED)))
             .child(lane(true))
             .child(dot)

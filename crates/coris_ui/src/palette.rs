@@ -1315,6 +1315,7 @@ impl Palette {
                 .items_center()
                 .justify_center()
                 .rounded(size(theme::RADIUS_CHIP))
+                .cursor_pointer()
                 .opacity(if highlighted { 1. } else { 0. })
                 .group_hover(group, |style| style.opacity(1.))
                 .hover(|style| style.bg(color(theme::SELECTED)))
