@@ -891,7 +891,9 @@ fn two_line(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     row(id, checked)
         .py(size(theme::SPACE_6))
-        .when(!enabled, |r| r.opacity(theme::DISABLED_OPACITY))
+        .when(!enabled, |r| {
+            r.opacity(theme::DISABLED_OPACITY).cursor_default()
+        })
         .child(
             div()
                 .flex()
@@ -1109,7 +1111,9 @@ impl NewSession {
                         ElementId::Name(format!("draft-agent-{}", card.id).into()),
                         self.agent.as_ref() == Some(&card.id),
                     )
-                    .when(!card.found, |r| r.text_color(color(theme::SUBTLE)))
+                    .when(!card.found, |r| {
+                        r.text_color(color(theme::SUBTLE)).cursor_default()
+                    })
                     .child(div().flex_1().child(card.name.clone()))
                     .child(
                         div()

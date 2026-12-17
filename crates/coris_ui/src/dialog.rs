@@ -170,6 +170,7 @@ pub fn destructive(d: Destructive, window: &mut Window, cx: &mut App) {
                         .disabled(!matches)
                         .when(!matches, |this| {
                             this.opacity(theme::DIALOG_DISABLED_OPACITY)
+                                .cursor_default()
                         })
                         .on_click(move |_: &ClickEvent, window, cx| {
                             close(window, cx);
@@ -1255,6 +1256,7 @@ pub fn add_tag(d: AddTag, window: &mut Window, cx: &mut App) {
                 confirm_focus.clone(),
                 button("dialog-confirm", "Add Tag".into(), theme::PRIMARY)
                     .disabled(!valid)
+                    .when(!valid, |this| this.cursor_default())
                     .on_click(move |_: &ClickEvent, window, cx| {
                         add(window, cx);
                     }),
@@ -1359,6 +1361,7 @@ pub fn rename_branch(d: RenameBranch, window: &mut Window, cx: &mut App) {
                 confirm_focus.clone(),
                 button("dialog-confirm", "Rename".into(), theme::PRIMARY)
                     .disabled(!usable(&text))
+                    .when(!usable(&text), |this| this.cursor_default())
                     .on_click(move |_: &ClickEvent, window, cx| {
                         click(window, cx);
                     }),
@@ -1509,6 +1512,7 @@ pub fn remote_form(d: RemoteForm, window: &mut Window, cx: &mut App) {
                 confirm_focus.clone(),
                 button("dialog-confirm", confirm.clone(), theme::PRIMARY)
                     .disabled(!valid)
+                    .when(!valid, |this| this.cursor_default())
                     .on_click(move |_: &ClickEvent, window, cx| {
                         click(window, cx);
                     }),
@@ -2019,6 +2023,7 @@ fn cancel_button(label: &'static str, focus: &FocusHandle) -> (FocusHandle, Butt
 fn button(id: &'static str, label: SharedString, fill: u32) -> Button {
     Button::new(id)
         .label(label)
+        .cursor_pointer()
         .h(size(theme::CONTROL_HEIGHT))
         .px(size(theme::SPACE_12))
         .rounded(size(theme::RADIUS_BUTTON))
