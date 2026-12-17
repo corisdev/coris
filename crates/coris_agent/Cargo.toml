@@ -7,7 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# The scripted fake agent (`testing`) and the `coris-fake-agent` binary.
+# The scripted fake agent (`testing`), the `coris-fake-agent` binary and
+# the `coris-fake-mcp-server` binary (`051`).
 test-support = []
 
 [dependencies]
@@ -30,8 +31,17 @@ name = "coris-fake-agent"
 path = "src/bin/coris-fake-agent.rs"
 required-features = ["test-support"]
 
+[[bin]]
+name = "coris-fake-mcp-server"
+path = "src/bin/coris-fake-mcp-server.rs"
+required-features = ["test-support"]
+
 [[test]]
 name = "process"
+required-features = ["test-support"]
+
+[[test]]
+name = "mcp_probe"
 required-features = ["test-support"]
 
 [lints]

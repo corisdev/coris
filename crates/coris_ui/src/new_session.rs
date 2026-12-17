@@ -1469,6 +1469,38 @@ impl Render for NewSession {
                     .child(self.summary(cx))
                     .test_support(),
             );
+        // The MCP servers the session will get (`051` US5.4).
+        let servers = match (folder.as_ref(), self.shell.upgrade()) {
+            (Some(folder), Some(shell)) => shell.read(cx).mcp_chips(&folder.root, cx),
+            _ => Vec::new(),
+        };
+        if !servers.is_empty() {
+            notes = notes.child(
+                div()
+                    .id("new-session-mcp")
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_center()
+                    .gap(size(theme::SPACE_4))
+                    .text_color(color(theme::MUTED))
+                    .child("MCP")
+                    .children(servers.into_iter().enumerate().map(|(i, (name, folder))| {
+                        let label = match folder {
+                            Some(folder) => format!("{name} ({folder})"),
+                            None => name,
+                        };
+                        chip()
+                            .id(gpui_kit::SharedString::from(format!("new-session-mcp-{i}")))
+                            .gap(size(theme::SPACE_4))
+                            .child(icon(IconName::Server, theme::ICON_SIZE_SMALL, theme::MUTED))
+                            .child(label.clone())
+                            .aria_label(label)
+                            .test_support()
+                    }))
+                    .test_support(),
+            );
+        }
         if self.place == Where::Folder && folder.as_ref().is_some_and(|f| f.shared) {
             notes = notes.child(
                 div()

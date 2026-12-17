@@ -490,6 +490,12 @@ pub struct AgentSessions {
     /// What each workspace folder's sessions are decided with (`015` R2);
     /// a folder missing here asks for everything.
     policies: BTreeMap<PathBuf, Policy>,
+    /// The MCP servers each workspace folder's sessions get (`051`); a
+    /// folder missing here gets none.
+    mcp: BTreeMap<PathBuf, coris_agent::mcp::McpLaunch>,
+    /// The server lists whose "Servers changed" bar was dismissed, by
+    /// session (`051` US7.2).
+    mcp_dismissed: HashMap<SessionId, Vec<coris_agent::mcp::SessionServer>>,
     /// Open side chats by their main session (`029` R2): never in
     /// `sessions`, so the sidebar, counts and saving do not see them.
     side: HashMap<SessionId, SideChat>,
@@ -531,6 +537,8 @@ impl AgentSessions {
             removed: Vec::new(),
             listed: BTreeMap::new(),
             policies: BTreeMap::new(),
+            mcp: BTreeMap::new(),
+            mcp_dismissed: HashMap::new(),
             side: HashMap::new(),
             hidden_forks: BTreeSet::new(),
             resolvers: HashMap::new(),
@@ -594,6 +602,93 @@ impl AgentSessions {
         for session in &self.sessions {
             self.send_policy(&session.info);
         }
+    }
+
+    /// Replaces the servers each folder's sessions get; open sessions keep
+    /// theirs and show the difference (`051` US7).
+    pub fn set_mcp_launches(&mut self, launches: BTreeMap<PathBuf, coris_agent::mcp::McpLaunch>) {
+        self.mcp = launches;
+    }
+
+    /// The servers a new session in `folder` gets.
+    pub fn mcp_launch(&self, folder: &Path) -> Option<&coris_agent::mcp::McpLaunch> {
+        self.mcp.get(folder)
+    }
+
+    /// The login environment agents and MCP servers start with.
+    pub fn env(&self) -> &[(OsString, OsString)] {
+        &self.env
+    }
+
+    /// How commands are found on the login `PATH`.
+    pub fn command_lookup(&self) -> CommandLookup {
+        CommandLookup::new(&self.env, self.agents_dir.clone())
+    }
+
+    /// Hands the session its folder's servers before it is opened, and
+    /// records them with it (`051` FR-007).
+    fn send_mcp(&mut self, id: &SessionId) {
+        let Some(folder) = self.session(id).map(|s| s.info.folder.clone()) else {
+            return;
+        };
+        let launch = self.mcp.get(&folder).cloned().unwrap_or_default();
+        let Some(process) = self.process_of(id) else {
+            return;
+        };
+        process.set_mcp(id, launch.clone());
+        self.mcp_dismissed.remove(id);
+        if let Some(session) = self.session_mut(id) {
+            session.info.mcp = launch.record;
+        }
+    }
+
+    /// The agents that said, in a session of this window, that they accept
+    /// MCP servers over HTTP and over SSE (`051` US2.5).
+    pub fn mcp_remote_agents(&self) -> (Vec<String>, Vec<String>) {
+        let (mut http, mut sse) = (Vec::new(), Vec::new());
+        for s in &self.sessions {
+            let name = &s.info.agent_name;
+            if s.info.caps.mcp_http && !http.contains(name) {
+                http.push(name.clone());
+            }
+            if s.info.caps.mcp_sse && !sse.contains(name) {
+                sse.push(name.clone());
+            }
+        }
+        (http, sse)
+    }
+
+    /// How the servers of the session's folder differ from those it started
+    /// with, unless dismissed for that list (`051` US7).
+    pub fn servers_changed(&self, id: &SessionId) -> Option<coris_agent::mcp::ServersChanged> {
+        let session = self.session(id)?;
+        // A stopped session gets the current list when it reconnects.
+        if session.info.run_mode != RunMode::Chat
+            || session.info.read_only
+            || !session.info.connected
+        {
+            return None;
+        }
+        let now = self.mcp.get(&session.info.folder)?.record.as_slice();
+        if self.mcp_dismissed.get(id).is_some_and(|d| d == now) {
+            return None;
+        }
+        let diff = coris_agent::mcp::servers_changed(&session.info.mcp, now);
+        (!diff.is_empty()).then_some(diff)
+    }
+
+    /// × on the bar: hidden until the list changes again.
+    pub fn dismiss_servers_changed(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(folder) = self.session(id).map(|s| s.info.folder.clone()) else {
+            return;
+        };
+        let now = self
+            .mcp
+            .get(&folder)
+            .map(|l| l.record.clone())
+            .unwrap_or_default();
+        self.mcp_dismissed.insert(id.clone(), now);
+        cx.notify();
     }
 
     fn send_policy(&self, info: &SessionInfo) {
@@ -761,6 +856,7 @@ impl AgentSessions {
             done: false,
             queue: Default::default(),
             caps: Default::default(),
+            mcp: Vec::new(),
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -775,6 +871,7 @@ impl AgentSessions {
             .push(SessionView::new(info, Vec::new(), composer));
         self.selected = Some(id.clone());
         if start.run_mode == RunMode::Chat {
+            self.send_mcp(&id);
             let process = &self.processes[&entry.definition.id].0;
             process.open(id.clone(), start.workdir.dir().to_path_buf(), None);
             if let Some(session) = self.session(&id) {
@@ -835,6 +932,7 @@ impl AgentSessions {
         info.changes = Default::default();
         self.sessions.push(SessionView::new(info, before, composer));
         self.selected = Some(id.clone());
+        self.send_mcp(&id);
         self.processes[&agent]
             .0
             .fork(source, id.clone(), cursor, workdir);
@@ -1521,6 +1619,7 @@ impl AgentSessions {
             let turn = session.turn;
             // A session Coris has no copy of shows the agent's replay.
             let replay = session.conversation.entries().is_empty();
+            self.send_mcp(id);
             self.processes[&agent]
                 .0
                 .open_after(id.clone(), dir, resume, turn, replay);
@@ -1627,6 +1726,7 @@ impl AgentSessions {
             done: false,
             queue: Default::default(),
             caps: Default::default(),
+            mcp: Vec::new(),
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -2129,6 +2229,9 @@ impl AgentSessions {
         self.dirty.insert(copy_id.clone());
         self.sessions.push(view);
         let connected = self.session(id).is_some_and(|s| s.info.connected);
+        if connected {
+            self.send_mcp(id);
+        }
         if connected && let Some(process) = self.process_of(id) {
             process.clear(id);
         }
@@ -4353,6 +4456,78 @@ pub(crate) mod window_tests {
         let agents = agents(cx, &o);
         let title = cx.update(|cx| agents.read(cx).session(&id).unwrap().info.title.clone());
         assert_eq!(title, "New session");
+    }
+
+    /// Trusts every MCP server of the page, as Trust and start does.
+    fn trust_all_mcp(cx: &mut TestAppContext, o: &Opened) {
+        o.shell.update(cx, |shell, cx| {
+            for row in shell.mcp_rows() {
+                shell.state.trust_mcp(&row.key, 0).unwrap();
+            }
+            shell.refresh_mcp(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn set_user_mcp(cx: &mut TestAppContext, o: &Opened, servers: serde_json::Value) {
+        o.shell.update(cx, |shell, cx| {
+            shell
+                .settings
+                .write(coris_settings::Scope::User, "mcp.servers", servers)
+                .unwrap();
+            shell.apply_settings_change(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn new_session_shows_the_trusted_mcp_servers(cx: &mut TestAppContext) {
+        let servers = r#""mcp": { "servers": [{ "name": "files", "command": "/bin/sh" }] }"#;
+        let o = open_with(cx, Script::new(), servers, |_| {});
+        click(cx, o.window, "new-session");
+        assert!(!present(cx, o.window, "new-session-mcp"), "not trusted yet");
+        trust_all_mcp(cx, &o);
+        assert_eq!(label(cx, o.window, "new-session-mcp-0"), "files");
+    }
+
+    #[gpui_kit::test]
+    fn a_session_shows_servers_changed_until_dismissed_or_reloaded(cx: &mut TestAppContext) {
+        let servers = r#""mcp": { "servers": [{ "name": "files", "command": "/bin/sh" }] }"#;
+        let o = open_with(cx, Script::new(), servers, |_| {});
+        trust_all_mcp(cx, &o);
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let agents = agents(cx, &o);
+        let started = cx.update(|cx| agents.read(cx).session(&id).unwrap().info.mcp.clone());
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].name, "files");
+        assert!(!present(cx, o.window, "servers-changed"));
+
+        set_user_mcp(cx, &o, serde_json::json!([]));
+        assert_eq!(
+            label(cx, o.window, "servers-changed-name-0"),
+            "\u{2212} files"
+        );
+        click(cx, o.window, "servers-changed-dismiss");
+        assert!(!present(cx, o.window, "servers-changed"));
+
+        set_user_mcp(
+            cx,
+            &o,
+            serde_json::json!([{ "name": "notes", "command": "/bin/sh" }]),
+        );
+        trust_all_mcp(cx, &o);
+        assert!(
+            present(cx, o.window, "servers-changed"),
+            "a new list shows again"
+        );
+        assert_eq!(label(cx, o.window, "servers-changed-name-0"), "+ notes");
+        click(cx, o.window, "servers-changed-reload");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "servers-changed"));
+        let now = cx.update(|cx| agents.read(cx).session(&id).unwrap().info.mcp.clone());
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].name, "notes");
     }
 
     pub(crate) fn asking() -> Script {

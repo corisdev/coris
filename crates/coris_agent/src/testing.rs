@@ -21,18 +21,18 @@ use agent_client_protocol::v1::schema::{
     CompleteElicitationNotification, Content, ContentBlock, ContentChunk, Cost,
     CreateElicitationRequest, CurrentModeUpdate, Diff, InitializeRequest, InitializeResponse,
     ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
-    NewSessionRequest, NewSessionResponse, PermissionOption as AcpOption,
-    PermissionOptionKind as AcpOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-    PromptRequest, PromptResponse, QuotaCapabilities, QuotaMeter as AcpMeter, QuotaPool as AcpPool,
-    QuotaStatusRequest, QuotaStatusResponse, QuotaStatusUpdateNotification, ReadTextFileRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
-    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionInfo as AcpSessionInfo, SessionInfoUpdate,
-    SessionListCapabilities, SessionMode, SessionModeState, SessionNotification,
-    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
-    StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall, ToolCallContent,
-    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse,
+    PermissionOption as AcpOption, PermissionOptionKind as AcpOptionKind, Plan, PlanEntry,
+    PlanEntryPriority, PlanEntryStatus, PromptRequest, PromptResponse, QuotaCapabilities,
+    QuotaMeter as AcpMeter, QuotaPool as AcpPool, QuotaStatusRequest, QuotaStatusResponse,
+    QuotaStatusUpdateNotification, ReadTextFileRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
+    SessionInfo as AcpSessionInfo, SessionInfoUpdate, SessionListCapabilities, SessionMode,
+    SessionModeState, SessionNotification, SessionResumeCapabilities, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
+    SetSessionModeResponse, StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall,
+    ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
     ToolKind as AcpToolKind, UnstructuredCommandInput, Usage, UsageUpdate, WriteTextFileRequest,
 };
 use agent_client_protocol::v1::schema::{
@@ -283,6 +283,24 @@ impl Step {
         }
     }
 
+    /// A permission for a tool that is not a command, such as an MCP tool,
+    /// titled `title`, with the options of [`Step::ask_command`].
+    pub fn ask_titled(tool_call: &str, title: &str) -> Step {
+        let mut step = Step::ask_command(tool_call, title);
+        if let Step::AskPermission {
+            title: t,
+            kind,
+            command,
+            ..
+        } = &mut step
+        {
+            *t = title.into();
+            *kind = ToolKind::Other;
+            *command = None;
+        }
+        step
+    }
+
     /// A command permission with the usual three options: `allow`,
     /// `always` and `deny`.
     pub fn ask_command(tool_call: &str, command: &str) -> Step {
@@ -467,6 +485,11 @@ pub struct Script {
     /// `fork` when `fork` is set.
     #[serde(default)]
     pub cursors: bool,
+    /// Announces MCP over HTTP and over SSE in `mcpCapabilities`.
+    #[serde(default)]
+    pub mcp_http: bool,
+    #[serde(default)]
+    pub mcp_sse: bool,
     #[serde(skip)]
     log: Arc<Mutex<Vec<String>>>,
 }
@@ -581,6 +604,18 @@ impl Script {
 
     fn record(&self, call: String) {
         self.log.lock().expect("script log").push(call);
+    }
+
+    /// Records the MCP servers and `_meta` a session request carried, as
+    /// `mcp:<method>:{"servers":…,"meta":…}`.
+    fn record_mcp(
+        &self,
+        method: &str,
+        servers: &[McpServer],
+        meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) {
+        let json = serde_json::json!({ "servers": servers, "meta": meta });
+        self.record(format!("mcp:{method}:{json}"));
     }
 
     fn steps(&self, prompt: &str) -> Vec<Step> {
@@ -979,7 +1014,12 @@ async fn run_fake(
                             .image(f1.script.image)
                             .embedded_context(f1.script.embedded),
                     )
-                    .session_capabilities(session);
+                    .session_capabilities(session)
+                    .mcp_capabilities(
+                        McpCapabilities::new()
+                            .http(f1.script.mcp_http)
+                            .sse(f1.script.mcp_sse),
+                    );
                 if f1.script.quota.is_some() {
                     capabilities = capabilities.quota(QuotaCapabilities::new());
                 }
@@ -1007,8 +1047,9 @@ async fn run_fake(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_r: NewSessionRequest, responder, cx| {
+            async move |r: NewSessionRequest, responder, cx| {
                 f3.script.record("session/new".into());
+                f3.script.record_mcp("new", &r.mcp_servers, r.meta.as_ref());
                 if f3.script.login && !*f3.authenticated.lock().expect("auth lock") {
                     return responder.respond_with_error(
                         agent_client_protocol::Error::auth_required().data("Log in to Fake first"),
@@ -1042,6 +1083,7 @@ async fn run_fake(
             async move |r: LoadSessionRequest, responder, cx| {
                 let id = r.session_id.0.to_string();
                 f4.script.record(format!("session/load:{id}"));
+                f4.script.record_mcp("load", &r.mcp_servers, r.meta.as_ref());
                 if !f4.script.load {
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }
@@ -1066,6 +1108,7 @@ async fn run_fake(
         .on_receive_request(
             async move |r: ResumeSessionRequest, responder, _cx| {
                 f5.script.record(format!("session/resume:{}", r.session_id.0));
+                f5.script.record_mcp("resume", &r.mcp_servers, r.meta.as_ref());
                 if !f5.script.resume {
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }
@@ -1198,6 +1241,7 @@ async fn run_fake(
             async move |r: ForkSessionRequest, responder, _cx| {
                 let cursor = r.cursor_id.as_ref().map(|c| c.0.to_string()).unwrap_or_default();
                 f11.script.record(format!("session/fork:{}:{cursor}", r.session_id.0));
+                f11.script.record_mcp("fork", &r.mcp_servers, r.meta.as_ref());
                 if !f11.script.fork {
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }

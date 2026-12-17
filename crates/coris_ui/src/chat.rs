@@ -1433,6 +1433,7 @@ fn chat_view(
                 .children(composer::queue(&info, &composer, cx))
                 .children(composer::reopen_notice(&info))
                 .children(composer::context_notice(&info, cx))
+                .children(servers_notice(&agents, &info.id, cx))
                 .child(composer::render(
                     &info,
                     &composer,
@@ -1974,6 +1975,84 @@ fn status_line(since: std::time::Instant, compacting: bool, calls: usize) -> Any
         .justify_center()
         .child(line)
         .into_any_element()
+}
+
+/// "Servers changed" above the composer (`051` US7): what was added and
+/// removed since the session started, Reload session and ×.
+fn servers_notice(
+    agents: &Entity<AgentSessions>,
+    id: &SessionId,
+    cx: &mut Context<Shell>,
+) -> Option<impl IntoElement + use<>> {
+    let changed = agents.read(cx).servers_changed(id)?;
+    let added = changed
+        .added
+        .into_iter()
+        .map(|n| (format!("+ {n}"), theme::SUCCESS));
+    let removed = changed
+        .removed
+        .into_iter()
+        .map(|n| (format!("\u{2212} {n}"), theme::DANGER));
+    let edited = changed
+        .changed
+        .into_iter()
+        .map(|n| (format!("~ {n}"), theme::WARNING));
+    let (reload, dismiss) = (id.clone(), id.clone());
+    Some(
+        div()
+            .id("servers-changed")
+            .mx(size(theme::SPACE_12))
+            .mb(size(theme::SPACE_6))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::MUTED))
+            .child("Servers changed:")
+            .children(
+                added
+                    .chain(removed)
+                    .chain(edited)
+                    .enumerate()
+                    .map(|(i, (text, tint))| {
+                        div()
+                            .id(eid("servers-changed-name", i))
+                            .font_family(Fonts::mono(cx))
+                            .text_color(color(tint))
+                            .child(text.clone())
+                            .aria_label(text)
+                            .test_support()
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                link("servers-changed-reload".into(), "Reload session")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let result = this
+                            .agents
+                            .update(cx, |a, cx| a.reconnect(&reload, true, cx));
+                        if let Err(e) = result {
+                            this.notices.push(e);
+                        }
+                        cx.notify();
+                    }))
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("servers-changed-dismiss")
+                    .cursor_pointer()
+                    .aria_label("Dismiss")
+                    .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.agents
+                            .update(cx, |a, cx| a.dismiss_servers_changed(&dismiss, cx))
+                    }))
+                    .test_support(),
+            )
+            .test_support(),
+    )
 }
 
 fn notice_box(id: &'static str, border: u32) -> Stateful<Div> {

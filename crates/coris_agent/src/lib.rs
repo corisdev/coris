@@ -17,6 +17,7 @@ pub mod compose;
 mod conversation;
 mod driver;
 pub mod lists;
+pub mod mcp;
 pub mod permissions;
 mod process;
 pub mod question;
@@ -572,6 +573,10 @@ pub struct SessionInfo {
     /// What the agent offers; known once the session is open.
     #[serde(skip)]
     pub caps: AgentCaps,
+    /// The MCP servers the session started with (`051`), to tell when the
+    /// settings changed since.
+    #[serde(default)]
+    pub mcp: Vec<mcp::SessionServer>,
 }
 
 /// What the agent behind a session offers, from `initialize`.
@@ -586,6 +591,9 @@ pub struct AgentCaps {
     pub delete: bool,
     /// The steering extension.
     pub steering: bool,
+    /// MCP servers over HTTP and over SSE (`051`).
+    pub mcp_http: bool,
+    pub mcp_sse: bool,
 }
 
 /// A command the agent offers in a session with `available_commands_update`:
@@ -998,6 +1006,7 @@ mod tests {
             done: false,
             queue: Default::default(),
             caps: Default::default(),
+            mcp: Vec::new(),
         }
     }
 
@@ -1133,6 +1142,7 @@ mod tests {
             done: false,
             queue: Default::default(),
             caps: Default::default(),
+            mcp: Vec::new(),
         };
         let gone = dir.path().join("gone");
         let sessions = [

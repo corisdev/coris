@@ -210,6 +210,7 @@ impl Shell {
         let policies = self.permission_policies();
         self.agents
             .update(cx, |agents, _| agents.set_policies(policies));
+        self.refresh_mcp(cx);
     }
 
     /// Saves a folder's trust in the user's data, never in the folder

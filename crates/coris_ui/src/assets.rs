@@ -51,7 +51,9 @@ gpui_kit::assets::icon_assets!(
         Wrench,
         Clock,
         OctagonAlert,
-        CircleQuestionMark
+        CircleQuestionMark,
+        Server,
+        RotateCw
     ]
 );
 

@@ -2735,3 +2735,175 @@ fn children_replayed_unseen_still_find_their_root() {
         Some("c1")
     );
 }
+
+/// Three servers, one over each transport, with a turned-off tool (`051`).
+fn mcp_launch() -> crate::mcp::McpLaunch {
+    use crate::mcp::{Launch, LaunchServer, McpLaunch};
+    McpLaunch {
+        servers: vec![
+            LaunchServer {
+                name: "github".into(),
+                launch: Launch::Stdio {
+                    command: "/usr/bin/gh-mcp".into(),
+                    args: vec!["serve".into()],
+                    env: vec![("GH_HOST".into(), "github.com".into())],
+                },
+            },
+            LaunchServer {
+                name: "docs".into(),
+                launch: Launch::Http {
+                    url: "https://docs.example/mcp".into(),
+                    headers: vec![],
+                },
+            },
+            LaunchServer {
+                name: "old".into(),
+                launch: Launch::Sse {
+                    url: "https://old.example/sse".into(),
+                    headers: vec![],
+                },
+            },
+        ],
+        tools_off: vec![("github".into(), "delete_repo".into())],
+        ..McpLaunch::default()
+    }
+}
+
+/// The servers and `_meta` the fake recorded for `method`.
+fn mcp_sent(script: &Script, method: &str) -> serde_json::Value {
+    let prefix = format!("mcp:{method}:");
+    let calls = script.calls();
+    let call = calls
+        .iter()
+        .rfind(|c| c.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no {prefix}; {calls:#?}"));
+    serde_json::from_str(&call[prefix.len()..]).unwrap()
+}
+
+fn server_names(sent: &serde_json::Value) -> Vec<String> {
+    sent["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn mcp_servers_go_with_new_fork_and_clear_without_what_the_agent_lacks() {
+    let tmp = dir();
+    let mut script = forking();
+    script.mcp_http = true;
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = SessionId::new();
+    h.process.set_mcp(&id, mcp_launch());
+    h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+    h.until_state(&id, SessionState::Idle);
+    assert!(h.seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::Session { event: SessionEvent::Caps(c), .. } if c.mcp_http && !c.mcp_sse
+    )));
+
+    let new = mcp_sent(&log, "new");
+    // No SSE: the agent does not announce it.
+    assert_eq!(server_names(&new), ["github", "docs"]);
+    assert_eq!(new["servers"][0]["command"], "/usr/bin/gh-mcp");
+    assert_eq!(new["servers"][0]["env"][0]["name"], "GH_HOST");
+    assert_eq!(new["servers"][1]["type"], "http");
+    assert_eq!(
+        new["meta"]["claudeCode"]["options"]["disallowedTools"],
+        serde_json::json!(["mcp__github__delete_repo"])
+    );
+
+    // A fork without its own passes its source's.
+    let fork = side(&mut h, &id, tmp.path(), None);
+    assert_eq!(server_names(&mcp_sent(&log, "fork")), ["github", "docs"]);
+    h.process.close(&fork);
+
+    h.process.clear(&id);
+    h.until_state(&id, SessionState::Idle);
+    let news = log
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("mcp:new:"))
+        .count();
+    assert_eq!(news, 2, "clear opens a new session with the servers");
+    assert_eq!(server_names(&mcp_sent(&log, "new")), ["github", "docs"]);
+}
+
+#[test]
+fn mcp_servers_go_with_load_and_resume_and_none_without_set_mcp() {
+    for load in [true, false] {
+        let mut script = Script::new();
+        script.load = load;
+        script.resume = !load;
+        let tmp = dir();
+        let mut h = Harness::new(script.clone());
+        h.ready();
+        let id = SessionId::new();
+        h.process.set_mcp(&id, mcp_launch());
+        h.process.open(
+            id.clone(),
+            tmp.path().to_path_buf(),
+            Some("fake-old".into()),
+        );
+        h.until_state(&id, SessionState::Idle);
+        let sent = mcp_sent(&script, if load { "load" } else { "resume" });
+        assert_eq!(server_names(&sent), ["github"]);
+
+        let other = h.open(tmp.path());
+        let sent = mcp_sent(&script, "new");
+        assert_eq!(sent["servers"], serde_json::json!([]));
+        assert!(sent["meta"].is_null());
+        h.process.close(&other);
+    }
+}
+
+#[test]
+fn a_turned_off_mcp_tool_is_refused_before_the_policy() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "go",
+        vec![Step::ask_titled("t1", "mcp__github__delete_repo").then_on(
+            Some(PermissionOptionKind::RejectOnce),
+            vec![Step::say("", &["refused"])],
+        )],
+    );
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = SessionId::new();
+    h.process.set_mcp(&id, mcp_launch());
+    h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+    h.until_state(&id, SessionState::Idle);
+    // Even a policy that allows everything does not run it.
+    h.process.set_policy(
+        &id,
+        policy_with(tmp.path(), serde_json::json!({ "mode": "auto" })),
+    );
+    h.turn(&id, "go");
+    let refused: Vec<_> = h
+        .entries(&id)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Permission(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(
+        refused[0].reason.as_deref(),
+        Some(crate::mcp::TOOL_OFF_REASON)
+    );
+    assert!(matches!(
+        refused[0].state,
+        PermissionState::Decided {
+            kind: PermissionOptionKind::RejectOnce,
+            ..
+        }
+    ));
+    assert_eq!(h.agent_text(&id).concat(), "refused");
+    assert!(log.calls().contains(&"permission:RejectOnce".to_owned()));
+}
