@@ -94,6 +94,10 @@ pub enum SessionEvent {
     TurnStarted(u32),
     /// The title the agent gave the session.
     Title(String),
+    /// The MCP servers Claude Code reports at the start of a turn (`052`).
+    McpInit(crate::mcp::session::Init),
+    /// Claude Code says MCP servers failed to start (`052` R5).
+    McpNotice(crate::mcp::session::McpNotice),
     /// The agent took the message just sent: its first update of the turn,
     /// or the prompt's answer (spec Assumptions).
     Accepted,
@@ -900,6 +904,9 @@ struct Session {
     commands: Vec<String>,
     /// A hidden command whose answer is being gathered.
     hidden: Option<HiddenCapture>,
+    /// A hidden command ran and no turn the user asked for has yet: the
+    /// titles the agent derives from it are not the session's (`052` R3).
+    hidden_only: bool,
     /// Context tokens in use as last reported, and the compaction waiting
     /// for the first report after it ended (R9).
     context_used: Option<u64>,
@@ -1373,6 +1380,7 @@ impl Driver {
                 session_tokens: None,
                 commands: Vec::new(),
                 hidden: None,
+                hidden_only: false,
                 context_used: None,
                 compaction_after: None,
                 cost_before: None,
@@ -1638,6 +1646,7 @@ impl Driver {
             return;
         }
         let Some(acp) = acp else { return };
+        session.hidden_only = session.turn == 0;
         session.hidden = Some(HiddenCapture {
             text: String::new(),
             reply,
@@ -1814,6 +1823,7 @@ impl Driver {
         }
         session.remote_turn = None;
         session.turn += 1;
+        session.hidden_only = false;
         session.turn_changes = 0;
         session.prompting = true;
         session.cancel_requested = false;
@@ -2608,7 +2618,25 @@ impl Driver {
             .map_or((false, false), |s| (s.replaying, s.show_replay));
         // A title or the commands count even while history replays unseen.
         let update = match update {
-            AgentUpdate::Title(title) => return self.emit(id, SessionEvent::Title(title)),
+            AgentUpdate::Title(title) => {
+                // What the agent derives from a hidden command, such as
+                // `/mcp`, does not name the session (`052` R3).
+                let derived = self
+                    .sessions
+                    .get(id)
+                    .is_some_and(|s| s.hidden.is_some() || s.hidden_only);
+                if !derived {
+                    self.emit(id, SessionEvent::Title(title));
+                }
+                return;
+            }
+            AgentUpdate::McpInit(init) => return self.emit(id, SessionEvent::McpInit(init)),
+            AgentUpdate::McpNotice(notice) => {
+                if !replaying {
+                    self.emit(id, SessionEvent::McpNotice(notice));
+                }
+                return;
+            }
             AgentUpdate::Commands(c) => {
                 if let Some(session) = self.sessions.get_mut(id) {
                     session.commands = c.iter().map(|c| c.name.clone()).collect();
@@ -2721,7 +2749,10 @@ impl Driver {
                 }
                 self.emit(id, SessionEvent::Usage(usage));
             }
-            AgentUpdate::Title(_) | AgentUpdate::Commands(_) => {}
+            AgentUpdate::Title(_)
+            | AgentUpdate::Commands(_)
+            | AgentUpdate::McpInit(_)
+            | AgentUpdate::McpNotice(_) => {}
         }
         // The agent reports usage when a turn it ran for another client ends.
         if usage_report && !replaying {

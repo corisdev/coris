@@ -33,6 +33,7 @@ mod history;
 mod icons;
 mod image_view;
 mod keymap_view;
+mod mcp_popover;
 mod mcp_view;
 mod mention_menu;
 mod menu_bar;

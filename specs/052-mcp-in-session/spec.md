@@ -8,7 +8,7 @@
 
 **Input**: User description: a folder's `.mcp.json` is read by Claude Code itself, not by Coris. Typing `/mcp` in the composer opens a popover listing the session's servers; a server that needs it can be signed in from there; once signed in, Claude can use its tools in the same session. This is the `052` part of `051`'s split: `/mcp` in the composer, what a running session reports per server, sign-in asked from a session, a server that failed in a session (Reconnect), Reconnect and Turn off for a session.
 
-**Design reference**: `corisdev/coris-design` @ `78be485`. Screens: `Main.dc.html` (the slash menu with “/mcp” typed, the MCP servers popover and its server pages; the same in `Tasks.dc.html` and `Timeline.dc.html`), `McpServers.dc.html` cards 1 “Sign in from a session” and 2 “A server failed to start” (cards 3 and 4 are `051`). Changelog entry “/mcp in the composer” (2026-12-17).
+**Design reference**: `corisdev/coris-design` @ `7c0beff`. Screens: `Main.dc.html` (the slash menu with “/mcp” typed, the MCP servers popover, its server pages and its Add server form; the same in `Tasks.dc.html` and `Timeline.dc.html`), `McpComposer.dc.html` (the six composer states), `McpServers.dc.html` cards 1 “Sign in from a session” and 2 “A server failed to start” (cards 3 and 4 are `051`). Changelog entries “/mcp in the composer” and “MCP panel: add, sign in, reconnect” (2026-12-17).
 
 **Depends on**: `051` (servers passed to sessions, Settings › MCP servers, its Output).
 
@@ -34,19 +34,38 @@ In a Claude Code session in a folder with `.mcp.json`, the user types `/mcp` and
 
 1. **Given** the composer, **When** the user types “/mcp”, **Then** the slash menu above it shows “SLASH COMMANDS” (`/mcp` “Manage MCP servers” with ↵, `/mcp reconnect` “Reconnect servers that are not connected”), “CUSTOMIZE” (“MCP servers” with “Settings › MCP servers: add, browse, tools” and an `arrow-up-right`, opening Settings › MCP servers) and “MCP SERVERS IN THIS SESSION” with a row per server: name (`#d7dae0`) and its status (dot 7 and label, 12.5, muted). Rows are 30 high.
 2. **When** the user picks `/mcp` or presses Enter on it, **Then** the composer text is cleared, nothing is sent to the agent, and the MCP servers popover opens above the composer (520 wide, background `#2c313a`, border `#3e4452`, radius 10).
-3. The popover has the title “MCP servers” (14, semibold), “Add server” (`plus`, opens Add server of `051` US3), × (closes), the field “Filter servers…” (focused, filters by name as the user types), then the servers grouped, each group headed by its name and count (“Workspace (2)”, “User (2)”, “Folder: api (1)”, “Claude Code (1)”). A row holds the name, the status and `chevron-right`; the list scrolls past 330 high. The footer reads “N passed to this session · set when it starts” and “MCP settings”.
+3. The popover has the title “MCP servers” (14, semibold), “Add server” (`plus`, opens the Add server form, US1b), × (closes), the field “Filter servers…” (focused, filters by name as the user types), then the servers grouped, each group headed by its name and count (“Workspace (2)”, “User (2)”, “Folder: api (1)”, “Claude Code (1)”). A row holds the name, the status and `chevron-right`; the list scrolls past 330 high. The footer reads “N passed to this session · set when it starts” and “MCP settings”.
 4. The groups: the levels of `051` for the servers Coris passed (Workspace, User, Folder: <name>), then “Claude Code” for the servers the agent loaded itself (its own settings and the folder's `.mcp.json`).
 5. Picking a server in the slash menu opens the popover at that server's page (US2).
 6. Esc or a click outside closes the popover; Esc on a server page goes back to the list first.
 
+7. Statuses are live, the same in the popover and in the slash menu (dot 7, a 1.5 border of the same color; “open” means a hollow dot):
+
 | Status | Dot | Meaning |
 |---|---|---|
 | Connected | `#98c379` | its tools are available |
-| Connecting… | `#61afef` | the agent is still starting it |
-| Needs sign-in | ring `#e5c07b` | its tools are off until the user signs in |
-| Signing in… | ring `#e5c07b`, hollow | the sign-in page is open (US3) |
+| Connecting… | open, `#d19a66` | the agent is starting it, or reconnecting it (US2.2) |
+| Needs sign-in | `#e5c07b` | its tools are off until the user signs in |
+| Signing in… | open, `#e5c07b` | the sign-in page is open (US3) |
 | Failed | `#e06c75` | it did not start |
 | Off | `#636b78` | turned off in Settings or for this session |
+| Added · reload to use | `#61afef` (label too) | added from the popover; the running session keeps the servers it started with (US1b) |
+
+---
+
+### User Story 1b - Add a server from the popover (Priority: P2)
+
+The user adds a server without leaving the session; it joins new sessions, and this one after a reload.
+
+**Independent Test**: “Add server”, Command, `npx -y docs-search-mcp`, Save to Workspace, “Trust and add”: the entry is in the workspace file, trusted, the popover lists `docs-search` with “Added · reload to use” and its footer reads “docs-search added · reload the session to use it”; the agent received nothing.
+
+**Acceptance Scenarios**:
+
+1. “Add server” replaces the list with a form (‹ “Back to MCP servers”, the title “Add server”, ×): Type, a two-part switch “Command (stdio)” | “HTTP” (26 high; the chosen part `#3e4452` with `#d7dae0`, the other `#9da5b4`) and the link “npm, pip, Docker, registry…” (opens Settings › MCP servers, where `051`'s Add server offers them); Name; Command (mono) or URL; Save to: the places of `051` US3 step 4 (Workspace first, with its file name beside it). Labels are 64 wide, muted, 12.5; fields 28 high.
+2. Under them a note (background `#21252b`, `#9da5b4`, 12.5): for a command “Runs on your computer with your access. Coris asks you to trust a command once, and again if it changes.”; for HTTP “If the server needs sign-in, Coris opens the page in your browser after you add it.”
+3. The footer reads “Joins new sessions; reload this one to use it.” with Cancel (back to the list) and the primary button: “Trust and add” for a command, “Add” for HTTP. That click is the user's consent: the entry is written to the chosen file and trusted (`051` FR-003), with no second dialog, since the form shows the exact command or URL and where it is saved. The name defaults as in `051` (from the command or the host); errors of `051` (empty command or URL, invalid or taken name) show under the fields and nothing is written.
+4. Back in the list, the new server's row reads “Added · reload to use” (`#61afef`) and the footer “<name> added · reload the session to use it”, until the session reloads.
+5. An HTTP server that needs sign-in asks for it when a session starts with it (US4).
 
 ---
 
@@ -65,7 +84,7 @@ The user opens a server and sees what it is and what can be done with it, in the
    - Off in Settings: “Off in Settings, so this session started without it. Turn it on there, then reload the session.”; buttons “Turn on in Settings”, Settings.
    - Off for this session: “Turned off for this session.”; buttons “Turn on for this session”, Settings.
    - From Claude Code: also “Claude Code loads this server from its own settings. Coris shows it and can reconnect or turn it off for this session; edit it in Claude Code.” (for `.mcp.json`: “… from .mcp.json in <folder>. Edit it there.”).
-2. Reconnect asks the agent to reconnect the server; the row reads “Connecting…” then its new status. “Turn off for this session” and “Turn on for this session” ask the agent to disable or enable it; neither writes a settings file.
+2. Reconnect asks the agent to reconnect the server; the row (and the slash menu) reads “Connecting…” then its new status. On a failed server's page, while it runs, its buttons give way to “Reconnecting in this session… If it fails again, the error comes back here.” (background `#21252b`, `#9da5b4`, 12.5). “Turn off for this session” and “Turn on for this session” ask the agent to disable or enable it; neither writes a settings file.
 3. Settings opens Settings › MCP servers with the server selected (for a Claude Code server: the page, unselected). Output opens Settings › MCP servers with the server selected and its Output open (`051` US6). “Turn on in Settings” opens Settings › MCP servers with the server selected.
 4. `/mcp reconnect` from the slash menu reconnects every server that is not connected and not off, and opens the popover.
 
@@ -84,7 +103,7 @@ A server from `.mcp.json` needs OAuth. The user signs in from its page; then Cla
 1. **When** the user clicks “Sign in”, **Then** Coris asks the agent to reconnect the server; the status reads “Signing in…”.
 2. **When** the agent then asks to open a page for that server, **Then** Coris opens it in the default browser (the click on Sign in is the consent), and the page reads “Waiting for you in the browser… Coris stops waiting after 10 minutes.” with Cancel and “Open the page again”. The address is shown in full (mono, muted) under it.
 3. **When** the agent reports the step done and the server connected, **Then** the page shows it Connected with its tools, and a notice in the session reads “Signed in to <name> · N tools ready”. The agent can call its tools from the next prompt, in the same session.
-4. Cancel declines the agent's request; the server reads “Needs sign-in” again. After 10 minutes without an answer the same happens.
+4. Cancel stops the wait; the server reads “Needs sign-in” again. After 10 minutes without an answer the same happens. (The request was accepted when the page opened and a link cannot be taken back: the adapter itself gives up after 10 minutes.)
 5. A request to open a non-http(s) address: shown, not opened, with “Coris opens only http and https pages.”.
 6. **Given** a turn is running, **Then** Sign in still works: the request to open the page is answered as soon as it arrives.
 
@@ -143,10 +162,11 @@ A server Coris passed needs sign-in; the agent asks for it as the session starts
 - **FR-007**: Coris MUST NOT read, write, approve or reject a folder's `.mcp.json` or Claude Code's own settings, and MUST NOT see, store, log or show a sign-in token. Tests.
 - **FR-008**: Sign-in cards and failure notices in the session MUST follow US4 and US5. Window tests.
 - **FR-009**: An agent without `/mcp` MUST be handled as US6.
+- **FR-010**: Add server in the popover MUST follow US1b: write and trust through `051`'s rules on the user's click, never touch the running session, and mark the server “Added · reload to use”. Window tests.
 
 ### Key Entities
 
-- **Session server**: name; status (Connected, Connecting, Needs sign-in, Signing in, Failed, Off); source (a level of `051`, or Claude Code with where it read it); tools (name, turned off); error; when it was read.
+- **Session server**: name; status (Connected, Connecting, Needs sign-in, Signing in, Failed, Off, Added); source (a level of `051`, or Claude Code with where it read it); tools (name, turned off); error; when it was read.
 - **Sign-in**: the server, the page address, when it started, and how it ended (signed in, cancelled, timed out).
 
 ## Deviations
@@ -154,6 +174,7 @@ A server Coris passed needs sign-in; the agent asks for it as the session starts
 - “Signing in…” is the design's label for the row; the design's “Turn off for this session” has its pair “Turn on for this session” for a server turned off that way.
 - Output opens Settings › MCP servers with the log open: Coris has no bottom panel (`051`, R6).
 - “Updated <time> ago”, “After this turn” and “Not updated · Retry” are not in the design: they cover a running turn and a failed status read.
+- Add server in the popover trusts on its own button, without `051`'s trust dialog: the design's “Trust and add” is that consent, and the form shows the command or URL and the file.
 
 ## Success Criteria *(mandatory)*
 

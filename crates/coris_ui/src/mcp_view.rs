@@ -90,6 +90,20 @@ pub struct McpPlace {
     pub taken: Vec<String>,
 }
 
+impl McpPlace {
+    /// `entry`, new at this place.
+    pub(crate) fn server(&self, entry: ServerEntry) -> Server {
+        Server {
+            entry,
+            level: self.level.clone(),
+            file: self.file.clone(),
+            enabled: true,
+            switch: (self.level.clone(), self.file.clone()),
+            problem: None,
+        }
+    }
+}
+
 fn scope_of(level: &Level) -> Scope<'_> {
     match level {
         Level::User => Scope::User,
@@ -247,8 +261,25 @@ impl Shell {
                 (p.root.clone(), launch)
             })
             .collect();
-        self.agents
-            .update(cx, |agents, _| agents.set_mcp_launches(launches));
+        let known: BTreeMap<PathBuf, Vec<crate::mcp_popover::KnownServer>> = self
+            .workspace
+            .projects
+            .iter()
+            .filter(|p| p.available)
+            .map(|p| {
+                let servers = self.mcp_servers_for(&p.root);
+                let known = servers
+                    .iter()
+                    .map(crate::mcp_popover::KnownServer::of)
+                    .collect();
+                (p.root.clone(), known)
+            })
+            .collect();
+        let places = self.mcp_places();
+        self.agents.update(cx, |agents, _| {
+            agents.set_mcp_launches(launches);
+            agents.set_mcp_known(known, places);
+        });
         // A changed entry is a new server to list (FR-006).
         if self.settings_tab && self.settings_section == SettingsSection::McpServers {
             self.probe_unlisted_mcp(cx);
@@ -545,14 +576,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let server = Server {
-            entry: entry.clone(),
-            level: place.level.clone(),
-            file: place.file.clone(),
-            enabled: true,
-            switch: (place.level.clone(), place.file.clone()),
-            problem: None,
-        };
+        let server = place.server(entry.clone());
         let shell = cx.entity().downgrade();
         let config = shell.clone();
         let file = place.file.clone();
@@ -567,22 +591,13 @@ impl Shell {
                     let (server, saved_to) = (server.clone(), saved_to.clone());
                     shell
                         .update(cx, |this, cx| {
-                            let level = server.level.clone();
-                            let list = this.settings.layer_value(scope_of(&level), KEY).cloned();
-                            let list = mcp::with_added(list.as_ref(), &server.entry);
-                            this.write_mcp(&level, list, window, cx);
                             this.mcp_page.saved = Some(format!(
                                 "Saved to {saved_to} \u{b7} applies to new sessions"
                             ));
                             this.settings_tab = true;
                             this.settings_section = SettingsSection::McpServers;
                             this.select_center(crate::CenterTab::Settings, cx);
-                            // As the page reads it back: the trust key holds
-                            // the file the settings store names.
-                            let written = this.mcp_rows().into_iter().find(|r| {
-                                r.server.level == level && r.server.entry.name == server.entry.name
-                            });
-                            this.trust_and_start(written.map_or(server, |r| r.server), cx);
+                            this.save_trusted_mcp(server, window, cx);
                         })
                         .ok();
                 }),
@@ -597,6 +612,27 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Writes a new server to the file of its level and trusts it, on the
+    /// user's consent (`051` US3.6, `052` US1b).
+    pub(crate) fn save_trusted_mcp(
+        &mut self,
+        server: Server,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let level = server.level.clone();
+        let list = self.settings.layer_value(scope_of(&level), KEY).cloned();
+        let list = mcp::with_added(list.as_ref(), &server.entry);
+        self.write_mcp(&level, list, window, cx);
+        // As the page reads it back: the trust key holds the file the
+        // settings store names.
+        let written = self
+            .mcp_rows()
+            .into_iter()
+            .find(|r| r.server.level == level && r.server.entry.name == server.entry.name);
+        self.trust_and_start(written.map_or(server, |r| r.server), cx);
     }
 
     /// The page (US1, US2, US6).
@@ -1356,7 +1392,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
@@ -1372,7 +1408,11 @@ mod tests {
 
     /// Every probe answers with two tools, or with `failed`; the names of
     /// the servers probed are kept.
-    fn fake(o: &Opened, cx: &mut TestAppContext, failed: bool) -> Arc<Mutex<Vec<String>>> {
+    pub(crate) fn fake(
+        o: &Opened,
+        cx: &mut TestAppContext,
+        failed: bool,
+    ) -> Arc<Mutex<Vec<String>>> {
         let probed = Arc::new(Mutex::new(Vec::new()));
         let seen = probed.clone();
         o.shell.update(cx, |shell, _| {

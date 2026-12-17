@@ -9,6 +9,7 @@
 //! prints, and `Debug` prints `***` (Principle IV).
 
 mod probe;
+pub mod session;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;

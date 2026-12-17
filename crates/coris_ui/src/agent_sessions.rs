@@ -95,7 +95,7 @@ pub struct StartSession {
 }
 
 /// One session as the window shows it.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -207,6 +207,8 @@ pub struct SessionView {
     pub question: Option<QuestionUi>,
     /// The context panel, while open, and what it last learned.
     pub context: Option<ContextState>,
+    /// The MCP servers the agent reports and the `/mcp` popover (`052`).
+    pub mcp: crate::mcp_popover::McpLive,
     /// Sub-agent blocks the user folded or opened, against their default
     /// (open while they run) (`049`).
     pub subagents_toggled: BTreeSet<String>,
@@ -268,6 +270,7 @@ impl SessionView {
             recalled: None,
             question: None,
             context: None,
+            mcp: crate::mcp_popover::McpLive::default(),
             subagents_toggled: BTreeSet::new(),
             subagent_pane: None,
         }
@@ -493,6 +496,11 @@ pub struct AgentSessions {
     /// The MCP servers each workspace folder's sessions get (`051`); a
     /// folder missing here gets none.
     mcp: BTreeMap<PathBuf, coris_agent::mcp::McpLaunch>,
+    /// What the settings say of each folder's servers, for the `/mcp` popover
+    /// (`052`).
+    pub(crate) mcp_known: BTreeMap<PathBuf, Vec<crate::mcp_popover::KnownServer>>,
+    /// Where Add server in the popover can save (`052` US1b).
+    pub(crate) mcp_places: Vec<crate::mcp_view::McpPlace>,
     /// The server lists whose "Servers changed" bar was dismissed, by
     /// session (`051` US7.2).
     mcp_dismissed: HashMap<SessionId, Vec<coris_agent::mcp::SessionServer>>,
@@ -538,6 +546,8 @@ impl AgentSessions {
             listed: BTreeMap::new(),
             policies: BTreeMap::new(),
             mcp: BTreeMap::new(),
+            mcp_known: BTreeMap::new(),
+            mcp_places: Vec::new(),
             mcp_dismissed: HashMap::new(),
             side: HashMap::new(),
             hidden_forks: BTreeSet::new(),
@@ -1119,6 +1129,11 @@ impl AgentSessions {
         if self.side_event(id, &event) || self.resolver_event(id, &event, cx) {
             return;
         }
+        let event = match event {
+            SessionEvent::McpInit(init) => return self.mcp_init(id, init, cx),
+            event => event,
+        };
+        let turn_over = matches!(&event, SessionEvent::State(state) if !state.is_live_turn());
         if let Some(warm) = self.warm.as_ref().filter(|w| w.id == *id) {
             if let SessionEvent::Commands(commands) = event {
                 let key = (warm.agent_id.clone(), warm.folder.clone());
@@ -1274,6 +1289,9 @@ impl AgentSessions {
                 session.info.commands = commands;
                 self.dirty.insert(id.clone());
             }
+            // Taken before this match.
+            SessionEvent::McpInit(_) => {}
+            SessionEvent::McpNotice(notice) => session.mcp.notices.push(notice),
             SessionEvent::TurnStarted(turn) => {
                 // A new prompt: unreviewed changes of earlier turns are kept
                 // as they are (US3a.7).
@@ -1304,6 +1322,18 @@ impl AgentSessions {
         }
         if side {
             self.dirty.remove(id);
+        }
+        self.mcp_sign_in_tick(id, cx);
+        // The popover was opened before the agent said it offers `/mcp`.
+        if self
+            .session(id)
+            .is_some_and(|s| s.menu == Some(crate::composer::ComposerMenu::Mcp))
+            && self.mcp_wants_read(id)
+        {
+            self.mcp_run(id, Vec::new(), cx);
+        }
+        if turn_over {
+            self.mcp_idle(id, cx);
         }
     }
 
@@ -1743,7 +1773,7 @@ impl AgentSessions {
         Ok(id)
     }
 
-    fn process_of(&self, id: &SessionId) -> Option<&AgentProcess> {
+    pub(crate) fn process_of(&self, id: &SessionId) -> Option<&AgentProcess> {
         let session = self.session(id)?;
         self.processes.get(&session.info.agent_id).map(|(p, _)| p)
     }
@@ -3674,12 +3704,19 @@ impl crate::Shell {
             .unwrap_or_default();
         let composer = self.new_composer(&name, window, cx);
         let run_mode = request.run_mode;
+        // "/mcp" alone in the draft starts the session without a message
+        // and opens the popover over it (`052`): nothing is sent.
+        let opens_mcp = run_mode == RunMode::Chat && request.task.trim() == "/mcp";
         let start = StartSession {
             agent_id: request.agent_id.clone(),
             folder: request.folder.clone(),
             workdir: workdir.clone(),
             run_mode,
-            task: request.task.clone(),
+            task: if opens_mcp {
+                String::new()
+            } else {
+                request.task.clone()
+            },
             attachments: request.attachments.clone(),
         };
         let result = self
@@ -3700,6 +3737,11 @@ impl crate::Shell {
                 if let Some(composer) = composer {
                     let focus = gpui_kit::Focusable::focus_handle(composer.read(cx), cx);
                     window.focus(&focus, cx);
+                }
+                if opens_mcp {
+                    self.agents.update(cx, |a, cx| {
+                        a.open_mcp(&id, crate::mcp_popover::McpPage::List, window, cx)
+                    });
                 }
                 if run_mode == RunMode::Terminal {
                     let task = request.task.trim().to_owned();

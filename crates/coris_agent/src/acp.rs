@@ -73,9 +73,9 @@ pub(crate) struct AgentInfo {
     pub mcp_sse: bool,
 }
 
-/// The MCP servers a session request carries, and the `_meta` that hides
-/// the turned-off tools from Claude Code (`051` R2). Without such a tool
-/// there is no `_meta`.
+/// The MCP servers a session request carries, and the `_meta` for Claude
+/// Code: the tools it hides (`051` R2) and the `system/init` messages it
+/// forwards (`052` R2).
 fn mcp(
     launch: &McpLaunch,
 ) -> (
@@ -113,16 +113,18 @@ fn mcp(
             ),
         })
         .collect();
-    let disallowed = launch.disallowed();
-    let meta = (!disallowed.is_empty()).then(|| {
-        let mut meta = serde_json::Map::new();
-        meta.insert(
-            "claudeCode".into(),
-            serde_json::json!({ "options": { "disallowedTools": disallowed } }),
-        );
-        meta
+    // Claude Code forwards each turn's `system/init`, which lists its MCP
+    // servers (`052` R2); other agents ignore the key.
+    let mut code = serde_json::json!({
+        "emitRawSDKMessages": [{ "type": "system", "subtype": "init" }],
     });
-    (servers, meta)
+    let disallowed = launch.disallowed();
+    if !disallowed.is_empty() {
+        code["options"] = serde_json::json!({ "disallowedTools": disallowed });
+    }
+    let mut meta = serde_json::Map::new();
+    meta.insert("claudeCode".into(), code);
+    (servers, Some(meta))
 }
 
 /// A session the agent opened, loaded or resumed.
@@ -224,6 +226,11 @@ pub(crate) enum AgentUpdate {
     },
     /// `session_info_update`: the title the agent gives the session.
     Title(String),
+    /// `_claude/sdkMessage` `system/init`: the MCP servers Claude Code
+    /// reports (`052`).
+    McpInit(crate::mcp::session::Init),
+    /// An agent message that tells an MCP server failed (`052` R5).
+    McpNotice(crate::mcp::session::McpNotice),
     /// `available_commands_update`: the session's commands, all of them.
     Commands(Vec<SlashCommand>),
     /// `subagent_update`: a child session of this one (`049`).
@@ -300,6 +307,18 @@ pub(crate) enum Incoming {
     Quota(Vec<QuotaPool>),
 }
 
+/// Claude Code's adapter forwards the raw SDK messages a session asked for
+/// (`_meta.claudeCode.emitRawSDKMessages`); only `system/init` is read.
+#[derive(
+    Debug, Clone, serde::Serialize, serde::Deserialize, agent_client_protocol::JsonRpcNotification,
+)]
+#[notification(method = "_claude/sdkMessage")]
+#[serde(rename_all = "camelCase")]
+struct ClaudeSdkMessage {
+    session_id: String,
+    message: serde_json::Value,
+}
+
 /// The client's side of one connection.
 #[derive(Clone)]
 pub(crate) struct Conn {
@@ -318,7 +337,8 @@ pub(crate) async fn connect<R>(
         incoming: lines,
     } = pipes;
     let transport = Lines::new(outgoing.sink_map_err(std::io::Error::other), lines);
-    let (updates, permissions, reads, writes, quotas, questions, done) = (
+    let (updates, permissions, reads, writes, quotas, questions, sdk, done) = (
+        incoming.clone(),
         incoming.clone(),
         incoming.clone(),
         incoming.clone(),
@@ -336,6 +356,18 @@ pub(crate) async fn connect<R>(
                     let _ = updates.unbounded_send(Incoming::Update {
                         session: n.session_id.0.to_string(),
                         update,
+                    });
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |n: ClaudeSdkMessage, _cx| {
+                if let Some(init) = crate::mcp::session::parse_init(&n.message) {
+                    let _ = sdk.unbounded_send(Incoming::Update {
+                        session: n.session_id,
+                        update: AgentUpdate::McpInit(init),
                     });
                 }
                 Ok(())
@@ -1111,6 +1143,17 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
             text: chunk_text(c.content),
             message_id: c.message_id.map(|m| m.0.to_string()),
         }),
+        // Claude Code's word that MCP servers failed: a notice, not text (`052` R5).
+        SessionUpdate::AgentMessageChunk(c)
+            if c.meta
+                .as_ref()
+                .and_then(|m| m.get("claudeCode")?.get("kind")?.as_str())
+                == Some("mcpServerStatus") =>
+        {
+            let code = c.meta.as_ref()?.get("claudeCode")?.clone();
+            let text = text_of(c.content).unwrap_or_default();
+            AgentUpdate::McpNotice(crate::mcp::session::parse_notice(&code, &text)?)
+        }
         // A sub-agent's message, marked as Claude Code marks it (`037`).
         SessionUpdate::AgentMessageChunk(c) => match claude_code_meta(c.meta.as_ref()).1 {
             Some(id) => AgentUpdate::Conversation(Update::SubagentChunk {

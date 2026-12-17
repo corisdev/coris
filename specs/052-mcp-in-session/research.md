@@ -15,6 +15,11 @@ Checked on `claude-agent-acp` 0.117.1 (Claude Agent SDK 0.3.341) with a one-shot
   any other source “from Claude Code's own settings”.
 - **Risk**: A later Claude Code may ask for approval in SDK mode; such a server would then be
   absent from the list (spec edge case). The quickstart rechecks it.
+- **Rechecked 2026-12-17** (adapter 0.117.1): `.mcp.json` still loads without approval (three
+  servers: a failed command, an unreachable HTTP one, one that never answers and stays
+  "Connecting"). A hidden `/mcp` before any message gets its own `system/init` first, so the
+  list fills without a prompt. `session/load` afterwards replays only the real turn: no `/mcp`
+  message, no "/mcp" title.
 
 ## R2 · Where the structured status comes from
 
