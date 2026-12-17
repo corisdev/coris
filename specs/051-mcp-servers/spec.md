@@ -46,6 +46,7 @@ The user opens Settings › MCP servers and sees every server that applies to th
 | Failed to start | `#e06c75` | "exited 4m ago" | Show output |
 | Off | `#636b78` | "not passed to agents" | |
 | Not trusted | `#e5c07b` | "from <level> · not started" | Trust… |
+| Needs a value | `#e5c07b` | "not supported yet" (an `${input:…}` reference) | |
 
 ---
 
@@ -83,7 +84,7 @@ The user adds a server in four steps from a quick pick, then trusts it, and it s
 1. "Add server", "Add server…" and the command "MCP: Add Server" open a quick pick at the top of the window (620 wide): the step's title and "Step N of 4", an input, the choices (34 high: icon, label, muted description), and Esc to cancel.
 2. Step 1, "Choose the type of MCP server to add": Command (stdio) "Run a local command that speaks MCP", HTTP "Connect to a remote server (HTTP or SSE)", npm package "Run a package with npx", pip package "Run a package with uvx", Docker image "Run a server in a container". Typing filters.
 3. Step 2, "Enter the command to run, with its arguments" or "Enter the server URL" (or the package, or the image), in mono, with the hint "Runs on your computer. You trust it before its first start." or "Servers that need sign-in ask in a session when it starts." An npm package becomes `npx -y <package>`, a pip package `uvx <package>`, an image `docker run -i --rm <image>`. A URL must be http or https; empty input does not continue.
-4. Step 3, "Enter a name for the server", prefilled from the package, command or host, with the hint "Agents see its tools as mcp__<name>__<tool>." A name already used at that level does not continue and says so.
+4. Step 3, "Enter a name for the server", prefilled from the package, command or host, with the hint "Agents see its tools as mcp__<name>__<tool>." A name with other characters than letters, digits, `-` and `_` does not continue and says "Use letters, digits, - and _."; a name already used at that level does not continue and says so.
 5. Step 4, "Where should Coris save “name”?": Workspace "<file> · everyone who opens it" (only with a workspace file open), User "All your workspaces, on this computer", and "Folder: <name>" "Only sessions in <name>" for each folder.
 6. **Then** the trust dialog (US4) opens; "Trust and start" writes the entry, trusts it, selects it and starts it to list its tools. The footer of Settings reads "Saved to <file> · applies to new sessions".
 
@@ -100,9 +101,10 @@ A server runs with the user's access, so Coris never starts one the user has not
 **Acceptance Scenarios**:
 
 1. The dialog "Trust and start “name”?": "Coris will run this command on your computer, with your access to files and the network:" (or for a URL "Coris will connect to this server and send it what agents ask of its tools:"), the command or URL in mono, "Agents in this workspace can then call its tools. Each call still goes through Permissions. Saved to <file>.", and the buttons "Open config", Cancel and "Trust and start" (primary).
-2. Coris records what it trusted: the server's name, its level and folder, and its command with its arguments, or its URL. A change to any of them asks again.
+2. Coris records what it trusted: the server's name, its level and folder, its command with its arguments or its URL, and its environment variables and headers as written. A change to any of them asks again.
 3. A server not trusted is never started by Coris nor passed to an agent; its row reads "Not trusted" with "Trust…".
 4. Trust is kept on this computer, outside every settings file.
+5. **Given** a trusted server, **When** a settings file adds or changes one of its `env` values (for example `NODE_OPTIONS`), **Then** it reads "Not trusted" and is neither started nor passed until trusted again.
 
 ---
 
@@ -130,7 +132,7 @@ The user reads why a server failed.
 
 **Acceptance Scenarios**:
 
-1. Output (row action, detail button) opens the server's log in the bottom panel: what Coris saw when it started the server itself (its error output and the protocol errors), newest last, kept for the life of the window.
+1. Output (row action, detail button) selects the server and opens its log under the detail card's buttons (mono 11.5, background `#1d1f23`, 200 high, scrolling, newest at the bottom); Output again closes it. The log is what Coris saw when it started the server itself (its error output and the protocol errors), the last 500 lines, kept for the life of the app. Every resolved `${env:…}` value is replaced by `***` in each line before it is kept.
 2. A failure says how it ended: the exit code and the last line of its error output, a timeout after 30 seconds ("Did not answer in 30 s."), a program not found ("uvx was not found."), or the HTTP status.
 
 ---
@@ -146,9 +148,10 @@ The user reads why a server failed.
 
 - A settings file that does not parse: its servers are not read, and the page says which file could not be read; nothing is written to it.
 - Two servers with the same name at the same level: the first is used and the row says "Duplicate name in <file>".
+- A name written by hand with other characters: listed with "Use letters, digits, - and _.", never passed.
 - A server without command or url, or with both: listed as "Failed to start" with "Needs a command or a url.", never passed.
 - A read-only file: the switch, ticks, Uninstall and Add to it are disabled, with the tooltip "Read-only file".
-- The agent does not accept MCP servers at all: sessions start without them, and "which agents get it" says so.
+- An agent that accepts neither HTTP nor SSE: its sessions start with the stdio servers only, and "which agents get it" names it for each HTTP or SSE server.
 - The page is open while a file changes on disk: the list follows within a second, like other settings.
 - A server that writes to stdout something other than the protocol: it fails to start with the protocol error in Output.
 
@@ -157,11 +160,11 @@ The user reads why a server failed.
 ### Functional Requirements
 
 - **FR-001**: Settings MUST read a `mcp.servers` list in the user, workspace and project layers. An entry has `name`, either `command` with `args` and `env` or `url` with `transport` (`http` default, `sse`) and `headers`, `tools_off`, and `enabled` (default true). Entries merge by name, the most specific level winning; an entry with only `name` and `enabled: false` turns a broader one off. Writing changes only that entry's key. Tests.
-- **FR-002**: Coris MUST NOT ask for, store, log or show a secret in this spec: Add server never asks for a token or key, `${env:NAME}` is resolved only when Coris starts a server or passes it to an agent, and a resolved value never reaches a file, a log, Output or the screen. A server with an `${input:…}` reference is not started nor passed. Tests.
-- **FR-003**: Trust MUST be recorded on this computer outside the settings files, keyed by the server's level and folder, name, and command with arguments or URL. Coris MUST NOT start, list or pass a server that is not trusted. Tests.
+- **FR-002**: Coris MUST NOT ask for, store, log or show a secret in this spec: Add server never asks for a token or key, `${env:NAME}` is resolved only when Coris starts a server or passes it to an agent, and a resolved value never reaches a file, a log, Output or the screen, including the server's own error output, where it is masked as `***`. A server with an `${input:…}` reference is not started nor passed. Tests.
+- **FR-003**: Trust MUST be recorded on this computer outside the settings files, keyed by the server's level and folder, name, command with arguments or URL, and its `env` and `headers` as written (before `${…}` is resolved). Coris MUST NOT start, list or pass a server that is not trusted. Tests.
 - **FR-004**: Settings › MCP servers MUST follow US1, US2 and the table of states. Window tests.
 - **FR-005**: Add server MUST follow US3 and its four steps, writing the entry only after "Trust and start". Window tests.
-- **FR-006**: Coris MUST start a trusted, enabled server by itself only to list its tools: when the page opens and the server has no list yet, after Add, Start, Restart, or a change to its entry; it stops it once listed or after 30 seconds. Lists are kept for the life of the app. Tests with a fake server.
+- **FR-006**: Coris MUST start a trusted, enabled server by itself only to list its tools: when the page opens and the server has no list yet, after Add, Start, Restart, or a change to its entry; it stops it once listed or after 30 seconds. A Folder server runs in that folder; a User or Workspace server runs in the workspace's first folder. Lists are kept for the life of the app. Tests with a fake server.
 - **FR-007**: Sessions MUST receive servers as US5 says, HTTP and SSE only to agents that say they accept them; the list a session started with MUST be kept with it. Tests with the fake agent.
 - **FR-008**: Unticked tools MUST be hidden from agents that accept such a list and refused, without asking, for others. Tests.
 - **FR-009**: New session MUST list the servers it will pass (US5.4); the Servers changed bar MUST follow US7. Window tests.
@@ -183,6 +186,7 @@ The user reads why a server failed.
 - "Saved as" shows JSON, not TOML.
 - No "Browse" tab and no "Browse the MCP Registry…" in Add server (later spec); the segmented "Installed · Browse" control is not drawn.
 - "Also loaded by Claude Code" is `052`: it needs what a session reports.
+- Output opens inside the detail card: Coris has no bottom panel.
 
 ## Success Criteria *(mandatory)*
 
@@ -198,5 +202,4 @@ The user reads why a server failed.
 
 - Agents read MCP servers from the session start request, as ACP defines; Claude Code and Codex accept stdio, and say in their capabilities whether they accept HTTP or SSE.
 - Claude Code accepts a list of tools to hide at session start; how is settled in the plan.
-- The bottom panel can show a read-only log, as it shows task output.
 - `npx`, `uvx` and `docker` are found on the login `PATH`, as agents are; when not found, the start fails with "<program> was not found.".
