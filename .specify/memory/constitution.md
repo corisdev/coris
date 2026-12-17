@@ -34,6 +34,15 @@ the user has not allowed.
 Coris MUST NOT store, log or transmit API keys or tokens. Authentication belongs
 to each agent's own CLI and to the user's git credential helper and SSH agent.
 
+One exception, for MCP servers only: a secret an MCP server needs (a value the
+user types for a reference in a server's settings, or an OAuth token for an
+MCP server) MAY be stored, and only in the operating system's keychain (macOS
+Keychain, the Secret Service on Linux). Settings files hold only a reference to
+it. It MUST NOT be written to a settings file or the SQLite state, logged, shown
+on screen, or sent anywhere but to the server it belongs to. If no keychain is
+available, Coris asks each time and keeps nothing. Agents, git and every other
+service stay outside this exception.
+
 ### V. External protocols stay behind our own types
 
 ACP, LSP and git library types MUST NOT appear in the public API of a core
@@ -75,4 +84,4 @@ Amending it requires a change that states the reason and updates any spec or
 document the amendment contradicts. A plan that violates a principle MUST name
 the violation and justify it in its Complexity Tracking section.
 
-**Version**: 1.0.1 | **Ratified**: 2026-12-11 | **Last Amended**: 2026-12-11
+**Version**: 1.1.0 | **Ratified**: 2026-12-11 | **Last Amended**: 2026-12-17

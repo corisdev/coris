@@ -30,7 +30,9 @@ Read these before changing code. When they conflict with this file, they win.
    off until the project opts in. Never auto-approve an agent tool call the
    user has not allowed. Trusted folders live in SQLite, never in a settings
    layer.
-4. **No credentials.** Never store, log or transmit API keys or tokens.
+4. **No credentials.** Never store, log or transmit API keys or tokens. Only
+   exception: an MCP server's secrets, in the OS keychain only, never in a
+   file, the database, a log or on screen.
 5. **Protocol types stay inside their wrapper crate.** ACP, LSP and `git2`
    types must not leak into another crate's public API.
 6. **Simplicity.** A new crate, trait or abstraction needs a second concrete
