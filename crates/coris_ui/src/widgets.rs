@@ -100,23 +100,24 @@ pub fn dot(token: u32, diameter: f32) -> Div {
         .bg(color(token))
 }
 
-/// `glyph` turning, once every 900 ms: a git call or a turn is running.
+/// `glyph` turning, once every 900 ms. Painted once: the window turns it in
+/// the scene it has, so the view is not drawn again each frame. Still under
+/// reduced motion.
+pub fn turning(glyph: Svg) -> Svg {
+    glyph.with_timed_transformation(gpui_kit::TimedTransformation::rotation(
+        std::time::Duration::from_millis(900),
+        gpui_kit::Transformation::default(),
+    ))
+}
+
+/// `glyph` turning: a git call or a turn is running.
 pub fn spinning(glyph: Svg, id: &'static str) -> gpui_kit::AnyElement {
     use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
     div()
         .id(id)
         .flex_none()
         .flex()
-        .child(gpui_kit::AnimationExt::with_animation(
-            glyph,
-            id,
-            gpui_kit::Animation::new(std::time::Duration::from_millis(900)).repeat(),
-            |svg, delta| {
-                svg.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::percentage(
-                    delta,
-                )))
-            },
-        ))
+        .child(turning(glyph))
         .test_support()
         .into_any_element()
 }

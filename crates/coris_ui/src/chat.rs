@@ -982,7 +982,7 @@ fn chat_view(
         });
         if let Some((status, compacting, calls)) = footer {
             return match status {
-                Some(since) => status_line(since, cx.reduce_motion(), compacting, calls),
+                Some(since) => status_line(since, compacting, calls),
                 None => div().into_any_element(),
             };
         }
@@ -1910,32 +1910,13 @@ fn status(s: &crate::agent_sessions::SessionView) -> Option<std::time::Instant> 
 
 /// The status line's text: compaction, else the verb. The running tool is
 /// not named; its group line already says what runs.
-fn status_line(
-    since: std::time::Instant,
-    still: bool,
-    compacting: bool,
-    calls: usize,
-) -> AnyElement {
+fn status_line(since: std::time::Instant, compacting: bool, calls: usize) -> AnyElement {
     let ring = icon(
         IconName::LoaderCircle,
         theme::TIMELINE_SPINNER,
         theme::AGENT,
     );
-    let spinner = if still {
-        ring.into_any_element()
-    } else {
-        gpui_kit::AnimationExt::with_animation(
-            ring,
-            "status-spinner",
-            gpui_kit::Animation::new(std::time::Duration::from_millis(900)).repeat(),
-            |svg, delta| {
-                svg.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::percentage(
-                    delta,
-                )))
-            },
-        )
-        .into_any_element()
-    };
+    let spinner = crate::widgets::turning(ring);
     let text = if compacting {
         "Compacting\u{2026}".to_owned()
     } else {
@@ -2079,20 +2060,11 @@ fn timeline_rail(above: bool, below: bool, top: f32, bottom: f32, mark: Mark) ->
                     .top(size(mark_top - theme::TIMELINE_SPINNER_OFFSET))
                     .bg(color(theme::BACKGROUND))
                     .rounded_full()
-                    .child(gpui_kit::AnimationExt::with_animation(
-                        icon(
-                            IconName::LoaderCircle,
-                            theme::TIMELINE_SPINNER,
-                            theme::AGENT,
-                        ),
-                        "timeline-spinner",
-                        gpui_kit::Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                        |svg, delta| {
-                            svg.with_transformation(gpui_kit::Transformation::rotate(
-                                gpui_kit::percentage(delta),
-                            ))
-                        },
-                    )),
+                    .child(crate::widgets::turning(icon(
+                        IconName::LoaderCircle,
+                        theme::TIMELINE_SPINNER,
+                        theme::AGENT,
+                    ))),
             ),
             Mark::None => rail,
         })
