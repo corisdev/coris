@@ -15,18 +15,19 @@ use agent_client_protocol::v1::schema::{
     ClientCapabilities, ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities,
     CompactionStatus as AcpCompactionStatus, CompleteElicitationNotification, ContentBlock,
     CreateElicitationRequest, CursorAnchor as AcpCursorAnchor, CursorAnchorPosition,
-    DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource, FileSystemCapabilities,
-    ForkSessionRequest, ImageContent, InitializeRequest, ListSessionsRequest, LoadSessionRequest,
-    NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry, PlanEntryStatus,
-    PlanUpdateContent, PromptRequest, QuotaStatusRequest, QuotaStatusUpdateNotification,
-    ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResourceLink, ResumeSessionRequest, SelectedPermissionOutcome,
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-    SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
-    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate,
-    StopReason as AcpStopReason, SubagentCapabilities, TextContent, TextResourceContents,
-    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
-    WriteTextFileResponse,
+    DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource, EnvVariable,
+    FileSystemCapabilities, ForkSessionRequest, HttpHeader, ImageContent, InitializeRequest,
+    ListSessionsRequest, LoadSessionRequest, McpServer, McpServerHttp, McpServerSse,
+    McpServerStdio, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry,
+    PlanEntryStatus, PlanUpdateContent, PromptRequest, QuotaStatusRequest,
+    QuotaStatusUpdateNotification, ReadTextFileRequest, ReadTextFileResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResourceLink,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
+    SessionCursorsCapabilities, SessionModeState, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate, StopReason as AcpStopReason,
+    SubagentCapabilities, TextContent, TextResourceContents, ToolCallContent, ToolCallStatus,
+    ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
@@ -41,6 +42,7 @@ use crate::conversation::{
 };
 mod question;
 
+use crate::mcp::{Launch, McpLaunch};
 use crate::process::Pipes;
 use crate::{
     AgentError, ConfigChoice, ConfigKind, ConfigValue, ListedSession, ModeChoice, QuotaMeter,
@@ -66,6 +68,61 @@ pub(crate) struct AgentInfo {
     pub delete: bool,
     /// The steering extension: `_meta.steering.supported`.
     pub steering: bool,
+    /// `mcpCapabilities`: MCP servers over HTTP and over SSE (`051`).
+    pub mcp_http: bool,
+    pub mcp_sse: bool,
+}
+
+/// The MCP servers a session request carries, and the `_meta` that hides
+/// the turned-off tools from Claude Code (`051` R2). Without such a tool
+/// there is no `_meta`.
+fn mcp(
+    launch: &McpLaunch,
+) -> (
+    Vec<McpServer>,
+    Option<serde_json::Map<String, serde_json::Value>>,
+) {
+    let servers = launch
+        .servers
+        .iter()
+        .map(|server| match &server.launch {
+            Launch::Stdio { command, args, env } => McpServer::Stdio(
+                McpServerStdio::new(server.name.clone(), command.clone())
+                    .args(args.clone())
+                    .env(
+                        env.iter()
+                            .map(|(n, v)| EnvVariable::new(n.clone(), v.clone()))
+                            .collect(),
+                    ),
+            ),
+            Launch::Http { url, headers } => McpServer::Http(
+                McpServerHttp::new(server.name.clone(), url.clone()).headers(
+                    headers
+                        .iter()
+                        .map(|(n, v)| HttpHeader::new(n.clone(), v.clone()))
+                        .collect(),
+                ),
+            ),
+            Launch::Sse { url, headers } => McpServer::Sse(
+                McpServerSse::new(server.name.clone(), url.clone()).headers(
+                    headers
+                        .iter()
+                        .map(|(n, v)| HttpHeader::new(n.clone(), v.clone()))
+                        .collect(),
+                ),
+            ),
+        })
+        .collect();
+    let disallowed = launch.disallowed();
+    let meta = (!disallowed.is_empty()).then(|| {
+        let mut meta = serde_json::Map::new();
+        meta.insert(
+            "claudeCode".into(),
+            serde_json::json!({ "options": { "disallowedTools": disallowed } }),
+        );
+        meta
+    });
+    (servers, meta)
 }
 
 /// A session the agent opened, loaded or resumed.
@@ -480,6 +537,8 @@ impl Conn {
             close: caps.session_capabilities.close.is_some(),
             delete: caps.session_capabilities.delete.is_some(),
             steering,
+            mcp_http: caps.mcp_capabilities.http,
+            mcp_sse: caps.mcp_capabilities.sse,
             load_session: caps.load_session,
             resume_session: caps.session_capabilities.resume.is_some(),
             list_sessions: caps.session_capabilities.list.is_some(),
@@ -492,10 +551,15 @@ impl Conn {
         })
     }
 
-    pub fn new_session(&self, cwd: PathBuf) -> BoxFuture<'static, Result<Opened, AcpError>> {
+    pub fn new_session(
+        &self,
+        cwd: PathBuf,
+        launch: &McpLaunch,
+    ) -> BoxFuture<'static, Result<Opened, AcpError>> {
+        let (servers, meta) = mcp(launch);
         let sent = self
             .cx
-            .send_request(NewSessionRequest::new(cwd))
+            .send_request(NewSessionRequest::new(cwd).mcp_servers(servers).meta(meta))
             .block_task();
         async move {
             let r = sent.await.map_err(acp_error)?;
@@ -515,8 +579,10 @@ impl Conn {
         &self,
         old: Option<String>,
         cwd: PathBuf,
+        launch: &McpLaunch,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let cx = self.cx.clone();
+        let (servers, meta) = mcp(launch);
         async move {
             if let Some(old) = old {
                 let _ = cx
@@ -525,7 +591,7 @@ impl Conn {
                     .await;
             }
             let r = cx
-                .send_request(NewSessionRequest::new(cwd))
+                .send_request(NewSessionRequest::new(cwd).mcp_servers(servers).meta(meta))
                 .block_task()
                 .await
                 .map_err(acp_error)?;
@@ -549,9 +615,13 @@ impl Conn {
         cursor: Option<String>,
         cwd: PathBuf,
         mode: Option<String>,
+        launch: &McpLaunch,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let cx = self.cx.clone();
-        let mut request = ForkSessionRequest::new(session, cwd);
+        let (servers, meta) = mcp(launch);
+        let mut request = ForkSessionRequest::new(session, cwd)
+            .mcp_servers(servers)
+            .meta(meta);
         if let Some(cursor) = cursor {
             request = request.cursor_id(agent_client_protocol::v1::schema::CursorId::new(cursor));
         }
@@ -616,10 +686,16 @@ impl Conn {
         &self,
         session: String,
         cwd: PathBuf,
+        launch: &McpLaunch,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
+        let (servers, meta) = mcp(launch);
         let sent = self
             .cx
-            .send_request(LoadSessionRequest::new(session.clone(), cwd))
+            .send_request(
+                LoadSessionRequest::new(session.clone(), cwd)
+                    .mcp_servers(servers)
+                    .meta(meta),
+            )
             .block_task();
         async move {
             let r = sent.await.map_err(acp_error)?;
@@ -636,10 +712,16 @@ impl Conn {
         &self,
         session: String,
         cwd: PathBuf,
+        launch: &McpLaunch,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
+        let (servers, meta) = mcp(launch);
         let sent = self
             .cx
-            .send_request(ResumeSessionRequest::new(session.clone(), cwd))
+            .send_request(
+                ResumeSessionRequest::new(session.clone(), cwd)
+                    .mcp_servers(servers)
+                    .meta(meta),
+            )
             .block_task();
         async move {
             let r = sent.await.map_err(acp_error)?;

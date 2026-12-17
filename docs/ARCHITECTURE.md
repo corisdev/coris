@@ -427,8 +427,32 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   `session/cancel` for the child alone when it can be, else cancels the
   turn. Adapters without the capability still mark calls with
   `_meta.claudeCode.parentToolUseId` (`037`), which gives the same model.
+- **MCP servers (`051`).** `coris_agent::mcp` owns the model; ACP's
+  `McpServer` stays in `acp.rs`. `mcp.servers` is read from the User,
+  Workspace and Project layers and merged by name: the nearest level's
+  entry wins, and a nearer `{ "name", "enabled": false }` turns an outer
+  one off (`merge`). A server runs only when trusted: its `trust_key` (level,
+  file, name, command and arguments or URL, environment and headers as
+  written) lives in the SQLite `mcp_trust` table, never in a settings file,
+  so any change asks again. Settings › MCP servers (`mcp_view.rs`) lists
+  the tools by starting each trusted server alone (`probe`, on a background
+  thread, with a timeout and a masked log); probes and logs are kept per
+  window. On each settings, folder or trust change the shell computes each
+  folder's `McpLaunch` (`launch`: enabled, trusted, every `${env:NAME}` set
+  from the login environment, command found on the login `PATH`) and hands
+  it to `AgentSessions`, which passes it on `session/new`, load, resume,
+  fork and clear and records the list with the session (`SessionInfo.mcp`)
+  to show "Servers changed". The driver drops HTTP and SSE servers the
+  agent's `mcpCapabilities` do not accept. Unticked tools go to Claude Code
+  as `_meta.claudeCode.options.disallowedTools`; for other agents the
+  driver refuses a permission request for them before the `Policy`,
+  matching `toolName` or the title forms `mcp__<server>__<tool>`,
+  `<server>/<tool>`, `<server>.<tool>` and `<server>: <tool>` (research R3).
+  Add server is a mode of the palette, as Clone Repository is.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
-  the protocol log is redacted and kept in memory only.
+  the protocol log is redacted and kept in memory only. The one exception
+  (constitution 1.1.0) is an MCP server's secret, allowed only in the OS
+  keychain; `051` uses `${env:NAME}` references and stores nothing.
 
 ### Tasks
 

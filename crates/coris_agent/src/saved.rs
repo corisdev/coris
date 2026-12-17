@@ -147,6 +147,7 @@ pub(crate) mod tests {
             done: false,
             queue: Default::default(),
             caps: Default::default(),
+            mcp: Vec::new(),
         }
     }
 

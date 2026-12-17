@@ -822,6 +822,35 @@ mod tests {
         assert_eq!(s.errors()[0].line, 2);
     }
 
+    /// `051` (research R5): `mcp.servers` is read raw at each scope and
+    /// written whole there, the rest of the file kept.
+    #[test]
+    fn mcp_servers_are_read_and_written_at_every_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        user(
+            dir.path(),
+            "{\n  // mine\n  \"files\": { \"hide_ignored\": true }\n}\n",
+        );
+        let mut s = store(dir.path());
+        s.reload(&dir.path().join("settings.json"));
+        let wf = workspace_file(dir.path(), serde_json::json!({}));
+        s.set_workspace(Some(wf), Table::new());
+        let root = project(dir.path(), "api", "");
+        s.add_project(&root);
+        let key = "mcp.servers";
+        for (n, scope) in [Scope::User, Scope::Workspace, Scope::Project(&root)]
+            .into_iter()
+            .enumerate()
+        {
+            let list = serde_json::json!([{ "name": format!("s{n}"), "command": "npx" }]);
+            s.write(scope, key, list.clone()).unwrap();
+            assert_eq!(s.layer_value(scope, key), Some(&list));
+        }
+        let text = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(text.contains("// mine") && text.contains("hide_ignored"));
+        assert!(s.resolve(None).files.hide_ignored);
+    }
+
     #[test]
     fn watched_files_lists_every_layer_file() {
         let dir = tempfile::tempdir().unwrap();

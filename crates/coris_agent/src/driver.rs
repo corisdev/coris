@@ -233,6 +233,10 @@ enum AgentCommand {
         session: SessionId,
         policy: Box<Policy>,
     },
+    SetMcp {
+        session: SessionId,
+        launch: Box<crate::mcp::McpLaunch>,
+    },
     AnswerRead {
         request: RequestId,
         text: Option<String>,
@@ -607,6 +611,16 @@ impl AgentProcess {
         });
     }
 
+    /// The MCP servers the session's next `session/new`, load, resume, fork
+    /// or clear passes, and its turned-off tools, refused from then on
+    /// (`051`). Sent before the session is opened; kept until it closes.
+    pub fn set_mcp(&self, session: &SessionId, launch: crate::mcp::McpLaunch) {
+        self.send(AgentCommand::SetMcp {
+            session: session.clone(),
+            launch: Box::new(launch),
+        });
+    }
+
     pub fn answer_read(&self, request: RequestId, text: Option<String>) {
         self.send(AgentCommand::AnswerRead { request, text });
     }
@@ -709,6 +723,7 @@ fn run(
                 by_acp: HashMap::new(),
                 children: HashMap::new(),
                 forks: HashMap::new(),
+                mcp: HashMap::new(),
                 buffered: HashMap::new(),
                 permissions: HashMap::new(),
                 questions: HashMap::new(),
@@ -941,6 +956,8 @@ struct Driver {
     children: HashMap<String, SessionId>,
     /// The source of each fork being opened.
     forks: HashMap<SessionId, SessionId>,
+    /// The MCP servers each session passes (`051`), set before it opens.
+    mcp: HashMap<SessionId, crate::mcp::McpLaunch>,
     /// Updates for an agent session id not yet known (R2).
     buffered: HashMap<String, Vec<AgentUpdate>>,
     permissions: HashMap<RequestId, PendingPermission>,
@@ -1186,6 +1203,9 @@ impl Driver {
                     s.policy = *policy;
                 }
             }
+            AgentCommand::SetMcp { session, launch } => {
+                self.mcp.insert(session, *launch);
+            }
             AgentCommand::AnswerRead { request, text } => self.answer_read(request, text),
             AgentCommand::AnswerWrite { request, written } => self.answer_write(request, written),
             AgentCommand::SetMode { session, mode } => self.set_mode(session, mode),
@@ -1275,6 +1295,14 @@ impl Driver {
         }
     }
 
+    /// The MCP servers `id` passes, without those the agent does not take.
+    fn launch(&self, id: &SessionId) -> crate::mcp::McpLaunch {
+        self.mcp
+            .get(id)
+            .map(|l| l.for_agent(self.info.mcp_http, self.info.mcp_sse))
+            .unwrap_or_default()
+    }
+
     fn open(
         &mut self,
         id: SessionId,
@@ -1284,6 +1312,7 @@ impl Driver {
         show_replay: bool,
     ) {
         self.insert_session(&id, &workdir, turn, show_replay);
+        let launch = self.launch(&id);
         let (how, future) = match resume {
             Some(agent_id) if self.info.load_session => {
                 // Registered first, so the replay is routed here and dropped.
@@ -1291,13 +1320,20 @@ impl Driver {
                 if let Some(s) = self.sessions.get_mut(&id) {
                     s.replaying = true;
                 }
-                (OpenHow::Load, self.conn.load_session(agent_id, workdir))
+                (
+                    OpenHow::Load,
+                    self.conn.load_session(agent_id, workdir, &launch),
+                )
             }
-            Some(agent_id) if self.info.resume_session => {
-                (OpenHow::Resume, self.conn.resume_session(agent_id, workdir))
-            }
-            Some(_) => (OpenHow::CannotResume, self.conn.new_session(workdir)),
-            None => (OpenHow::New, self.conn.new_session(workdir)),
+            Some(agent_id) if self.info.resume_session => (
+                OpenHow::Resume,
+                self.conn.resume_session(agent_id, workdir, &launch),
+            ),
+            Some(_) => (
+                OpenHow::CannotResume,
+                self.conn.new_session(workdir, &launch),
+            ),
+            None => (OpenHow::New, self.conn.new_session(workdir, &launch)),
         };
         self.pending.push(
             future
@@ -1375,7 +1411,7 @@ impl Driver {
         let id = id.clone();
         self.pending.push(
             self.conn
-                .clear_session(old, workdir)
+                .clear_session(old, workdir, &self.launch(&id))
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Clear,
@@ -1417,9 +1453,17 @@ impl Driver {
             return;
         };
         self.forks.insert(id.clone(), source.clone());
+        // A fork passes its own servers when it was given them, else its
+        // source's.
+        if !self.mcp.contains_key(&id)
+            && let Some(launch) = self.mcp.get(source).cloned()
+        {
+            self.mcp.insert(id.clone(), launch);
+        }
+        let launch = self.launch(&id);
         self.pending.push(
             self.conn
-                .fork_session(source_acp, cursor, workdir, side.flatten())
+                .fork_session(source_acp, cursor, workdir, side.flatten(), &launch)
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Fork,
@@ -1452,6 +1496,8 @@ impl Driver {
                     close: self.info.close,
                     delete: self.info.delete,
                     steering: self.info.steering,
+                    mcp_http: self.info.mcp_http,
+                    mcp_sse: self.info.mcp_sse,
                 };
                 self.emit(&id, SessionEvent::Caps(caps));
                 self.emit(&id, SessionEvent::Connected(true));
@@ -1516,7 +1562,7 @@ impl Driver {
                     OpenHow::Load | OpenHow::Resume => {
                         // Start a new conversation with the transcript kept.
                         let workdir = session.workdir.clone();
-                        let future = self.conn.new_session(workdir);
+                        let future = self.conn.new_session(workdir, &self.launch(&id));
                         self.pending.push(
                             future
                                 .map(move |result| Done::Opened {
@@ -2079,6 +2125,7 @@ impl Driver {
 
     fn close(&mut self, id: &SessionId) {
         self.cancel_requests(id);
+        self.mcp.remove(id);
         if let Some(session) = self.sessions.remove(id) {
             if session.prompting
                 && let Some(acp) = &session.acp
@@ -2849,14 +2896,26 @@ impl Driver {
             state,
             reason,
         };
-        // A side chat edits nothing and runs nothing (`029` R3): refused
-        // before the user's settings, which might allow it.
-        if self.sessions.get(&id).is_some_and(|s| s.read_only)
+        // A side chat edits nothing and runs nothing (`029` R3), and a tool
+        // turned off in Settings is not run (`051` FR-011): refused before
+        // the user's settings, which might allow it.
+        let title = call.as_ref().map(|c| c.title.as_str()).unwrap_or_default();
+        let refusal = if self.sessions.get(&id).is_some_and(|s| s.read_only)
             && matches!(
                 kind,
                 PermissionKind::Edit | PermissionKind::Command | PermissionKind::Other
-            )
+            ) {
+            Some(crate::READ_ONLY_REASON)
+        } else if self
+            .mcp
+            .get(&id)
+            .is_some_and(|l| l.turned_off(title).is_some())
         {
+            Some(crate::mcp::TOOL_OFF_REASON)
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
             let reject = [
                 PermissionOptionKind::RejectOnce,
                 PermissionOptionKind::RejectAlways,
@@ -2874,7 +2933,7 @@ impl Driver {
             reply(reject.map(|(option, _)| option));
             self.apply(
                 &id,
-                Update::Permission(entry(state, Some(crate::READ_ONLY_REASON.to_owned()))),
+                Update::Permission(entry(state, Some(refusal.to_owned()))),
             );
             self.refresh_state(&id);
             return;

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use coris_agent::SessionId;
+use coris_agent::mcp::{AddKind, ServerEntry};
 use coris_workspace::WorkspaceKey;
 use coris_workspace::nav::Place;
 use coris_workspace::palette::{
@@ -21,6 +22,7 @@ use coris_workspace::palette::{
     command_order, rank, recent_order, score_text,
 };
 use futures::StreamExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,6 +34,7 @@ use gpui_kit::{
 };
 
 use crate::git_panel::unique_names;
+use crate::mcp_view::McpPlace;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, icon, key_caps};
 use crate::{CenterTab, Shell, editing, searching, settings_view};
@@ -193,7 +196,87 @@ const COMMANDS: &[PaletteCommand] = &[
         },
         run: |shell, window, cx| shell.toggle_markdown_preview(window, cx),
     },
+    PaletteCommand {
+        id: "mcp.add_server",
+        category: "MCP",
+        name: "Add Server",
+        action: None,
+        available: always,
+        run: |shell, window, cx| shell.open_add_mcp(window, cx),
+    },
 ];
+
+/// Add server's step 1 (`051` US3.2): the type, its description and icon.
+const ADD_KINDS: &[(AddKind, &str, &str, IconName)] = &[
+    (
+        AddKind::Command,
+        "Command (stdio)",
+        "Run a local command that speaks MCP",
+        IconName::Terminal,
+    ),
+    (
+        AddKind::Http,
+        "HTTP",
+        "Connect to a remote server (HTTP or SSE)",
+        IconName::Globe,
+    ),
+    (
+        AddKind::Npm,
+        "npm package",
+        "Run a package with npx",
+        IconName::Code,
+    ),
+    (
+        AddKind::Pip,
+        "pip package",
+        "Run a package with uvx",
+        IconName::Code,
+    ),
+    (
+        AddKind::Docker,
+        "Docker image",
+        "Run a server in a container",
+        IconName::Square,
+    ),
+];
+
+/// The Add server prompt (`051` US3): four steps in the quick pick, as the
+/// clone prompt is one.
+struct AddMcp {
+    /// 1 to 4.
+    step: u8,
+    kind: AddKind,
+    input: String,
+    name: String,
+    places: Vec<McpPlace>,
+    error: Option<String>,
+}
+
+impl AddMcp {
+    fn title(&self) -> String {
+        match (self.step, self.kind) {
+            (1, _) => "Choose the type of MCP server to add".into(),
+            (2, AddKind::Command) => "Enter the command to run, with its arguments".into(),
+            (2, AddKind::Http) => "Enter the server URL".into(),
+            (2, AddKind::Npm) => "Enter the npm package".into(),
+            (2, AddKind::Pip) => "Enter the pip package".into(),
+            (2, AddKind::Docker) => "Enter the Docker image".into(),
+            (3, _) => "Enter a name for the server".into(),
+            _ => format!("Where should Coris save \u{201c}{}\u{201d}?", self.name),
+        }
+    }
+
+    fn hint(&self) -> Option<String> {
+        match (self.step, self.kind) {
+            (2, AddKind::Http) => {
+                Some("Servers that need sign-in ask in a session when it starts.".into())
+            }
+            (2, _) => Some("Runs on your computer. You trust it before its first start.".into()),
+            (3, _) => Some("Agents see its tools as mcp__<name>__<tool>.".into()),
+            _ => None,
+        }
+    }
+}
 
 /// How many recent folders and workspaces Recent mode lists.
 const RECENT_WORKSPACES: usize = 20;
@@ -306,6 +389,8 @@ enum Highlight {
     Text,
     /// The clone prompt's row: clone the URL typed (`009` R6).
     Clone,
+    /// Add server: a type in step 1, a place in step 4.
+    AddChoice(usize),
 }
 
 /// A recently opened folder or workspace, as Recent mode lists it (US6).
@@ -346,6 +431,8 @@ pub enum PaletteEvent {
     },
     /// × on a recent row: forget it.
     Remove(WorkspaceKey),
+    /// Add server's last step: the entry and where to save it (`051`).
+    AddMcp(Box<(ServerEntry, McpPlace)>),
 }
 
 pub struct Palette {
@@ -361,6 +448,8 @@ pub struct Palette {
     /// The clone prompt (`009` R6): the input is a repository URL; there is
     /// no list to search.
     clone_mode: bool,
+    /// The Add server prompt (`051` US3).
+    add_mcp: Option<AddMcp>,
     /// The mode the placeholder was last written for.
     placeholder_for: Option<Mode>,
     sessions: Arc<Vec<Candidate>>,
@@ -460,6 +549,7 @@ impl Palette {
             typed: false,
             recent_mode: false,
             clone_mode: false,
+            add_mcp: None,
             placeholder_for: None,
             sessions,
             commands,
@@ -507,6 +597,21 @@ impl Palette {
     }
 
     fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(add) = &self.add_mcp {
+            self.placeholder_for = None;
+            let text = match (add.step, add.kind) {
+                (1, _) => "Type to filter",
+                (2, AddKind::Command) => "npx -y @modelcontextprotocol/server-filesystem .",
+                (2, AddKind::Http) => "https://",
+                (2, AddKind::Docker) => "image",
+                (2, _) => "package",
+                (3, _) => "name",
+                _ => "",
+            };
+            self.query
+                .update(cx, |query, cx| query.set_placeholder(text, window, cx));
+            return;
+        }
         if self.clone_mode {
             self.placeholder_for = None;
             self.query.update(cx, |query, cx| {
@@ -528,6 +633,7 @@ impl Palette {
     pub(crate) fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.recent_mode = false;
         self.clone_mode = false;
+        self.add_mcp = None;
         self.write_input(text, window, cx);
     }
 
@@ -535,6 +641,7 @@ impl Palette {
     pub(crate) fn show_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recent_mode = true;
         self.clone_mode = false;
+        self.add_mcp = None;
         self.write_input("", window, cx);
     }
 
@@ -542,7 +649,90 @@ impl Palette {
     pub(crate) fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recent_mode = false;
         self.clone_mode = true;
+        self.add_mcp = None;
         self.write_input("", window, cx);
+    }
+
+    /// Switches to Add server's step 1, offering `places` in step 4
+    /// (`051` US3).
+    pub(crate) fn show_add_mcp(
+        &mut self,
+        places: Vec<McpPlace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recent_mode = false;
+        self.clone_mode = false;
+        self.add_mcp = Some(AddMcp {
+            step: 1,
+            kind: AddKind::Command,
+            input: String::new(),
+            name: String::new(),
+            places,
+            error: None,
+        });
+        self.write_input("", window, cx);
+    }
+
+    /// Enter in steps 2 and 3, and Continue: checks the input and moves on.
+    fn add_mcp_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx).trim().to_owned();
+        let Some(add) = self.add_mcp.as_mut() else {
+            return;
+        };
+        let next = match add.step {
+            2 => coris_agent::mcp::entry_from(add.kind, &text, "").map(|_| {
+                add.input = text.clone();
+                coris_agent::mcp::default_name(add.kind, &text)
+            }),
+            3 => coris_agent::mcp::check_name(&text, &[]).map(|_| {
+                add.name = text.clone();
+                String::new()
+            }),
+            _ => return,
+        };
+        match next {
+            Ok(input) => {
+                add.step += 1;
+                add.error = None;
+                self.highlighted = None;
+                self.write_input(&input, window, cx);
+            }
+            Err(error) => {
+                add.error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    /// A type in step 1, a place in step 4.
+    fn add_mcp_choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(add) = self.add_mcp.as_mut() else {
+            return;
+        };
+        match add.step {
+            1 => {
+                add.kind = ADD_KINDS[i].0;
+                add.step = 2;
+                self.highlighted = None;
+                self.write_input("", window, cx);
+            }
+            4 => {
+                let Some(place) = add.places.get(i).cloned() else {
+                    return;
+                };
+                let entry = coris_agent::mcp::check_name(&add.name, &place.taken)
+                    .and_then(|_| coris_agent::mcp::entry_from(add.kind, &add.input, &add.name));
+                match entry {
+                    Ok(entry) => cx.emit(PaletteEvent::AddMcp(Box::new((entry, place)))),
+                    Err(error) => {
+                        add.error = Some(error);
+                        cx.notify();
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn write_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -580,6 +770,17 @@ impl Palette {
     /// The lines of the list, in order: mode rows, then items, or the `%`
     /// row.
     fn entries(&self, cx: &App) -> Vec<Highlight> {
+        if let Some(add) = &self.add_mcp {
+            let text = self.text(cx);
+            return match add.step {
+                1 => (0..ADD_KINDS.len())
+                    .filter(|&i| text.is_empty() || score_text(&text, ADD_KINDS[i].1).is_some())
+                    .map(Highlight::AddChoice)
+                    .collect(),
+                4 => (0..add.places.len()).map(Highlight::AddChoice).collect(),
+                _ => Vec::new(),
+            };
+        }
         if self.clone_mode {
             return coris_git::repo_name_from_url(&self.text(cx))
                 .map(|_| Highlight::Clone)
@@ -649,8 +850,13 @@ impl Palette {
         if self.seen.as_ref() != Some(&text) {
             self.typed = true;
         }
+        if self.seen.as_ref() != Some(&text)
+            && let Some(add) = self.add_mcp.as_mut()
+        {
+            add.error = None;
+        }
         self.seen = Some(text);
-        if self.clone_mode {
+        if self.clone_mode || self.add_mcp.is_some() {
             self.generation += 1;
             self.set_results(Vec::new(), cx);
             return;
@@ -778,6 +984,14 @@ impl Palette {
         match event.keystroke.key.as_str() {
             "up" => self.move_highlight(false, cx),
             "down" => self.move_highlight(true, cx),
+            "enter"
+                if self
+                    .add_mcp
+                    .as_ref()
+                    .is_some_and(|a| matches!(a.step, 2 | 3)) =>
+            {
+                self.add_mcp_continue(window, cx)
+            }
             "enter" => {
                 if let Some(line) = self.highlighted.clone() {
                     // Ctrl+Enter (⌘↩) opens a recent folder in a new window.
@@ -814,6 +1028,7 @@ impl Palette {
                 cx.emit(PaletteEvent::SearchText(text));
             }
             Highlight::Clone => cx.emit(PaletteEvent::Clone(self.text(cx).trim().to_owned())),
+            Highlight::AddChoice(i) => self.add_mcp_choose(i, window, cx),
         }
     }
 
@@ -1142,6 +1357,158 @@ impl Palette {
     }
 
     /// The clone prompt's one row: "Clone from URL <text>".
+    /// A choice of Add server: 34 high, icon, label and description.
+    fn add_choice_element(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let highlighted = self.highlighted == Some(Highlight::AddChoice(i));
+        let Some(add) = &self.add_mcp else {
+            return div().into_any_element();
+        };
+        let (glyph, label, detail) = match add.step {
+            1 => {
+                let (_, label, detail, glyph) = ADD_KINDS[i];
+                (glyph, label.to_owned(), detail.to_owned())
+            }
+            _ => match add.places.get(i) {
+                Some(place) => (IconName::Folder, place.label.clone(), place.detail.clone()),
+                None => return div().into_any_element(),
+            },
+        };
+        Self::line(
+            ElementId::Name(format!("mcp-add-choice-{i}").into()),
+            highlighted,
+        )
+        .h(size(theme::MCP_ADD_CHOICE_HEIGHT))
+        .aria_label(label.clone())
+        .child(icon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED))
+        .child(
+            div()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(label),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(detail),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.choose(Highlight::AddChoice(i), false, window, cx)
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
+    /// Add server's title, "Step N of 4", and below the input its error.
+    fn add_title(&self) -> Option<AnyElement> {
+        let add = self.add_mcp.as_ref()?;
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .px(size(theme::SPACE_14))
+                .pt(size(theme::SPACE_8))
+                .child(
+                    div()
+                        .id("mcp-add-title")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(add.title())
+                        .aria_label(add.title())
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id("mcp-add-step")
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(format!("Step {} of 4", add.step))
+                        .aria_label(format!("Step {} of 4", add.step))
+                        .test_support(),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Add server's footer: the hint, Cancel and Continue in steps 2 and 3.
+    fn add_footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let add = self.add_mcp.as_ref()?;
+        let typing = matches!(add.step, 2 | 3);
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .h(size(theme::QUICK_PICK_FOOTER_BUTTON_HEIGHT))
+                .px(size(theme::SPACE_8))
+                .flex()
+                .items_center()
+                .rounded(size(theme::RADIUS_CHIP))
+                .cursor_pointer()
+                .text_color(color(if primary {
+                    theme::ON_FILL
+                } else {
+                    theme::FOREGROUND
+                }))
+                .when(primary, |b| b.bg(color(theme::PRIMARY)))
+                .when(!primary, |b| b.bg(color(theme::ELEVATED)))
+                .child(label)
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_6))
+                .px(size(theme::SPACE_8))
+                .py(size(theme::SPACE_5))
+                .border_t_1()
+                .border_color(color(theme::BORDER))
+                .text_size(size(theme::TEXT_BRANCH))
+                .text_color(color(theme::MUTED))
+                .children(add.hint().map(|hint| {
+                    div()
+                        .id("mcp-add-hint")
+                        .min_w_0()
+                        .truncate()
+                        .child(hint.clone())
+                        .aria_label(hint)
+                        .test_support()
+                }))
+                .child(div().flex_1())
+                .when(typing, |f| {
+                    f.child(
+                        button("mcp-add-cancel", "Cancel", false)
+                            .on_click(
+                                cx.listener(|_, _: &ClickEvent, _, cx| {
+                                    cx.emit(PaletteEvent::Close)
+                                }),
+                            )
+                            .test_support(),
+                    )
+                    .child(
+                        button("mcp-add-continue", "Continue", true)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.add_mcp_continue(window, cx)
+                            }))
+                            .test_support(),
+                    )
+                })
+                .when(!typing, |f| {
+                    f.child(
+                        div()
+                            .id("quick-pick-esc")
+                            .child(crate::widgets::key_cap("Esc", cx))
+                            .test_support(),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     fn clone_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let highlighted = self.highlighted == Some(Highlight::Clone);
         let label = format!("Clone from URL {}", self.text(cx).trim());
@@ -1246,6 +1613,7 @@ impl Render for Palette {
                 }
                 Highlight::Text => self.text_element(&query.text, cx),
                 Highlight::Clone => self.clone_element(cx),
+                Highlight::AddChoice(i) => self.add_choice_element(*i, cx),
             });
         }
         let searching = !query.text.is_empty()
@@ -1253,9 +1621,20 @@ impl Render for Palette {
                 query.scope,
                 Scope::Commands | Scope::Sessions | Scope::Symbols
             );
-        let empty =
-            entries.is_empty() && searching && query.scope != Scope::Text && !self.clone_mode;
+        let empty = entries.is_empty()
+            && searching
+            && query.scope != Scope::Text
+            && !self.clone_mode
+            && self.add_mcp.is_none();
         let clone_hint = entries.is_empty() && self.clone_mode;
+        let add_error = self.add_mcp.as_ref().and_then(|a| a.error.clone());
+        let add_title = self.add_title();
+        let add_footer = self.add_footer(cx);
+        let mono = self
+            .add_mcp
+            .as_ref()
+            .is_some_and(|a| a.step == 2)
+            .then(|| Fonts::mono(cx));
         div()
             .id("quick-pick")
             // Clicks in the panel must not reach the layer under it.
@@ -1275,6 +1654,7 @@ impl Render for Palette {
                     this.on_key(event, window, cx)
                 }),
             )
+            .children(add_title)
             .child(
                 div()
                     .flex_shrink_0()
@@ -1294,16 +1674,31 @@ impl Render for Palette {
                             .border_1()
                             .border_color(color(theme::PRIMARY))
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.query)
-                                        .appearance(false)
-                                        .px_0()
-                                        .text_size(size(theme::TEXT_BASE)),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when_some(mono, |d, mono| d.font_family(mono))
+                                    .child(
+                                        Input::new(&self.query)
+                                            .appearance(false)
+                                            .px_0()
+                                            .text_size(size(theme::TEXT_BASE)),
+                                    ),
                             )
                             .test_support(),
                     ),
             )
+            .children(add_error.map(|error| {
+                div()
+                    .id("mcp-add-error")
+                    .px(size(theme::SPACE_14))
+                    .pb(size(theme::SPACE_6))
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::DANGER))
+                    .child(error.clone())
+                    .aria_label(error)
+                    .test_support()
+            }))
             .when(!entries.is_empty(), |this| this.child(list.test_support()))
             .when(clone_hint, |this| {
                 this.child(
@@ -1329,50 +1724,53 @@ impl Render for Palette {
                         .test_support(),
                 )
             })
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(size(theme::SPACE_4))
-                    .px(size(theme::SPACE_8))
-                    .py(size(theme::SPACE_5))
-                    .border_t_1()
-                    .border_color(color(theme::BORDER))
-                    .text_size(size(theme::TEXT_BRANCH))
-                    .text_color(color(theme::MUTED))
-                    .child(self.footer_button(
-                        "quick-pick-footer-files",
-                        FILES_KEY,
-                        "files",
-                        mode == Mode::Files,
-                        cx,
-                        |this, window, cx| this.set_query("", window, cx),
-                    ))
-                    .child(self.footer_button(
-                        "quick-pick-footer-commands",
-                        COMMANDS_KEY,
-                        "commands",
-                        mode == Mode::Commands,
-                        cx,
-                        |this, window, cx| this.set_query(">", window, cx),
-                    ))
-                    .child(self.footer_button(
-                        "quick-pick-footer-recent",
-                        RECENT_KEY,
-                        "recent folders and workspaces",
-                        mode == Mode::Recent,
-                        cx,
-                        |this, window, cx| this.show_recent(window, cx),
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("quick-pick-esc")
-                            .child(crate::widgets::key_cap("Esc", cx))
-                            .test_support(),
-                    ),
-            )
+            .children(add_footer)
+            .when(self.add_mcp.is_none(), |this| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(size(theme::SPACE_4))
+                        .px(size(theme::SPACE_8))
+                        .py(size(theme::SPACE_5))
+                        .border_t_1()
+                        .border_color(color(theme::BORDER))
+                        .text_size(size(theme::TEXT_BRANCH))
+                        .text_color(color(theme::MUTED))
+                        .child(self.footer_button(
+                            "quick-pick-footer-files",
+                            FILES_KEY,
+                            "files",
+                            mode == Mode::Files,
+                            cx,
+                            |this, window, cx| this.set_query("", window, cx),
+                        ))
+                        .child(self.footer_button(
+                            "quick-pick-footer-commands",
+                            COMMANDS_KEY,
+                            "commands",
+                            mode == Mode::Commands,
+                            cx,
+                            |this, window, cx| this.set_query(">", window, cx),
+                        ))
+                        .child(self.footer_button(
+                            "quick-pick-footer-recent",
+                            RECENT_KEY,
+                            "recent folders and workspaces",
+                            mode == Mode::Recent,
+                            cx,
+                            |this, window, cx| this.show_recent(window, cx),
+                        ))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("quick-pick-esc")
+                                .child(crate::widgets::key_cap("Esc", cx))
+                                .test_support(),
+                        ),
+                )
+            })
             .test_support()
     }
 }
@@ -1482,6 +1880,17 @@ impl Shell {
         }
         if let Some(palette) = self.palette.clone() {
             palette.update(cx, |p, cx| p.show_clone(window, cx));
+        }
+    }
+
+    /// Add server (`051` US3): the quick pick as its four steps.
+    pub(crate) fn open_add_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() {
+            self.open_palette("", window, cx);
+        }
+        let places = self.mcp_places();
+        if let Some(palette) = self.palette.clone() {
+            palette.update(cx, |p, cx| p.show_add_mcp(places, window, cx));
         }
     }
 
@@ -1734,6 +2143,11 @@ impl Shell {
                     this.open_recent(path.clone(), *new_window, window, cx)
                 }
                 PaletteEvent::Remove(key) => this.forget_recent_workspace(key, cx),
+                PaletteEvent::AddMcp(add) => {
+                    let (entry, place) = (**add).clone();
+                    this.close_palette(window, cx);
+                    this.add_mcp(entry, place, window, cx);
+                }
             },
         )
         .detach();

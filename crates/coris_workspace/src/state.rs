@@ -9,7 +9,7 @@ use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -69,6 +69,12 @@ CREATE TABLE IF NOT EXISTS task_cache (
   mtime  INTEGER NOT NULL,
   json   TEXT NOT NULL,
   PRIMARY KEY (folder, kind)
+);
+-- Version 8: the MCP servers the user trusted, by what they run (051
+-- research R5). Never a settings layer.
+CREATE TABLE IF NOT EXISTS mcp_trust (
+  key        TEXT PRIMARY KEY,
+  trusted_at INTEGER NOT NULL
 );
 ";
 
@@ -316,6 +322,35 @@ impl StateStore {
         Ok(())
     }
 
+    /// Whether the MCP server with this trust key (`coris_agent::mcp::trust_key`)
+    /// was trusted (`051` FR-003).
+    pub fn is_mcp_trusted(&self, key: &str) -> Result<bool, StateError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM mcp_trust WHERE key = ?1",
+                params![key],
+                |_| Ok(()),
+            )
+            .is_ok())
+    }
+
+    /// Trusts the MCP server with this key, at `now` (Unix seconds).
+    pub fn trust_mcp(&self, key: &str, now: i64) -> Result<(), StateError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO mcp_trust (key, trusted_at) VALUES (?1, ?2)",
+            params![key, now],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the trust of the MCP server with this key.
+    pub fn forget_mcp(&self, key: &str) -> Result<(), StateError> {
+        self.conn
+            .execute("DELETE FROM mcp_trust WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     pub fn set_trusted(&self, folder: &Path, trusted: bool) -> Result<(), StateError> {
         let folder = canonical(folder);
         let Some(path) = folder.to_str() else {
@@ -543,7 +578,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         for table in [
             "recent",
             "layout",
@@ -554,6 +589,7 @@ mod tests {
             "last_window",
             "update_state",
             "task_cache",
+            "mcp_trust",
         ] {
             store
                 .conn
@@ -760,6 +796,37 @@ mod tests {
             .save_task_cache(Path::new("/nowhere/a"), &cache)
             .unwrap();
         assert_eq!(store.task_cache(Path::new("/nowhere/a")).unwrap(), [cache]);
+    }
+
+    #[test]
+    fn mcp_trust_is_kept_by_key_and_forgotten() {
+        let store = StateStore::in_memory();
+        assert!(!store.is_mcp_trusted("a").unwrap());
+        store.trust_mcp("a", 1).unwrap();
+        store.trust_mcp("a", 2).unwrap();
+        assert!(store.is_mcp_trusted("a").unwrap());
+        assert!(!store.is_mcp_trusted("b").unwrap());
+        store.forget_mcp("a").unwrap();
+        assert!(!store.is_mcp_trusted("a").unwrap());
+    }
+
+    #[test]
+    fn a_version_7_database_gains_mcp_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE trusted_folder (path TEXT PRIMARY KEY);
+                 INSERT INTO trusted_folder VALUES ('/kept');
+                 PRAGMA user_version = 7;",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(!store.is_read_only());
+        assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
+        store.trust_mcp("k", 1).unwrap();
+        assert!(store.is_mcp_trusted("k").unwrap());
     }
 
     #[test]

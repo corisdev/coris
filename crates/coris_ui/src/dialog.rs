@@ -666,6 +666,114 @@ pub fn run_task(
     );
 }
 
+/// "Trust and start “name”?" (`051` US4.1): what the server runs or where
+/// it connects, and where it is saved; "Trust and start" runs `on_trust`,
+/// "Open config" `on_open_config`; Cancel is the default.
+pub struct TrustMcp {
+    pub name: SharedString,
+    /// The command with its arguments, or the URL.
+    pub target: SharedString,
+    pub remote: bool,
+    /// The settings file, as the footer of Settings writes it.
+    pub saved_to: SharedString,
+    pub on_trust: Action,
+    pub on_open_config: Action,
+}
+
+pub fn trust_mcp(d: TrustMcp, window: &mut Window, cx: &mut App) {
+    let TrustMcp {
+        name,
+        target,
+        remote,
+        saved_to,
+        on_trust,
+        on_open_config,
+    } = d;
+    let [cancel_focus, trust_focus, config_focus] = handles(cx);
+    open(
+        &cancel_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let mono = cx.global::<Fonts>().mono.clone();
+            let lead = if remote {
+                "Coris will connect to this server and send it what agents ask of its tools:"
+            } else {
+                "Coris will run this command on your computer, with your access to files and \
+                 the network:"
+            };
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_8))
+                .child(lead)
+                .child(
+                    div()
+                        .id("dialog-mcp-target")
+                        .py(size(theme::SPACE_6))
+                        .px(size(theme::SPACE_10))
+                        .rounded(size(theme::RADIUS_BUTTON))
+                        .border_1()
+                        .border_color(color(theme::BORDER))
+                        .bg(color(theme::SUNKEN))
+                        .font_family(mono)
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(target.clone())
+                        .aria_label(target.clone())
+                        .test_support(),
+                )
+                .child(format!(
+                    "Agents in this workspace can then call its tools. Each call still goes \
+                     through Permissions. Saved to {saved_to}."
+                ));
+            let config = on_open_config.clone();
+            let link = div()
+                .id("dialog-open-config")
+                .track_focus(&config_focus)
+                .cursor_pointer()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::PRIMARY))
+                .child("Open config")
+                .on_click(move |_, window, cx| {
+                    close(window, cx);
+                    config(window, cx);
+                })
+                .test_support();
+            let trust = on_trust.clone();
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    trust_focus.clone(),
+                    button("dialog-confirm", "Trust and start".into(), theme::PRIMARY).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            trust(window, cx);
+                        },
+                    ),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Warning,
+                    title: format!("Trust and start \u{201c}{name}\u{201d}?").into(),
+                    body: body.into_any_element(),
+                    footer_left: Some(link.into_any_element()),
+                    footer,
+                },
+                window,
+            )
+            // Enter runs the default: Cancel.
+            .on_ok(|_, window, cx| {
+                close(window, cx);
+                false
+            })
+        },
+    );
+}
+
 /// The warning before code of a folder that is not trusted first runs:
 /// "Trust and continue" runs `on_confirm`; Cancel is the default.
 fn trust(

@@ -33,6 +33,7 @@ mod history;
 mod icons;
 mod image_view;
 mod keymap_view;
+mod mcp_view;
 mod mention_menu;
 mod menu_bar;
 mod menus;
@@ -486,6 +487,8 @@ pub struct Shell {
     general: general_view::GeneralPage,
     git_page: git_settings_view::GitPage,
     permissions_page: permissions_view::PermissionsPage,
+    mcp_page: mcp_view::McpPage,
+    mcp: mcp_view::McpModel,
     /// The welcome screen's state (`009`).
     welcome: welcome::Welcome,
 }
@@ -655,6 +658,8 @@ impl Shell {
             general: general_view::GeneralPage::default(),
             git_page: git_settings_view::GitPage::default(),
             permissions_page: permissions_view::PermissionsPage::default(),
+            mcp_page: mcp_view::McpPage::default(),
+            mcp: mcp_view::McpModel::default(),
             welcome: welcome::Welcome::default(),
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {

@@ -41,16 +41,19 @@ pub enum SettingsSection {
     General,
     Agents,
     Permissions,
+    /// `051-mcp-servers`.
+    McpServers,
     Git,
     Appearance,
     Keymap,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
         Self::Agents,
         Self::Permissions,
+        Self::McpServers,
         Self::Git,
         Self::Appearance,
         Self::Keymap,
@@ -61,6 +64,7 @@ impl SettingsSection {
             Self::General => "General",
             Self::Agents => "Agents",
             Self::Permissions => "Permissions",
+            Self::McpServers => "MCP servers",
             Self::Git => "Git",
             Self::Appearance => "Appearance",
             Self::Keymap => "Keymap",
@@ -101,6 +105,9 @@ impl Shell {
         if section == SettingsSection::Git {
             self.read_git_page(window, cx);
         }
+        if section == SettingsSection::McpServers {
+            self.probe_unlisted_mcp(cx);
+        }
         cx.notify();
     }
 
@@ -116,6 +123,7 @@ impl Shell {
             SettingsSection::General => self.general_page(cx),
             SettingsSection::Git => self.git_page(cx),
             SettingsSection::Permissions => self.permissions_page(cx),
+            SettingsSection::McpServers => self.mcp_page(cx),
             other => placeholder(other).into_any_element(),
         };
         div()

@@ -180,6 +180,20 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         })
         .expect("the window is open");
     }
+    // `mcp` shows Settings › MCP servers (`051`).
+    if view == "mcp" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_settings(cx);
+                shell.select_settings_section(
+                    crate::settings_view::SettingsSection::McpServers,
+                    window,
+                    cx,
+                );
+            })
+        })
+        .expect("the window is open");
+    }
     // `permissions` shows the user's scope (`015`).
     if view == "permissions" {
         cx.update_window(window.into(), |_, window, cx| {
