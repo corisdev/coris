@@ -1221,6 +1221,8 @@ pub struct TabInfo {
     pub label: String,
     pub modified: bool,
     pub pinned: bool,
+    /// The file's git status, as the Changes tab shows it (`012` US3).
+    pub change: Option<coris_git::ChangeKind>,
 }
 
 /// Whether `path` is a Markdown file, which can be shown rendered.

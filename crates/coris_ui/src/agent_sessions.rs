@@ -6965,6 +6965,71 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "path-bar-agent-legend"));
     }
 
+    fn reload_git(cx: &mut TestAppContext, o: &Opened) {
+        let git = cx.update(|cx| o.shell.read(cx).git.clone());
+        with(cx, o.window, |w, cx| {
+            git.update(cx, |g, cx| g.reload_all_status(w, cx))
+        });
+        cx.run_until_parked();
+    }
+
+    fn tab_letter(cx: &mut TestAppContext, o: &Opened) -> Option<String> {
+        let id = cx.update(|cx| o.shell.read(cx).active_doc().unwrap());
+        let tab = format!("tab-status-{}", id.0);
+        present(cx, o.window, &tab).then(|| label(cx, o.window, &tab))
+    }
+
+    #[gpui_kit::test]
+    fn a_file_tab_shows_the_files_git_status(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", repo);
+        let readme = o.proj().join("README.md");
+        let shell = o.shell.clone();
+        let open = |cx: &mut TestAppContext, path: PathBuf| {
+            with(cx, o.window, |w, cx| {
+                shell.update(cx, |s, cx| s.open_file(path, w, cx))
+            });
+            cx.run_until_parked();
+        };
+        open(cx, readme.clone());
+        reload_git(cx, &o);
+        assert_eq!(tab_letter(cx, &o), None, "unchanged");
+
+        std::fs::write(&readme, "# changed\n").unwrap();
+        reload_git(cx, &o);
+        wait_until(cx, "the letter", |cx| tab_letter(cx, &o).is_some());
+        assert_eq!(tab_letter(cx, &o).as_deref(), Some("M"));
+
+        git(
+            &o.proj(),
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-qam",
+                "change",
+            ],
+        );
+        reload_git(cx, &o);
+        wait_until(cx, "the letter to go", |cx| tab_letter(cx, &o).is_none());
+
+        write(&o.proj(), "new.txt", "new\n");
+        open(cx, o.proj().join("new.txt"));
+        reload_git(cx, &o);
+        wait_until(cx, "the untracked letter", |cx| {
+            tab_letter(cx, &o).is_some()
+        });
+        assert_eq!(tab_letter(cx, &o).as_deref(), Some("U"));
+
+        // A file in no repository has no letter.
+        let outside = tempfile::tempdir().unwrap();
+        let loose = outside.path().join("loose.txt");
+        std::fs::write(&loose, "x\n").unwrap();
+        open(cx, loose);
+        assert_eq!(tab_letter(cx, &o), None);
+    }
+
     pub(crate) fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .args(args)

@@ -694,6 +694,8 @@ impl Shell {
             agent_line_tasks: HashMap::new(),
             agent_lines_seen: None,
         };
+        // File tabs show each file's git status (`012` US3).
+        cx.observe(&shell.git, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {
             // Saved in the user's data, never in the folder (FR-019).
             if let Err(e) = this.state.set_trusted(&event.0, true) {
@@ -1343,6 +1345,7 @@ impl Shell {
                 label,
                 modified: editors.is_modified(doc.id),
                 pinned: doc.pinned,
+                change: self.git.read(cx).change_of(&doc.path),
             })
             .collect()
     }
