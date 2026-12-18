@@ -77,7 +77,22 @@ pub struct NoLongerApplies {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewStore {
     turns: Vec<TurnChanges>,
+    #[serde(skip)]
+    revision: Revision,
 }
+
+/// Counts the store's changes, so a view can tell when to look again; not
+/// part of what the store holds, so equal stores stay equal.
+#[derive(Debug, Clone, Copy, Default)]
+struct Revision(u64);
+
+impl PartialEq for Revision {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Revision {}
 
 impl ReviewStore {
     /// Records a change of `path` in `turn`. A later change of the same file
@@ -90,6 +105,7 @@ impl ReviewStore {
         after: Option<&str>,
         source: ChangeSource,
     ) {
+        self.revision.0 += 1;
         let index = match self.turns.iter().position(|t| t.turn == turn) {
             Some(i) => i,
             None => {
@@ -139,6 +155,7 @@ impl ReviewStore {
 
     /// Marks one hunk, or every pending hunk of the file, as kept.
     pub fn keep(&mut self, turn: u32, path: &Path, hunk: Option<usize>) {
+        self.revision.0 += 1;
         if let Some(change) = self.change_mut(turn, path) {
             for (i, state) in change.hunks.iter_mut().enumerate() {
                 if *state == HunkState::Pending && hunk.is_none_or(|h| h == i) {
@@ -159,6 +176,7 @@ impl ReviewStore {
         hunk: Option<usize>,
         current: Option<&str>,
     ) -> Result<Option<String>, NoLongerApplies> {
+        self.revision.0 += 1;
         let no = || NoLongerApplies {
             path: path.to_path_buf(),
         };
@@ -198,6 +216,7 @@ impl ReviewStore {
         turn: u32,
         current: impl Fn(&Path) -> Option<String>,
     ) -> Vec<(PathBuf, Result<Option<String>, NoLongerApplies>)> {
+        self.revision.0 += 1;
         let paths: Vec<PathBuf> = self
             .turn(turn)
             .map(|t| {
@@ -219,6 +238,7 @@ impl ReviewStore {
 
     /// Unreviewed hunks count as kept (US3a.7).
     pub fn close_turn(&mut self, turn: u32) {
+        self.revision.0 += 1;
         let paths: Vec<PathBuf> = self
             .turn(turn)
             .map(|t| t.files.keys().cloned().collect())
@@ -308,6 +328,56 @@ impl ReviewStore {
             }
         }
         tally
+    }
+
+    /// The zero-based rows of `current`, the file's text now, that the
+    /// agent added or rewrote and nobody changed since (`012` FR-006), in
+    /// order. Rows of rejected hunks are left out. Only the session's own
+    /// record is read, never git (FR-008).
+    pub fn agent_lines(&self, path: &Path, current: &str) -> Vec<Range<usize>> {
+        // Marks over the rows of `text`, carried from turn to turn.
+        let mut text = String::new();
+        let mut marks: Vec<bool> = Vec::new();
+        for turn in &self.turns {
+            let Some(change) = turn.files.get(path) else {
+                continue;
+            };
+            let before = change.before.as_deref().unwrap_or_default();
+            marks = carry(path, &text, before, &marks);
+            let Some(after) = change.after.as_deref() else {
+                text.clear();
+                marks.clear();
+                continue;
+            };
+            let diff = diff_texts(path, change.before.as_deref(), Some(after));
+            let mut next = carry(path, before, after, &marks);
+            for (hunk, state) in diff.hunks.iter().zip(&change.hunks) {
+                if *state == HunkState::Rejected {
+                    continue;
+                }
+                for line in hunk.lines.iter().filter(|l| l.kind == LineKind::Added) {
+                    if let Some(slot) = line.new_no.and_then(|n| next.get_mut(n as usize - 1)) {
+                        *slot = true;
+                    }
+                }
+            }
+            marks = std::mem::take(&mut next);
+            text = after.to_owned();
+        }
+        let marks = carry(path, &text, current, &marks);
+        let mut rows: Vec<Range<usize>> = Vec::new();
+        for (row, _) in marks.iter().enumerate().filter(|(_, m)| **m) {
+            match rows.last_mut() {
+                Some(last) if last.end == row => last.end = row + 1,
+                _ => rows.push(row..row + 1),
+            }
+        }
+        rows
+    }
+
+    /// Changes on every recording and review action.
+    pub fn revision(&self) -> u64 {
+        self.revision.0
     }
 
     fn turn(&self, turn: u32) -> Option<&TurnChanges> {
@@ -411,12 +481,141 @@ fn hunk_rows(hunk: &Hunk) -> Range<usize> {
     }
 }
 
+/// `marks` over the rows of `old`, moved to the rows of `new` that the
+/// diff leaves unchanged; changed and new rows are unmarked.
+fn carry(path: &Path, old: &str, new: &str, marks: &[bool]) -> Vec<bool> {
+    let mut out = vec![false; new.lines().count()];
+    if !marks.iter().any(|m| *m) {
+        return out;
+    }
+    let diff = diff_texts(path, Some(old), Some(new));
+    let mut set = |old_row: usize, new_row: usize| {
+        if marks.get(old_row).copied().unwrap_or(false)
+            && let Some(slot) = out.get_mut(new_row)
+        {
+            *slot = true;
+        }
+    };
+    // Rows outside the hunks move by the hunks' offset so far.
+    let (mut old_row, mut new_row) = (0usize, 0usize);
+    // A side with no lines names the row it comes after (unified diff).
+    let first = |start: u32, lines: u32| {
+        if lines == 0 {
+            start as usize
+        } else {
+            (start as usize).saturating_sub(1)
+        }
+    };
+    for hunk in &diff.hunks {
+        let first_old = first(hunk.old_start, hunk.old_lines);
+        while old_row < first_old {
+            set(old_row, new_row);
+            old_row += 1;
+            new_row += 1;
+        }
+        for line in &hunk.lines {
+            if let (LineKind::Context, Some(o), Some(n)) = (line.kind, line.old_no, line.new_no) {
+                set(o as usize - 1, n as usize - 1);
+            }
+        }
+        old_row = first_old + hunk.old_lines as usize;
+        new_row = first(hunk.new_start, hunk.new_lines) + hunk.new_lines as usize;
+    }
+    while old_row < marks.len() {
+        set(old_row, new_row);
+        old_row += 1;
+        new_row += 1;
+    }
+    out
+}
+
 #[cfg(test)]
+// Expected rows are written as one range among others.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
     fn before() -> String {
         (1..=30).map(|n| format!("{n}\n")).collect()
+    }
+
+    fn lines(store: &ReviewStore, current: &str) -> Vec<Range<usize>> {
+        store.agent_lines(Path::new("a.rs"), current)
+    }
+
+    fn record(store: &mut ReviewStore, turn: u32, before: Option<&str>, after: Option<&str>) {
+        store.record(
+            turn,
+            Path::new("a.rs"),
+            before,
+            after,
+            ChangeSource::FsWrite,
+        );
+    }
+
+    #[test]
+    fn agent_lines_mark_what_one_turn_added() {
+        let mut store = ReviewStore::default();
+        let after = "a\nnew 1\nnew 2\nb\n";
+        record(&mut store, 1, Some("a\nb\n"), Some(after));
+        assert_eq!(lines(&store, after), [1..3]);
+        // Another file, or no record: nothing.
+        assert!(store.agent_lines(Path::new("b.rs"), after).is_empty());
+    }
+
+    #[test]
+    fn agent_lines_follow_lines_inserted_above_and_drop_edited_ones() {
+        let mut store = ReviewStore::default();
+        record(&mut store, 1, Some("a\nb\n"), Some("a\nx\ny\nb\n"));
+        assert_eq!(lines(&store, "top\nmore\na\nx\ny\nb\n"), [3..5]);
+        assert_eq!(lines(&store, "a\nx changed\ny\nb\n"), [2..3]);
+        assert!(lines(&store, "a\nb\n").is_empty());
+    }
+
+    #[test]
+    fn agent_lines_add_up_over_turns_and_a_rewrite_keeps_the_mark() {
+        let mut store = ReviewStore::default();
+        record(&mut store, 1, Some("a\n"), Some("a\nx\n"));
+        record(&mut store, 2, Some("a\nx\nmine\n"), Some("a\nx\nmine\nz\n"));
+        // `mine` came from the user between the turns.
+        assert_eq!(lines(&store, "a\nx\nmine\nz\n"), [1..2, 3..4]);
+        // A line the user changed and the agent then rewrote is the agent's.
+        let mut store = ReviewStore::default();
+        record(&mut store, 1, Some("a\n"), Some("a\nx\n"));
+        record(&mut store, 2, Some("a\nx edited\n"), Some("a\nx again\n"));
+        assert_eq!(lines(&store, "a\nx again\n"), [1..2]);
+    }
+
+    #[test]
+    fn agent_lines_leave_out_rejected_hunks() {
+        let mut store = ReviewStore::default();
+        let path = Path::new("a.rs");
+        store.record(
+            1,
+            path,
+            Some(&before()),
+            Some(&three_hunks()),
+            ChangeSource::FsWrite,
+        );
+        store
+            .reject(1, path, Some(1), Some(&three_hunks()))
+            .unwrap();
+        let current =
+            before()
+                .replacen("\n2\n", "\ntwo\n", 1)
+                .replacen("\n26\n", "\ntwenty-six\n", 1);
+        assert_eq!(store.agent_lines(path, &current), [1..2, 25..26]);
+    }
+
+    #[test]
+    fn agent_lines_of_created_and_deleted_files() {
+        let mut store = ReviewStore::default();
+        record(&mut store, 1, None, Some("x\ny\n"));
+        assert_eq!(lines(&store, "x\ny\n"), [0..2]);
+        record(&mut store, 2, Some("x\ny\n"), None);
+        assert!(lines(&store, "").is_empty());
+        record(&mut store, 3, None, Some("z\n"));
+        assert_eq!(lines(&store, "z\n"), [0..1]);
     }
 
     /// Changes lines 2, 14 and 26: three hunks apart.
