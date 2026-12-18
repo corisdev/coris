@@ -44,7 +44,9 @@ pub(crate) struct LspModel {
     /// The plans computed before then, applied once it is.
     waiting: Vec<FolderPlan>,
     /// The paths whose text the registry holds.
-    open: BTreeSet<PathBuf>,
+    pub(crate) open: BTreeSet<PathBuf>,
+    /// The install offers this window shows (`053`).
+    pub(crate) offers: crate::lsp_offer::Offers,
     /// Each folder's files per server, from the last look (the servers a
     /// folder would run, and its language).
     pub(crate) languages: BTreeMap<PathBuf, BTreeMap<String, usize>>,
@@ -57,6 +59,9 @@ pub(crate) struct LspModel {
     /// The folder last switched on the Settings page, whose saved entry it
     /// shows (US9 s6).
     pub(crate) last_switched: Option<PathBuf>,
+    /// What is installed, for the Settings page (`053` US4); read on a
+    /// thread when the page opens and after each install or removal.
+    pub(crate) installed: Vec<coris_lsp::install::Installed>,
     /// Logs shown in tabs: the server, its file and the text last written.
     logs: Vec<(coris_lsp::ServerKey, PathBuf, String)>,
 }
@@ -64,7 +69,8 @@ pub(crate) struct LspModel {
 impl LspModel {
     /// A model whose servers start through `launcher`, and its event pump.
     pub(crate) fn new(launcher: Launcher, ready: bool, cx: &mut App) -> Entity<Self> {
-        let mut registry = Registry::new(Vec::new(), coris_workspace::user_data_dir(), launcher);
+        let data_dir = crate::lsp_offer::installs(cx).installer.data_dir();
+        let mut registry = Registry::new(Vec::new(), data_dir, launcher);
         let events = registry
             .take_events()
             .expect("a new registry has its events");
@@ -73,12 +79,14 @@ impl LspModel {
             ready,
             waiting: Vec::new(),
             open: BTreeSet::new(),
+            offers: BTreeMap::new(),
             languages: BTreeMap::new(),
             logs: Vec::new(),
             pushed: BTreeMap::new(),
             symbols: BTreeMap::new(),
             symbol_tasks: BTreeMap::new(),
             last_switched: None,
+            installed: Vec::new(),
         });
         pump(&model, events, cx);
         model
@@ -170,8 +178,10 @@ impl LspModel {
     }
 
     /// Brings the registry to the open buffers: new paths opened, closed
-    /// ones closed, and each text sent if it changed.
-    fn sync(&mut self, texts: Vec<(PathBuf, String)>) {
+    /// ones closed, and each text sent if it changed. Returns the paths
+    /// opened.
+    fn sync(&mut self, texts: Vec<(PathBuf, String)>) -> Vec<PathBuf> {
+        let mut opened = Vec::new();
         let now: BTreeSet<PathBuf> = texts.iter().map(|(p, _)| p.clone()).collect();
         for gone in self.open.difference(&now).cloned().collect::<Vec<_>>() {
             self.registry.close(&gone);
@@ -181,10 +191,12 @@ impl LspModel {
         for (path, text) in texts {
             if self.open.insert(path.clone()) {
                 self.registry.open(&path, &text);
+                opened.push(path);
             } else {
                 self.registry.sync(&path, &text);
             }
         }
+        opened
     }
 }
 
@@ -605,6 +617,11 @@ impl Shell {
             cx.spawn(async move |_, cx| {
                 let env = task.await;
                 weak.update(cx, |model, cx| {
+                    // Installs and their checks find Node.js and Go on
+                    // the same PATH as the servers.
+                    crate::lsp_offer::installs(cx)
+                        .installer
+                        .set_env(env.clone());
                     model.set_env(env);
                     cx.notify();
                 })
@@ -634,6 +651,9 @@ impl Shell {
             cx.notify();
         });
         self.lsp_sync_docs(cx);
+        // A folder that is on starts its languages' servers once they are
+        // known, without waiting for a file to open.
+        self.lsp_scan_languages(cx);
     }
 
     /// Looks again, off the foreground, at which servers each folder's
@@ -661,13 +681,21 @@ impl Shell {
                 .collect::<Vec<_>>()
         });
         let lsp = self.lsp.downgrade();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let found = task.await;
             lsp.update(cx, |lsp, cx| {
+                // A folder that is on starts the servers of its languages.
+                for (root, langs) in &found {
+                    let servers = langs.keys().cloned().collect();
+                    lsp.registry.set_languages(root, servers);
+                }
                 lsp.languages.extend(found);
                 cx.notify();
             })
             .ok();
+            // The menu's rows need to know which of them are installed.
+            this.update(cx, |this, cx| this.lsp_check_folder_packages(cx))
+                .ok();
         })
         .detach();
     }
@@ -773,6 +801,7 @@ impl Shell {
     pub(crate) fn open_lsp_settings(&mut self, cx: &mut Context<Self>) {
         self.open_settings(cx);
         self.settings_section = crate::settings_view::SettingsSection::LanguageServers;
+        self.lsp_read_inventory(cx);
         cx.notify();
     }
 
@@ -1049,7 +1078,15 @@ impl Shell {
             }
             texts.push((doc.path.clone(), doc.state.read(cx).value().to_string()));
         }
-        self.lsp.update(cx, |lsp, _| lsp.sync(texts));
+        let opened = self.lsp.update(cx, |lsp, cx| {
+            let opened = lsp.sync(texts);
+            // A file opened while its server already runs: its symbols.
+            if !opened.is_empty() {
+                cx.notify();
+            }
+            opened
+        });
+        self.lsp_ask_offers(&opened, cx);
         let model = self.lsp.downgrade();
         let docs: Vec<_> = (self.editors.read(cx).docs().iter())
             .map(|d| (d.path.clone(), d.state.clone()))
@@ -1080,11 +1117,16 @@ impl Shell {
                 }));
                 lsp.show_document = Some(Rc::new(move |_, window, cx| {
                     let (name, found) = last.borrow().clone();
-                    shell
-                        .update(cx, |shell, cx| {
+                    let (shell, path) = (shell.clone(), path.clone());
+                    // The component calls this while it updates the
+                    // editor's state, which opening the definition reads:
+                    // open it once that update is over.
+                    window.defer(cx, move |window, cx| {
+                        let _ = shell.update(cx, |shell, cx| {
                             shell.lsp_show_locations(&path, &name, false, found, window, cx)
-                        })
-                        .is_ok()
+                        });
+                    });
+                    true
                 }));
             });
         }
@@ -1794,10 +1836,13 @@ pub(crate) mod tests {
             take_focus: Some(true),
             selection: Some(links[0].target_selection_range),
         };
+        // The component calls it while it updates the editor's state.
         let shown = cx
             .update_window(o.window.into(), |_, window, cx| {
-                let handler = state.update(cx, |s, _| s.lsp_mut().show_document.clone().unwrap());
-                handler(&params, window, cx)
+                state.update(cx, |s, cx| {
+                    let handler = s.lsp_mut().show_document.clone().unwrap();
+                    handler(&params, window, cx)
+                })
             })
             .unwrap();
         assert!(shown);

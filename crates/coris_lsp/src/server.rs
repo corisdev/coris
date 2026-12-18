@@ -47,12 +47,14 @@ pub(crate) struct Transport {
     pub writer: Box<dyn Write + Send>,
     pub stderr: Option<Box<dyn Read + Send>>,
     pub child: Option<Child>,
+    /// Sent as `initializationOptions`.
+    pub init_options: Option<Value>,
 }
 
 /// Starts `program` in `cwd` with exactly `env`, no shell.
 pub(crate) fn spawn_process(
     program: &Path,
-    args: &[String],
+    args: &[OsString],
     cwd: &Path,
     env: &[(OsString, OsString)],
 ) -> std::io::Result<Transport> {
@@ -73,6 +75,7 @@ pub(crate) fn spawn_process(
             .take()
             .map(|e| Box::new(e) as Box<dyn Read + Send>),
         child: Some(child),
+        init_options: None,
     })
 }
 
@@ -255,6 +258,7 @@ impl Server {
         let name = key.server.clone();
 
         let writer_shared = Arc::downgrade(&shared);
+        let init_options = transport.init_options;
         let mut writer = transport.writer;
         thread(format!("coris-lsp-{name}-in"), move || {
             loop {
@@ -313,11 +317,11 @@ impl Server {
             shared,
             child: Arc::new(Mutex::new(transport.child)),
         };
-        server.initialize();
+        server.initialize(init_options);
         server
     }
 
-    fn initialize(&self) {
+    fn initialize(&self, init_options: Option<Value>) {
         let mut s = self.shared.lock().expect("server lock");
         let id = s.next_id;
         s.next_id += 1;
@@ -327,7 +331,7 @@ impl Server {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let params = json!({
+        let mut params = json!({
             "processId": std::process::id(),
             "clientInfo": { "name": "Coris", "version": env!("CARGO_PKG_VERSION") },
             "rootUri": path_to_uri(&root),
@@ -360,6 +364,9 @@ impl Server {
                 }
             }
         });
+        if let Some(options) = init_options {
+            params["initializationOptions"] = options;
+        }
         s.send(rpc::request(id, "initialize", params));
     }
 
@@ -819,6 +826,30 @@ pub(crate) fn read_small(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialize_carries_the_transports_options() {
+        let script = crate::testing::Script::default();
+        let recorder = script.recorder.clone();
+        let mut transport = crate::testing::serve_in_process(script).unwrap();
+        transport.init_options = Some(json!({ "tsserver": { "path": "/ts/lib" } }));
+        let (events, _received) = futures::channel::mpsc::unbounded();
+        let key = ServerKey {
+            project_root: std::env::temp_dir(),
+            server: "typescript-language-server".into(),
+        };
+        let _server = Server::connect(key, 1, transport, events);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while recorder.with("initialize").is_empty() {
+            assert!(Instant::now() < deadline, "no initialize");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let initialize = &recorder.with("initialize")[0];
+        assert_eq!(
+            initialize["params"]["initializationOptions"]["tsserver"]["path"],
+            "/ts/lib"
+        );
+    }
 
     #[test]
     fn exit_reason_prefers_an_error_line_over_a_backtrace() {

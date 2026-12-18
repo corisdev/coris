@@ -35,6 +35,7 @@ mod image_view;
 mod keymap_view;
 mod lsp;
 mod lsp_menu;
+mod lsp_offer;
 mod lsp_settings_view;
 mod mcp_popover;
 mod mcp_view;
@@ -726,6 +727,8 @@ impl Shell {
             },
         )
         .detach();
+        // The language server installs every window shares (`053`).
+        shell.listen_installs(window, cx);
         // Choices made on system notifications (`014` US5).
         if let Some(mut choices) = shell.general.notice_choices.take() {
             cx.spawn_in(window, async move |this, cx| {
@@ -1262,7 +1265,7 @@ impl Render for Shell {
                         pane_branches,
                         settings_status,
                         git_remote,
-                        lsp_menu::item(self, cx),
+                        lsp_menu::item(self, window, cx),
                         self.lsp_problem_counts(cx),
                         &self.agents,
                         cx,

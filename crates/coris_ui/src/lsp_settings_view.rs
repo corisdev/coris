@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use coris_lsp::ServerState;
+use coris_lsp::defs::Source;
+use coris_lsp::installer::Origin;
 use coris_settings::Scope;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -31,7 +33,10 @@ impl Shell {
         for (i, (name, root)) in roots.iter().enumerate() {
             folders = folders.child(self.lsp_folder_row(i, name, root, cx));
         }
+        // The content keeps its height (its cards clip and would shrink)
+        // and the page scrolls it.
         let mut page = div()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .child(section_head(
@@ -51,10 +56,176 @@ impl Shell {
             .clone()
             .filter(|r| roots.iter().any(|(_, root)| root == r))
             .or_else(|| roots.first().map(|(_, r)| r.clone()));
+        page = page.child(self.lsp_installed_card(cx));
         if let Some(root) = shown {
             page = page.child(self.lsp_saved_as(&root, cx));
         }
-        page.into_any_element()
+        div()
+            .id("lsp-page")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(page)
+            .test_support()
+            .into_any_element()
+    }
+
+    /// Reads what is installed on a thread (`053` research R10).
+    pub(crate) fn lsp_read_inventory(&mut self, cx: &mut Context<Self>) {
+        let installer = &crate::lsp_offer::installs(cx).installer;
+        let (data, env) = (installer.data_dir(), installer.env());
+        let settings = self.settings.resolve(None).lsp;
+        let rows = cx
+            .background_executor()
+            .spawn(async move { coris_lsp::install::inventory(&data, &settings, &env) });
+        cx.spawn(async move |this, cx| {
+            let rows = rows.await;
+            let _ = this.update(cx, |this, cx| {
+                this.lsp.update(cx, |lsp, _| lsp.installed = rows);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// One row per package found: name, language, version, size, origin,
+    /// Uninstall for Coris's copy, and Turn off or on everywhere (`053`
+    /// US4, `contracts/ui.md`).
+    fn lsp_installed_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.lsp.read(cx).installed.clone();
+        if rows.is_empty() {
+            return div().into_any_element();
+        }
+        let settings = self.settings.resolve(None).lsp;
+        let mono = Fonts::mono(cx);
+        let mut card = card().id("lsp-installed").test_support();
+        for (i, row) in rows.into_iter().enumerate() {
+            let package = row.package;
+            let id =
+                |what: &str| SharedString::from(format!("lsp-installed-{}-{what}", package.name()));
+            let servers = package.servers();
+            let name = match package.source() {
+                Source::Npm(names) => names[0],
+                _ => servers[0].name(),
+            };
+            let off = servers.iter().all(|kind| {
+                settings
+                    .servers
+                    .get(kind.name())
+                    .is_some_and(|s| !s.enabled)
+            });
+            let origin = match row.origin {
+                Origin::Coris => "Installed by Coris",
+                Origin::Path => "Found on PATH",
+                Origin::Setting => "Set in settings",
+            };
+            let size_text = row
+                .size_bytes
+                .map(|b| format!("{} MB", crate::lsp_offer::megabytes(b)))
+                .unwrap_or_default();
+            let cell = |text: String| {
+                div()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .whitespace_nowrap()
+                    .child(text)
+            };
+            card = card.child(
+                div()
+                    .id(id("row"))
+                    .h(size(theme::LSP_PAGE_SERVER_ROW_HEIGHT))
+                    .px(size(theme::SPACE_16))
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_12))
+                    .when(i > 0, |r| r.border_t_1().border_color(color(theme::BORDER)))
+                    .child(
+                        div()
+                            .w(size(theme::LSP_PAGE_NAME_WIDTH))
+                            .flex_shrink_0()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .w(size(theme::LSP_PAGE_LANGUAGE_WIDTH))
+                            .flex_shrink_0()
+                            .text_color(color(theme::MUTED))
+                            .child(package.label()),
+                    )
+                    .child(
+                        cell(row.version.unwrap_or_default())
+                            .w(size(theme::LSP_PAGE_VERSION_WIDTH))
+                            .flex_shrink_0()
+                            .truncate()
+                            .font_family(mono.clone()),
+                    )
+                    .child(
+                        cell(size_text)
+                            .w(size(theme::LSP_PAGE_SIZE_WIDTH))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        cell(origin.to_owned())
+                            .id(id("origin"))
+                            .flex_1()
+                            .aria_label(origin)
+                            .test_support(),
+                    )
+                    .when(row.origin == Origin::Coris, |r| {
+                        r.child(
+                            action(id("uninstall"), "Uninstall")
+                                .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                                    let installer = &crate::lsp_offer::installs(cx).installer;
+                                    if let Err(error) = installer.uninstall(package) {
+                                        crate::toast::show(
+                                            crate::toast::Toast::error(error),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }))
+                                .test_support(),
+                        )
+                    })
+                    .child(
+                        action(
+                            id(if off { "on" } else { "off" }),
+                            if off { "Turn on" } else { "Turn off" },
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let mut result = Ok(PathBuf::new());
+                            for kind in package.servers() {
+                                let key = format!("lsp.servers.{}.enabled", kind.name());
+                                result = this.settings.write(Scope::User, &key, off.into());
+                                if result.is_err() {
+                                    break;
+                                }
+                            }
+                            this.after_general_write(result, window, cx);
+                        }))
+                        .test_support(),
+                    )
+                    .test_support(),
+            );
+        }
+        div()
+            .mt(size(theme::SPACE_16))
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_8))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child("Installed"),
+            )
+            .child(card)
+            .into_any_element()
     }
 
     /// One folder: name (with the file's error under it), language,
@@ -193,7 +364,13 @@ impl Shell {
             .mt(size(theme::SPACE_10));
         for (i, (server, enabled, state)) in rows.into_iter().enumerate() {
             let (text, tint) = match (&state, enabled) {
-                (_, false) | (ServerState::Off, _) => (format!("Off for {folder}"), theme::MUTED),
+                (_, false) => (format!("Off for {folder}"), theme::MUTED),
+                // The folder is on: it starts when one of its files opens.
+                (ServerState::Off, _) => (format!("Idle \u{b7} {folder}"), theme::MUTED),
+                (ServerState::Stopped, _) => (format!("Stopped \u{b7} {folder}"), theme::MUTED),
+                (ServerState::NotInstalled, _) => {
+                    (format!("Not installed \u{b7} {folder}"), theme::WARNING)
+                }
                 (ServerState::Running { .. }, _) => {
                     (format!("Running \u{b7} {folder}"), theme::SUCCESS)
                 }
@@ -212,7 +389,7 @@ impl Shell {
                     state,
                     ServerState::Running { .. } | ServerState::Failed { .. }
                 );
-            let off = !enabled || state == ServerState::Off;
+            let off = !enabled || matches!(state, ServerState::Off | ServerState::Stopped);
             card = card.child(
                 div()
                     .h(size(theme::LSP_PAGE_SERVER_ROW_HEIGHT))

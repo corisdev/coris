@@ -2,7 +2,7 @@
 //! per `(folder, server)`, the open documents they share, the diagnostics
 //! they publish, and the requests the editor makes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::future::Future;
 use std::ops::Range;
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::completion::CompletionList;
 use crate::convert::{self, path_to_uri};
-use crate::defs::{BuiltIn, Program, ServerDef, servers_for};
+use crate::defs::{Package, Program, ServerDef, servers_for};
 use crate::diagnostics::{Diagnostic, Store};
 use crate::document::{Document, Edit, diff};
 use crate::install;
@@ -91,7 +91,7 @@ pub enum LspEvent {
 pub struct Started {
     key: ServerKey,
     generation: u64,
-    result: Result<Server, String>,
+    result: Result<Server, StartError>,
 }
 
 impl std::fmt::Debug for Started {
@@ -111,6 +111,10 @@ pub enum Launcher {
     /// The scripted fake of [`crate::testing`], in process.
     #[cfg(any(test, feature = "test-support"))]
     Fake(Arc<dyn Fn(&ServerDef) -> crate::testing::Script + Send + Sync>),
+    /// As `Fake`, but a catalogue server runs only once its package is
+    /// installed in the data folder (`053` tests).
+    #[cfg(any(test, feature = "test-support"))]
+    FakeInstalled(Arc<dyn Fn(&ServerDef) -> crate::testing::Script + Send + Sync>),
 }
 
 struct Slot {
@@ -143,6 +147,9 @@ pub struct Registry {
     /// Files outside every folder opened from a server's answer, and the
     /// folder whose servers serve them (US5 s6).
     adopted: BTreeMap<PathBuf, PathBuf>,
+    /// The servers each folder has files for (its scan): a folder that is
+    /// on starts them all, without waiting for a file to open.
+    languages: BTreeMap<PathBuf, BTreeSet<String>>,
     docs: Docs,
     store: Store,
     events: UnboundedSender<LspEvent>,
@@ -161,6 +168,7 @@ impl Registry {
             launcher,
             folders: BTreeMap::new(),
             adopted: BTreeMap::new(),
+            languages: BTreeMap::new(),
             docs: Arc::default(),
             store: Store::default(),
             events,
@@ -168,6 +176,13 @@ impl Registry {
             next_generation: 0,
             timeout: REQUEST_TIMEOUT,
         }
+    }
+
+    /// The servers `folder` has files for, from its scan: when the folder
+    /// is on, each starts now rather than when one of its files opens.
+    pub fn set_languages(&mut self, folder: &Path, servers: BTreeSet<String>) {
+        self.languages.insert(folder.to_path_buf(), servers);
+        self.ensure(folder, false);
     }
 
     /// The login environment, once read; servers started later get it.
@@ -237,6 +252,7 @@ impl Registry {
 
     /// Stops every server of a folder no longer in the workspace.
     pub fn remove_folder(&mut self, folder: &Path) {
+        self.languages.remove(folder);
         if let Some(entry) = self.folders.remove(folder) {
             for name in entry.slots.keys() {
                 self.store.clear_server(&key(folder, name));
@@ -361,12 +377,13 @@ impl Registry {
             if matches!(
                 slot.state,
                 ServerState::Starting { .. }
-                    | ServerState::Downloading { .. }
+                    | ServerState::NotInstalled
                     | ServerState::Failed { .. }
             ) {
                 continue;
             }
             let wanted = all
+                || self.languages.get(folder).is_some_and(|l| l.contains(name))
                 || open
                     .iter()
                     .any(|p| slot.def.serves(p) && self.folder_of(p) == Some(folder));
@@ -388,7 +405,7 @@ impl Registry {
             self.launcher.clone(),
             self.events.clone(),
         );
-        let allowed = self
+        let updates = self
             .folders
             .get(&key.project_root)
             .is_some_and(|f| f.plan.auto_download);
@@ -402,14 +419,9 @@ impl Registry {
         std::thread::Builder::new()
             .name(format!("coris-lsp-start-{}", def.name))
             .spawn(move || {
-                let fetch = Fetch {
-                    allowed,
-                    key: key.clone(),
-                    generation,
-                    events: events.clone(),
-                };
-                let result = transport(&def, &key.project_root, &env, &data_dir, &launcher, &fetch)
-                    .map(|t| Server::connect(key.clone(), generation, t, events.clone()));
+                let result =
+                    transport(&def, &key.project_root, &env, &data_dir, &launcher, updates)
+                        .map(|t| Server::connect(key.clone(), generation, t, events.clone()));
                 let _ = events.unbounded_send(LspEvent::Started(Started {
                     key,
                     generation,
@@ -565,14 +577,54 @@ impl Registry {
                         && folder.as_deref() == Some(&key.project_root)
                         && let Some(open) = docs.get(&path)
                     {
-                        server.open(&path, open.doc.clone(), &slot.def.language_id);
+                        server.open(&path, open.doc.clone(), &slot.def.language_id_for(&path));
                     }
                 }
                 slot.server = Some(server);
             }
-            Err(reason) => slot.state = ServerState::Failed { reason },
+            Err(StartError::NotInstalled) => slot.state = ServerState::NotInstalled,
+            Err(StartError::Failed(reason)) => slot.state = ServerState::Failed { reason },
         }
         true
+    }
+
+    /// `package` was installed: its servers waiting for it start in the
+    /// folders that are on (`053` US1 s3, US2 s5).
+    pub fn installed(&mut self, package: Package) {
+        let folders: Vec<PathBuf> = self.folders.keys().cloned().collect();
+        for folder in folders {
+            let entry = self.folders.get_mut(&folder).expect("listed");
+            for slot in entry.slots.values_mut() {
+                if slot.def.package() == Some(package) && slot.state == ServerState::NotInstalled {
+                    slot.state = ServerState::Off;
+                }
+            }
+            self.ensure(&folder, false);
+        }
+    }
+
+    /// `package` was uninstalled: its servers stop, and start again only
+    /// from another copy (`053` US4 s2).
+    pub fn removed(&mut self, package: Package) {
+        let folders: Vec<PathBuf> = self.folders.keys().cloned().collect();
+        for folder in folders {
+            let entry = self.folders.get_mut(&folder).expect("listed");
+            let mut cleared = Vec::new();
+            for (name, slot) in entry.slots.iter_mut() {
+                if slot.def.package() == Some(package) && !slot.stopped {
+                    slot.server = None;
+                    slot.crashes.clear();
+                    if slot.state != ServerState::Off {
+                        slot.state = ServerState::Off;
+                    }
+                    cleared.push(name.clone());
+                }
+            }
+            for name in cleared {
+                self.store.clear_server(&key(&folder, &name));
+            }
+            self.ensure(&folder, false);
+        }
     }
 
     // --- Documents -----------------------------------------------------
@@ -612,7 +664,7 @@ impl Registry {
         };
         for slot in self.serving(path) {
             if let Some(server) = &slot.server {
-                server.open(path, doc.clone(), &slot.def.language_id);
+                server.open(path, doc.clone(), &slot.def.language_id_for(path));
             }
         }
         if let Some(folder) = self.folder_of(path).map(Path::to_path_buf) {
@@ -980,89 +1032,70 @@ fn doc_for(docs: &Docs, path: &Path) -> Option<Document> {
     read_small(path).map(Document::new)
 }
 
-/// Where a start reports a download, and whether one may happen.
-struct Fetch {
+/// Why a server did not start.
+#[derive(Debug)]
+enum StartError {
+    /// A catalogue server with no program and no path of its own: waits
+    /// for an install (`053` FR-004).
+    NotInstalled,
+    Failed(String),
+}
+
+impl From<String> for StartError {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+/// After an installed copy starts: older copies go, and once a day a
+/// newer release is installed in the background for the next start
+/// (`019` US7 s4, `053` US2 s4).
+fn update_later(
+    package: Package,
+    data_dir: PathBuf,
+    running: String,
     allowed: bool,
-    key: ServerKey,
-    generation: u64,
-    events: UnboundedSender<LspEvent>,
-}
-
-/// Downloads `kind`, reporting its progress every 250 ms (US7 s1–s2).
-fn download(kind: BuiltIn, data_dir: &Path, fetch: &Fetch) -> Result<PathBuf, String> {
-    let release = install::latest(kind)?;
-    let report = |done: u64, total: u64| {
-        let _ = fetch.events.unbounded_send(LspEvent::State {
-            server: fetch.key.clone(),
-            generation: fetch.generation,
-            state: ServerState::Downloading { done, total },
-        });
-    };
-    report(0, release.size);
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let watcher = {
-        let (done, data_dir, release) = (done.clone(), data_dir.to_path_buf(), release.clone());
-        let (events, key, generation) = (fetch.events.clone(), fetch.key.clone(), fetch.generation);
-        std::thread::spawn(move || {
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(250));
-                let (got, total) = install::download_progress(&data_dir, kind, &release);
-                let _ = events.unbounded_send(LspEvent::State {
-                    server: key.clone(),
-                    generation,
-                    state: ServerState::Downloading { done: got, total },
-                });
-            }
-        })
-    };
-    let result = install::install(data_dir, kind, &release);
-    done.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = watcher.join();
-    let _ = fetch.events.unbounded_send(LspEvent::State {
-        server: fetch.key.clone(),
-        generation: fetch.generation,
-        state: ServerState::Starting { progress: None },
-    });
-    result.map_err(|e| format!("could not download {}: {e}", kind.name()))
-}
-
-/// After a downloaded copy starts: older copies go, and once a day a newer
-/// release is fetched in the background for the next start (US7 s4).
-fn update_later(kind: BuiltIn, data_dir: PathBuf, running: String) {
-    install::remove_older(&data_dir, kind, &running);
-    if !install::check_due(&data_dir, kind, std::time::SystemTime::now()) {
+    env: Vec<(OsString, OsString)>,
+) {
+    let now = std::time::SystemTime::now();
+    if !install::begin_update(&data_dir, package, &running, allowed, now) {
         return;
     }
-    install::mark_checked(&data_dir, kind);
     let _ = std::thread::Builder::new()
-        .name(format!("coris-lsp-update-{}", kind.name()))
+        .name(format!("coris-lsp-update-{}", package.name()))
         .spawn(move || {
-            if let Ok(release) = install::latest(kind)
-                && release.version != running
-                && install::installed(&data_dir, kind).is_some_and(|(v, _)| v == running)
-            {
-                let _ = install::install(&data_dir, kind, &release);
+            if install::installed(&data_dir, package).is_some_and(|(v, _)| v == running) {
+                let _ = install::update(&data_dir, package, &running, &env);
             }
         });
 }
 
 /// Opens the pipes of `def` in `folder`: the fake, or the program found
-/// (FR-021).
+/// (`019` FR-021). Nothing is downloaded here (`053` FR-004).
 fn transport(
     def: &ServerDef,
     folder: &Path,
     env: &[(OsString, OsString)],
     data_dir: &Path,
     launcher: &Launcher,
-    fetch: &Fetch,
-) -> Result<Transport, String> {
+    updates: bool,
+) -> Result<Transport, StartError> {
     match launcher {
         #[cfg(any(test, feature = "test-support"))]
-        Launcher::Fake(script) => {
-            crate::testing::serve_in_process(script(def)).map_err(|e| e.to_string())
+        Launcher::Fake(script) => crate::testing::serve_in_process(script(def))
+            .map_err(|e| StartError::Failed(e.to_string())),
+        #[cfg(any(test, feature = "test-support"))]
+        Launcher::FakeInstalled(script) => {
+            if let Some(package) = def.package()
+                && install::installed(data_dir, package).is_none()
+            {
+                return Err(StartError::NotInstalled);
+            }
+            crate::testing::serve_in_process(script(def))
+                .map_err(|e| StartError::Failed(e.to_string()))
         }
         Launcher::Process => {
-            let (program, args) = match &def.program {
+            let (program, args, init_options) = match &def.program {
                 Program::Declared { command, args } => {
                     let program = if Path::new(command).components().count() > 1 {
                         PathBuf::from(command)
@@ -1070,26 +1103,29 @@ fn transport(
                         install::find_on_path(command, env)
                             .ok_or_else(|| format!("{command} was not found"))?
                     };
-                    (program, args.clone())
+                    let args = args.iter().map(OsString::from).collect::<Vec<_>>();
+                    (program, args, None)
                 }
                 Program::BuiltIn { kind, path, args } => {
-                    let program = match install::locate(*kind, path.as_deref(), env, data_dir) {
-                        Ok(program) => program,
-                        // Downloaded only when the user allows it and set no
-                        // path of their own (FR-022).
-                        Err(_) if path.is_none() && fetch.allowed => {
-                            download(*kind, data_dir, fetch)?
-                        }
-                        Err(missing) => return Err(missing),
+                    let launch = match install::launch(*kind, path.as_deref(), env, data_dir) {
+                        Ok(launch) => launch,
+                        Err(_) if path.is_none() => return Err(StartError::NotInstalled),
+                        Err(missing) => return Err(missing.into()),
                     };
-                    if let Some(version) = install::version_of(data_dir, &program) {
-                        update_later(*kind, data_dir.to_path_buf(), version);
+                    if let Some(version) = launch.version {
+                        let (package, data) = (kind.package(), data_dir.to_path_buf());
+                        update_later(package, data, version, updates, env.to_vec());
                     }
-                    (program, args.clone())
+                    let mut all = launch.args;
+                    all.extend(args.iter().map(OsString::from));
+                    (launch.program, all, launch.init_options)
                 }
             };
-            spawn_process(&program, &args, folder, env)
-                .map_err(|e| format!("{} could not start: {e}", program.display()))
+            let mut transport = spawn_process(&program, &args, folder, env).map_err(|e| {
+                StartError::Failed(format!("{} could not start: {e}", program.display()))
+            })?;
+            transport.init_options = init_options;
+            Ok(transport)
         }
     }
 }

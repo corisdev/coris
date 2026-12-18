@@ -112,6 +112,9 @@ impl Shell {
         if section == SettingsSection::McpServers {
             self.probe_unlisted_mcp(cx);
         }
+        if section == SettingsSection::LanguageServers {
+            self.lsp_read_inventory(cx);
+        }
         cx.notify();
     }
 
