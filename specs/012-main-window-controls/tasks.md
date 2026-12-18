@@ -99,7 +99,7 @@ No shared prerequisite: each story builds on code that already exists (`027`, `0
 
 **Independent Test**: Run `quickstart.md` step 4. Let the agent add a function and open the file: every line has the bar. Type above it: the bars move. Change a marked line: its bar goes.
 
-- [ ] T014 [US2] Implement `ReviewStore::agent_lines(path, current) -> Vec<Range<usize>>` in `crates/coris_agent/src/review.rs` with `coris_git::diff_texts` (R5, `data-model.md` Agent-added lines.`ReviewStore::agent_lines`).
+- [X] T014 [US2] Implement `ReviewStore::agent_lines(path, current) -> Vec<Range<usize>>` in `crates/coris_agent/src/review.rs` with `coris_git::diff_texts` (R5, `data-model.md` Agent-added lines.`ReviewStore::agent_lines`).
   - Add unit tests:
     - one turn;
     - two turns on one file;
@@ -110,16 +110,16 @@ No shared prerequisite: each story builds on code that already exists (`027`, `0
     - a deleted file;
     - an agent rewrite of a user-changed line;
     - path matching as given and canonical.
-- [ ] T015 [US2] Add a gutter decoration collection per open doc in `crates/coris_ui/src/editor.rs` (gpui-kit `GutterDecoration`, width `theme::AGENT_LINE_BAR_WIDTH`, color `theme::SUCCESS`, R6). Add `Editors::set_agent_lines(doc, rows)`, which replaces the collection's ranges.
-- [ ] T016 [US2] In `crates/coris_ui/src/lib.rs`, recompute agent lines for open docs on the background executor, keeping only the latest result per doc. Trigger it on:
+- [X] T015 [US2] Add a gutter decoration collection per open doc in `crates/coris_ui/src/editor.rs` (gpui-kit `GutterDecoration`, width `theme::AGENT_LINE_BAR_WIDTH`, color `theme::SUCCESS`, R6). Add `Editors::set_agent_lines(doc, rows)`, which replaces the collection's ranges.
+- [X] T016 [US2] In `crates/coris_ui/src/lib.rs`, recompute agent lines for open docs on the background executor, keeping only the latest result per doc. Trigger it on:
   - `EditorsEvent::Edited`;
   - a doc reloaded from disk (`Editors::reload`, which goes through `set_value`/`replace_all` and may not emit `Edited`) or written through by the agent;
   - `AgentSessionsEvent::FileChanged`, keep and reject;
   - a change of the selected session (`AgentSessions::selected`).
 
   With no selected session there are no rows (spec Assumptions).
-- [ ] T017 [US2] Add `FileView.agent_legend`, filled in `Shell::file_view_of` (`crates/coris_ui/src/lib.rs`). Draw "Green bar: lines the agent added" (`path-bar-agent-legend`) after the spacer in the path bar in `crates/coris_ui/src/editor.rs`, only when rows exist (FR-007, `contracts/ui.md` Path bar legend).
-- [ ] T018 [US2] Add window tests in `crates/coris_ui/src/editor.rs` tests:
+- [X] T017 [US2] Add `FileView.agent_legend`, filled in `Shell::file_view_of` (`crates/coris_ui/src/lib.rs`). Draw "Green bar: lines the agent added" (`path-bar-agent-legend`) after the spacer in the path bar in `crates/coris_ui/src/editor.rs`, only when rows exist (FR-007, `contracts/ui.md` Path bar legend).
+- [X] T018 [US2] Add window tests in `crates/coris_ui/src/editor.rs` tests:
   - recorded edits mark the right rows and show the legend;
   - typing above shifts the rows;
   - editing a marked row removes its mark;

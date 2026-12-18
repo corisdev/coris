@@ -19,8 +19,9 @@ use coris_project::media::MediaKind;
 use coris_project::search::Matcher;
 use coris_settings::AutoSave;
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEvent, LineDecoration, LineDecorationCollection,
-    LineDecorationProvider, Position, TextDecoration, TextDecorationCollection,
+    Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent, LineDecoration,
+    LineDecorationCollection, LineDecorationProvider, Position, TextDecoration,
+    TextDecorationCollection,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -104,6 +105,9 @@ pub struct OpenDoc {
     /// diagnostics change (`019`).
     problem_rows: Rc<RefCell<Vec<(usize, coris_lsp::diagnostics::Severity)>>>,
     _problem_marks: LineDecorationCollection,
+    /// The bar on the lines the selected session's agent added (`012`
+    /// US2); only while there are some, as the strip takes gutter room.
+    agent_lines: Option<GutterDecorationCollection>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -593,6 +597,7 @@ impl Editors {
             _agent_marks: agent_marks,
             problem_rows,
             _problem_marks: problem_marks,
+            agent_lines: None,
             _subscriptions: [subscription, moves],
         });
         id
@@ -642,6 +647,67 @@ impl Editors {
 
     /// The rows of the agents' pending hunks in the file, painted on the
     /// next frame. Called while the shell renders, so it notifies nothing.
+    /// Marks `rows` of the file of `id` with the agent-line bar (`012`
+    /// US2), replacing the previous marks; no rows remove the strip.
+    pub fn set_agent_lines(&mut self, id: DocId, rows: Vec<Range<usize>>, cx: &mut App) {
+        let Some(doc) = self.doc_mut(id) else { return };
+        if rows.is_empty() {
+            if let Some(marks) = doc.agent_lines.take() {
+                marks.dispose(cx);
+            }
+            return;
+        }
+        let text = doc.state.read(cx).value().to_string();
+        let bar = color(theme::SUCCESS).into();
+        let marks: Vec<GutterDecoration> = rows
+            .iter()
+            .map(|r| {
+                // Half-open: the end is the start of the row after.
+                let start = offset_of(&text, r.start as u32, 0);
+                let end = if r.end >= text.lines().count() {
+                    text.len()
+                } else {
+                    offset_of(&text, r.end as u32, 0)
+                };
+                GutterDecoration::new(start..end).with_color(bar)
+            })
+            .collect();
+        match &doc.agent_lines {
+            Some(collection) => collection.set(marks, cx),
+            None => {
+                let collection = doc.state.update(cx, |state, cx| {
+                    state.set_gutter_decorations_width(
+                        gpui_kit::px(theme::AGENT_LINE_BAR_WIDTH),
+                        cx,
+                    );
+                    state.create_gutter_decorations_collection(marks, cx)
+                });
+                doc.agent_lines = Some(collection);
+            }
+        }
+    }
+
+    /// The rows the agent-line bar covers now, as the editor tracks them.
+    #[cfg(test)]
+    pub fn agent_line_rows(&self, id: DocId, cx: &App) -> Vec<Range<usize>> {
+        let Some(doc) = self.doc(id) else {
+            return Vec::new();
+        };
+        let text = doc.state.read(cx).value().to_string();
+        doc.agent_lines
+            .as_ref()
+            .map(|c| c.get_ranges(cx))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| row_of(&text, r.start)..row_of(&text, r.end))
+            .collect()
+    }
+
+    /// Whether the file of `id` shows the agent-line bar.
+    pub fn has_agent_lines(&self, id: DocId) -> bool {
+        self.doc(id).is_some_and(|d| d.agent_lines.is_some())
+    }
+
     pub fn set_agent_rows(&self, id: DocId, rows: Vec<Range<usize>>) {
         if let Some(doc) = self.doc(id) {
             *doc.agent_rows.borrow_mut() = rows;
@@ -1201,7 +1267,13 @@ pub struct FileView {
     /// The symbols around the cursor, outermost first, and where each
     /// starts (`019` US6).
     pub symbols: Vec<(String, usize)>,
+    /// The file has lines the agent added: the path bar says what the bar
+    /// means (`012` FR-007).
+    pub agent_legend: bool,
 }
+
+/// What the path bar says about the agent-line bar.
+pub const AGENT_LEGEND: &str = "Green bar: lines the agent added";
 
 /// The id of a center tab's element.
 pub fn center_tab_id(tab: CenterTab) -> String {
@@ -1276,6 +1348,15 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
             )
         })
         .child(div().flex_1())
+        .when(view.agent_legend, |this| {
+            this.child(
+                div()
+                    .id("path-bar-agent-legend")
+                    .aria_label(AGENT_LEGEND)
+                    .child(AGENT_LEGEND)
+                    .test_support(),
+            )
+        })
         .when_some(view.counter, |this, (current, total)| {
             this.child(
                 div()

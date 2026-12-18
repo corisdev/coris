@@ -4205,6 +4205,75 @@ impl crate::Shell {
     /// Every session's pending hunks in `path`, in row order. The review
     /// store keys files by the path the agent gave, which may be the
     /// canonical form of the path the editor opened.
+    /// The selected session's review changed, or another session was
+    /// selected: the agent-line bars are worked out again (`012` US2).
+    pub(crate) fn agent_lines_follow(&mut self, cx: &mut Context<Self>) {
+        let agents = self.agents.read(cx);
+        let key = (
+            agents.selected_id().cloned(),
+            agents.selected().map_or(0, |s| s.review.revision()),
+        );
+        if self.agent_lines_seen.as_ref() != Some(&key) {
+            self.agent_lines_seen = Some(key);
+            self.refresh_agent_lines(None, cx);
+        }
+    }
+
+    /// Works out the lines the selected session's agent added in the file
+    /// of `doc`, or of every open file, away from the UI thread, and marks
+    /// them (`012` FR-006). With no session selected nothing is marked.
+    pub(crate) fn refresh_agent_lines(
+        &mut self,
+        doc: Option<crate::editor::DocId>,
+        cx: &mut Context<Self>,
+    ) {
+        let review = self.agents.read(cx).selected().map(|s| s.review.clone());
+        let editors = self.editors.read(cx);
+        let docs: Vec<(crate::editor::DocId, PathBuf, Option<String>)> = editors
+            .docs()
+            .iter()
+            .filter(|d| doc.is_none_or(|id| d.id == id))
+            // An image has no lines.
+            .map(|d| {
+                let text = d
+                    .picture
+                    .is_none()
+                    .then(|| editors.text(d.id, cx))
+                    .flatten();
+                (d.id, d.path.clone(), text)
+            })
+            .collect();
+        for (id, path, text) in docs {
+            let (Some(review), Some(text)) = (review.clone(), text) else {
+                self.agent_line_tasks.remove(&id);
+                self.editors
+                    .update(cx, |e, cx| e.set_agent_lines(id, Vec::new(), cx));
+                continue;
+            };
+            let rows = gpui_kit::AppContext::background_spawn(cx, async move {
+                let canonical = std::fs::canonicalize(&path).ok();
+                let mut rows = review.agent_lines(&path, &text);
+                if rows.is_empty()
+                    && let Some(canonical) = canonical.filter(|c| *c != path)
+                {
+                    rows = review.agent_lines(&canonical, &text);
+                }
+                rows
+            });
+            let task = cx.spawn(async move |this, cx| {
+                let rows = rows.await;
+                this.update(cx, |this, cx| {
+                    this.agent_line_tasks.remove(&id);
+                    this.editors
+                        .update(cx, |e, cx| e.set_agent_lines(id, rows, cx));
+                    cx.notify();
+                })
+                .ok();
+            });
+            self.agent_line_tasks.insert(id, task);
+        }
+    }
+
     pub(crate) fn agent_hunks(&self, path: &Path, cx: &gpui_kit::App) -> Vec<AgentHunk> {
         let canonical = std::fs::canonicalize(path).ok();
         let paths: Vec<&Path> = std::iter::once(path)
@@ -6824,6 +6893,76 @@ pub(crate) mod window_tests {
             "Fake's CLI cannot open this session"
         );
         assert!(!in_terminal(cx, &o, &id));
+    }
+
+    fn bar_rows(cx: &mut TestAppContext, o: &Opened) -> Vec<std::ops::Range<usize>> {
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let id = shell.active_doc().expect("an open file");
+            shell.editors.read(cx).agent_line_rows(id, cx)
+        })
+    }
+
+    #[gpui_kit::test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn the_editor_marks_the_lines_the_selected_sessions_agent_added(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| write(proj, "a.rs", "a\nb\n"));
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let path = o.proj().join("a.rs");
+        let after = "a\nx\ny\nb\n";
+        std::fs::write(&path, after).unwrap();
+        let agents = agents(cx, &o);
+        let (p, sid) = (path.clone(), id.clone());
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.session_mut(&sid).unwrap().review.record(
+                    1,
+                    &p,
+                    Some("a\nb\n"),
+                    Some(after),
+                    coris_agent::ChangeSource::FsWrite,
+                );
+                cx.notify();
+            })
+        });
+        let shell = o.shell.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_file(path.clone(), w, cx))
+        });
+        wait_until(cx, "the bar", |cx| !bar_rows(cx, &o).is_empty());
+        assert_eq!(bar_rows(cx, &o), [1..3]);
+        assert_eq!(
+            label(cx, o.window, "path-bar-agent-legend"),
+            crate::editor::AGENT_LEGEND
+        );
+
+        // Lines typed above move the bar with the agent's lines.
+        let state = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let doc = shell.active_doc().unwrap();
+            shell.editors.read(cx).doc(doc).unwrap().state.clone()
+        });
+        with(cx, o.window, |w, cx| {
+            state.update(cx, |s, cx| s.insert("top\n", w, cx))
+        });
+        wait_until(cx, "the bar to follow", |cx| bar_rows(cx, &o) == [2..4]);
+
+        // A marked line the user changes loses its bar.
+        with(cx, o.window, |w, cx| {
+            state.update(cx, |s, cx| {
+                s.set_cursor_position(gpui_kit::component::input::Position::new(2, 1), w, cx);
+                s.insert(" changed", w, cx)
+            })
+        });
+        wait_until(cx, "the changed line to lose its bar", |cx| {
+            bar_rows(cx, &o) == [3..4]
+        });
+
+        // No session selected: no bar and no legend.
+        cx.update(|cx| agents.update(cx, |a, cx| a.set_selected(None, cx)));
+        wait_until(cx, "the bar to go", |cx| bar_rows(cx, &o).is_empty());
+        assert!(!present(cx, o.window, "path-bar-agent-legend"));
     }
 
     pub(crate) fn git(dir: &Path, args: &[&str]) {

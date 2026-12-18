@@ -84,7 +84,7 @@ mod workspace_actions;
 mod workspace_menu;
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -503,6 +503,11 @@ pub struct Shell {
     problems: Option<problems::Problems>,
     /// The welcome screen's state (`009`).
     welcome: welcome::Welcome,
+    /// The agent-line bars being worked out, one per file (`012` US2);
+    /// a newer one replaces the older.
+    agent_line_tasks: HashMap<editor::DocId, gpui_kit::Task<()>>,
+    /// The selected session and its review revision the bars show.
+    agent_lines_seen: Option<(Option<coris_agent::SessionId>, u64)>,
 }
 
 impl Shell {
@@ -515,6 +520,8 @@ impl Shell {
             )
         });
         Self::init_agents(&agents, window, cx);
+        cx.observe(&agents, |this, _, cx| this.agent_lines_follow(cx))
+            .detach();
         let watcher = boot.watch.then(|| Self::watch(window, cx)).flatten();
         let files =
             cx.new(|cx| FilesPanel::new(&boot.workspace, &boot.settings, watcher.clone(), cx));
@@ -569,6 +576,8 @@ impl Shell {
             window,
             |this, _, event: &EditorsEvent, window, cx| match event {
                 EditorsEvent::Changed => {
+                    // A file opened or read again from disk.
+                    this.refresh_agent_lines(None, cx);
                     this.lsp_sync_docs(cx);
                     this.blame_prune(cx);
                     this.groups_follow(cx);
@@ -576,6 +585,7 @@ impl Shell {
                     cx.notify();
                 }
                 EditorsEvent::Edited(id) => {
+                    this.refresh_agent_lines(Some(*id), cx);
                     this.lsp_edited(*id, cx);
                     this.blame_edited(*id, cx)
                 }
@@ -681,6 +691,8 @@ impl Shell {
             lsp_menu: None,
             problems: None,
             welcome: welcome::Welcome::default(),
+            agent_line_tasks: HashMap::new(),
+            agent_lines_seen: None,
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {
             // Saved in the user's data, never in the folder (FR-019).
@@ -1370,6 +1382,7 @@ impl Shell {
             font_size: editors.font_size(),
             read_only: doc.read_only,
             symbols: self.symbol_chain(id, cx),
+            agent_legend: editors.has_agent_lines(id),
         })
     }
 
