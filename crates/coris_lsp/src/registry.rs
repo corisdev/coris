@@ -1,0 +1,1102 @@
+//! The language servers of one window (data-model.md `Registry`): one slot
+//! per `(folder, server)`, the open documents they share, the diagnostics
+//! they publish, and the requests the editor makes.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::future::Future;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use lsp_types::{
+    CompletionResponse, DocumentSymbolResponse, GotoDefinitionResponse, OneOf, ServerCapabilities,
+    WorkspaceSymbolResponse,
+};
+use serde_json::{Value, json};
+
+use crate::completion::CompletionList;
+use crate::convert::{self, path_to_uri};
+use crate::defs::{BuiltIn, Program, ServerDef, servers_for};
+use crate::diagnostics::{Diagnostic, Store};
+use crate::document::{Document, Edit, diff};
+use crate::install;
+use crate::plan::FolderPlan;
+use crate::server::{Request, Server, Transport, read_small, spawn_process};
+use crate::symbols::{Symbol, WorkspaceSymbol};
+use crate::{ServerKey, ServerState};
+
+/// Requests the user waits for give up after this (FR-016).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A second crash within this time leaves a server failed (US1 s8).
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
+
+/// A file and a place in it (data-model.md `Location`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub path: PathBuf,
+    /// UTF-8 bytes of the file's text.
+    pub range: Range<usize>,
+    /// 1-based line and column (characters) of the start.
+    pub line: u32,
+    pub column: u32,
+    /// The text of that line, for lists.
+    pub text: String,
+    /// Outside every workspace folder: a dependency or the standard
+    /// library, opened read only (US5 s6).
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoverBlock {
+    Code { language: String, text: String },
+    Markdown(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverInfo {
+    pub blocks: Vec<HoverBlock>,
+    pub range: Option<Range<usize>>,
+}
+
+/// What servers report, for the window to pump into [`Registry::handle`].
+#[derive(Debug)]
+pub enum LspEvent {
+    State {
+        server: ServerKey,
+        generation: u64,
+        state: ServerState,
+    },
+    Diagnostics {
+        path: PathBuf,
+        server: ServerKey,
+        generation: u64,
+        items: Vec<Diagnostic>,
+    },
+    Exited {
+        server: ServerKey,
+        generation: u64,
+        reason: String,
+        /// Coris stopped it.
+        expected: bool,
+    },
+    /// A start finished (program found and spawned, or not).
+    Started(Started),
+}
+
+/// The outcome of starting a server, opaque to the window.
+pub struct Started {
+    key: ServerKey,
+    generation: u64,
+    result: Result<Server, String>,
+}
+
+impl std::fmt::Debug for Started {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Started")
+            .field("key", &self.key)
+            .field("ok", &self.result.is_ok())
+            .finish()
+    }
+}
+
+/// How servers are started.
+#[derive(Clone)]
+pub enum Launcher {
+    /// Real programs (FR-021).
+    Process,
+    /// The scripted fake of [`crate::testing`], in process.
+    #[cfg(any(test, feature = "test-support"))]
+    Fake(Arc<dyn Fn(&ServerDef) -> crate::testing::Script + Send + Sync>),
+}
+
+struct Slot {
+    def: ServerDef,
+    state: ServerState,
+    server: Option<Server>,
+    generation: u64,
+    crashes: Vec<Instant>,
+    /// Stopped from the menu for this run.
+    stopped: bool,
+}
+
+struct Folder {
+    plan: FolderPlan,
+    slots: BTreeMap<String, Slot>,
+}
+
+struct OpenDoc {
+    doc: Arc<Mutex<Document>>,
+    views: usize,
+}
+
+type Docs = Arc<Mutex<BTreeMap<PathBuf, OpenDoc>>>;
+
+pub struct Registry {
+    env: Vec<(OsString, OsString)>,
+    data_dir: PathBuf,
+    launcher: Launcher,
+    folders: BTreeMap<PathBuf, Folder>,
+    /// Files outside every folder opened from a server's answer, and the
+    /// folder whose servers serve them (US5 s6).
+    adopted: BTreeMap<PathBuf, PathBuf>,
+    docs: Docs,
+    store: Store,
+    events: UnboundedSender<LspEvent>,
+    receiver: Option<UnboundedReceiver<LspEvent>>,
+    next_generation: u64,
+    timeout: Duration,
+}
+
+impl Registry {
+    /// `env` is the environment servers get (the login environment).
+    pub fn new(env: Vec<(OsString, OsString)>, data_dir: PathBuf, launcher: Launcher) -> Self {
+        let (events, receiver) = unbounded();
+        Self {
+            env,
+            data_dir,
+            launcher,
+            folders: BTreeMap::new(),
+            adopted: BTreeMap::new(),
+            docs: Arc::default(),
+            store: Store::default(),
+            events,
+            receiver: Some(receiver),
+            next_generation: 0,
+            timeout: REQUEST_TIMEOUT,
+        }
+    }
+
+    /// The login environment, once read; servers started later get it.
+    pub fn set_env(&mut self, env: Vec<(OsString, OsString)>) {
+        self.env = env;
+    }
+
+    /// A shorter [`REQUEST_TIMEOUT`], for tests.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// The events to pump into [`handle`](Self::handle); once.
+    pub fn take_events(&mut self) -> Option<UnboundedReceiver<LspEvent>> {
+        self.receiver.take()
+    }
+
+    // --- Folders -------------------------------------------------------
+
+    /// Applies a folder's plan: stops what it no longer allows (within the
+    /// stop grace), and starts allowed servers that have an open document.
+    pub fn apply(&mut self, plan: FolderPlan) {
+        let folder = plan.folder.clone();
+        let entry = self
+            .folders
+            .entry(folder.clone())
+            .or_insert_with(|| Folder {
+                plan: plan.clone(),
+                slots: BTreeMap::new(),
+            });
+        entry.plan = plan;
+        let plan = entry.plan.clone();
+        // Slots that disappeared or whose program changed.
+        let names: Vec<String> = entry.slots.keys().cloned().collect();
+        for name in names {
+            let keep = plan
+                .server(&name)
+                .is_some_and(|p| entry.slots.get(&name).is_some_and(|slot| slot.def == p.def));
+            if !keep {
+                if let Some(slot) = entry.slots.remove(&name) {
+                    drop(slot.server);
+                }
+                self.store.clear_server(&key(&folder, &name));
+            }
+        }
+        let entry = self.folders.get_mut(&folder).expect("just inserted");
+        for planned in &plan.servers {
+            let slot = entry.slots.entry(planned.def.name.clone()).or_insert(Slot {
+                def: planned.def.clone(),
+                state: ServerState::Off,
+                server: None,
+                generation: 0,
+                crashes: Vec::new(),
+                stopped: false,
+            });
+            if !plan.allows(&planned.def.name) {
+                slot.server = None;
+                slot.state = ServerState::Off;
+                slot.stopped = false;
+                slot.crashes.clear();
+                self.store.clear_server(&key(&folder, &planned.def.name));
+            }
+        }
+        self.ensure(&folder, false);
+    }
+
+    /// Stops every server of a folder no longer in the workspace.
+    pub fn remove_folder(&mut self, folder: &Path) {
+        if let Some(entry) = self.folders.remove(folder) {
+            for name in entry.slots.keys() {
+                self.store.clear_server(&key(folder, name));
+            }
+        }
+    }
+
+    pub fn folders(&self) -> impl Iterator<Item = &Path> {
+        self.folders.keys().map(PathBuf::as_path)
+    }
+
+    pub fn plan(&self, folder: &Path) -> Option<&FolderPlan> {
+        self.folders.get(folder).map(|f| &f.plan)
+    }
+
+    /// The innermost workspace folder holding `path` (FR-005), or the
+    /// folder that adopted it.
+    pub fn folder_of(&self, path: &Path) -> Option<&Path> {
+        self.folders
+            .keys()
+            .filter(|f| path.starts_with(f))
+            .max_by_key(|f| f.components().count())
+            .or_else(|| {
+                self.adopted
+                    .get(path)
+                    .filter(|f| self.folders.contains_key(*f))
+            })
+            .map(PathBuf::as_path)
+    }
+
+    /// `path`, outside every folder, is served by `folder`'s servers: the
+    /// definition one of them answered with (US5 s6).
+    pub fn adopt(&mut self, path: &Path, folder: &Path) {
+        if self.folders.keys().all(|f| !path.starts_with(f)) {
+            self.adopted
+                .insert(path.to_path_buf(), folder.to_path_buf());
+        }
+    }
+
+    pub fn state(&self, key: &ServerKey) -> ServerState {
+        self.folders
+            .get(&key.project_root)
+            .and_then(|f| f.slots.get(&key.server))
+            .map_or(ServerState::Off, |s| s.state.clone())
+    }
+
+    /// Every server of `folder` with its state, in the plan's order.
+    pub fn servers(&self, folder: &Path) -> Vec<(ServerDef, ServerState)> {
+        let Some(entry) = self.folders.get(folder) else {
+            return Vec::new();
+        };
+        entry
+            .plan
+            .servers
+            .iter()
+            .filter_map(|p| {
+                let slot = entry.slots.get(&p.def.name)?;
+                Some((slot.def.clone(), slot.state.clone()))
+            })
+            .collect()
+    }
+
+    /// Running servers in the window.
+    pub fn running(&self) -> usize {
+        self.all_slots()
+            .filter(|(_, s)| s.state.is_running())
+            .count()
+    }
+
+    fn all_slots(&self) -> impl Iterator<Item = (&Path, &Slot)> {
+        self.folders
+            .iter()
+            .flat_map(|(f, e)| e.slots.values().map(move |s| (f.as_path(), s)))
+    }
+
+    /// Every slot's key and state, for the status bar.
+    pub fn states(&self) -> Vec<(ServerKey, ServerState)> {
+        self.all_slots()
+            .map(|(f, s)| (key(f, &s.def.name), s.state.clone()))
+            .collect()
+    }
+
+    /// The server's log, for View Logs.
+    pub fn log(&self, key: &ServerKey) -> Vec<String> {
+        self.slot(key)
+            .and_then(|s| s.server.as_ref())
+            .map(Server::log)
+            .unwrap_or_default()
+    }
+
+    fn slot(&self, key: &ServerKey) -> Option<&Slot> {
+        self.folders.get(&key.project_root)?.slots.get(&key.server)
+    }
+
+    fn slot_mut(&mut self, key: &ServerKey) -> Option<&mut Slot> {
+        self.folders
+            .get_mut(&key.project_root)?
+            .slots
+            .get_mut(&key.server)
+    }
+
+    // --- Starting and stopping ----------------------------------------
+
+    /// Starts each allowed server of `folder` that serves an open document
+    /// (or every allowed one with `all`).
+    fn ensure(&mut self, folder: &Path, all: bool) {
+        let open: Vec<PathBuf> = self
+            .docs
+            .lock()
+            .expect("docs lock")
+            .keys()
+            .cloned()
+            .collect();
+        let Some(entry) = self.folders.get(folder) else {
+            return;
+        };
+        let mut to_start = Vec::new();
+        for (name, slot) in &entry.slots {
+            if !entry.plan.allows(name) || slot.stopped || slot.server.is_some() {
+                continue;
+            }
+            if matches!(
+                slot.state,
+                ServerState::Starting { .. }
+                    | ServerState::Downloading { .. }
+                    | ServerState::Failed { .. }
+            ) {
+                continue;
+            }
+            let wanted = all
+                || open
+                    .iter()
+                    .any(|p| slot.def.serves(p) && self.folder_of(p) == Some(folder));
+            if wanted {
+                to_start.push(name.clone());
+            }
+        }
+        for name in to_start {
+            self.start_slot(&key(folder, &name));
+        }
+    }
+
+    fn start_slot(&mut self, key: &ServerKey) {
+        self.next_generation += 1;
+        let generation = self.next_generation;
+        let (env, data_dir, launcher, events) = (
+            self.env.clone(),
+            self.data_dir.clone(),
+            self.launcher.clone(),
+            self.events.clone(),
+        );
+        let allowed = self
+            .folders
+            .get(&key.project_root)
+            .is_some_and(|f| f.plan.auto_download);
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        slot.generation = generation;
+        slot.state = ServerState::Starting { progress: None };
+        let def = slot.def.clone();
+        let key = key.clone();
+        std::thread::Builder::new()
+            .name(format!("coris-lsp-start-{}", def.name))
+            .spawn(move || {
+                let fetch = Fetch {
+                    allowed,
+                    key: key.clone(),
+                    generation,
+                    events: events.clone(),
+                };
+                let result = transport(&def, &key.project_root, &env, &data_dir, &launcher, &fetch)
+                    .map(|t| Server::connect(key.clone(), generation, t, events.clone()));
+                let _ = events.unbounded_send(LspEvent::Started(Started {
+                    key,
+                    generation,
+                    result,
+                }));
+            })
+            .expect("spawn a language server start thread");
+    }
+
+    /// Stops a server for this run (menu Stop Server); settings unchanged.
+    pub fn stop(&mut self, key: &ServerKey) {
+        if let Some(slot) = self.slot_mut(key) {
+            slot.server = None;
+            slot.stopped = true;
+            slot.state = ServerState::Stopped;
+        }
+        self.store.clear_server(key);
+    }
+
+    /// Starts a server stopped or failed (menu Start, Restart, Retry).
+    pub fn start(&mut self, key: &ServerKey) {
+        let allowed = self
+            .folders
+            .get(&key.project_root)
+            .is_some_and(|f| f.plan.allows(&key.server));
+        let Some(slot) = self.slot_mut(key) else {
+            return;
+        };
+        slot.stopped = false;
+        slot.crashes.clear();
+        slot.server = None;
+        slot.state = ServerState::Off;
+        if allowed {
+            self.start_slot(key);
+        }
+    }
+
+    pub fn restart(&mut self, key: &ServerKey) {
+        self.store.clear_server(key);
+        self.start(key);
+    }
+
+    /// Restarts every running or failed server of `folder`.
+    pub fn restart_folder(&mut self, folder: &Path) {
+        let keys: Vec<ServerKey> = self
+            .servers(folder)
+            .into_iter()
+            .filter(|(_, s)| !matches!(s, ServerState::Off | ServerState::Stopped))
+            .map(|(d, _)| key(folder, &d.name))
+            .collect();
+        for k in keys {
+            self.restart(&k);
+        }
+    }
+
+    // --- Events --------------------------------------------------------
+
+    /// Folds one event into the registry. Returns whether the views should
+    /// redraw.
+    pub fn handle(&mut self, event: LspEvent) -> bool {
+        match event {
+            LspEvent::Started(started) => self.started(started),
+            LspEvent::State {
+                server,
+                generation,
+                state,
+            } => match self.slot_mut(&server) {
+                // Before the server exists only a download reports.
+                Some(slot)
+                    if slot.generation == generation
+                        && !slot.stopped
+                        && (slot.server.is_some() || slot.state.is_busy()) =>
+                {
+                    slot.state = state;
+                    true
+                }
+                _ => false,
+            },
+            LspEvent::Diagnostics {
+                path,
+                server,
+                generation,
+                items,
+            } => {
+                let live = self
+                    .slot(&server)
+                    .is_some_and(|s| s.generation == generation && s.server.is_some());
+                if live {
+                    self.store.set(&path, &server, items);
+                }
+                live
+            }
+            LspEvent::Exited {
+                server,
+                generation,
+                reason,
+                expected,
+            } => {
+                let Some(slot) = self.slot_mut(&server) else {
+                    return false;
+                };
+                if slot.generation != generation || slot.server.is_none() || expected {
+                    return false;
+                }
+                slot.server = None;
+                let now = Instant::now();
+                slot.crashes
+                    .retain(|t| now.duration_since(*t) < CRASH_WINDOW);
+                let was_running = slot.state.is_running();
+                slot.crashes.push(now);
+                let again = was_running && slot.crashes.len() == 1;
+                slot.state = ServerState::Failed { reason };
+                self.store.clear_server(&server);
+                if again {
+                    // One automatic restart; the documents are sent again
+                    // when it is up.
+                    self.start_slot(&server);
+                }
+                true
+            }
+        }
+    }
+
+    fn started(&mut self, started: Started) -> bool {
+        let Started {
+            key,
+            generation,
+            result,
+        } = started;
+        let docs = self.docs.clone();
+        let allowed = self
+            .folders
+            .get(&key.project_root)
+            .is_some_and(|f| f.plan.allows(&key.server));
+        let folder_of = |p: &Path| self.folder_of(p).map(Path::to_path_buf);
+        let open: Vec<(PathBuf, Option<PathBuf>)> = docs
+            .lock()
+            .expect("docs lock")
+            .keys()
+            .map(|p| (p.clone(), folder_of(p)))
+            .collect();
+        let Some(slot) = self.slot_mut(&key) else {
+            return false;
+        };
+        if slot.generation != generation || slot.stopped || !allowed {
+            return false;
+        }
+        match result {
+            Ok(server) => {
+                let docs = docs.lock().expect("docs lock");
+                for (path, folder) in open {
+                    if slot.def.serves(&path)
+                        && folder.as_deref() == Some(&key.project_root)
+                        && let Some(open) = docs.get(&path)
+                    {
+                        server.open(&path, open.doc.clone(), &slot.def.language_id);
+                    }
+                }
+                slot.server = Some(server);
+            }
+            Err(reason) => slot.state = ServerState::Failed { reason },
+        }
+        true
+    }
+
+    // --- Documents -----------------------------------------------------
+
+    /// The servers (ready or starting) that serve `path`, declared first.
+    fn serving(&self, path: &Path) -> Vec<&Slot> {
+        let Some(folder) = self.folder_of(path) else {
+            return Vec::new();
+        };
+        let entry = &self.folders[folder];
+        let defs: Vec<ServerDef> = entry.plan.servers.iter().map(|p| p.def.clone()).collect();
+        servers_for(&defs, path)
+            .into_iter()
+            .filter_map(|d| entry.slots.get(&d.name))
+            .filter(|s| s.server.is_some())
+            .collect()
+    }
+
+    /// A view opened `path` with `text`. Split views of one file share one
+    /// document: only the first sends `didOpen`.
+    pub fn open(&mut self, path: &Path, text: &str) {
+        let doc = {
+            let mut docs = self.docs.lock().expect("docs lock");
+            if let Some(open) = docs.get_mut(path) {
+                open.views += 1;
+                return;
+            }
+            let doc = Arc::new(Mutex::new(Document::new(text.to_owned())));
+            docs.insert(
+                path.to_path_buf(),
+                OpenDoc {
+                    doc: doc.clone(),
+                    views: 1,
+                },
+            );
+            doc
+        };
+        for slot in self.serving(path) {
+            if let Some(server) = &slot.server {
+                server.open(path, doc.clone(), &slot.def.language_id);
+            }
+        }
+        if let Some(folder) = self.folder_of(path).map(Path::to_path_buf) {
+            self.ensure(&folder, false);
+        }
+    }
+
+    /// Edits made in the editor, in order (US2 s4, FR-007).
+    pub fn edit(&mut self, path: &Path, edits: &[Edit]) {
+        let Some(doc) = self.doc(path) else { return };
+        let (old, new, changes, text) = {
+            let mut doc = doc.lock().expect("document lock");
+            let old = doc.version();
+            let changes = doc.apply(edits);
+            (old, doc.version(), changes, doc.text().to_owned())
+        };
+        self.store.edit(path, edits, &text);
+        for slot in self.serving(path) {
+            if let Some(server) = &slot.server {
+                server.change(path, old, new, &changes, &text);
+            }
+        }
+    }
+
+    /// The editor's text of `path` is now `text` (typing, a reload, an
+    /// agent's write): the differing span is sent as one change.
+    pub fn sync(&mut self, path: &Path, text: &str) {
+        let Some(doc) = self.doc(path) else { return };
+        let edit = diff(doc.lock().expect("document lock").text(), text);
+        if let Some(edit) = edit {
+            self.edit(path, &[edit]);
+        }
+    }
+
+    pub fn save(&mut self, path: &Path) {
+        for slot in self.serving(path) {
+            if let Some(server) = &slot.server {
+                server.save(path);
+            }
+        }
+    }
+
+    /// A view of `path` closed; the last one closes the document, and the
+    /// server goes back to the text on disk.
+    pub fn close(&mut self, path: &Path) {
+        {
+            let mut docs = self.docs.lock().expect("docs lock");
+            let Some(open) = docs.get_mut(path) else {
+                return;
+            };
+            open.views -= 1;
+            if open.views > 0 {
+                return;
+            }
+            docs.remove(path);
+        }
+        for slot in self.serving(path) {
+            if let Some(server) = &slot.server {
+                server.close(path);
+            }
+        }
+    }
+
+    /// Files changed, created or deleted on disk that are not open.
+    pub fn files_changed(&mut self, paths: &[PathBuf]) {
+        let open = self.docs.lock().expect("docs lock");
+        for (folder, entry) in &self.folders {
+            let changes: Vec<Value> = paths
+                .iter()
+                .filter(|p| p.starts_with(folder) && !open.contains_key(*p))
+                .map(|p| {
+                    let kind = if p.exists() { 2 } else { 3 };
+                    json!({ "uri": path_to_uri(p), "type": kind })
+                })
+                .collect();
+            if changes.is_empty() {
+                continue;
+            }
+            for slot in entry.slots.values() {
+                if let Some(server) = &slot.server {
+                    server.notify(
+                        "workspace/didChangeWatchedFiles",
+                        json!({ "changes": changes }),
+                    );
+                }
+            }
+        }
+    }
+
+    fn doc(&self, path: &Path) -> Option<Arc<Mutex<Document>>> {
+        self.docs
+            .lock()
+            .expect("docs lock")
+            .get(path)
+            .map(|o| o.doc.clone())
+    }
+
+    /// The version of the open document, to tell stale answers apart.
+    pub fn version(&self, path: &Path) -> Option<i32> {
+        self.doc(path)
+            .map(|d| d.lock().expect("document lock").version())
+    }
+
+    // --- Diagnostics ---------------------------------------------------
+
+    pub fn diagnostics(&self, path: &Path) -> Vec<Diagnostic> {
+        self.store.for_path(path)
+    }
+
+    pub fn diagnostics_generation(&self, path: &Path) -> u64 {
+        self.store.generation(path)
+    }
+
+    pub fn problems(&self, folder: &Path) -> Vec<(PathBuf, Diagnostic)> {
+        self.store.rows(folder)
+    }
+
+    pub fn counts(&self, folder: &Path) -> (usize, usize) {
+        self.store.counts(folder)
+    }
+
+    // --- Requests ------------------------------------------------------
+
+    /// The first ready server for `path` whose capabilities pass `has`.
+    fn pick(
+        &self,
+        path: &Path,
+        has: impl Fn(&ServerCapabilities) -> bool,
+    ) -> Option<(&Server, Arc<Mutex<Document>>)> {
+        let doc = self.doc(path)?;
+        self.serving(path).into_iter().find_map(|slot| {
+            let server = slot.server.as_ref()?;
+            let caps = server.capabilities()?;
+            has(&caps).then(|| (server, doc.clone()))
+        })
+    }
+
+    /// The characters that open completion for `path`.
+    pub fn completion_triggers(&self, path: &Path) -> Vec<String> {
+        self.serving(path)
+            .iter()
+            .filter_map(|s| s.server.as_ref()?.capabilities())
+            .filter_map(|c| c.completion_provider?.trigger_characters)
+            .flatten()
+            .collect()
+    }
+
+    /// Whether some server answers hover for `path` (the editor hooks are
+    /// installed only then).
+    pub fn has_server(&self, path: &Path) -> bool {
+        self.serving(path)
+            .iter()
+            .any(|s| s.server.as_ref().is_some_and(|server| server.is_ready()))
+    }
+
+    fn position(doc: &Mutex<Document>, offset: usize) -> (i32, Value) {
+        let doc = doc.lock().expect("document lock");
+        (doc.version(), json!(doc.position(offset)))
+    }
+
+    pub fn hover(
+        &self,
+        path: &Path,
+        offset: usize,
+    ) -> Option<impl Future<Output = Result<Option<HoverInfo>, String>> + Send + 'static + use<>>
+    {
+        let (server, doc) = self.pick(path, |c| c.hover_provider.is_some())?;
+        let (version, position) = Self::position(&doc, offset);
+        let request = server.request(
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": path_to_uri(path) }, "position": position }),
+            Some(self.timeout),
+        );
+        Some(async move {
+            let value = request.await?;
+            let doc = doc.lock().expect("document lock").clone();
+            if doc.version() != version || value.is_null() {
+                return Ok(None);
+            }
+            let hover: lsp_types::Hover =
+                serde_json::from_value(value).map_err(|e| e.to_string())?;
+            Ok(convert::hover(hover, &doc))
+        })
+    }
+
+    fn locations_request(
+        &self,
+        method: &'static str,
+        path: &Path,
+        offset: usize,
+        has: fn(&ServerCapabilities) -> bool,
+        extra: Value,
+    ) -> Option<impl Future<Output = Result<Vec<Location>, String>> + Send + 'static + use<>> {
+        let (server, doc) = self.pick(path, has)?;
+        let (version, position) = Self::position(&doc, offset);
+        let mut params = json!({
+            "textDocument": { "uri": path_to_uri(path) }, "position": position
+        });
+        if let (Some(p), Some(e)) = (params.as_object_mut(), extra.as_object()) {
+            p.extend(e.clone());
+        }
+        let request = server.request(method, params, Some(self.timeout));
+        let docs = self.docs.clone();
+        let roots: Vec<PathBuf> = self.folders().map(Path::to_path_buf).collect();
+        Some(async move {
+            let value = request.await?;
+            if doc.lock().expect("document lock").version() != version || value.is_null() {
+                return Ok(Vec::new());
+            }
+            let targets = if method == "textDocument/references" {
+                let list: Vec<lsp_types::Location> =
+                    serde_json::from_value(value).map_err(|e| e.to_string())?;
+                list.into_iter().map(|l| (l.uri, l.range)).collect()
+            } else {
+                let response: GotoDefinitionResponse =
+                    serde_json::from_value(value).map_err(|e| e.to_string())?;
+                convert::definition_targets(response)
+            };
+            let mut found = convert::locations(targets, &mut |p| doc_for(&docs, p));
+            for l in &mut found {
+                l.read_only = !roots.iter().any(|r| l.path.starts_with(r));
+            }
+            Ok(found)
+        })
+    }
+
+    pub fn definition(
+        &self,
+        path: &Path,
+        offset: usize,
+    ) -> Option<impl Future<Output = Result<Vec<Location>, String>> + Send + 'static + use<>> {
+        self.locations_request(
+            "textDocument/definition",
+            path,
+            offset,
+            |c| c.definition_provider.is_some(),
+            Value::Null,
+        )
+    }
+
+    pub fn references(
+        &self,
+        path: &Path,
+        offset: usize,
+    ) -> Option<impl Future<Output = Result<Vec<Location>, String>> + Send + 'static + use<>> {
+        self.locations_request(
+            "textDocument/references",
+            path,
+            offset,
+            |c| c.references_provider.is_some(),
+            json!({ "context": { "includeDeclaration": true } }),
+        )
+    }
+
+    /// Completion at `offset`; `trigger` is the character typed when it is
+    /// one of the server's trigger characters.
+    pub fn completion(
+        &self,
+        path: &Path,
+        offset: usize,
+        trigger: Option<&str>,
+    ) -> Option<impl Future<Output = Result<CompletionList, String>> + Send + 'static + use<>> {
+        let (server, doc) = self.pick(path, |c| c.completion_provider.is_some())?;
+        let (version, position) = Self::position(&doc, offset);
+        let context = match trigger {
+            Some(t) => json!({ "triggerKind": 2, "triggerCharacter": t }),
+            None => json!({ "triggerKind": 1 }),
+        };
+        let request = server.request(
+            "textDocument/completion",
+            json!({ "textDocument": { "uri": path_to_uri(path) },
+                    "position": position, "context": context }),
+            None,
+        );
+        Some(async move {
+            let value = request.await?;
+            let doc = doc.lock().expect("document lock").clone();
+            if doc.version() != version || value.is_null() {
+                return Ok(CompletionList::default());
+            }
+            let response: CompletionResponse =
+                serde_json::from_value(value).map_err(|e| e.to_string())?;
+            Ok(convert::completions(response, &doc))
+        })
+    }
+
+    pub fn document_symbols(
+        &self,
+        path: &Path,
+    ) -> Option<impl Future<Output = Result<Vec<Symbol>, String>> + Send + 'static + use<>> {
+        let (server, doc) = self.pick(path, |c| c.document_symbol_provider.is_some())?;
+        let version = doc.lock().expect("document lock").version();
+        let request = server.request(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": path_to_uri(path) } }),
+            None,
+        );
+        Some(async move {
+            let value = request.await?;
+            let doc = doc.lock().expect("document lock").clone();
+            if doc.version() != version || value.is_null() {
+                return Ok(Vec::new());
+            }
+            let response: DocumentSymbolResponse =
+                serde_json::from_value(value).map_err(|e| e.to_string())?;
+            Ok(convert::document_symbols(response, &doc))
+        })
+    }
+
+    /// `workspace/symbol` on every ready server of the window, merged and
+    /// deduplicated.
+    pub fn workspace_symbols(
+        &self,
+        query: &str,
+    ) -> impl Future<Output = Vec<WorkspaceSymbol>> + Send + 'static {
+        let requests: Vec<Request> = self
+            .all_slots()
+            .filter_map(|(_, slot)| {
+                let server = slot.server.as_ref()?;
+                let caps = server.capabilities()?;
+                let offered = match caps.workspace_symbol_provider? {
+                    OneOf::Left(b) => b,
+                    OneOf::Right(_) => true,
+                };
+                offered.then(|| {
+                    server.request(
+                        "workspace/symbol",
+                        json!({ "query": query }),
+                        Some(self.timeout),
+                    )
+                })
+            })
+            .collect();
+        let docs = self.docs.clone();
+        async move {
+            let answers = futures::future::join_all(requests).await;
+            let mut out: Vec<WorkspaceSymbol> = Vec::new();
+            for value in answers.into_iter().flatten() {
+                let Ok(response) = serde_json::from_value::<WorkspaceSymbolResponse>(value) else {
+                    continue;
+                };
+                for symbol in convert::workspace_symbols(response, &mut |p| doc_for(&docs, p)) {
+                    if !out.contains(&symbol) {
+                        out.push(symbol);
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
+fn key(folder: &Path, server: &str) -> ServerKey {
+    ServerKey {
+        project_root: folder.to_path_buf(),
+        server: server.to_owned(),
+    }
+}
+
+/// The open document's text, else the file's.
+fn doc_for(docs: &Docs, path: &Path) -> Option<Document> {
+    if let Some(open) = docs.lock().expect("docs lock").get(path) {
+        return Some(open.doc.lock().expect("document lock").clone());
+    }
+    read_small(path).map(Document::new)
+}
+
+/// Where a start reports a download, and whether one may happen.
+struct Fetch {
+    allowed: bool,
+    key: ServerKey,
+    generation: u64,
+    events: UnboundedSender<LspEvent>,
+}
+
+/// Downloads `kind`, reporting its progress every 250 ms (US7 s1–s2).
+fn download(kind: BuiltIn, data_dir: &Path, fetch: &Fetch) -> Result<PathBuf, String> {
+    let release = install::latest(kind)?;
+    let report = |done: u64, total: u64| {
+        let _ = fetch.events.unbounded_send(LspEvent::State {
+            server: fetch.key.clone(),
+            generation: fetch.generation,
+            state: ServerState::Downloading { done, total },
+        });
+    };
+    report(0, release.size);
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let (done, data_dir, release) = (done.clone(), data_dir.to_path_buf(), release.clone());
+        let (events, key, generation) = (fetch.events.clone(), fetch.key.clone(), fetch.generation);
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(250));
+                let (got, total) = install::download_progress(&data_dir, kind, &release);
+                let _ = events.unbounded_send(LspEvent::State {
+                    server: key.clone(),
+                    generation,
+                    state: ServerState::Downloading { done: got, total },
+                });
+            }
+        })
+    };
+    let result = install::install(data_dir, kind, &release);
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = watcher.join();
+    let _ = fetch.events.unbounded_send(LspEvent::State {
+        server: fetch.key.clone(),
+        generation: fetch.generation,
+        state: ServerState::Starting { progress: None },
+    });
+    result.map_err(|e| format!("could not download {}: {e}", kind.name()))
+}
+
+/// After a downloaded copy starts: older copies go, and once a day a newer
+/// release is fetched in the background for the next start (US7 s4).
+fn update_later(kind: BuiltIn, data_dir: PathBuf, running: String) {
+    install::remove_older(&data_dir, kind, &running);
+    if !install::check_due(&data_dir, kind, std::time::SystemTime::now()) {
+        return;
+    }
+    install::mark_checked(&data_dir, kind);
+    let _ = std::thread::Builder::new()
+        .name(format!("coris-lsp-update-{}", kind.name()))
+        .spawn(move || {
+            if let Ok(release) = install::latest(kind)
+                && release.version != running
+                && install::installed(&data_dir, kind).is_some_and(|(v, _)| v == running)
+            {
+                let _ = install::install(&data_dir, kind, &release);
+            }
+        });
+}
+
+/// Opens the pipes of `def` in `folder`: the fake, or the program found
+/// (FR-021).
+fn transport(
+    def: &ServerDef,
+    folder: &Path,
+    env: &[(OsString, OsString)],
+    data_dir: &Path,
+    launcher: &Launcher,
+    fetch: &Fetch,
+) -> Result<Transport, String> {
+    match launcher {
+        #[cfg(any(test, feature = "test-support"))]
+        Launcher::Fake(script) => {
+            crate::testing::serve_in_process(script(def)).map_err(|e| e.to_string())
+        }
+        Launcher::Process => {
+            let (program, args) = match &def.program {
+                Program::Declared { command, args } => {
+                    let program = if Path::new(command).components().count() > 1 {
+                        PathBuf::from(command)
+                    } else {
+                        install::find_on_path(command, env)
+                            .ok_or_else(|| format!("{command} was not found"))?
+                    };
+                    (program, args.clone())
+                }
+                Program::BuiltIn { kind, path, args } => {
+                    let program = match install::locate(*kind, path.as_deref(), env, data_dir) {
+                        Ok(program) => program,
+                        // Downloaded only when the user allows it and set no
+                        // path of their own (FR-022).
+                        Err(_) if path.is_none() && fetch.allowed => {
+                            download(*kind, data_dir, fetch)?
+                        }
+                        Err(missing) => return Err(missing),
+                    };
+                    if let Some(version) = install::version_of(data_dir, &program) {
+                        update_later(*kind, data_dir.to_path_buf(), version);
+                    }
+                    (program, args.clone())
+                }
+            };
+            spawn_process(&program, &args, folder, env)
+                .map_err(|e| format!("{} could not start: {e}", program.display()))
+        }
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        // Each server's own drop stops it (FR-017).
+        self.folders.clear();
+    }
+}

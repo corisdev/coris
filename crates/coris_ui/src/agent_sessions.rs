@@ -4124,6 +4124,7 @@ pub(crate) mod window_tests {
             setup(proj);
             let user = proj.parent().unwrap().join("user");
             std::fs::create_dir_all(&user).unwrap();
+            let settings = crate::lsp::tests::with_proj(&settings, proj);
             std::fs::write(user.join("settings.json"), settings).unwrap();
         });
         fake_agent(cx, &o, script);

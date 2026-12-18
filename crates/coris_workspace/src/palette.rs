@@ -12,12 +12,15 @@ pub const GROUP_LIMIT: usize = 50;
 /// The most recently opened items kept per workspace.
 pub const PALETTE_RECENT_LIMIT: usize = 10;
 
-/// Which quick pick the user opened: Ctrl P, Ctrl Shift P or Ctrl R.
+/// Which quick pick the user opened: Ctrl P, Ctrl Shift P, Ctrl R or
+/// Ctrl T.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Files,
     Commands,
     Recent,
+    /// "Go to Symbol in Workspace…" (`019` US10 s2).
+    WorkspaceSymbols,
 }
 
 /// What a query searches.
@@ -37,6 +40,9 @@ pub enum Scope {
     Help,
     /// Recent mode: folders and workspaces, which are not palette items.
     Recent,
+    /// Workspace symbols mode: the whole input is asked of the language
+    /// servers; no prefix.
+    WorkspaceSymbols,
 }
 
 impl Scope {
@@ -45,7 +51,7 @@ impl Scope {
             Scope::Files => matches!(group, Group::Sessions | Group::Files),
             Scope::Commands => group == Group::Commands,
             Scope::Sessions => group == Group::Sessions,
-            Scope::Symbols => group == Group::Symbols,
+            Scope::Symbols | Scope::WorkspaceSymbols => group == Group::Symbols,
             Scope::Text | Scope::Help | Scope::Recent => false,
         }
     }
@@ -77,6 +83,7 @@ impl Query {
         let input = input.trim_start();
         let (scope, rest) = match mode {
             Mode::Recent => (Scope::Recent, input),
+            Mode::WorkspaceSymbols => (Scope::WorkspaceSymbols, input),
             Mode::Commands => (Scope::Commands, input.strip_prefix('>').unwrap_or(input)),
             Mode::Files => match input.chars().next() {
                 Some('>') => (Scope::Commands, &input[1..]),
@@ -494,6 +501,13 @@ mod tests {
         assert_eq!(parsed(">  ref "), (Scope::Commands, "ref".into()));
         assert_eq!(parsed("@ref"), (Scope::Symbols, "ref".into()));
         assert_eq!(parsed("%x"), (Scope::Text, "x".into()));
+        let ws = Query::parse(Mode::WorkspaceSymbols, " >Refund ");
+        assert_eq!(
+            (ws.scope, ws.text.as_str()),
+            (Scope::WorkspaceSymbols, ">Refund")
+        );
+        assert!(Scope::WorkspaceSymbols.allows(Group::Symbols));
+        assert!(!Scope::WorkspaceSymbols.allows(Group::Files));
         assert_eq!(parsed("#x"), (Scope::Sessions, "x".into()));
         assert_eq!(parsed("?"), (Scope::Help, "".into()));
         assert_eq!(parsed("  "), (Scope::Files, "".into()));

@@ -10,7 +10,7 @@ use crate::Shell;
 use crate::graph_view::GraphStatus;
 use crate::sample;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, dot};
+use crate::widgets::Fonts;
 
 /// `position` is the active file's cursor, one-based, when a file tab is
 /// active. `graph` is the shown repository's state while the Git Graph tab is
@@ -30,6 +30,8 @@ pub fn render(
     pane_branches: Option<[Option<String>; 2]>,
     settings: Option<Option<String>>,
     git_remote: Option<String>,
+    lsp: AnyElement,
+    problems: (usize, usize),
     agents: &gpui_kit::Entity<crate::agent_sessions::AgentSessions>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -56,8 +58,7 @@ pub fn render(
             selected.and_then(|s| s.info.workdir.branch().map(str::to_owned)),
         )
     };
-    let errors = sample::PROBLEMS.iter().filter(|p| p.error).count();
-    let warnings = sample::PROBLEMS.len() - errors;
+    let (errors, warnings) = problems;
     let (ahead, behind) = sample::AHEAD_BEHIND;
     // The Git Graph's state wins over the panes'.
     let pane_branches = pane_branches.filter(|_| graph.is_none());
@@ -137,9 +138,17 @@ pub fn render(
         }))
         .child(
             div()
+                .id("status-problems")
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_4))
+                .cursor_pointer()
+                .aria_label(format!(
+                    "{errors} {}, {warnings} {}",
+                    if errors == 1 { "error" } else { "errors" },
+                    if warnings == 1 { "warning" } else { "warnings" }
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_problems(cx)))
                 .child(div().text_color(color(theme::DANGER)).child("\u{25cf}"))
                 .child(errors.to_string())
                 .child(
@@ -148,7 +157,8 @@ pub fn render(
                         .text_color(color(theme::WARNING))
                         .child("\u{25b2}"),
                 )
-                .child(warnings.to_string()),
+                .child(warnings.to_string())
+                .test_support(),
         )
         .child(div().flex_1())
         .children(git_remote.map(|text| {
@@ -215,14 +225,7 @@ pub fn render(
                 .child(format!("Ln {line}, Col {column}"))
                 .test_support()
         }))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(size(theme::SPACE_6))
-                .child(dot(theme::SUCCESS, theme::DOT_SIZE))
-                .child(sample::LSP_STATUS),
-        )
+        .child(lsp)
         .children(agent_name.map(|agent| format!("{agent} \u{b7} {}", sample::AGENT_PROTOCOL)))
         .test_support()
         .into_any_element()

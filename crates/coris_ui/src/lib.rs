@@ -33,6 +33,9 @@ mod history;
 mod icons;
 mod image_view;
 mod keymap_view;
+mod lsp;
+mod lsp_menu;
+mod lsp_settings_view;
 mod mcp_popover;
 mod mcp_view;
 mod mention_menu;
@@ -43,6 +46,7 @@ mod new_session;
 mod palette;
 mod panels;
 mod permissions_view;
+mod problems;
 mod question_card;
 mod rebase_view;
 mod right_sidebar;
@@ -490,6 +494,12 @@ pub struct Shell {
     permissions_page: permissions_view::PermissionsPage,
     mcp_page: mcp_view::McpPage,
     mcp: mcp_view::McpModel,
+    /// The window's language servers (`019`).
+    lsp: Entity<lsp::LspModel>,
+    /// The status bar's language server menu, while open.
+    lsp_menu: Option<lsp_menu::LspMenu>,
+    /// The PROBLEMS panel is open under the editor (`019` US3).
+    problems: Option<problems::Problems>,
     /// The welcome screen's state (`009`).
     welcome: welcome::Welcome,
 }
@@ -558,12 +568,17 @@ impl Shell {
             window,
             |this, _, event: &EditorsEvent, window, cx| match event {
                 EditorsEvent::Changed => {
+                    this.lsp_sync_docs(cx);
                     this.blame_prune(cx);
                     this.groups_follow(cx);
                     this.save_layout(cx);
                     cx.notify();
                 }
-                EditorsEvent::Edited(id) => this.blame_edited(*id, cx),
+                EditorsEvent::Edited(id) => {
+                    this.lsp_edited(*id, cx);
+                    this.blame_edited(*id, cx)
+                }
+                EditorsEvent::Saved(id) => this.lsp_saved(*id, cx),
                 EditorsEvent::Notice(message) => {
                     crate::toast::show(crate::toast::Toast::note(message.clone()), window, cx)
                 }
@@ -661,6 +676,9 @@ impl Shell {
             permissions_page: permissions_view::PermissionsPage::default(),
             mcp_page: mcp_view::McpPage::default(),
             mcp: mcp_view::McpModel::default(),
+            lsp: Self::init_lsp(cx),
+            lsp_menu: None,
+            problems: None,
             welcome: welcome::Welcome::default(),
         };
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {
@@ -875,6 +893,7 @@ impl Shell {
             self.git
                 .update(cx, |git, cx| git.on_dir_changed(dir, window, cx));
             self.tasks_dir_changed(dir, cx);
+            self.lsp_dir_changed(dir, cx);
         }
         if let FsEvent::Error(_) = &event {
             self.git
@@ -1101,6 +1120,14 @@ impl Render for Shell {
                     }
                 }),
             )
+            .when(self.lsp_menu.is_some(), |this| {
+                this.capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_lsp_menu(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .when(self.agent_usage.is_some(), |this| {
                 this.capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
@@ -1199,7 +1226,16 @@ impl Render for Shell {
                         .when(!self.sessions_hidden && has_workspace, |row| {
                             row.child(sessions::render(self, cx))
                         })
-                        .child(self.render_groups(cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .child(self.render_groups(cx))
+                                .children(problems::render(self, cx)),
+                        )
                         .when(self.right_shown(cx), |row| {
                             row.child(
                                 div()
@@ -1226,6 +1262,8 @@ impl Render for Shell {
                         pane_branches,
                         settings_status,
                         git_remote,
+                        lsp_menu::item(self, cx),
+                        self.lsp_problem_counts(cx),
                         &self.agents,
                         cx,
                     ))
@@ -1236,6 +1274,9 @@ impl Render for Shell {
             })
             .when(self.agent_usage.is_some(), |this| {
                 this.child(agent_usage::backdrop(cx))
+            })
+            .when(self.lsp_menu.is_some(), |this| {
+                this.child(lsp_menu::backdrop(cx))
             })
             .children(tasks_panel::render_menu(self, cx))
             .children(self.tab_menu.map(|(id, at)| {
@@ -1324,6 +1365,8 @@ impl Shell {
             blame: self.blame_view(id),
             blame_reason: self.blame_unavailable(id),
             font_size: editors.font_size(),
+            read_only: doc.read_only,
+            symbols: self.symbol_chain(id, cx),
         })
     }
 

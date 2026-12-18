@@ -161,6 +161,18 @@ pub(crate) const NEW_WINDOW_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-n"
 };
+/// "Show hover" at the cursor (`019` US4.2): ⌘K ⌘I / Ctrl K Ctrl I.
+pub(crate) const SHOW_HOVER_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-k cmd-i"
+} else {
+    "ctrl-k ctrl-i"
+};
+/// Go › Go to Symbol in Workspace… (`019` US10, research R10).
+pub(crate) const WORKSPACE_SYMBOL_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-t"
+} else {
+    "ctrl-t"
+};
 /// Session › Open Side Chat (`029` R9).
 pub(crate) const SIDE_CHAT_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-shift-;"
@@ -179,6 +191,21 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new(CLOSE_WINDOW_KEY, CloseWindow, None),
         KeyBinding::new(NEW_WINDOW_KEY, NewWindow, None),
         KeyBinding::new(SIDE_CHAT_KEY, OpenSideChat, None),
+        KeyBinding::new("f8", NextProblem, Some(crate::editing::CONTEXT)),
+        KeyBinding::new("shift-f8", PreviousProblem, Some(crate::editing::CONTEXT)),
+        KeyBinding::new("f12", GoToDefinition, Some(crate::editing::CONTEXT)),
+        KeyBinding::new("shift-f12", GoToReferences, Some(crate::editing::CONTEXT)),
+        KeyBinding::new(WORKSPACE_SYMBOL_KEY, GoToSymbolInWorkspace, None),
+        KeyBinding::new(
+            "ctrl-space",
+            gpui_kit::base::input::ShowCompletions,
+            Some("Input"),
+        ),
+        KeyBinding::new(
+            SHOW_HOVER_KEY,
+            gpui_kit::base::input::ShowHover,
+            Some("Input"),
+        ),
     ]);
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new(QUIT_KEY, Quit, None)]);
@@ -426,6 +453,12 @@ impl Shell {
                 coris_project::tasks::find_task(&self.tasks.folders, key).is_some()
             });
         let has_running_task = self.tasks.runs.running().next().is_some();
+        let has_problem = self.active_doc().is_some_and(|id| {
+            self.editors
+                .read(cx)
+                .doc(id)
+                .is_some_and(|d| !self.lsp.read(cx).registry.diagnostics(&d.path).is_empty())
+        });
         let agents = self.agents.read(cx);
         let selected = agents.selected();
         let turn = selected.is_some_and(|s| s.info.state.is_live_turn());
@@ -496,6 +529,36 @@ impl Shell {
             el.on_action(
                 cx.listener(|this, _: &RunLastTask, window, cx| this.run_last_task(window, cx)),
             )
+        })
+        .when(has_problem, |el| {
+            el.on_action(
+                cx.listener(|this, _: &NextProblem, window, cx| {
+                    this.go_to_problem(true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &PreviousProblem, window, cx| {
+                this.go_to_problem(false, window, cx)
+            }))
+        })
+        .when(self.active_doc().is_some(), |el| {
+            el.on_action(
+                cx.listener(|this, _: &GoToDefinition, window, cx| {
+                    this.lsp_go_to(false, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToReferences, window, cx| {
+                    this.lsp_go_to(true, window, cx)
+                }),
+            )
+        })
+        .when(has_workspace, |el| {
+            el.on_action(cx.listener(|this, _: &ShowProblems, _, cx| {
+                this.show_problems(cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToSymbolInWorkspace, window, cx| {
+                this.open_palette_workspace_symbols(window, cx)
+            }))
         })
         .when(has_running_task, |el| {
             el.on_action(cx.listener(|this, _: &ShowRunningTasks, window, cx| {

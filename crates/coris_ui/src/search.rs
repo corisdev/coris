@@ -100,6 +100,9 @@ pub struct SearchPanel {
     skipped_ignored: bool,
     searched: bool,
     error: Option<String>,
+    /// "References to <name>" while the list is a language server's
+    /// answer rather than a search (`019` US5).
+    title: Option<String>,
     matcher: Option<Matcher>,
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -146,6 +149,7 @@ impl SearchPanel {
             total: 0,
             truncated: false,
             skipped_ignored: false,
+            title: None,
             searched: false,
             error: None,
             matcher: None,
@@ -215,6 +219,7 @@ impl SearchPanel {
         self.truncated = false;
         self.selected = None;
         self.error = None;
+        self.title = None;
         self.matcher = None;
         self.searched = false;
         cx.emit(SearchEvent::Cleared);
@@ -405,6 +410,56 @@ impl SearchPanel {
         self.run(cx);
     }
 
+    /// A language server's list (`019` US5): `title` over the places,
+    /// grouped by folder and file, `matcher` highlighting the name in each
+    /// line. `places` are (folder name, folder root, file under it, line).
+    pub fn show_references(
+        &mut self,
+        title: String,
+        matcher: Matcher,
+        places: Vec<(String, PathBuf, PathBuf, LineMatch)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop();
+        self.debounce = None;
+        self.generation += 1;
+        self.results.clear();
+        self.selected = None;
+        self.error = None;
+        self.truncated = false;
+        self.skipped_ignored = false;
+        self.total = places.len();
+        for (name, root, rel, line) in places {
+            let fi = match self.results.iter().position(|f| f.root == root) {
+                Some(fi) => fi,
+                None => {
+                    self.results.push(FolderRows {
+                        name,
+                        root,
+                        files: Vec::new(),
+                        collapsed: false,
+                    });
+                    self.results.len() - 1
+                }
+            };
+            let files = &mut self.results[fi].files;
+            match files.iter_mut().find(|f| f.rel == rel) {
+                Some(file) => file.matches.push(line),
+                None => files.push(FileRow {
+                    rel,
+                    matches: vec![line],
+                    collapsed: false,
+                }),
+            }
+        }
+        self.title = Some(title);
+        self.matcher = Some(matcher);
+        self.searched = true;
+        cx.emit(SearchEvent::Cleared);
+        self.rebuild();
+        cx.notify();
+    }
+
     /// Empties the field, which clears the results.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input
@@ -504,6 +559,9 @@ impl SearchPanel {
         };
         let in_files = if files == 1 { "file" } else { "files" };
         let mut text = format!("{count} {results} in {files} {in_files}");
+        if let Some(title) = &self.title {
+            text = format!("{title} \u{b7} {text}");
+        }
         if self.skipped_ignored {
             text.push_str(" \u{b7} ignored files skipped");
         }

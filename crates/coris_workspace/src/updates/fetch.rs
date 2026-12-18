@@ -24,6 +24,12 @@ pub struct FetchError(pub String);
 
 /// `curl` for the release list.
 pub fn release_list() -> Result<String, String> {
+    github_json(RELEASES_URL)
+}
+
+/// `curl` for one GitHub API document (the release list here, a language
+/// server's latest release in `coris_lsp`), in 10 s at most.
+pub fn github_json(url: &str) -> Result<String, String> {
     let output = Command::new("curl")
         .args([
             "-fsSL",
@@ -31,7 +37,7 @@ pub fn release_list() -> Result<String, String> {
             "10",
             "-H",
             "Accept: application/vnd.github+json",
-            RELEASES_URL,
+            url,
         ])
         .output()
         .map_err(|e| curl_missing(&e))?;

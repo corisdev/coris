@@ -346,9 +346,33 @@ const MODE_ROWS: &[ModeRow] = &[
     },
 ];
 
-/// A symbol for the SYMBOLS group. Language servers give these from
-/// `019-lsp`; until then only tests fill the list (Clarification Q2).
-#[cfg_attr(not(test), allow(dead_code))]
+/// A symbol's candidate and row: its name, then kind, file and line.
+fn symbol_item(s: &PaletteSymbol) -> (Candidate, Row) {
+    let file = s
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (
+        Candidate {
+            key: ItemKey::Symbol {
+                path: s.path.clone(),
+                line: s.line,
+                name: s.name.clone(),
+            },
+            text: s.name.clone(),
+            name_start: 0,
+        },
+        Row {
+            icon: RowIcon::None,
+            name: s.name.clone().into(),
+            detail: format!("{} \u{b7} {file}:{}", s.kind, s.line).into(),
+            keys: "".into(),
+        },
+    )
+}
+
+/// A symbol for the SYMBOLS group, from the language servers (`019`).
 #[derive(Debug, Clone)]
 pub struct PaletteSymbol {
     /// `fn`, `struct` and so on.
@@ -433,6 +457,10 @@ pub enum PaletteEvent {
     Remove(WorkspaceKey),
     /// Add server's last step: the entry and where to save it (`051`).
     AddMcp(Box<(ServerEntry, McpPlace)>),
+    /// Workspace symbols mode: ask the language servers for this query
+    /// (`019` US10 s2); the answer comes back through
+    /// [`Palette::set_workspace_symbols`].
+    WorkspaceSymbols(String),
 }
 
 pub struct Palette {
@@ -448,6 +476,11 @@ pub struct Palette {
     /// The clone prompt (`009` R6): the input is a repository URL; there is
     /// no list to search.
     clone_mode: bool,
+    /// "Go to Symbol in Workspace…": the input is asked of the language
+    /// servers (`019` US10 s2).
+    workspace_symbols: bool,
+    /// "No language servers are running" in that mode (US10 s4).
+    workspace_off: Option<String>,
     /// The Add server prompt (`051` US3).
     add_mcp: Option<AddMcp>,
     /// The mode the placeholder was last written for.
@@ -455,6 +488,7 @@ pub struct Palette {
     sessions: Arc<Vec<Candidate>>,
     commands: Arc<Vec<Candidate>>,
     symbols: Arc<Vec<Candidate>>,
+    symbols_off: Option<String>,
     /// Rows of sessions, commands and symbols; file rows are made from
     /// their key.
     rows: HashMap<ItemKey, Row>,
@@ -489,6 +523,9 @@ struct Sources {
     sessions: Vec<(Candidate, Row)>,
     commands: Vec<(Candidate, Row)>,
     symbols: Vec<(Candidate, Row)>,
+    /// "Language servers are off for <folder>" when the active file has no
+    /// server for `@` (`019` US10 s4).
+    symbols_off: Option<String>,
     mode_keys: Vec<SharedString>,
     files: Vec<FolderFiles>,
     recents: Vec<ItemKey>,
@@ -504,6 +541,7 @@ fn placeholder(mode: Mode) -> &'static str {
             "Select to open (hold \u{2318} to open in a new window)"
         }
         Mode::Recent => "Select to open (hold Ctrl to open in a new window)",
+        Mode::WorkspaceSymbols => "Type the name of a symbol",
     }
 }
 
@@ -549,11 +587,14 @@ impl Palette {
             typed: false,
             recent_mode: false,
             clone_mode: false,
+            workspace_symbols: false,
+            workspace_off: None,
             add_mcp: None,
             placeholder_for: None,
             sessions,
             commands,
             symbols,
+            symbols_off: sources.symbols_off,
             rows,
             mode_keys: sources.mode_keys,
             files: sources.files,
@@ -581,6 +622,8 @@ impl Palette {
     fn query_of(&self, cx: &App) -> Query {
         let mode = if self.recent_mode {
             Mode::Recent
+        } else if self.workspace_symbols {
+            Mode::WorkspaceSymbols
         } else {
             Mode::Files
         };
@@ -592,6 +635,7 @@ impl Palette {
         match self.query_of(cx).scope {
             Scope::Recent => Mode::Recent,
             Scope::Commands => Mode::Commands,
+            Scope::WorkspaceSymbols => Mode::WorkspaceSymbols,
             _ => Mode::Files,
         }
     }
@@ -633,6 +677,7 @@ impl Palette {
     pub(crate) fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.recent_mode = false;
         self.clone_mode = false;
+        self.workspace_symbols = false;
         self.add_mcp = None;
         self.write_input(text, window, cx);
     }
@@ -641,14 +686,60 @@ impl Palette {
     pub(crate) fn show_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recent_mode = true;
         self.clone_mode = false;
+        self.workspace_symbols = false;
         self.add_mcp = None;
         self.write_input("", window, cx);
+    }
+
+    /// Switches to workspace symbols mode with an empty input; `off` is
+    /// shown when no language server runs (`019` US10 s2, s4).
+    pub(crate) fn show_workspace_symbols(
+        &mut self,
+        off: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recent_mode = false;
+        self.clone_mode = false;
+        self.workspace_symbols = true;
+        self.workspace_off = off;
+        self.add_mcp = None;
+        self.write_input("", window, cx);
+    }
+
+    /// The language servers' answer for `query`; dropped when the input has
+    /// moved on since it was asked (US10 s2).
+    pub(crate) fn set_workspace_symbols(
+        &mut self,
+        query: &str,
+        found: Vec<PaletteSymbol>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.query_of(cx);
+        if now.scope != Scope::WorkspaceSymbols || now.text != query {
+            return;
+        }
+        let results = found
+            .into_iter()
+            .take(coris_workspace::palette::GROUP_LIMIT)
+            .map(|s| {
+                let (candidate, row) = symbol_item(&s);
+                self.rows.insert(candidate.key.clone(), row);
+                Ranked {
+                    group: Group::Symbols,
+                    key: candidate.key,
+                    score: 0,
+                }
+            })
+            .collect();
+        self.set_results(results, cx);
     }
 
     /// Switches to the clone prompt with an empty input (`009` R6).
     pub(crate) fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recent_mode = false;
         self.clone_mode = true;
+        self.workspace_symbols = false;
         self.add_mcp = None;
         self.write_input("", window, cx);
     }
@@ -663,6 +754,7 @@ impl Palette {
     ) {
         self.recent_mode = false;
         self.clone_mode = false;
+        self.workspace_symbols = false;
         self.add_mcp = Some(AddMcp {
             step: 1,
             kind: AddKind::Command,
@@ -866,6 +958,17 @@ impl Palette {
             Scope::Text | Scope::Help | Scope::Recent => {
                 self.generation += 1;
                 self.set_results(Vec::new(), cx);
+                return;
+            }
+            // The servers rank their own answers; the last one stays shown
+            // until the next arrives.
+            Scope::WorkspaceSymbols => {
+                self.generation += 1;
+                if query.text.is_empty() || self.workspace_off.is_some() {
+                    self.set_results(Vec::new(), cx);
+                } else {
+                    cx.emit(PaletteEvent::WorkspaceSymbols(query.text));
+                }
                 return;
             }
             Scope::Files if query.text.is_empty() => {
@@ -1621,13 +1724,18 @@ impl Render for Palette {
             || matches!(
                 query.scope,
                 Scope::Commands | Scope::Sessions | Scope::Symbols
-            );
+            )
+            || (query.scope == Scope::WorkspaceSymbols && self.workspace_off.is_some());
         let empty = entries.is_empty()
             && searching
             && query.scope != Scope::Text
             && !self.clone_mode
             && self.add_mcp.is_none();
         let clone_hint = entries.is_empty() && self.clone_mode;
+        let empty_text = match (&self.symbols_off, &self.workspace_off, query.scope) {
+            (Some(off), _, Scope::Symbols) | (_, Some(off), Scope::WorkspaceSymbols) => off.clone(),
+            _ => "No matching results".to_owned(),
+        };
         let add_error = self.add_mcp.as_ref().and_then(|a| a.error.clone());
         let add_title = self.add_title();
         let add_footer = self.add_footer(cx);
@@ -1721,7 +1829,8 @@ impl Render for Palette {
                         .py(size(theme::SPACE_6))
                         .pb(size(theme::SPACE_8))
                         .text_color(color(theme::MUTED))
-                        .child("No matching results")
+                        .aria_label(empty_text.clone())
+                        .child(empty_text.clone())
                         .test_support(),
                 )
             })
@@ -1895,6 +2004,40 @@ impl Shell {
         }
     }
 
+    /// Ctrl T: the symbols of every running language server (`019` US10 s2).
+    pub(crate) fn open_palette_workspace_symbols(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_quick_pick(Mode::WorkspaceSymbols, "", window, cx);
+    }
+
+    /// Asks every running server for `query` and hands the answer to the
+    /// palette, which drops it if the input moved on (US10 s2).
+    fn ask_workspace_symbols(&mut self, query: String, cx: &mut Context<Self>) {
+        let request = self.lsp.read(cx).registry.workspace_symbols(&query);
+        let Some(palette) = self.palette.as_ref().map(|p| p.downgrade()) else {
+            return;
+        };
+        cx.spawn(async move |_, cx| {
+            let found: Vec<PaletteSymbol> = request
+                .await
+                .into_iter()
+                .map(|s| PaletteSymbol {
+                    kind: s.kind,
+                    name: s.name,
+                    path: s.location.path,
+                    line: s.location.line,
+                })
+                .collect();
+            palette
+                .update(cx, |p, cx| p.set_workspace_symbols(&query, found, cx))
+                .ok();
+        })
+        .detach();
+    }
+
     /// Ctrl Shift O: Files mode on `@`, the symbols of the active editor.
     pub(crate) fn open_palette_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_quick_pick(Mode::Files, "@", window, cx);
@@ -1913,8 +2056,11 @@ impl Shell {
             self.open_palette(input, window, cx);
         }
         if let Some(palette) = self.palette.clone() {
+            let off = (mode == Mode::WorkspaceSymbols && self.lsp.read(cx).registry.running() == 0)
+                .then(|| "No language servers are running".to_owned());
             palette.update(cx, |p, cx| match mode {
                 Mode::Recent => p.show_recent(window, cx),
+                Mode::WorkspaceSymbols => p.show_workspace_symbols(off, window, cx),
                 _ => p.set_query(input, window, cx),
             });
         }
@@ -2022,8 +2168,9 @@ impl Shell {
                 },
             ));
         }
-        // The tasks of the folders and the running ones (`033` User Story 5).
-        for (id, title) in self.task_commands() {
+        // The tasks of the folders and the running ones (`033` User Story 5),
+        // and each folder's language server commands (`019`).
+        for (id, title) in self.task_commands().into_iter().chain(self.lsp_commands()) {
             commands.push((
                 Candidate {
                     key: ItemKey::Command(id),
@@ -2042,34 +2189,13 @@ impl Shell {
         let active_file = self
             .active_doc()
             .and_then(|id| self.editors.read(cx).doc(id).map(|doc| doc.path.clone()));
+        let (lsp_symbols, symbols_off) = self.lsp_palette_symbols(cx);
         let symbols = self
             .palette_symbols
             .iter()
+            .chain(&lsp_symbols)
             .filter(|s| active_file.as_ref() == Some(&s.path))
-            .map(|s| {
-                let file = s
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                (
-                    Candidate {
-                        key: ItemKey::Symbol {
-                            path: s.path.clone(),
-                            line: s.line,
-                            name: s.name.clone(),
-                        },
-                        text: s.name.clone(),
-                        name_start: 0,
-                    },
-                    Row {
-                        icon: RowIcon::None,
-                        name: s.name.clone().into(),
-                        detail: format!("{} \u{b7} {file}:{}", s.kind, s.line).into(),
-                        keys: "".into(),
-                    },
-                )
-            })
+            .map(symbol_item)
             .collect();
         let files = projects
             .iter()
@@ -2118,6 +2244,7 @@ impl Shell {
             sessions,
             commands,
             symbols,
+            symbols_off,
             mode_keys,
             files,
             recents,
@@ -2148,6 +2275,9 @@ impl Shell {
                     let (entry, place) = (**add).clone();
                     this.close_palette(window, cx);
                     this.add_mcp(entry, place, window, cx);
+                }
+                PaletteEvent::WorkspaceSymbols(query) => {
+                    this.ask_workspace_symbols(query.clone(), cx)
                 }
             },
         )
@@ -2255,7 +2385,7 @@ impl Shell {
         cx.notify();
         // A task command is of the moment: it is not kept as a recent item.
         if let ItemKey::Command(id) = &key
-            && self.run_task_command(id, window, cx)
+            && (self.run_task_command(id, window, cx) || self.run_lsp_command(id, window, cx))
         {
             return;
         }
@@ -3026,6 +3156,142 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn at_lists_the_language_servers_symbols_of_the_active_file(cx: &mut TestAppContext) {
+        use coris_lsp::testing::Script;
+        use serde_json::json;
+
+        use crate::lsp::tests::{act, open_lsp, settings_on, wait};
+        let range = |l0: u32, c0: u32, l1: u32, c1: u32| {
+            json!({ "start": { "line": l0, "character": c0 },
+                    "end": { "line": l1, "character": c1 } })
+        };
+        let script = Script::default().reply(
+            "textDocument/documentSymbol",
+            json!([{ "name": "Order", "kind": 23, "range": range(0, 0, 3, 1),
+                     "selectionRange": range(0, 7, 0, 12),
+                     "children": [{ "name": "total", "kind": 6, "range": range(2, 2, 2, 14),
+                                    "selectionRange": range(2, 5, 2, 10) }] }]),
+        );
+        let o = open_lsp(cx, settings_on(), true, &script);
+        write(&o.proj(), "c.txt", "struct Order {\n\n  fn total() {}\n}\n");
+        open_file(cx, &o, o.proj().join("c.txt"));
+        let shell = o.shell.clone();
+        let path = o.proj().join("c.txt");
+        wait(cx, "symbols", move |cx| {
+            cx.update(|cx| shell.read(cx).lsp.read(cx).symbols.contains_key(&path))
+        });
+        act(cx, &o, |s, w, cx| s.open_palette_symbols(w, cx));
+        type_query(cx, &o, "@to");
+        assert_eq!(rows(cx, &o), ["total"]);
+        press(cx, &o, "enter");
+        assert_eq!(caret(cx, &o).map(|(line, _)| line), Some(3));
+    }
+
+    /// `019` US10 s2: Ctrl T asks every running server; the newest query
+    /// wins and Enter jumps to the symbol.
+    #[gpui_kit::test]
+    fn ctrl_t_lists_the_workspace_symbols_of_running_servers(cx: &mut TestAppContext) {
+        use coris_lsp::testing::Script;
+        use serde_json::json;
+
+        use crate::lsp::tests::{act, open_lsp, received, settings_on, wait};
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let target = o.proj().join("c.txt");
+        let at = |line: u32| {
+            json!({ "start": { "line": line, "character": 7 },
+                    "end": { "line": line, "character": 20 } })
+        };
+        let uri = format!("file://{}", target.display());
+        let script = Script::default().reply(
+            "workspace/symbol",
+            json!([{ "name": "RefundRequest", "kind": 23,
+                     "location": { "uri": uri, "range": at(2) } }]),
+        );
+        let given = script.clone();
+        act(cx, &o, move |s, _, cx| {
+            s.set_lsp_launcher(
+                coris_lsp::Launcher::Fake(std::sync::Arc::new(move |_| given.clone())),
+                cx,
+            )
+        });
+        write(&o.proj(), "c.txt", "one\ntwo\nstruct RefundRequest;\n");
+        open_file(cx, &o, o.proj().join("a.txt"));
+        received(cx, &script, "initialized", 1);
+
+        press(cx, &o, crate::menus::WORKSPACE_SYMBOL_KEY);
+        assert_eq!(
+            palette(cx, &o).read_with(cx, |p, cx| p.mode(cx)),
+            Mode::WorkspaceSymbols
+        );
+        cx.simulate_input(o.window.into(), "Refund");
+        let recorder = script.recorder.clone();
+        wait(cx, "asked for Refund", move |_| {
+            recorder
+                .with("workspace/symbol")
+                .iter()
+                .any(|m| m["params"]["query"] == "Refund")
+        });
+        let window = o.window;
+        wait(cx, "the answer", move |cx| {
+            present(cx, window, "quick-pick-row-0")
+        });
+        assert_eq!(rows(cx, &o), ["RefundRequest"]);
+
+        // An answer for an older query is dropped.
+        let palette = palette(cx, &o);
+        let stale = PaletteSymbol {
+            kind: "struct".into(),
+            name: "Old".into(),
+            path: target.clone(),
+            line: 1,
+        };
+        palette.update(cx, |p, cx| p.set_workspace_symbols("Ref", vec![stale], cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx, &o), ["RefundRequest"]);
+
+        press(cx, &o, "enter");
+        assert_eq!(shown_file(cx, &o), target);
+        assert_eq!(caret(cx, &o).map(|(line, _)| line), Some(3));
+        assert_eq!(nav(cx, &o), (true, false), "the jump is a place");
+    }
+
+    /// US10 s4: with no server running, Ctrl T says so and starts nothing.
+    #[gpui_kit::test]
+    fn ctrl_t_says_when_no_language_server_runs(cx: &mut TestAppContext) {
+        let script = coris_lsp::testing::Script::default();
+        let o = crate::lsp::tests::open_lsp(cx, serde_json::json!({}), true, &script);
+        press(cx, &o, crate::menus::WORKSPACE_SYMBOL_KEY);
+        assert_eq!(
+            label(cx, o.window, "quick-pick-empty"),
+            "No language servers are running"
+        );
+        cx.simulate_input(o.window.into(), "Refund");
+        assert_eq!(
+            label(cx, o.window, "quick-pick-empty"),
+            "No language servers are running"
+        );
+        assert!(script.recorder.messages().is_empty(), "nothing starts");
+    }
+
+    #[gpui_kit::test]
+    fn at_says_when_the_folder_has_no_language_server(cx: &mut TestAppContext) {
+        use crate::lsp::tests::{act, open_lsp};
+        let o = open_lsp(
+            cx,
+            serde_json::json!({}),
+            true,
+            &coris_lsp::testing::Script::default(),
+        );
+        open_file(cx, &o, o.proj().join("a.txt"));
+        act(cx, &o, |s, w, cx| s.open_palette_symbols(w, cx));
+        type_query(cx, &o, "@x");
+        assert_eq!(
+            label(cx, o.window, "quick-pick-empty"),
+            "Language servers are off for proj"
+        );
+    }
+
+    #[gpui_kit::test]
     fn a_far_jump_in_one_file_is_a_place_and_back_returns_to_the_caret(cx: &mut TestAppContext) {
         let o = open(cx);
         open_file(cx, &o, o.proj().join("long.rs"));
@@ -3120,7 +3386,8 @@ mod tests {
         assert_eq!(nav(cx, &o), (false, false));
     }
 
-    /// Every command's row, in table order: "Category: Name".
+    /// Every command's row, in table order: "Category: Name", then the
+    /// language server commands of the folder (`019`).
     fn command_rows() -> Vec<String> {
         COMMANDS
             .iter()
@@ -3129,6 +3396,10 @@ mod tests {
                 coris_workspace::menu::palette_entries()
                     .into_iter()
                     .map(|e| e.title),
+            )
+            .chain(
+                ["turn on", "turn off", "restart"]
+                    .map(|verb| format!("Language servers: {verb} for proj")),
             )
             .collect()
     }

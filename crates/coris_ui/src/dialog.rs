@@ -667,6 +667,33 @@ pub fn run_task(
     );
 }
 
+/// "Turn on language servers for <folder>?" (`019` US1.3): the programs
+/// that would start; "Trust and turn on" runs `on_confirm`, which trusts
+/// the folder; Cancel is the default.
+pub fn trust_lsp(
+    folder: &str,
+    programs: Vec<SharedString>,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (lead, after) = match programs.len() {
+        0 => ("", "Language servers run code from the folder."),
+        1 => ("This starts ", ", which runs code from the folder."),
+        _ => ("This starts ", ", which run code from the folder."),
+    };
+    warning_with(
+        format!("Turn on language servers for {folder}?").into(),
+        lead,
+        programs,
+        format!("{after} Only do this for folders you trust.").into(),
+        "Trust and turn on",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
 /// "Trust and start “name”?" (`051` US4.1): what the server runs or where
 /// it connects, and where it is saved; "Trust and start" runs `on_trust`,
 /// "Open config" `on_open_config`; Cancel is the default.
@@ -806,6 +833,21 @@ fn warning(
     window: &mut Window,
     cx: &mut App,
 ) {
+    warning_with(title, "", names, text, confirm, on_confirm, window, cx);
+}
+
+/// [`warning`] with text before the names.
+#[allow(clippy::too_many_arguments)]
+fn warning_with(
+    title: SharedString,
+    lead: &'static str,
+    names: Vec<SharedString>,
+    text: SharedString,
+    confirm: &'static str,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let [cancel_focus, confirm_focus] = handles(cx);
     open(
         &cancel_focus.clone(),
@@ -832,7 +874,7 @@ fn warning(
                     width: theme::DIALOG_WIDTH,
                     level: Level::Warning,
                     title: title.clone(),
-                    body: named_text("", &names, &text, cx).into_any_element(),
+                    body: named_text(lead, &names, &text, cx).into_any_element(),
                     footer_left: None,
                     footer,
                 },

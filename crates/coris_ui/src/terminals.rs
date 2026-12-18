@@ -41,6 +41,7 @@ pub const KEYS_FOR_PROGRAMS: &[&str] = &[
     "ctrl-shift-p",
     "ctrl-p",
     "ctrl-shift-o",
+    "ctrl-t",
     "ctrl-r",
     "alt-left",
     "alt-right",

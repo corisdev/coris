@@ -13,6 +13,7 @@ visual-test = ["gpui-kit/test-support", "dep:image"]
 [dependencies]
 coris_agent.workspace = true
 coris_git.workspace = true
+coris_lsp.workspace = true
 coris_project.workspace = true
 coris_settings.workspace = true
 coris_terminal.workspace = true
@@ -20,6 +21,7 @@ coris_workspace.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true
+lsp-types.workspace = true
 notify-rust.workspace = true
 image = { workspace = true, optional = true }
 serde_json.workspace = true
@@ -29,6 +31,7 @@ workspace = true
 
 [dev-dependencies]
 coris_agent = { workspace = true, features = ["test-support"] }
+coris_lsp = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The same pinned crate with its headless window harness, for window tests.
 gpui-kit = { workspace = true, features = ["test-support"] }

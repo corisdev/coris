@@ -53,7 +53,8 @@ gpui_kit::assets::icon_assets!(
         OctagonAlert,
         CircleQuestionMark,
         Server,
-        RotateCw
+        RotateCw,
+        Zap
     ]
 );
 
@@ -93,6 +94,19 @@ mod tests {
     fn the_remove_cross_of_quotes_attachments_and_the_queue_loads() {
         let loaded = Assets.load(&IconName::X.path()).expect("loads");
         assert!(loaded.is_some_and(|svg| !svg.is_empty()));
+    }
+
+    /// `019`: the status bar's language server item and its menu.
+    #[test]
+    fn the_language_server_icons_load() {
+        for icon in [
+            IconName::Zap,
+            IconName::LoaderCircle,
+            IconName::ChevronRight,
+        ] {
+            let loaded = Assets.load(&icon.path()).expect("loads");
+            assert!(loaded.is_some_and(|svg| !svg.is_empty()), "{}", icon.path());
+        }
     }
 
     #[test]

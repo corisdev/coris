@@ -1,17 +1,49 @@
-//! Language server lifecycle.
+//! Language servers (`019`).
 //!
-//! Servers are keyed by `(project root, server name)` so each project decides
-//! independently whether its servers run. The registry reacts to
-//! [`coris_settings::LspSettings`] changes by starting or stopping servers
-//! without restarting the app.
+//! Servers are keyed by `(workspace folder, server name)` so each folder
+//! decides on its own whether its servers run, and a folder that is not
+//! trusted runs none (research R6, as Zed). The pieces:
 //!
-//! The JSON-RPC stdio client and the real registry arrive with milestone M2.
+//! - [`defs`]: which servers exist (built in or declared in settings) and
+//!   which files they serve.
+//! - [`plan`]: what a folder may run, from its settings and its trust.
+//! - [`Registry`]: the running servers of one window. It owns one process
+//!   per `(folder, server)` with its own `Content-Length` stdio client on
+//!   threads (research R3), keeps a copy of each open document and sends
+//!   edits incrementally in UTF-16 (R4), stores diagnostics, and answers
+//!   hover, definition, references, completion and symbol requests in
+//!   Coris's own types.
+//! - [`install`]: finding a server's program and downloading verified
+//!   copies of the built-in ones (R7).
+//! - [`diagnostics`], [`symbols`], [`completion`]: pure helpers the views
+//!   use (shifting ranges through edits, problem rows, symbol chains, local
+//!   completion filtering).
+//!
+//! No `lsp_types` value appears in this crate's public API (constitution V).
+
+pub mod completion;
+mod convert;
+pub mod defs;
+pub mod diagnostics;
+mod document;
+pub mod install;
+pub mod plan;
+mod registry;
+mod rpc;
+mod server;
+pub mod symbols;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 use std::path::PathBuf;
+use std::time::Instant;
 
-use coris_settings::LspSettings;
+pub use document::Edit;
+pub use registry::{
+    HoverBlock, HoverInfo, Launcher, Location, LspEvent, REQUEST_TIMEOUT, Registry, Started,
+};
 
-/// Identifies one running (or stopped) language server.
+/// Identifies one language server of one workspace folder.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ServerKey {
     pub project_root: PathBuf,
@@ -19,41 +51,33 @@ pub struct ServerKey {
     pub server: String,
 }
 
+/// The state of one server of one folder (data-model.md `ServerState`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerState {
-    /// Not running because settings disable it.
-    Disabled,
-    Starting,
-    Running,
-    /// Exited or failed to start; the message is shown in the status bar.
-    Failed(String),
+    /// The folder is off, not trusted, or the server is disabled in
+    /// settings.
+    Off,
+    /// Stopped by the user for this run; settings are unchanged.
+    Stopped,
+    /// Fetching the program: bytes received and expected.
+    Downloading { done: u64, total: u64 },
+    /// Started, not yet answering; `progress` is the server's own message.
+    Starting { progress: Option<String> },
+    Running {
+        since: Instant,
+        progress: Option<String>,
+    },
+    /// Could not start, or crashed twice within a minute.
+    Failed { reason: String },
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum LspError {
-    #[error("language server binary not found: {0}")]
-    BinaryNotFound(String),
-    #[error("language server exited: {0}")]
-    Exited(String),
-}
+impl ServerState {
+    pub fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
 
-/// Owns every language server process of the application.
-pub trait LspRegistry {
-    /// Applies new settings for one project: starts servers that became
-    /// enabled and stops those that became disabled.
-    fn apply_settings(&mut self, project_root: &std::path::Path, settings: &LspSettings);
-    fn state(&self, key: &ServerKey) -> ServerState;
-    /// Stops every server of a project, for example when its folder is
-    /// removed from the workspace.
-    fn shutdown_project(&mut self, project_root: &std::path::Path);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_is_object_safe() {
-        fn _takes(_: &dyn LspRegistry) {}
+    /// Starting or downloading: work under way that the status bar shows.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Starting { .. } | Self::Downloading { .. })
     }
 }

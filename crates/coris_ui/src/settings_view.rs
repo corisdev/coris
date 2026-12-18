@@ -43,17 +43,20 @@ pub enum SettingsSection {
     Permissions,
     /// `051-mcp-servers`.
     McpServers,
+    /// `019-lsp`.
+    LanguageServers,
     Git,
     Appearance,
     Keymap,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Agents,
-        Self::Permissions,
         Self::McpServers,
+        Self::LanguageServers,
+        Self::Permissions,
         Self::Git,
         Self::Appearance,
         Self::Keymap,
@@ -65,6 +68,7 @@ impl SettingsSection {
             Self::Agents => "Agents",
             Self::Permissions => "Permissions",
             Self::McpServers => "MCP servers",
+            Self::LanguageServers => "Language servers",
             Self::Git => "Git",
             Self::Appearance => "Appearance",
             Self::Keymap => "Keymap",
@@ -124,6 +128,7 @@ impl Shell {
             SettingsSection::Git => self.git_page(cx),
             SettingsSection::Permissions => self.permissions_page(cx),
             SettingsSection::McpServers => self.mcp_page(cx),
+            SettingsSection::LanguageServers => self.lsp_settings_page(cx),
             other => placeholder(other).into_any_element(),
         };
         div()
