@@ -3537,7 +3537,7 @@ impl crate::Shell {
         let draft = match self.draft.clone() {
             Some(draft) => draft,
             None => {
-                let cards = crate::new_session::agent_cards(self, cx);
+                let cards = crate::new_session::agent_cards(self.agents.read(cx));
                 let folders = crate::new_session::folder_choices(self, cx);
                 let first = folders.first().map(|f| f.root.clone());
                 let settings = self.settings.resolve(first.as_deref()).sessions;
@@ -3577,6 +3577,39 @@ impl crate::Shell {
         let focus = gpui_kit::Focusable::focus_handle(draft.read(cx).task.read(cx), cx);
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// Another agent picked in a session's composer: its draft moves into a
+    /// New session draft in the same folder with that agent; the session
+    /// itself is left as it was and nothing is sent (`012` FR-011).
+    pub(crate) fn move_draft_to_agent(
+        &mut self,
+        id: &SessionId,
+        agent: &str,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((composer, attachments, folder)) = self.agents.update(cx, |a, _| {
+            let s = a.session_mut(id)?;
+            s.token_kinds.clear();
+            s.gone.clear();
+            Some((
+                s.composer.clone(),
+                std::mem::take(&mut s.attachments),
+                s.info.folder.clone(),
+            ))
+        }) else {
+            return;
+        };
+        let moved = composer.read(cx).content();
+        composer.update(cx, |c, cx| c.set_value("", window, cx));
+        self.open_draft(Some(folder), window, cx);
+        if let Some(draft) = self.draft.clone() {
+            draft.update(cx, |d, cx| {
+                d.pick_agent(agent, cx);
+                d.take_draft(&moved, attachments, window, cx);
+            });
+        }
     }
 
     /// Discards the draft without a question: nothing was created (US1b.11).
@@ -6813,6 +6846,111 @@ pub(crate) mod window_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[gpui_kit::test]
+    fn the_agent_control_moves_the_draft_to_a_new_session_of_another_agent(
+        cx: &mut TestAppContext,
+    ) {
+        let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        let log = script.clone();
+        let o = open_proj(cx, |proj| {
+            let user = proj.parent().unwrap().join("user");
+            std::fs::create_dir_all(&user).unwrap();
+            let settings = format!(
+                r#"{{ "agents": {{ "fake": {{ "name": "Fake", "acp": {{ "program": "/bin/sh" }}, "cli": {{ "program": "/bin/sh" }} }}, "other": {{ "name": "Other", "acp": {{ "program": "/bin/sh" }} }}, "gone": {{ "name": "Gone", "acp": {{ "program": "{}" }} }} }} }}"#,
+                proj.join("no-such-agent").display()
+            );
+            std::fs::write(user.join("settings.json"), settings).unwrap();
+        });
+        fake_agent(cx, &o, script);
+        let id = start(cx, &o, "task");
+        wait_idle(cx, &o, &id);
+        let agents = agents(cx, &o);
+        let entries = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                agents
+                    .read(cx)
+                    .session(&id)
+                    .unwrap()
+                    .conversation
+                    .entries()
+                    .len()
+            })
+        };
+        let prompts = || {
+            log.calls()
+                .iter()
+                .filter(|c| c.starts_with("session/prompt"))
+                .count()
+        };
+        let draft = |cx: &mut TestAppContext| cx.update(|cx| o.shell.read(cx).draft.clone());
+
+        // The menu lists the agents; Esc and a click beside it close it.
+        click(cx, o.window, "composer-agent");
+        assert!(present(cx, o.window, "composer-agent-menu"));
+        assert!(present(cx, o.window, "composer-agent-fake"));
+        assert!(present(cx, o.window, "composer-agent-other"));
+        assert!(present(cx, o.window, "composer-add-agent"));
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "composer-agent-menu"));
+        click(cx, o.window, "composer-agent");
+        click(cx, o.window, "composer-menu-backdrop");
+        assert!(!present(cx, o.window, "composer-agent-menu"));
+
+        // A missing agent cannot be picked; the session's own closes the menu.
+        click(cx, o.window, "composer-agent");
+        click(cx, o.window, "composer-agent-gone");
+        assert!(present(cx, o.window, "composer-agent-menu"));
+        click(cx, o.window, "composer-agent-fake");
+        assert!(!present(cx, o.window, "composer-agent-menu"));
+        assert!(draft(cx).is_none());
+
+        // Another agent: the text and the attachments move to a New session
+        // draft with it; the session keeps its conversation, nothing is sent.
+        let before = (entries(cx), prompts());
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.input("move me", cx));
+        let file = o.proj().join("notes.txt");
+        std::fs::write(&file, "notes").unwrap();
+        cx.update(|cx| agents.update(cx, |a, cx| a.attach_paths(&id, &[file], cx)));
+        click(cx, o.window, "composer-agent");
+        click(cx, o.window, "composer-agent-other");
+        cx.run_until_parked();
+        let draft = draft(cx).expect("a New session draft");
+        let (agent, task, attached) = cx.update(|cx| {
+            let d = draft.read(cx);
+            (
+                d.agent.clone(),
+                d.task.read(cx).value().to_string(),
+                d.attachments.len(),
+            )
+        });
+        assert_eq!(agent.as_deref(), Some("other"));
+        assert_eq!(task, "move me");
+        assert_eq!(attached, 1);
+        let (left, left_attached) = cx.update(|cx| {
+            let s = agents.read(cx).session(&id).unwrap();
+            (s.composer.read(cx).value().to_string(), s.attachments.len())
+        });
+        assert_eq!((left.as_str(), left_attached), ("", 0));
+        assert_eq!((entries(cx), prompts()), before);
+
+        // "Add Agent…" opens Settings at Agents.
+        let shell = o.shell.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.select_session(&id, w, cx))
+        });
+        click(cx, o.window, "composer-agent");
+        click(cx, o.window, "composer-add-agent");
+        let (center, section) = cx.update(|cx| {
+            let s = o.shell.read(cx);
+            (s.center, s.settings_section)
+        });
+        assert_eq!(center, crate::CenterTab::Settings);
+        assert_eq!(section, crate::settings_view::SettingsSection::Agents);
     }
 
     #[gpui_kit::test]

@@ -157,9 +157,9 @@ No shared prerequisite: each story builds on code that already exists (`027`, `0
 
 **Independent Test**: Run `quickstart.md` step 6. In a Claude Code session with a draft, pick Codex: a New session draft with Codex holds the text, and the old session is unchanged.
 
-- [ ] T024 [P] [US4] Add `open_settings_at(SettingsSection)` in `crates/coris_ui/src/settings_view.rs`, and make New session's "Add Agent…" in `crates/coris_ui/src/new_session.rs` open `SettingsSection::Agents`.
-- [ ] T025 [US4] Extend `open_draft` in `crates/coris_ui/src/agent_sessions.rs` and `NewSession::new` in `crates/coris_ui/src/new_session.rs` to accept a preselected agent and a moved draft: text, attachments, token kinds (`data-model.md` Composer agent menu, moving a draft).
-- [ ] T026 [US4] Add `ComposerMenu::Agent` (`data-model.md` Composer agent menu.`ComposerMenu::Agent`) and the agent menu in `crates/coris_ui/src/composer.rs` (`contracts/ui.md` Composer agent menu). Base it on `new_session::agent_cards`:
+- [X] T024 [P] [US4] Add `open_agent_settings` in `crates/coris_ui/src/settings_view.rs`, and make New session's "Add Agent…" in `crates/coris_ui/src/new_session.rs` open `SettingsSection::Agents`.
+- [X] T025 [US4] Extend `open_draft` in `crates/coris_ui/src/agent_sessions.rs` and `NewSession::new` in `crates/coris_ui/src/new_session.rs` to accept a preselected agent and a moved draft: text, attachments, token kinds (`data-model.md` Composer agent menu, moving a draft).
+- [X] T026 [US4] Add `ComposerMenu::Agent` (`data-model.md` Composer agent menu.`ComposerMenu::Agent`) and the agent menu in `crates/coris_ui/src/composer.rs` (`contracts/ui.md` Composer agent menu). Base it on `new_session::agent_cards`:
   - 260 wide, an AGENT heading, 32-high rows;
   - a check on the session's agent;
   - "chat + terminal", "chat" or "terminal" under each name;
@@ -168,8 +168,8 @@ No shared prerequisite: each story builds on code that already exists (`027`, `0
   - Esc or a click outside closes it.
 
   Make `composer-agent` clickable except in a side chat.
-- [ ] T027 [US4] On picking another found agent, move the session's draft into a new draft through T025 and clear the old composer, in `crates/coris_ui/src/composer.rs` / `crates/coris_ui/src/agent_sessions.rs` (FR-011). Picking the session's own agent closes the menu.
-- [ ] T028 [US4] Add window tests in `crates/coris_ui/src/composer.rs` tests:
+- [X] T027 [US4] On picking another found agent, move the session's draft into a new draft through T025 and clear the old composer, in `crates/coris_ui/src/composer.rs` / `crates/coris_ui/src/agent_sessions.rs` (FR-011). Picking the session's own agent closes the menu.
+- [X] T028 [US4] Add window tests in `crates/coris_ui/src/agent_sessions.rs` window tests (where the session helpers live):
   - the menu opens and closes (Esc, outside click);
   - a missing agent cannot be picked;
   - picking another agent opens a draft with that agent, the text and the attachments, and leaves the old session's state and conversation unchanged with nothing sent;

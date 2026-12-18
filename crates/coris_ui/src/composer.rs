@@ -336,6 +336,9 @@ pub enum ComposerMenu {
     AgentMap,
     /// The MCP servers popover of `/mcp` (`052`).
     Mcp,
+    /// The agent control's menu: another agent takes the draft to a New
+    /// session (`012`).
+    Agent,
 }
 
 /// A size for a chip: "480 B", "12.3 KB", "1.5 MB".
@@ -754,8 +757,9 @@ pub fn render(
     ),
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
-    // Whether it is a side chat, and `chat.font_size`.
-    (side, chat_font_size): (bool, f32),
+    // Whether it is a side chat, `chat.font_size`, and the agent menu's
+    // rows while it is open.
+    (side, chat_font_size, agents): (bool, f32, Vec<crate::new_session::AgentCard>),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let id = info.id.clone();
@@ -948,6 +952,36 @@ pub fn render(
                 ))
             })
     });
+    // A side chat keeps its session's agent (`029` US1.3).
+    let agent_control = {
+        let open = menu == Some(ComposerMenu::Agent);
+        let toggle = id.clone();
+        div()
+            .relative()
+            .child(
+                control()
+                    .id("composer-agent")
+                    .bg(color(theme::ELEVATED))
+                    .child(dot(theme::AGENT, theme::DOT_SIZE))
+                    .child(info.agent_name.clone())
+                    .when(!side, |c| {
+                        c.cursor_pointer().on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.toggle_composer_menu(&toggle, ComposerMenu::Agent, cx)
+                            },
+                        ))
+                    })
+                    .test_support(),
+            )
+            .when(open && !side, |this| {
+                this.child(deferred(
+                    popup("composer-agent-menu", theme::AGENT_MENU_WIDTH)
+                        .left_0()
+                        .child(agent_menu(info, &agents, cx))
+                        .test_support(),
+                ))
+            })
+    };
     let attach_control = {
         let session = id.clone();
         div()
@@ -1135,13 +1169,7 @@ pub fn render(
                                     .test_support(),
                             )
                         })
-                        .child(
-                            control()
-                                .id("composer-agent")
-                                .bg(color(theme::ELEVATED))
-                                .child(dot(theme::AGENT, theme::DOT_SIZE))
-                                .child(info.agent_name.clone()),
-                        )
+                        .child(agent_control)
                         .children(agent_map_control)
                         .children(model_control.filter(|_| !side))
                         .child(div().flex_1())
@@ -1414,6 +1442,99 @@ fn model_menu(
         "The list comes from {}. This session only.",
         info.agent_name
     )))
+}
+
+/// The agents to move the draft to: a tick on the session's, the missing
+/// ones dimmed (`012` FR-011).
+fn agent_menu(
+    info: &SessionInfo,
+    agents: &[crate::new_session::AgentCard],
+    cx: &mut Context<Shell>,
+) -> gpui_kit::Div {
+    let mut body = div().flex().flex_col().child(menu_heading("AGENT"));
+    for card in agents {
+        let current = card.id == info.agent_id;
+        let kinds = match (card.chat, card.terminal) {
+            (true, true) => "chat + terminal",
+            (true, false) => "chat",
+            _ => "terminal",
+        };
+        let (sid, agent) = (info.id.clone(), card.id.clone());
+        body = body.child(
+            div()
+                .id(ElementId::Name(
+                    format!("composer-agent-{}", card.id).into(),
+                ))
+                .h(size(theme::AGENT_MENU_ROW_HEIGHT))
+                .px(size(theme::SPACE_12))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .aria_label(card.name.clone())
+                .child(
+                    div()
+                        .w(size(theme::SPACE_14))
+                        .text_color(color(theme::SUCCESS))
+                        .child(if current { "\u{2713}" } else { "" }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(color(if card.found {
+                            theme::FOREGROUND_BRIGHT
+                        } else {
+                            theme::SUBTLE
+                        }))
+                        .child(card.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(if card.found {
+                            theme::MUTED
+                        } else {
+                            theme::SUBTLE
+                        }))
+                        .child(if card.found { kinds } else { "Not installed" }),
+                )
+                .when(card.found, |row| {
+                    row.cursor_pointer()
+                        .hover(|r| r.bg(color(theme::BORDER_STRONG)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.close_composer_menu(&sid, cx);
+                            if !current {
+                                this.move_draft_to_agent(&sid, &agent, window, cx);
+                            }
+                        }))
+                })
+                .test_support(),
+        );
+    }
+    let sid = info.id.clone();
+    body.child(
+        div()
+            .h(size(1.))
+            .my(size(theme::SPACE_4))
+            .bg(color(theme::BORDER)),
+    )
+    .child(
+        div()
+            .id("composer-add-agent")
+            .h(size(theme::AGENT_MENU_ROW_HEIGHT))
+            .px(size(theme::SPACE_12))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover(|r| r.bg(color(theme::BORDER_STRONG)))
+            .text_color(color(theme::MUTED))
+            .child("Add Agent\u{2026}")
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.close_composer_menu(&sid, cx);
+                this.open_agent_settings(cx);
+            }))
+            .test_support(),
+    )
 }
 
 fn mode_menu(info: &SessionInfo, cx: &mut Context<Shell>) -> gpui_kit::Div {
