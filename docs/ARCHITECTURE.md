@@ -32,7 +32,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`). | no |
-| `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), downloading and updating the built-in servers (`install`), and the fake server its tests run (`testing`, `019`). | no |
+| `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
 | `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`). | no |
@@ -54,7 +54,7 @@ added by the milestone that first uses it.
 | Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout and trusted folders | in use |
 | UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
 | Text buffer | the `gpui-component` editor's own rope | M2 |
-| LSP | `lsp-types` 0.97 (the version `gpui-component` uses), only inside `coris_lsp` and the editor hooks of `coris_ui` (the component's own types); own stdio client on threads, no async runtime. `flate2` 1, only inside `coris_lsp::install`: the `.gz` release assets of rust-analyzer and taplo, downloaded with the `curl` CLI and checked against their SHA-256 before they are unpacked (`019`) | in use |
+| LSP | `lsp-types` 0.97 (the version `gpui-component` uses), only inside `coris_lsp` and the editor hooks of `coris_ui` (the component's own types); own stdio client on threads, no async runtime. `flate2` 1, only inside `coris_lsp::install`: the `.gz` release assets of rust-analyzer and taplo, downloaded with the `curl` CLI and checked against their SHA-256 before they are unpacked (`019`). `tar` 0.4, only inside `coris_lsp::install::node`: the pinned Node.js `.tar.gz` that npm servers run on when the machine has none, unpacked after its SHA-256 check, refusing entries outside the staging folder (`053`) | in use |
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push, clone | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
@@ -251,7 +251,9 @@ its settings say. Turning servers on for such a folder asks first, and
 "Trust and turn on" trusts the folder in the same SQLite records as tasks and
 agents; there is no separate approval list. The plan of a folder
 (`plan::plan`) is computed from its resolved settings and its trust; the
-registry starts a server only when a file of its language is opened.
+registry starts the servers of every language the folder has files of as
+soon as the folder is on (its scan), and a server stopped from the menu stays
+stopped for the run.
 
 - **Processes and threads.** One process per `(folder, server)`, started with
   the login environment read once off the foreground. Each has a reader and a
@@ -266,11 +268,24 @@ registry starts a server only when a file of its language is opened.
   UTF-8 ranges and moved with edits until the server publishes again.
   Definitions outside every folder open read only and are given to the folder
   whose server answered (`Registry::adopt`).
-- **Install.** rust-analyzer and taplo are fetched on first use when
-  `lsp.auto_download` allows it: rust-analyzer from its latest GitHub release
-  with the asset's published SHA-256, taplo at a pinned version with checksums
-  built in. A program on the `PATH` or set in `lsp.servers.<name>.command` is
-  preferred. Newer releases are checked once a day in the background.
+- **Install (`053`).** Nothing is downloaded without the user pressing
+  Install. The catalogue (`defs`) maps nine servers to seven packages, each
+  with a source: a GitHub `.gz` (rust-analyzer with its published SHA-256,
+  taplo with built-in checksums), npm (`typescript-language-server`,
+  `pyright`, `vscode-langservers-extracted`, `yaml-language-server`,
+  installed with `--ignore-scripts`) or `go install` (gopls, built with the
+  machine's Go). npm packages run on the machine's Node.js 20+, or on a
+  pinned Node.js Coris downloads and checks against shipped SHA-256 digests.
+  Each package is installed once per machine into
+  `<data>/lsp/<package>/<version>/`, staged in `<version>.part` and
+  renamed after `installed.json` is written. One `installer::Installer` per
+  process runs at most one install per package and tells every window
+  through `InstallEvent`s. Opening a file asks `offer::offer_for` whether to
+  offer an install (a keyed toast); a missing program leaves the server
+  `NotInstalled` until `Installed` arrives. A program on the `PATH` or set in
+  `lsp.servers.<name>.path` is preferred. Coris's copies are checked for
+  updates once a day in the background, and Settings › Language servers
+  lists what is installed (`install::inventory`) with Uninstall.
 - **Editor hooks.** `coris_ui::lsp` fills the `gpui-component` editor's
   providers: diagnostics (`DiagnosticSet`), the end-of-line message (inlay
   hints), hover, definition with `show_document`, completion (one request per
@@ -645,7 +660,7 @@ runner image.
 |---|---|---|
 | M0 | Workspace of crates with their boundaries, empty window, CI, docs | **done** |
 | M1 | Multi-folder workspace, Files tab, layered settings, saved layout (Settings › General with its scopes **done**, `014-settings-general`; Settings › Git **done**, `026-settings-git`) | a folder opens and its tree can be browsed (**done**) |
-| M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; language servers built, `019-lsp`, with the walk-through on real rust-analyzer and taplo still to do) | completion and diagnostics from rust-analyzer |
+| M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; language servers built, `019-lsp`, with the walk-through on real rust-analyzer and taplo still to do; install offers and more languages built, `053-lsp-install-prompt`, walk-through still to do) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
 | M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; tag, merge, reset, fetch and find from the graph, `023-graph-git-operations`; stashes and tags, `024-graph-stashes-tags`; interactive rebase, `025-interactive-rebase`; merge editor, `032-merge-editor`; branch menu and Drop Commit, `038-graph-branch-menu`) | smooth on a repository of 100,000 commits |

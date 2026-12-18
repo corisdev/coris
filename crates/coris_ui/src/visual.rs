@@ -29,6 +29,11 @@
 //! ```sh
 //! cargo build -p coris_lsp --features test-support --bin coris-fake-lsp
 //! ```
+//!
+//! `lsp-offer=<file>` opens `<file>` in a folder that is on, with a fake
+//! installer, and shows the offer to install its language server;
+//! `lsp-installed` shows Settings › Language servers with the Installed
+//! card listing two fake copies (`053`).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -81,6 +86,26 @@ fn lsp_settings(folder: &Path, file: &str, user_dir: &Path, settings: &Path) {
         }
     } });
     std::fs::write(settings, value.to_string()).expect("the shot's settings");
+}
+
+/// Copies of typescript and taplo in `data`, as Coris installs them.
+fn fake_installed(data: &Path) {
+    use coris_lsp::defs::Package;
+    use coris_lsp::install::{Record, finish, staging_dir};
+    for (package, version, bytes) in [
+        (Package::TypeScript, "4.3.4", 38_000_000),
+        (Package::Taplo, "0.10.0", 9_000_000),
+    ] {
+        let staging = staging_dir(data, package, version);
+        std::fs::create_dir_all(&staging).expect("a staging folder");
+        std::fs::write(staging.join("server"), vec![0u8; bytes]).expect("a fake server");
+        let record = Record {
+            package: package.name().into(),
+            version: version.into(),
+            ..Record::default()
+        };
+        finish(&staging, &record).expect("a fake install");
+    }
 }
 
 /// Opens `folder` in a 1440×900 off-screen window, shows `view` in the right
@@ -143,6 +168,12 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .expect("the shot's settings");
     } else if matches!(view, "lsp" | "lsp-menu" | "lsp-settings") {
         lsp_settings(folder, query, &user_dir, &settings);
+    } else if matches!(view, "lsp-offer" | "lsp-installed") {
+        let root = folder.canonicalize().expect("the folder exists");
+        let value = serde_json::json!({ "lsp": {
+            "folders": { coris_settings::folder_key(&root): { "enabled": true } }
+        } });
+        std::fs::write(&settings, value.to_string()).expect("the shot's settings");
     } else {
         let _ = std::fs::remove_file(&settings);
     }
@@ -491,6 +522,40 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         if view == "lsp-menu" {
             cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_lsp_menu(cx)));
             cx.run_until_parked();
+        }
+    }
+    if matches!(view, "lsp-offer" | "lsp-installed") {
+        let data = user_dir.join("lsp-data");
+        let _ = std::fs::remove_dir_all(&data);
+        if view == "lsp-installed" {
+            fake_installed(&data);
+        }
+        let path = folder
+            .canonicalize()
+            .expect("the folder exists")
+            .join(query);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let root = shell.workspace.projects.first().map(|p| p.root.clone());
+                if let Some(root) = root {
+                    shell.state.set_trusted(&root, true).expect("trusted");
+                }
+                let source =
+                    coris_lsp::installer::InstallSource::Fake(Arc::new(|_, _| Ok("1.0.0".into())));
+                let script = coris_lsp::testing::Script::default();
+                shell.set_lsp_installer(data, source, script, window, cx);
+                if view == "lsp-installed" {
+                    shell.open_lsp_settings(cx);
+                } else {
+                    shell.open_file(path, window, cx);
+                }
+            })
+        })
+        .expect("the window is open");
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
         }
     }
     if view == "open" {

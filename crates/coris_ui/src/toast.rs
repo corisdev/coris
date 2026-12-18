@@ -44,6 +44,16 @@ pub enum Kind {
     Error,
 }
 
+/// How long a toast shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Life {
+    /// Five seconds, or until dismissed for an error.
+    ByKind,
+    /// Until dismissed or replaced.
+    Stay,
+    For(Duration),
+}
+
 #[derive(Clone)]
 pub struct Toast {
     kind: Kind,
@@ -53,6 +63,12 @@ pub struct Toast {
     /// The icon's color.
     tint: u32,
     action: Option<(SharedString, Handler)>,
+    /// A toast with a key replaces the one with the same key in place
+    /// (`053` research R7); its element ids are the key's.
+    key: Option<SharedString>,
+    life: Life,
+    /// Runs when the user closes it with ×.
+    on_dismiss: Option<Handler>,
 }
 
 // No caller offers Undo or reports an event with its own icon yet: which
@@ -68,6 +84,9 @@ impl Toast {
             icon,
             tint,
             action: None,
+            key: None,
+            life: Life::ByKind,
+            on_dismiss: None,
         }
     }
 
@@ -104,13 +123,60 @@ impl Toast {
         self
     }
 
+    /// Replaces the shown toast with the same key, keeping its place; it
+    /// gets a × and its ids are `<key>`, `<key>-action`, `<key>-dismiss`.
+    pub fn key(mut self, key: impl Into<SharedString>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// Shows until dismissed or replaced.
+    pub fn stay(mut self) -> Self {
+        self.life = Life::Stay;
+        self
+    }
+
+    /// Shows for `life` instead of five seconds.
+    pub fn life(mut self, life: Duration) -> Self {
+        self.life = Life::For(life);
+        self
+    }
+
+    /// Runs `handler` when the user closes the toast with ×.
+    pub fn on_dismiss(mut self, handler: Handler) -> Self {
+        self.on_dismiss = Some(handler);
+        self
+    }
+
     fn same(&self, other: &Toast) -> bool {
-        self.kind == other.kind && self.text == other.text && self.detail == other.detail
+        match (&self.key, &other.key) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => {
+                self.kind == other.kind && self.text == other.text && self.detail == other.detail
+            }
+            _ => false,
+        }
+    }
+
+    /// The time it shows, `None` while it stays.
+    fn time(&self) -> Option<Duration> {
+        match self.life {
+            Life::ByKind => (self.kind != Kind::Error).then_some(LIFE),
+            Life::Stay => None,
+            Life::For(life) => Some(life),
+        }
+    }
+
+    /// Has a ×: errors and keyed toasts.
+    fn closable(&self) -> bool {
+        self.kind == Kind::Error || self.key.is_some()
     }
 }
 
 struct Entry {
     id: u64,
+    /// Raised each time a keyed toast is replaced.
+    version: u64,
     toast: Toast,
     /// The time left before it leaves; `None` for one that stays.
     left: Option<Duration>,
@@ -126,16 +192,26 @@ struct ToastQueue {
 impl ToastQueue {
     /// Adds a toast, or restarts the time of an equal one that is there.
     fn push(&mut self, toast: Toast) -> u64 {
-        let left = (toast.kind != Kind::Error).then_some(LIFE);
+        let left = toast.time();
         if let Some(entry) = self.items.iter_mut().find(|e| e.toast.same(&toast)) {
             entry.left = left;
             entry.toast = toast;
+            entry.version += 1;
             return entry.id;
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.items.push(Entry { id, toast, left });
+        self.items.push(Entry {
+            id,
+            version: 0,
+            toast,
+            left,
+        });
         id
+    }
+
+    fn version(&self, id: u64) -> Option<u64> {
+        self.items.iter().find(|e| e.id == id).map(|e| e.version)
     }
 
     fn dismiss(&mut self, id: u64) -> Option<Toast> {
@@ -237,10 +313,36 @@ impl Toasts {
         toast
     }
 
+    /// Runs a keyed toast's action after this update, then closes the
+    /// toast unless the action replaced it.
+    fn run_keyed(&mut self, id: u64, version: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.queue.items.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let Some((_, handler)) = entry.toast.action.clone() else {
+            return;
+        };
+        let stack = cx.entity();
+        window.defer(cx, move |window, cx| {
+            handler(window, cx);
+            stack.update(cx, |this, cx| {
+                if this.queue.version(id) == Some(version) {
+                    this.dismiss(id, window, cx);
+                }
+            });
+        });
+    }
+
     fn render_toast(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let id = entry.id;
+        let version = entry.version;
         let toast = &entry.toast;
-        let name = |suffix: &str| ElementId::Name(format!("toast-{id}{suffix}").into());
+        let base = toast
+            .key
+            .as_ref()
+            .map_or_else(|| format!("toast-{id}"), |key| key.to_string());
+        let name = |suffix: &str| ElementId::Name(format!("{base}{suffix}").into());
+        let keyed = toast.key.is_some();
         div()
             .id(name(""))
             .flex()
@@ -295,6 +397,12 @@ impl Toasts {
                         if window.has_active_dialog(cx) {
                             return;
                         }
+                        if keyed {
+                            // Its owner may replace it with what comes next;
+                            // otherwise it closes.
+                            this.run_keyed(id, version, window, cx);
+                            return;
+                        }
                         let action = this.dismiss(id, window, cx).and_then(|toast| toast.action);
                         if let Some((_, handler)) = action {
                             handler(window, cx);
@@ -302,7 +410,7 @@ impl Toasts {
                     }))
                     .test_support()
             }))
-            .when(toast.kind == Kind::Error, |el| {
+            .when(toast.closable(), |el| {
                 el.child(
                     div()
                         .id(name("-dismiss"))
@@ -315,8 +423,12 @@ impl Toasts {
                         .text_color(color(theme::MUTED))
                         .child("\u{d7}")
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            if !window.has_active_dialog(cx) {
-                                this.dismiss(id, window, cx);
+                            if window.has_active_dialog(cx) {
+                                return;
+                            }
+                            let closed = this.dismiss(id, window, cx);
+                            if let Some(handler) = closed.and_then(|t| t.on_dismiss) {
+                                window.defer(cx, move |window, cx| handler(window, cx));
                             }
                         }))
                         .test_support(),
@@ -405,6 +517,24 @@ pub(crate) fn texts(window: &Window, cx: &mut App) -> Vec<String> {
         .collect()
 }
 
+/// The details and action labels of the window's toasts, oldest first.
+#[cfg(test)]
+pub(crate) fn extras(window: &Window, cx: &mut App) -> Vec<(Option<String>, Option<String>)> {
+    let stack = stack(window, cx);
+    stack
+        .read(cx)
+        .queue
+        .items
+        .iter()
+        .map(|e| {
+            (
+                e.toast.detail.as_ref().map(|d| d.to_string()),
+                e.toast.action.as_ref().map(|(l, _)| l.to_string()),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,6 +547,29 @@ mod tests {
             .iter()
             .map(|e| e.toast.text.as_ref())
             .collect()
+    }
+
+    #[test]
+    fn a_keyed_toast_is_replaced_in_place() {
+        let mut queue = ToastQueue::default();
+        let first = queue.push(Toast::note("Offer").key("lsp-offer-x").stay());
+        queue.push(Toast::done("Other"));
+        let again = queue.push(Toast::note("Installing\u{2026}").key("lsp-offer-x").stay());
+        assert_eq!(first, again);
+        assert_eq!(texts(&queue), ["Installing\u{2026}", "Other"]);
+        assert_eq!(queue.version(first), Some(1));
+        // A staying toast never leaves on its own.
+        queue.tick(60 * SECOND, None, false);
+        assert_eq!(texts(&queue), ["Installing\u{2026}"]);
+    }
+
+    #[test]
+    fn a_toast_can_have_its_own_time() {
+        let mut queue = ToastQueue::default();
+        queue.push(Toast::done("Installed").life(3 * SECOND));
+        assert!(!queue.tick(2 * SECOND, None, false));
+        assert!(queue.tick(SECOND, None, false));
+        assert!(queue.shown().is_empty());
     }
 
     #[test]
@@ -604,6 +757,85 @@ mod tests {
             click(cx, window, "toast-0-action");
             assert_eq!(runs.get(), 1);
             assert!(!present(cx, window, "toast-0"));
+        }
+
+        #[gpui_kit::test]
+        fn a_keyed_toast_is_replaced_by_its_action_and_its_cross_runs_its_handler(
+            cx: &mut TestAppContext,
+        ) {
+            let window = open(cx);
+            let closed = Rc::new(Cell::new(0));
+            let seen = closed.clone();
+            let next: Handler = Rc::new(|window, cx| {
+                show(
+                    Toast::note("Installing\u{2026}").key("offer").stay(),
+                    window,
+                    cx,
+                )
+            });
+            toast(
+                cx,
+                window,
+                Toast::note("Install it?")
+                    .key("offer")
+                    .stay()
+                    .action("Install", next)
+                    .on_dismiss(Rc::new(move |_, _| seen.set(seen.get() + 1))),
+            );
+            pass(cx, 100);
+            assert!(present(cx, window, "offer"), "stays");
+            click(cx, window, "offer-action");
+            assert_eq!(shown(cx, window), ["Installing\u{2026}"]);
+            assert!(present(cx, window, "offer"), "replaced, not closed");
+            assert!(!present(cx, window, "offer-action"));
+            click(cx, window, "offer-dismiss");
+            assert!(!present(cx, window, "offer"));
+            assert_eq!(closed.get(), 0, "the replacement has no handler");
+
+            toast(
+                cx,
+                window,
+                Toast::note("Install it?")
+                    .key("offer")
+                    .stay()
+                    .on_dismiss(Rc::new({
+                        let seen = closed.clone();
+                        move |_, _| seen.set(seen.get() + 1)
+                    })),
+            );
+            click(cx, window, "offer-dismiss");
+            assert_eq!(closed.get(), 1);
+        }
+
+        #[gpui_kit::test]
+        fn a_keyed_action_that_shows_nothing_closes_its_toast(cx: &mut TestAppContext) {
+            let window = open(cx);
+            toast(
+                cx,
+                window,
+                Toast::done("Installed")
+                    .key("offer")
+                    .stay()
+                    .action("Start", Rc::new(|_, _| {})),
+            );
+            click(cx, window, "offer-action");
+            assert!(!present(cx, window, "offer"));
+        }
+
+        #[gpui_kit::test]
+        fn a_three_second_toast_leaves_after_three_seconds(cx: &mut TestAppContext) {
+            let window = open(cx);
+            toast(
+                cx,
+                window,
+                Toast::done("Installed")
+                    .key("offer")
+                    .life(Duration::from_secs(3)),
+            );
+            pass(cx, 28);
+            assert!(present(cx, window, "offer"));
+            pass(cx, 3);
+            assert!(!present(cx, window, "offer"));
         }
 
         #[gpui_kit::test]

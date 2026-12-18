@@ -3,8 +3,9 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use coris_lsp::defs::BuiltIn;
-use coris_lsp::install::{Release, check_due, install, installed, mark_checked, remove_older};
+use coris_lsp::defs::Package;
+use coris_lsp::install::github::{Release, install};
+use coris_lsp::install::{RECORD, check_due, installed, mark_checked, remove_older};
 
 /// A `.gz` of `program` at `dir/asset.gz` and its release.
 fn fake_release(dir: &Path, version: &str, program: &[u8]) -> Release {
@@ -26,7 +27,7 @@ fn a_verified_download_is_unpacked_and_runnable() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let release = fake_release(dir.path(), "0.10.0", b"#!/bin/sh\nexit 0\n");
-    let program = install(&data, BuiltIn::Taplo, &release).unwrap();
+    let program = install(&data, Package::Taplo, &release).unwrap();
     assert_eq!(program, data.join("lsp/taplo/0.10.0/taplo"));
     assert_eq!(std::fs::read(&program).unwrap(), b"#!/bin/sh\nexit 0\n");
     #[cfg(unix)]
@@ -35,12 +36,17 @@ fn a_verified_download_is_unpacked_and_runnable() {
         let mode = std::fs::metadata(&program).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111);
     }
-    let left: Vec<_> = std::fs::read_dir(program.parent().unwrap())
+    let mut left: Vec<_> = std::fs::read_dir(program.parent().unwrap())
         .unwrap()
-        .map(|e| e.unwrap().file_name())
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(left, ["taplo"], "no .gz or .part left");
-    assert_eq!(installed(&data, BuiltIn::Taplo).unwrap().1, program);
+    left.sort();
+    assert_eq!(left, [RECORD, "taplo"], "no .gz left");
+    assert!(!data.join("lsp/taplo/0.10.0.part").exists());
+    assert_eq!(
+        installed(&data, Package::Taplo).unwrap().1,
+        program.parent().unwrap()
+    );
 }
 
 #[test]
@@ -49,10 +55,11 @@ fn a_checksum_mismatch_leaves_nothing() {
     let data = dir.path().join("data");
     let mut release = fake_release(dir.path(), "0.10.0", b"program");
     release.sha256 = "0".repeat(64);
-    let error = install(&data, BuiltIn::Taplo, &release).unwrap_err();
+    let error = install(&data, Package::Taplo, &release).unwrap_err();
     assert!(error.contains("checksum"), "{error}");
     assert!(!data.join("lsp/taplo/0.10.0").exists());
-    assert!(installed(&data, BuiltIn::Taplo).is_none());
+    assert!(!data.join("lsp/taplo/0.10.0.part").exists());
+    assert!(installed(&data, Package::Taplo).is_none());
 }
 
 #[test]
@@ -65,7 +72,7 @@ fn a_failed_download_leaves_nothing() {
         size: 10,
         sha256: "0".repeat(64),
     };
-    assert!(install(&data, BuiltIn::Taplo, &release).is_err());
+    assert!(install(&data, Package::Taplo, &release).is_err());
     assert!(!data.join("lsp/taplo/0.10.0").exists());
 }
 
@@ -74,17 +81,17 @@ fn checks_once_a_day_and_old_versions_go() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let now = std::time::SystemTime::now();
-    assert!(check_due(&data, BuiltIn::RustAnalyzer, now));
-    mark_checked(&data, BuiltIn::RustAnalyzer);
-    assert!(!check_due(&data, BuiltIn::RustAnalyzer, now));
+    assert!(check_due(&data, Package::RustAnalyzer, now));
+    mark_checked(&data, Package::RustAnalyzer);
+    assert!(!check_due(&data, Package::RustAnalyzer, now));
     let tomorrow = now + std::time::Duration::from_secs(25 * 60 * 60);
-    assert!(check_due(&data, BuiltIn::RustAnalyzer, tomorrow));
+    assert!(check_due(&data, Package::RustAnalyzer, tomorrow));
 
     for version in ["2026-12-07", "2026-12-14"] {
         let release = fake_release(dir.path(), version, b"x");
-        install(&data, BuiltIn::Taplo, &release).unwrap();
+        install(&data, Package::Taplo, &release).unwrap();
     }
-    remove_older(&data, BuiltIn::Taplo, "2026-12-14");
+    remove_older(&data, Package::Taplo, "2026-12-14");
     assert!(!data.join("lsp/taplo/2026-12-07").exists());
     assert!(data.join("lsp/taplo/2026-12-14/taplo").exists());
 }

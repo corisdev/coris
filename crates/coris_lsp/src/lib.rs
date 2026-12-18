@@ -13,8 +13,10 @@
 //!   edits incrementally in UTF-16 (R4), stores diagnostics, and answers
 //!   hover, definition, references, completion and symbol requests in
 //!   Coris's own types.
-//! - [`install`]: finding a server's program and downloading verified
-//!   copies of the built-in ones (R7).
+//! - [`install`]: finding a server's program and the copies Coris
+//!   installed, once per machine (`053`).
+//! - [`installer`]: one installer per process, which installs a package
+//!   only when the user presses Install and tells every window (`053`).
 //! - [`diagnostics`], [`symbols`], [`completion`]: pure helpers the views
 //!   use (shifting ranges through edits, problem rows, symbol chains, local
 //!   completion filtering).
@@ -27,6 +29,8 @@ pub mod defs;
 pub mod diagnostics;
 mod document;
 pub mod install;
+pub mod installer;
+pub mod offer;
 pub mod plan;
 mod registry;
 mod rpc;
@@ -59,8 +63,9 @@ pub enum ServerState {
     Off,
     /// Stopped by the user for this run; settings are unchanged.
     Stopped,
-    /// Fetching the program: bytes received and expected.
-    Downloading { done: u64, total: u64 },
+    /// The folder is on but the server's package is not installed: it
+    /// waits for Install (`053` FR-004).
+    NotInstalled,
     /// Started, not yet answering; `progress` is the server's own message.
     Starting { progress: Option<String> },
     Running {
@@ -76,8 +81,8 @@ impl ServerState {
         matches!(self, Self::Running { .. })
     }
 
-    /// Starting or downloading: work under way that the status bar shows.
+    /// Starting: work under way that the status bar shows.
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Starting { .. } | Self::Downloading { .. })
+        matches!(self, Self::Starting { .. })
     }
 }

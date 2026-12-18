@@ -42,7 +42,7 @@ fn dot_color(state: &ServerState) -> u32 {
             progress: Some(_), ..
         } => theme::WARNING,
         ServerState::Running { .. } => theme::SUCCESS,
-        ServerState::Starting { .. } | ServerState::Downloading { .. } => theme::WARNING,
+        ServerState::Starting { .. } | ServerState::NotInstalled => theme::WARNING,
         ServerState::Failed { .. } => theme::DANGER,
         ServerState::Off | ServerState::Stopped => theme::SUBTLE,
     }
@@ -50,12 +50,18 @@ fn dot_color(state: &ServerState) -> u32 {
 
 fn short_state(state: &ServerState) -> &'static str {
     match state {
-        ServerState::Running { .. } => "",
+        ServerState::Running { .. } => "Running",
         ServerState::Starting { .. } => "Starting\u{2026}",
-        ServerState::Downloading { .. } => "Downloading\u{2026}",
+        ServerState::NotInstalled => "Not installed",
         ServerState::Failed { .. } => "Failed",
         ServerState::Off | ServerState::Stopped => "Stopped",
     }
+}
+
+/// A server of a folder that is on, not started yet: the folder's scan
+/// starts it (`019` Clarifications), so it is not stopped.
+fn idle(on: bool, state: &ServerState) -> bool {
+    on && *state == ServerState::Off
 }
 
 /// The submenu's state line.
@@ -70,10 +76,7 @@ pub(crate) fn long_state(state: &ServerState, now: Instant) -> String {
             }
         }
         ServerState::Starting { .. } => "Starting\u{2026}".into(),
-        ServerState::Downloading { done, total } if *total > 0 => {
-            format!("Downloading\u{2026} {}%", done * 100 / total)
-        }
-        ServerState::Downloading { .. } => "Downloading\u{2026}".into(),
+        ServerState::NotInstalled => "Not installed".into(),
         ServerState::Failed { reason } => format!("Failed: {reason}"),
         ServerState::Off | ServerState::Stopped => "Stopped".into(),
     }
@@ -89,7 +92,6 @@ fn busy_text(states: &[(ServerKey, ServerState)]) -> Option<String> {
         ServerState::Starting { progress: None } => {
             Some(format!("Starting {}\u{2026}", key.server))
         }
-        ServerState::Downloading { .. } => Some(format!("Downloading {}\u{2026}", key.server)),
         _ => None,
     })
 }
@@ -118,6 +120,7 @@ impl Shell {
         if self.lsp_menu.take().is_none() {
             self.lsp_menu = Some(LspMenu::default());
             self.lsp_scan_languages(cx);
+            self.lsp_check_folder_packages(cx);
         }
         cx.notify();
     }
@@ -142,6 +145,7 @@ impl Shell {
     /// Restart Server: starts it, turning its folder on first when off.
     fn lsp_restart_server(&mut self, key: ServerKey, window: &mut Window, cx: &mut Context<Self>) {
         self.lsp_menu = None;
+        self.lsp_offer_missing(&key.project_root, Some(&key.server), window, cx);
         if self.lsp_folder_on(&key.project_root, cx) {
             self.lsp.update(cx, |lsp, cx| {
                 lsp.registry.restart(&key);
@@ -158,6 +162,9 @@ impl Shell {
         self.lsp_menu = None;
         let state = self.lsp.read(cx).registry.state(&key);
         let live = state.is_running() || state.is_busy();
+        if !live {
+            self.lsp_offer_missing(&key.project_root, Some(&key.server), window, cx);
+        }
         if !live && !self.lsp_folder_on(&key.project_root, cx) {
             self.set_lsp_enabled(key.project_root, true, window, cx);
             return;
@@ -205,7 +212,7 @@ impl Shell {
 
 /// The status bar item: a spinner and what runs, the lightning icon and the
 /// number of running servers (US1.4–5, US1.7).
-pub(crate) fn item(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+pub(crate) fn item(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
     let lsp = shell.lsp.read(cx);
     let states = lsp.registry.states();
     let running = states.iter().filter(|(_, s)| s.is_running()).count();
@@ -277,7 +284,7 @@ pub(crate) fn item(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 .child(deferred(
                     anchored()
                         .anchor(Anchor::BottomRight)
-                        .child(menu(shell, cx)),
+                        .child(menu(shell, window, cx)),
                 )),
         );
     }
@@ -338,24 +345,25 @@ fn frame(id: &'static str, width: f32) -> Stateful<Div> {
         .whitespace_nowrap()
 }
 
-fn menu(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+/// The menu: its title, the folders (scrolled when they do not fit
+/// between the title bar and the status bar) and the actions under them.
+fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
     let sub = shell.lsp_menu.as_ref().and_then(|m| m.sub.clone());
     let now = Instant::now();
-    let mut list = frame("lsp-menu", MENU_WIDTH)
-        .py(size(theme::SPACE_6))
-        .child(
-            div()
-                .px(size(theme::SPACE_12))
-                .pt(size(theme::SPACE_4))
-                .pb(size(theme::SPACE_2))
-                .text_size(size(theme::TEXT_XS))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(theme::MUTED))
-                .child(format!(
-                    "LANGUAGE SERVERS \u{b7} {}",
-                    shell.workspace.name()
-                )),
-        );
+    let title = div()
+        .flex_shrink_0()
+        .px(size(theme::SPACE_12))
+        .pt(size(theme::SPACE_4))
+        .pb(size(theme::SPACE_2))
+        .text_size(size(theme::TEXT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(theme::MUTED))
+        .child(format!(
+            "LANGUAGE SERVERS \u{b7} {}",
+            shell.workspace.name()
+        ));
+    // The rows keep their height; the folders' box scrolls them.
+    let mut list = div().flex_shrink_0().flex().flex_col();
     let folders: Vec<_> = {
         let lsp = shell.lsp.read(cx);
         shell
@@ -370,11 +378,12 @@ fn menu(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     lsp.plan(&p.root).map(|plan| plan.state),
                     lsp.language(&p.root),
                     lsp.shown_servers(&p.root),
+                    shell.lsp_install_rows(&p.root, cx),
                 )
             })
             .collect()
     };
-    for (name, root, switch, language, servers) in folders {
+    for (name, root, switch, language, servers, install_rows) in folders {
         let states: Vec<ServerState> = servers.iter().map(|(_, s)| s.clone()).collect();
         let summary = summary(switch, &states);
         let on = switch == Some(FolderSwitch::On);
@@ -432,6 +441,9 @@ fn menu(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.lsp_menu = None;
+                            if !on {
+                                this.lsp_offer_missing(&folder_root, None, window, cx);
+                            }
                             this.set_lsp_enabled(folder_root.clone(), !on, window, cx);
                         }))
                         .test_support(),
@@ -446,6 +458,13 @@ fn menu(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             let open = sub.as_ref() == Some(&key);
             let live = !matches!(state, ServerState::Off | ServerState::Stopped);
             let row_key = key.clone();
+            let waiting = idle(on, &state);
+            let row_text = if waiting { "Idle" } else { short_state(&state) };
+            let state_line = if waiting {
+                "Idle \u{b7} starts once the folder is read".to_owned()
+            } else {
+                long_state(&state, now)
+            };
             let mut row = div().relative().child(
                 div()
                     .id(format!("lsp-server-{name}-{}", def.name))
@@ -476,8 +495,8 @@ fn menu(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                             .id(format!("lsp-server-state-{name}-{}", def.name))
                             .text_size(size(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
-                            .aria_label(short_state(&state))
-                            .child(short_state(&state))
+                            .aria_label(row_text)
+                            .child(row_text)
                             .test_support(),
                     )
                     .child(icon(IconName::ChevronRight, theme::TEXT_SM, theme::MUTED))
@@ -495,14 +514,20 @@ fn menu(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                         .child(deferred(
                             anchored()
                                 .anchor(Anchor::TopRight)
-                                .child(submenu(key, &state, now, cx)),
+                                .child(submenu(key, &state, state_line, cx)),
                         )),
                 );
             }
             list = list.child(row);
         }
+        for row in install_rows {
+            list = list.child(install_row(&name, &root, row, cx));
+        }
     }
-    list = list
+    let actions = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
         .child(separator())
         .child(
             menu_item("lsp-restart-all".into(), "Restart All Servers")
@@ -525,13 +550,96 @@ fn menu(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 }))
                 .test_support(),
         );
-    list.test_support().into_any_element()
+    let room = window.viewport_size().height
+        - size(theme::TITLE_BAR_HEIGHT + theme::STATUS_BAR_HEIGHT + 2. * theme::SPACE_8);
+    frame("lsp-menu", MENU_WIDTH)
+        .max_h(room)
+        .py(size(theme::SPACE_6))
+        .child(title)
+        .child(
+            div()
+                .id("lsp-menu-folders")
+                .min_h_0()
+                .flex_shrink(1.)
+                .overflow_y_scroll()
+                .child(list)
+                .test_support(),
+        )
+        .child(actions)
+        .test_support()
+        .into_any_element()
+}
+
+/// A known language of the folder that is not on the machine, and what
+/// can be done about it (`053` FR-011).
+fn install_row(
+    name: &str,
+    root: &std::path::Path,
+    row: crate::lsp_offer::InstallRow,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    use crate::lsp_offer::RowAction;
+    let id = format!("lsp-install-{name}-{}", row.package.name());
+    let label = match row.action {
+        Some(RowAction::Install) => Some("Install"),
+        Some(RowAction::Settings) => Some("Settings"),
+        None => None,
+    };
+    let root = root.to_path_buf();
+    div()
+        .id(id.clone())
+        .h(size(ROW_HEIGHT))
+        .mx(size(theme::SPACE_5))
+        .pl(size(SERVER_INDENT))
+        .pr(size(theme::SPACE_8))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .child(dot(theme::SUBTLE, STATUS_DOT))
+        .child(
+            div()
+                .id(format!("{id}-text"))
+                .flex_1()
+                .truncate()
+                .text_color(color(theme::MUTED))
+                .aria_label(row.text.clone())
+                .child(row.text.clone())
+                .test_support(),
+        )
+        .children(label.map(|label| {
+            div()
+                .id(format!("{id}-action"))
+                .h(size(BUTTON_HEIGHT))
+                .px(size(theme::SPACE_8))
+                .flex()
+                .items_center()
+                .rounded(size(theme::RADIUS_CHIP))
+                .border_1()
+                .border_color(color(theme::BORDER_STRONG))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(theme::SELECTED)))
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.lsp_menu = None;
+                    match row.action {
+                        Some(RowAction::Install) => {
+                            this.lsp_reoffer(&row, root.clone(), window, cx)
+                        }
+                        _ => this.open_lsp_settings(cx),
+                    }
+                }))
+                .test_support()
+        }))
+        .test_support()
+        .into_any_element()
 }
 
 fn submenu(
     key: ServerKey,
     state: &ServerState,
-    now: Instant,
+    state_line: String,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let live = state.is_running() || state.is_busy();
@@ -549,8 +657,8 @@ fn submenu(
                 .text_size(size(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(dot(dot_color(state), STATUS_DOT))
-                .aria_label(long_state(state, now))
-                .child(div().truncate().child(long_state(state, now)))
+                .aria_label(state_line.clone())
+                .child(div().truncate().child(state_line))
                 .test_support(),
         )
         .child(separator().my(size(theme::SPACE_4)))
@@ -587,6 +695,7 @@ fn submenu(
 mod tests {
     use coris_lsp::testing::Script;
     use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
     use serde_json::{Value, json};
 
     use super::*;
@@ -760,6 +869,77 @@ mod tests {
         assert!(label(cx, o.window, "lsp-submenu-state").contains("boom"));
         click(cx, o.window, "lsp-restart");
         wait_state(cx, &o, "restarted from the menu", ServerState::is_running);
+    }
+
+    #[gpui_kit::test]
+    fn a_menu_taller_than_the_window_scrolls_its_folders(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let mut workspace = coris_workspace::Workspace::single(o.proj());
+        for i in 0..40 {
+            let folder = o.dir.path().join(format!("folder-{i:02}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            workspace.add_folder(folder).unwrap();
+        }
+        act(cx, &o, |s, w, cx| s.open_workspace(workspace, w, cx));
+        open_menu(cx, &o);
+        let bounds = |cx: &mut TestAppContext, id: &str| {
+            let id = id.to_owned();
+            crate::git_panel::tests::with(cx, o.window, move |w, _| w.find(id).bounds())
+        };
+        let window = crate::git_panel::tests::with(cx, o.window, |w, _| w.viewport_size());
+        let menu = bounds(cx, "lsp-menu");
+        assert!(menu.top() >= gpui_kit::px(0.) && menu.bottom() <= window.height);
+        // The actions stay in the menu; the last folder is below the fold.
+        assert!(bounds(cx, "lsp-settings").bottom() <= menu.bottom());
+        let folders = bounds(cx, "lsp-menu-folders");
+        assert!(bounds(cx, "lsp-folder-folder-39").top() > folders.bottom());
+        let delta =
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-5000.)));
+        crate::git_panel::tests::with(cx, o.window, |w, cx| {
+            w.scroll("lsp-menu-folders", delta, cx)
+        });
+        assert!(bounds(cx, "lsp-folder-folder-39").bottom() <= folders.bottom());
+        assert!(present(cx, o.window, "lsp-menu"), "scrolling keeps it open");
+    }
+
+    #[gpui_kit::test]
+    fn start_in_the_menu_runs_the_folders_servers_with_no_file_open(cx: &mut TestAppContext) {
+        let script = Script::default();
+        let o = open_lsp(cx, settings_off(), true, &script);
+        open_menu(cx, &o);
+        assert_eq!(label(cx, o.window, "lsp-folder-summary-proj"), "Stopped");
+        click(cx, o.window, "lsp-folder-toggle-proj");
+        wait_state(cx, &o, "running", ServerState::is_running);
+        assert!(script.recorder.with("textDocument/didOpen").is_empty());
+        open_menu(cx, &o);
+        assert_eq!(
+            label(cx, o.window, "lsp-folder-summary-proj"),
+            "1 of 1 running"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_that_is_on_runs_its_servers_before_any_file_opens(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        // `proj` has `a.txt`: the fake starts without a file open.
+        wait_state(cx, &o, "running", ServerState::is_running);
+        open_menu(cx, &o);
+        assert_eq!(
+            label(cx, o.window, "lsp-folder-summary-proj"),
+            "1 of 1 running"
+        );
+        assert_eq!(label(cx, o.window, "lsp-server-state-proj-fake"), "Running");
+        click(cx, o.window, "lsp-server-proj-fake");
+        click(cx, o.window, "lsp-stop");
+        wait_state(cx, &o, "stopped", |s| *s == ServerState::Stopped);
+        // Stopped for this run, it stays stopped when the plan comes again.
+        act(cx, &o, |s, _, cx| s.refresh_lsp(cx));
+        open_menu(cx, &o);
+        assert_eq!(label(cx, o.window, "lsp-server-state-proj-fake"), "Stopped");
+        assert_eq!(
+            label(cx, o.window, "lsp-folder-summary-proj"),
+            "0 of 1 running"
+        );
     }
 
     #[gpui_kit::test]

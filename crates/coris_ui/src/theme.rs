@@ -231,6 +231,9 @@ pub const LSP_PAGE_FOLDER_ROW_HEIGHT: f32 = 44.;
 pub const LSP_PAGE_NAME_WIDTH: f32 = 220.;
 pub const LSP_PAGE_LANGUAGE_WIDTH: f32 = 90.;
 pub const LSP_PAGE_SERVER_ROW_HEIGHT: f32 = 40.;
+/// The Installed card's version and size columns (`053`), so rows line up.
+pub const LSP_PAGE_VERSION_WIDTH: f32 = 90.;
+pub const LSP_PAGE_SIZE_WIDTH: f32 = 70.;
 /// The right sidebar (`Main.dc.html` @ `fc62caf`): the view's title row, the
 /// icon bar at the bottom and one of its icon buttons.
 pub const SIDEBAR_TITLE_HEIGHT: f32 = 35.;

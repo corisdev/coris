@@ -118,6 +118,7 @@ pub(crate) fn serve_in_process(script: Script) -> std::io::Result<Transport> {
         writer: Box::new(client_writes),
         stderr: Some(Box::new(err_reads)),
         child: None,
+        init_options: None,
     })
 }
 

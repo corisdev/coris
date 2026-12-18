@@ -123,7 +123,8 @@ mod tests {
         assert_eq!(p.state, FolderSwitch::On);
         assert!(p.allows("rust-analyzer"));
         assert!(p.allows("taplo"));
-        assert!(!p.allows("gopls"));
+        assert!(p.allows("gopls"));
+        assert!(!p.allows("no-such-server"));
     }
 
     #[test]

@@ -76,6 +76,9 @@ lsp-types = "0.97"
 # Decompresses downloaded language servers (`.gz`), only inside
 # `coris_lsp::install` (already in the lock file through gpui).
 flate2 = "1"
+# Unpacks the Node.js runtime Coris downloads for npm language servers
+# (`053`), only inside `coris_lsp::install::node`.
+tar = "0.4"
 
 # Settings files: JSON with comments, read and edited key by key.
 jsonc-parser = { version = "0.34", features = ["cst", "serde"] }

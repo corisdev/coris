@@ -706,3 +706,164 @@ fn diagnostics_for_files_outside_the_folder_are_ignored() {
     });
     assert!(f.registry.diagnostics(&elsewhere).is_empty());
 }
+
+/// A registry whose fake servers run only once their package is installed
+/// in `<folder>/.data` (`053` T005).
+fn needing_install(folder: &tempfile::TempDir) -> (Registry, UnboundedReceiver<LspEvent>) {
+    let script = Script::default();
+    let mut registry = Registry::new(
+        Vec::new(),
+        folder.path().join(".data"),
+        Launcher::FakeInstalled(Arc::new(move |_| script.clone())),
+    );
+    let events = registry.take_events().expect("events");
+    let mut settings = LspSettings::default();
+    settings.folders.insert(
+        coris_settings::folder_key(folder.path()),
+        LspFolderSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    );
+    registry.apply(plan(folder.path(), &settings, true));
+    (registry, events)
+}
+
+fn pump(
+    registry: &mut Registry,
+    events: &mut UnboundedReceiver<LspEvent>,
+    key: &ServerKey,
+    what: &str,
+    done: impl Fn(&ServerState) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !done(&registry.state(key)) {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        match events.try_recv() {
+            Ok(event) => {
+                registry.handle(event);
+            }
+            _ => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+fn install_fake(data: &Path, package: coris_lsp::defs::Package) {
+    let staging = coris_lsp::install::staging_dir(data, package, "1.0.0");
+    std::fs::create_dir_all(&staging).unwrap();
+    coris_lsp::install::finish(
+        &staging,
+        &coris_lsp::install::Record {
+            package: package.name().into(),
+            version: "1.0.0".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_missing_server_waits_for_its_install_then_starts_and_stops_when_removed() {
+    use coris_lsp::defs::Package;
+    let folder = tempfile::tempdir().unwrap();
+    let (mut registry, mut events) = needing_install(&folder);
+    let key = ServerKey {
+        project_root: folder.path().to_path_buf(),
+        server: "taplo".into(),
+    };
+    registry.open(&folder.path().join("Cargo.toml"), "[package]\n");
+    pump(&mut registry, &mut events, &key, "not installed", |s| {
+        *s == ServerState::NotInstalled
+    });
+    // It stays waiting: nothing retries on its own, nothing downloads.
+    std::thread::sleep(Duration::from_millis(100));
+    while let Ok(event) = events.try_recv() {
+        registry.handle(event);
+    }
+    assert_eq!(registry.state(&key), ServerState::NotInstalled);
+    assert!(!folder.path().join(".data/lsp").exists());
+
+    // Another package's install changes nothing.
+    install_fake(&folder.path().join(".data"), Package::Yaml);
+    registry.installed(Package::Yaml);
+    assert_eq!(registry.state(&key), ServerState::NotInstalled);
+
+    install_fake(&folder.path().join(".data"), Package::Taplo);
+    registry.installed(Package::Taplo);
+    pump(
+        &mut registry,
+        &mut events,
+        &key,
+        "running",
+        ServerState::is_running,
+    );
+
+    coris_lsp::install::uninstall(&folder.path().join(".data"), Package::Taplo).unwrap();
+    registry.removed(Package::Taplo);
+    pump(
+        &mut registry,
+        &mut events,
+        &key,
+        "not installed again",
+        |s| *s == ServerState::NotInstalled,
+    );
+}
+
+#[test]
+fn a_folder_that_is_off_never_waits_for_an_install() {
+    use coris_lsp::defs::Package;
+    let folder = tempfile::tempdir().unwrap();
+    let (mut registry, mut events) = needing_install(&folder);
+    let mut settings = LspSettings::default();
+    settings.folders.insert(
+        coris_settings::folder_key(folder.path()),
+        LspFolderSettings::default(),
+    );
+    registry.apply(plan(folder.path(), &settings, true));
+    let key = ServerKey {
+        project_root: folder.path().to_path_buf(),
+        server: "taplo".into(),
+    };
+    registry.open(&folder.path().join("Cargo.toml"), "[package]\n");
+    install_fake(&folder.path().join(".data"), Package::Taplo);
+    registry.installed(Package::Taplo);
+    std::thread::sleep(Duration::from_millis(100));
+    while let Ok(event) = events.try_recv() {
+        registry.handle(event);
+    }
+    assert_eq!(registry.state(&key), ServerState::Off);
+}
+
+#[test]
+fn a_folder_that_is_on_starts_the_servers_of_its_languages_without_a_file() {
+    let mut f = fixture(Script::default(), false, true);
+    let folder = f.folder.path().to_path_buf();
+    let known: std::collections::BTreeSet<String> = ["fake".to_owned()].into();
+    f.registry.set_languages(&folder, known.clone());
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(f.state(), ServerState::Off, "the folder is off");
+
+    // Turned on: it starts with no file open, and opens no document.
+    f.registry
+        .apply(plan(&folder, &settings(&folder, true), true));
+    f.running();
+    assert!(f.script.recorder.with("textDocument/didOpen").is_empty());
+
+    // Stopped for this run, it stays stopped when the plan comes again.
+    f.registry.stop(&f.key());
+    f.registry
+        .apply(plan(&folder, &settings(&folder, true), true));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(f.state(), ServerState::Stopped);
+
+    // A folder with no file of its language starts nothing.
+    let mut g = fixture(Script::default(), true, true);
+    let other = g.folder.path().to_path_buf();
+    g.registry
+        .set_languages(&other, std::collections::BTreeSet::new());
+    std::thread::sleep(Duration::from_millis(50));
+    while let Ok(event) = g.events.try_recv() {
+        g.registry.handle(event);
+    }
+    assert_eq!(g.state(), ServerState::Off);
+}
