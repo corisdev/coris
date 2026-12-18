@@ -66,6 +66,8 @@ Not part of this feature:
 ### Session 2026-12-18
 
 - Q: Where is a folder's switch written? → A: In the user's settings, under the folder's path, never in the folder's `.coris/settings.json`: turning servers on or off writes no file into the repository, and a repository's committed settings cannot turn its own servers on. This replaces the 2026-12-17 answer that wrote `lsp.enabled` into the folder's file (asked while specifying `053-lsp-install-prompt`). The per-server Turn off / Turn on of Settings › Language servers is kept the same way. Declared servers and program paths stay readable from every layer.
+- Q: Does a folder that is on wait for a file before starting a server? → A: No. Its servers start as soon as it is on, for every language it has files of (the folder's scan), without waiting for a file to open. A server stopped from the menu stays stopped for this run. This replaces the start on the first matching file (decided while building `053`).
+- Q: Does Coris still download a built-in server when a folder turns servers on? → A: No. FR-022's automatic download is replaced by `053` FR-004: nothing is downloaded until the user presses Install in the offer. FR-022's checks on what is downloaded still apply.
 
 ### Session 2026-12-17
 
