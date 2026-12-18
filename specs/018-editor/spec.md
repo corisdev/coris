@@ -259,8 +259,8 @@ The developer closes Coris and reopens the same workspace.
 
 | Design | This spec | Why |
 |---|---|---|
-| Sample tab shows a status letter (M) | No letter yet | The letter comes from git status for the open file; it arrives with `012-main-window-controls` Part B. |
-| Green bar, error lines and inline diagnostics | Not drawn | Agent edits and LSP are later specs. |
+| Sample tab shows a status letter (M) | Shown | Resolved by `012-main-window-controls` (US3): the letter comes from git status for the open file. |
+| Green bar, error lines and inline diagnostics | Green bar and its path bar legend drawn by `012-main-window-controls` (US2); diagnostics by `019-lsp` | Resolved. |
 | PROBLEMS panel under the code | Not shown | Needs diagnostics. |
 | The "Open" link on the last tool call of the chat | Drawn, does nothing | The sample path is not a real file; it opens files when sessions are real (M3). |
 | Path bar ends with the symbol at the cursor ("› refund_order") | Path bar ends with the file name | The symbol comes from the language server; it arrives with the LSP spec. |

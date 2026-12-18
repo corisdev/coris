@@ -428,7 +428,11 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 - **Review after the write.** Agents write at once (through the editor's
   buffer when the file is open, else the disk). Every change is recorded in
   the session's review store, from `fs/write_text_file` or from snapshots of
-  edit tool calls, and kept or rejected per hunk, file or turn.
+  edit tool calls, and kept or rejected per hunk, file or turn. The editor
+  marks the lines the selected session's agent added with a 3 px gutter
+  bar: `ReviewStore::agent_lines` carries each turn's added rows through the
+  later turns and the current text (`coris_git::diff_texts`), off the UI
+  thread, and the bar's ranges follow edits until the next recompute.
 - **Worktrees.** `coris_git` creates and removes worktrees through the `git`
   CLI after the folder's trust check; `coris_agent` only names the branch
   and the directory.
@@ -437,6 +441,12 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   an agent.
 - **Terminal.** Any agent's CLI can also run in an embedded terminal, for
   features only its own interface has. This also works when an adapter breaks.
+  For a chat session, `coris_agent::cli_launch` decides what the Terminal tab
+  starts: the CLI's `resume` command on the session's agent id, a fresh CLI,
+  or a shell. On a resume the chat hands the session off: the driver closes
+  it at the adapter when offered (`session/close`) and forgets it, and the
+  composer locks. When the CLI ends, the chat loads the session again and
+  appends only the turns after its own copy.
 - **Dialogs and toasts.** Spec `013`. Every dialog is built on one frame in
   `coris_ui/src/dialog.rs` (level, icon, default button with the focus ring,
   footer); a new dialog is a function there, not a new shape. Messages inside
