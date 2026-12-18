@@ -137,11 +137,11 @@ No shared prerequisite: each story builds on code that already exists (`027`, `0
 
 **Independent Test**: Run `quickstart.md` step 5. Edit and save a tracked file: `M` in `warning`. Commit it: no letter.
 
-- [ ] T019 [P] [US3] Implement `RepoStatus::kind_of(rel_path) -> Option<ChangeKind>` in `crates/coris_git/src/lib.rs` (R7, `data-model.md` File tab status.`RepoStatus::kind_of`). Add tests for modified, added, untracked, renamed (new path), deleted, conflicted, and unchanged files.
-- [ ] T020 [US3] Add `GitPanel::change_of(abs_path)` in `crates/coris_ui/src/git_panel.rs`. It finds the `RepoBlock` whose root holds the path and asks `kind_of`.
-- [ ] T021 [US3] Add `TabInfo.change` (`data-model.md` File tab status.`change`) in `crates/coris_ui/src/editor.rs`. Fill it in `Shell::file_tabs` in `crates/coris_ui/src/lib.rs`. Make sure tabs re-render when the git panel's status changes: observe the `GitPanel` entity if the existing notify does not reach the tab strip.
-- [ ] T022 [US3] Draw the letter (`tab-status-{id}`) after the label, before the unsaved dot, in `file_tab` in `crates/coris_ui/src/chat.rs`, using `coris_git::status_letter` and `git_panel::kind_color` (`contracts/ui.md` File tab).
-- [ ] T023 [US3] Add a window test in `crates/coris_ui/src/chat.rs` tests (or the git panel tests) in a temporary repository:
+- [X] T019 [P] [US3] Implement `RepoStatus::kind_of(rel_path) -> Option<ChangeKind>` in `crates/coris_git/src/lib.rs` (R7, `data-model.md` File tab status.`RepoStatus::kind_of`). Add tests for modified, added, untracked, renamed (new path), deleted, conflicted, and unchanged files.
+- [X] T020 [US3] Add `GitPanel::change_of(abs_path)` in `crates/coris_ui/src/git_panel.rs`. It finds the `RepoBlock` whose root holds the path and asks `kind_of`.
+- [X] T021 [US3] Add `TabInfo.change` (`data-model.md` File tab status.`change`) in `crates/coris_ui/src/editor.rs`. Fill it in `Shell::file_tabs` in `crates/coris_ui/src/lib.rs`. Make sure tabs re-render when the git panel's status changes: observe the `GitPanel` entity if the existing notify does not reach the tab strip.
+- [X] T022 [US3] Draw the letter (`tab-status-{id}`) after the label, before the unsaved dot, in `file_tab` in `crates/coris_ui/src/chat.rs`, using `coris_git::status_letter` and `git_panel::kind_color` (`contracts/ui.md` File tab).
+- [X] T023 [US3] Add a window test in `crates/coris_ui/src/chat.rs` tests (or the git panel tests) in a temporary repository:
   - a changed file's tab shows `M`;
   - after a commit and a status reload, the letter is gone;
   - an untracked file shows `U`;

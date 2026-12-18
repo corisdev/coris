@@ -1693,6 +1693,23 @@ fn group_slug(group: Group) -> &'static str {
     }
 }
 
+impl GitPanel {
+    /// The change of the file at `path` as this panel shows it, from the
+    /// repository that holds it most closely (`012` US3).
+    pub fn change_of(&self, path: &Path) -> Option<ChangeKind> {
+        let canonical = std::fs::canonicalize(path).ok();
+        let paths = std::iter::once(path).chain(canonical.as_deref());
+        paths
+            .filter_map(|p| {
+                self.repos
+                    .iter()
+                    .filter_map(|r| Some((r, p.strip_prefix(&r.root).ok()?)))
+                    .max_by_key(|(r, _)| r.root.components().count())
+            })
+            .find_map(|(repo, rel)| repo.status.as_ref()?.kind_of(rel))
+    }
+}
+
 pub(crate) fn kind_color(kind: ChangeKind) -> u32 {
     match kind {
         ChangeKind::Added | ChangeKind::Untracked | ChangeKind::Renamed => theme::SUCCESS,

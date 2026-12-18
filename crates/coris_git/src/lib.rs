@@ -134,6 +134,13 @@ impl RepoStatus {
         !self.changes.is_empty()
     }
 
+    /// The change of the file at `rel`, relative to the repository root,
+    /// as the Changes tab and the Explorer letter show it: the first of its
+    /// rows in status order (`012` US3). `None` for an unchanged file.
+    pub fn kind_of(&self, rel: &Path) -> Option<ChangeKind> {
+        self.changes.iter().find(|c| c.path == rel).map(|c| c.kind)
+    }
+
     /// How many files `git reset --hard` would lose: distinct paths with a
     /// staged, unstaged or conflicted change. Untracked files survive a hard
     /// reset and are not counted.
@@ -1006,6 +1013,32 @@ pub const COMMIT_DIFF_FILES: usize = 300;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_files_kind_is_its_first_row_and_none_when_unchanged() {
+        let status = RepoStatus {
+            head: Head::Detached {
+                short_id: "0123456".into(),
+            },
+            changes: vec![
+                FileChange::new("both.rs", ChangeKind::Conflicted, false),
+                FileChange::new("src/a.rs", ChangeKind::Added, true),
+                FileChange::new("src/a.rs", ChangeKind::Modified, false),
+                FileChange::new("new_name.rs", ChangeKind::Renamed, true),
+                FileChange::new("gone.rs", ChangeKind::Deleted, false),
+                FileChange::new("notes.txt", ChangeKind::Untracked, false),
+            ],
+            rebase: None,
+        };
+        let kind = |p: &str| status.kind_of(Path::new(p));
+        assert_eq!(kind("both.rs"), Some(ChangeKind::Conflicted));
+        assert_eq!(kind("src/a.rs"), Some(ChangeKind::Added));
+        assert_eq!(kind("new_name.rs"), Some(ChangeKind::Renamed));
+        assert_eq!(kind("gone.rs"), Some(ChangeKind::Deleted));
+        assert_eq!(kind("notes.txt"), Some(ChangeKind::Untracked));
+        assert_eq!(kind("README.md"), None);
+        assert_eq!(kind("a.rs"), None, "paths are relative to the root");
+    }
 
     fn commit(summary: &str, body: &str) -> CommitInfo {
         CommitInfo {

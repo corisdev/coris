@@ -390,6 +390,18 @@ fn file_tab(
                         this.child(tab.label.clone())
                     }
                 })
+                .when_some(tab.change, |this, kind| {
+                    let letter = coris_git::status_letter(kind).to_string();
+                    this.child(
+                        div()
+                            .id(ElementId::Name(format!("tab-status-{}", id.0).into()))
+                            .aria_label(letter.clone())
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(crate::git_panel::kind_color(kind)))
+                            .child(letter)
+                            .test_support(),
+                    )
+                })
                 .when(tab.modified, |this| {
                     this.child(
                         dot(theme::WARNING, theme::DOT_SIZE)
