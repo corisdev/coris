@@ -125,6 +125,7 @@ pub(crate) mod tests {
             state: SessionState::NeedsApproval,
             connected: true,
             agent_session_id: Some("abc".into()),
+            in_terminal: false,
             changes: ChangeTally::default(),
             modes: Default::default(),
             config: vec![],

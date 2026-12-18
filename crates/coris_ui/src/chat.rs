@@ -67,6 +67,8 @@ pub fn render(
         let chat = a.selected_id().and_then(|id| DraggedSession::of(a, id));
         let terminal = terminals
             .active_tab()
+            // A chat session's CLI is not a terminal session (`012` US1).
+            .filter(|t| !t.bound)
             .and_then(|t| t.session.as_ref())
             .and_then(|id| DraggedSession::of(a, id));
         (chat, terminal)

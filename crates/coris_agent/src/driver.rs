@@ -183,6 +183,13 @@ enum AgentCommand {
         resume: Option<String>,
         turn: u32,
         replay: bool,
+        /// After the CLI had the session (`012` R3): of a `session/load`
+        /// replay, only what follows this many user messages is shown.
+        tail_after: Option<usize>,
+    },
+    /// The session goes to the agent's CLI (`012` R2).
+    HandOff {
+        session: SessionId,
     },
     List {
         cwd: PathBuf,
@@ -459,6 +466,40 @@ impl AgentProcess {
             resume,
             turn,
             replay,
+            tail_after: None,
+        });
+    }
+
+    /// Opens the agent's session `resume` again after its CLI had it
+    /// (`012` R3): the conversation Coris shows ends with `users` messages
+    /// of the user, and of the agent's replay only the turns after those
+    /// are added. With fewer in the replay, nothing is added and the
+    /// session says its context was lost.
+    pub fn reload(
+        &self,
+        session: SessionId,
+        workdir: PathBuf,
+        resume: String,
+        turn: u32,
+        users: usize,
+    ) {
+        self.send(AgentCommand::Open {
+            session,
+            workdir,
+            resume: Some(resume),
+            turn,
+            replay: false,
+            tail_after: Some(users),
+        });
+    }
+
+    /// Gives the session to the agent's CLI (`012` R2): it is forgotten
+    /// here without ending, and closed with the agent when the agent offers
+    /// `session/close`, so the CLI is its only writer. Ignored during a
+    /// turn. [`reload`](Self::reload) opens it again.
+    pub fn hand_off(&self, session: &SessionId) {
+        self.send(AgentCommand::HandOff {
+            session: session.clone(),
         });
     }
 
@@ -887,6 +928,9 @@ struct Session {
     /// `show_replay`.
     replaying: bool,
     show_replay: bool,
+    /// See [`AgentCommand::Open`]: the replay is gathered unseen and cut
+    /// when the load ends.
+    tail_after: Option<usize>,
     /// A prompt sent while the session was still opening.
     queued_prompt: Option<OutgoingMessage>,
     /// The agent has taken the prompt of the running turn.
@@ -1106,7 +1150,8 @@ impl Driver {
             return;
         };
         let changes = session.conversation.apply(update);
-        if changes.is_empty() {
+        // A replay cut after the load (`012` R3) is gathered unseen.
+        if changes.is_empty() || (session.replaying && session.tail_after.is_some()) {
             return;
         }
         let entries = session.conversation.entries();
@@ -1167,7 +1212,9 @@ impl Driver {
                 resume,
                 turn,
                 replay,
-            } => self.open(session, workdir, resume, turn, replay),
+                tail_after,
+            } => self.open(session, workdir, resume, turn, replay, tail_after),
+            AgentCommand::HandOff { session } => self.hand_off(&session),
             AgentCommand::List { cwd } => self.list(cwd),
             AgentCommand::Quota => self.quota(),
             AgentCommand::Prompt { session, message } => self.prompt(&session, message),
@@ -1317,6 +1364,7 @@ impl Driver {
         resume: Option<String>,
         turn: u32,
         show_replay: bool,
+        tail_after: Option<usize>,
     ) {
         self.insert_session(&id, &workdir, turn, show_replay);
         let launch = self.launch(&id);
@@ -1326,6 +1374,10 @@ impl Driver {
                 self.by_acp.insert(agent_id.clone(), id.clone());
                 if let Some(s) = self.sessions.get_mut(&id) {
                     s.replaying = true;
+                    if tail_after.is_some() {
+                        s.show_replay = true;
+                        s.tail_after = tail_after;
+                    }
                 }
                 (
                     OpenHow::Load,
@@ -1372,6 +1424,7 @@ impl Driver {
                 cancel_requested: false,
                 replaying: false,
                 show_replay,
+                tail_after: None,
                 queued_prompt: None,
                 accepted: true,
                 unsent: false,
@@ -1490,6 +1543,15 @@ impl Driver {
             return;
         };
         session.replaying = false;
+        if let Some(users) = session.tail_after.take() {
+            let replayed = std::mem::take(&mut session.conversation);
+            if result.is_ok() {
+                self.keep_tail(&id, replayed, users);
+            }
+        }
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
         match result {
             Ok(opened) => {
                 session.acp = Some(opened.session_id.clone());
@@ -2131,6 +2193,62 @@ impl Driver {
             },
         );
         self.refresh_state(id);
+    }
+
+    /// Shows the turns of `replayed` after its first `users` user
+    /// messages, as the start of the session's new copy (`012` R3).
+    fn keep_tail(&mut self, id: &SessionId, replayed: Conversation, users: usize) {
+        let entries = replayed.entries();
+        let starts: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, Entry::User { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        if starts.len() < users {
+            self.apply(id, Update::Notice(Notice::ContextLost));
+            return;
+        }
+        let from = starts.get(users).copied().unwrap_or(entries.len());
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let tail: Vec<(Change, Entry)> = entries[from..]
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (Change::Appended(i), e.clone()))
+            .collect();
+        session.conversation =
+            Conversation::from_entries(tail.iter().map(|(_, e)| e.clone()).collect());
+        if !tail.is_empty() {
+            self.emit(id, SessionEvent::Conversation(tail));
+        }
+    }
+
+    /// See [`AgentProcess::hand_off`].
+    fn hand_off(&mut self, id: &SessionId) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        if session.prompting || session.state.is_live_turn() {
+            return;
+        }
+        let acp = session.acp.clone();
+        self.cancel_requests(id);
+        self.sessions.remove(id);
+        self.children.retain(|_, root| root != id);
+        if let Some(acp) = acp {
+            self.by_acp.remove(&acp);
+            if self.info.close {
+                self.pending.push(
+                    self.conn
+                        .close_and_delete(acp, true, false)
+                        .map(|()| Done::Nothing)
+                        .boxed(),
+                );
+            }
+        }
+        self.emit(id, SessionEvent::Connected(false));
     }
 
     fn close(&mut self, id: &SessionId) {

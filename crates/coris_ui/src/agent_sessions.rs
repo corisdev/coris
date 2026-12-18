@@ -860,6 +860,7 @@ impl AgentSessions {
             },
             connected: start.run_mode == RunMode::Chat,
             agent_session_id: None,
+            in_terminal: false,
             changes: Default::default(),
             title_set_by_user: false,
             read_only: false,
@@ -1365,6 +1366,9 @@ impl AgentSessions {
         let Some(session) = self.session_mut(id) else {
             return Err("no such session".into());
         };
+        if session.info.in_terminal {
+            return Err(CONTINUING_IN_TERMINAL.into());
+        }
         if session.info.state.is_live_turn() {
             if steer && session.info.caps.steering && session.info.connected {
                 let agent = session.info.agent_id.clone();
@@ -1628,6 +1632,9 @@ impl AgentSessions {
         if session.info.run_mode != RunMode::Chat {
             return Err("this session runs in a terminal".into());
         }
+        if session.info.in_terminal {
+            return Err(CONTINUING_IN_TERMINAL.into());
+        }
         let agent = session.info.agent_id.clone();
         let dir = session.info.workdir.dir().to_path_buf();
         if !dir.is_dir() {
@@ -1662,6 +1669,64 @@ impl AgentSessions {
             cx.notify();
         }
         Ok(())
+    }
+
+    /// Gives the session to its agent's CLI (`012` R2): the chat sends
+    /// nothing until [`release_cli`](Self::release_cli).
+    pub fn hand_off_to_cli(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        session.info.in_terminal = true;
+        let agent = session.info.agent_id.clone();
+        if let Some((process, _)) = self.processes.get(&agent) {
+            process.hand_off(id);
+        }
+        if let Some(session) = self.session_mut(id) {
+            session.info.connected = false;
+        }
+        cx.notify();
+    }
+
+    /// The session's CLI ended (`012` R3): the chat opens the agent's
+    /// session again and adds the turns the CLI made. Nothing happens for a
+    /// session that was not handed off.
+    pub fn release_cli(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if !std::mem::take(&mut session.info.in_terminal) {
+            return;
+        }
+        let agent = session.info.agent_id.clone();
+        let dir = session.info.workdir.dir().to_path_buf();
+        let Some(resume) = session.info.agent_session_id.clone() else {
+            cx.notify();
+            return;
+        };
+        if self.ensure_process(&agent, &dir, cx).is_err() {
+            cx.notify();
+            return;
+        }
+        let session = self.session_mut(id).expect("looked up above");
+        session.rebase();
+        session.info.connected = true;
+        session.info.state = SessionState::Starting;
+        let turn = session.turn;
+        let users = session
+            .conversation
+            .entries()
+            .iter()
+            .filter(|e| matches!(e, Entry::User { .. }))
+            .count();
+        self.send_mcp(id);
+        self.processes[&agent]
+            .0
+            .reload(id.clone(), dir, resume, turn, users);
+        if let Some(session) = self.session(id) {
+            self.send_policy(&session.info);
+        }
+        cx.notify();
     }
 
     /// Asks every running agent for its sessions in `folders`; the answers
@@ -1750,6 +1815,7 @@ impl AgentSessions {
             state: SessionState::Done,
             connected: false,
             agent_session_id: Some(listed.agent_session_id),
+            in_terminal: false,
             changes: Default::default(),
             title_set_by_user: false,
             read_only: false,
@@ -2483,11 +2549,15 @@ pub const UNTITLED: &str = "Untitled session";
 /// The title of a session started without a task.
 pub const NEW_SESSION: &str = "New session";
 
+/// Why a session handed to its CLI takes no message (`012` US1).
+pub const CONTINUING_IN_TERMINAL: &str = "Continuing in Terminal";
+
 /// A user `agents.<id>` entry as an agent definition.
 fn user_definition(id: &str, agent: &AgentSettings) -> AgentDefinition {
     let command = |c: &coris_settings::CommandSettings| Command {
         program: c.program.clone(),
         args: c.args.clone(),
+        resume: c.resume.clone(),
     };
     AgentDefinition {
         id: id.to_owned(),
@@ -2555,6 +2625,7 @@ mod tests {
             acp: Some(coris_settings::CommandSettings {
                 program: "/bin/mine".into(),
                 args: vec!["--acp".into()],
+                resume: None,
             }),
             cli: None,
             env: BTreeMap::from([("A".into(), "1".into())]),
@@ -3814,6 +3885,118 @@ impl crate::Shell {
             }
             Err(error) => crate::toast::show(crate::toast::Toast::error(error), window, cx),
         }
+    }
+
+    /// The Terminal tab of the selected chat session (`012` US1): its
+    /// agent's CLI, as [`coris_agent::cli_launch`] decides, or its CLI tab
+    /// when it has one. False when the tab behaves as before: no chat
+    /// session is selected, or it runs in a terminal anyway.
+    pub(crate) fn open_session_cli(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let agents = self.agents.read(cx);
+        let Some(info) = agents.selected().map(|s| s.info.clone()) else {
+            return false;
+        };
+        if info.run_mode != RunMode::Chat || info.read_only {
+            return false;
+        }
+        let own = self
+            .terminals
+            .tabs
+            .iter()
+            .find(|t| t.bound && t.session.as_ref() == Some(&info.id))
+            .map(|t| t.id);
+        if let Some(own) = own {
+            self.select_terminal(own, window, cx);
+            return true;
+        }
+        let Some(entry) = agents.registry().get(&info.agent_id) else {
+            return false;
+        };
+        let mut definition = entry.definition.clone();
+        let program = entry.cli().map(|p| p.to_string_lossy().into_owned());
+        if program.is_none() {
+            // Not on this computer: as if it had no CLI.
+            definition.cli = None;
+        }
+        let dir = info.workdir.dir().to_path_buf();
+        let launch = coris_agent::cli_launch(&info, &definition, dir.is_dir());
+        let note = launch
+            .bar_text(&info.agent_name)
+            .map(gpui_kit::SharedString::from);
+        let cli_spawn = |c: Command| coris_terminal::SpawnCommand {
+            program: program.clone(),
+            args: c.args,
+            cwd: Some(dir.clone()),
+            // The terminal has the login environment already; the entry's
+            // own variables go on top (FR-003).
+            env: definition.env.clone(),
+        };
+        let (command, resume) = match launch {
+            coris_agent::CliLaunch::Unchanged => return false,
+            coris_agent::CliLaunch::Gone | coris_agent::CliLaunch::Wait => {
+                self.terminals.notice = note;
+                cx.notify();
+                return true;
+            }
+            coris_agent::CliLaunch::Shell => {
+                let roots: Vec<PathBuf> = self
+                    .workspace
+                    .projects
+                    .iter()
+                    .map(|p| p.root.clone())
+                    .collect();
+                let root = crate::terminals::start_folder(&roots, Some(&dir));
+                let settings = self.settings.resolve(root.as_deref()).terminal;
+                let mut shell = crate::terminals::spawn_command(&settings, &[], None);
+                shell.cwd = Some(dir.clone());
+                (shell, false)
+            }
+            coris_agent::CliLaunch::Fresh(c) => (cli_spawn(c), false),
+            coris_agent::CliLaunch::Resume(c) => (cli_spawn(c), true),
+        };
+        let Some(pane) = self.open_terminal_with(command, window, cx) else {
+            return true;
+        };
+        let id = info.id.clone();
+        if let Some(mut tab) = self.terminals.tabs.pop() {
+            tab.session = Some(id.clone());
+            tab.bound = true;
+            tab.note = note;
+            // First in the bar (US1.1).
+            self.terminals.tabs.insert(0, tab);
+            self.terminals.bar_scroll.scroll_to_item(0);
+        }
+        if resume {
+            self.agents.update(cx, |a, cx| a.hand_off_to_cli(&id, cx));
+            // Any end gives the session back to the chat (edge case).
+            cx.observe(&pane, move |this, pane, cx| {
+                if pane.read(cx).terminal.exit().is_some() {
+                    this.agents.update(cx, |a, cx| a.release_cli(&id, cx));
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+        true
+    }
+
+    /// The label of the Terminal bar's button that opens the selected chat
+    /// session's CLI, while it has no CLI tab.
+    pub(crate) fn session_cli_reopen(&self, cx: &gpui_kit::App) -> Option<gpui_kit::SharedString> {
+        let info = &self.agents.read(cx).selected()?.info;
+        if info.run_mode != RunMode::Chat || info.read_only {
+            return None;
+        }
+        let open = self
+            .terminals
+            .tabs
+            .iter()
+            .any(|t| t.bound && t.session.as_ref() == Some(&info.id));
+        (!open).then(|| format!("Open {} CLI", info.agent_name).into())
     }
 
     /// The agent's CLI in a terminal tab, in the session's directory; the
@@ -6532,6 +6715,115 @@ pub(crate) mod window_tests {
             RunMode::Terminal
         );
         assert_eq!(cx.update(|cx| o.shell.read(cx).terminals.tabs.len()), 1);
+        // Its CLI is the session itself: no legend (`012` US1.7).
+        assert!(!present(cx, o.window, "terminal-legend"));
+    }
+
+    /// The fake agent with a CLI that can open its sessions (`012` R1).
+    fn open_resumable(cx: &mut TestAppContext, script: Script) -> Opened {
+        let agents = r#"{ "agents": { "fake": { "name": "Fake", "acp": { "program": "/bin/sh" }, "cli": { "program": "/bin/sh", "resume": ["{session}"] } } } }"#;
+        let o = open_proj(cx, |proj| {
+            let user = proj.parent().unwrap().join("user");
+            std::fs::create_dir_all(&user).unwrap();
+            std::fs::write(user.join("settings.json"), agents).unwrap();
+        });
+        fake_agent(cx, &o, script);
+        o
+    }
+
+    fn in_terminal(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> bool {
+        let agents = agents(cx, o);
+        cx.update(|cx| agents.read(cx).session(id).unwrap().info.in_terminal)
+    }
+
+    fn agent_texts(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> Vec<String> {
+        entries(cx, o, id)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Agent { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn the_terminal_tab_hands_a_chat_session_to_its_cli_and_back(cx: &mut TestAppContext) {
+        let replay = vec![
+            Step::user_say("u1", &["task"]),
+            Step::say("", &["ok"]),
+            Step::user_say("u2", &["from the cli"]),
+            Step::say("", &["cli answer"]),
+        ];
+        let script = Script::new()
+            .supports_load(true, replay)
+            .on_prompt("*", vec![Step::say("", &["ok"])]);
+        let o = open_resumable(cx, script);
+        let id = start(cx, &o, "task");
+        wait_idle(cx, &o, &id);
+
+        click(cx, o.window, "center-tab-Terminal");
+        let (bound, session) = cx.update(|cx| {
+            let tab = &o.shell.read(cx).terminals.tabs[0];
+            (tab.bound, tab.session.clone())
+        });
+        assert!(bound);
+        assert_eq!(session.as_ref(), Some(&id));
+        assert_eq!(
+            label(cx, o.window, "terminal-legend"),
+            "Same session as Chat, shown as the raw CLI"
+        );
+        assert!(!present(cx, o.window, "terminal-reopen"));
+        assert!(in_terminal(cx, &o, &id));
+
+        // The chat takes no message while the CLI has the session.
+        let agents = agents(cx, &o);
+        let sent = cx
+            .update(|cx| agents.update(cx, |a, cx| a.send_message(&id, "more".into(), false, cx)));
+        assert_eq!(sent, Err(CONTINUING_IN_TERMINAL.to_owned()));
+        click(cx, o.window, "center-tab-Chat");
+        assert_eq!(label(cx, o.window, "composer-hint"), CONTINUING_IN_TERMINAL);
+        assert!(present(cx, o.window, "composer-show-terminal"));
+
+        // The CLI ends: the chat adds the turns made there.
+        let tab = cx.update(|cx| o.shell.read(cx).terminals.tabs[0].id);
+        cx.update(|cx| o.shell.update(cx, |s, cx| s.remove_terminal(tab, cx)));
+        wait_until(cx, "the reload", |cx| {
+            agent_texts(cx, &o, &id).contains(&"cli answer".to_owned())
+        });
+        assert!(!in_terminal(cx, &o, &id));
+        assert_eq!(agent_texts(cx, &o, &id), ["ok", "cli answer"]);
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "composer-show-terminal"));
+    }
+
+    #[gpui_kit::test]
+    fn after_the_cli_ends_the_terminal_tab_offers_it_again(cx: &mut TestAppContext) {
+        let o = open_resumable(cx, Script::new().supports_load(true, vec![]));
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        click(cx, o.window, "center-tab-Terminal");
+        let tab = cx.update(|cx| o.shell.read(cx).terminals.tabs[0].id);
+        cx.update(|cx| o.shell.update(cx, |s, cx| s.remove_terminal(tab, cx)));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| o.shell.read(cx).terminals.tabs.is_empty()));
+        assert_eq!(label(cx, o.window, "terminal-reopen"), "Open Fake CLI");
+        click(cx, o.window, "terminal-reopen");
+        assert_eq!(cx.update(|cx| o.shell.read(cx).terminals.tabs.len()), 1);
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_whose_cli_cannot_resume_gets_a_shell(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        click(cx, o.window, "center-tab-Terminal");
+        let bound = cx.update(|cx| o.shell.read(cx).terminals.tabs[0].bound);
+        assert!(bound);
+        assert_eq!(
+            label(cx, o.window, "terminal-legend"),
+            "Fake's CLI cannot open this session"
+        );
+        assert!(!in_terminal(cx, &o, &id));
     }
 
     pub(crate) fn git(dir: &Path, args: &[&str]) {

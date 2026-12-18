@@ -265,6 +265,10 @@ pub struct CommandSettings {
     pub program: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// CLI only: the arguments that open one of the agent's own sessions,
+    /// `{session}` standing for its id (`012` R1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Vec<String>>,
 }
 
 /// One `agents.<id>` entry. User only: an agent entry is a command Coris

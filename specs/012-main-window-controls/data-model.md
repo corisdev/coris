@@ -45,9 +45,12 @@ Only `Resume` hands the session off (`in_terminal`).
   replay shown) → Idle.
   - Running → the hand-off waits for the turn to end, then continues.
   - NeedsApproval → the same: the turn is still open.
-- **Driver option `OpenMode::ReloadFromAgent`**: `open` with `replaying = true` and
-  `show_replay = true`; the conversation is cleared before the replay, and the UI mirror rebases.
-  If the load fails, the existing `ContextLost` path applies.
+- **Driver reload** (`AgentProcess::reload(session, workdir, agent_session_id, turn, users)`,
+  named `OpenMode::ReloadFromAgent` in the plan). It runs `open` with `tail_after: Some(users)`:
+  - The `session/load` replay is gathered unseen.
+  - When the load ends, only the entries after the first `users` user messages are emitted.
+  - With fewer user messages, nothing is emitted and `ContextLost` is shown.
+  - A failed load takes the existing `ContextLost` path (R3).
 
 ## Terminal tab (`coris_ui::terminals`, extends `TerminalTab`)
 

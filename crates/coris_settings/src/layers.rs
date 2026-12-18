@@ -1008,7 +1008,7 @@ mod tests {
                 "gemini": {
                   "name": "Gemini CLI",
                   "acp": { "program": "gemini", "args": ["--experimental-acp"] },
-                  "cli": { "program": "gemini" },
+                  "cli": { "program": "gemini", "resume": ["--resume", "{session}"] },
                 },
                 "broken": { "name": 5 },
               },
@@ -1027,6 +1027,11 @@ mod tests {
         assert_eq!(gemini.name, "Gemini CLI");
         assert_eq!(gemini.acp.as_ref().unwrap().args, ["--experimental-acp"]);
         assert_eq!(gemini.cli.as_ref().unwrap().program, "gemini");
+        assert_eq!(
+            gemini.cli.as_ref().unwrap().resume.as_deref(),
+            Some(&["--resume".to_owned(), "{session}".to_owned()][..])
+        );
+        assert_eq!(gemini.acp.as_ref().unwrap().resume, None);
         let messages: Vec<&str> = s.errors().iter().map(|e| e.message.as_str()).collect();
         assert!(messages.iter().any(|m| m.starts_with("agents.broken")));
         assert!(messages.contains(&"agents can only be defined in the user settings"));

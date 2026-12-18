@@ -24,7 +24,7 @@ stories touch different code and can be built in any order. `plan.md` › Order 
 
 ## Phase 1: Setup
 
-- [ ] T001 Create branch `feat/012-main-window-controls` from `main` (CONTRIBUTING.md, Branches), and commit the updated spec and plan documents of `specs/012-main-window-controls/` as `docs(spec): …(012)`
+- [X] T001 Create branch `feat/012-main-window-controls` from `main` (CONTRIBUTING.md, Branches), and commit the updated spec and plan documents of `specs/012-main-window-controls/` as `docs(spec): …(012)`
 
 ---
 
@@ -44,20 +44,20 @@ No shared prerequisite: each story builds on code that already exists (`027`, `0
 
 ### Core
 
-- [ ] T002 [P] [US1] Add `resume: Option<Vec<String>>` to `CommandSettings`, with serde default, schema and docs, in `crates/coris_settings/src/lib.rs` (`data-model.md` Agent CLI command.`resume`, settings form). Add a test reading `[agents.<id>.cli].resume` from the user layer.
-- [ ] T003 [US1] Add `resume` to `Command` and implement `AgentDefinition::resume_command(agent_session_id)` in `crates/coris_agent/src/lib.rs` (`data-model.md` Agent CLI command.`resume`).
+- [X] T002 [P] [US1] Add `resume: Option<Vec<String>>` to `CommandSettings`, with serde default, schema and docs, in `crates/coris_settings/src/lib.rs` (`data-model.md` Agent CLI command.`resume`, settings form). Add a test reading `[agents.<id>.cli].resume` from the user layer.
+- [X] T003 [US1] Add `resume` to `Command` and implement `AgentDefinition::resume_command(agent_session_id)` in `crates/coris_agent/src/lib.rs` (`data-model.md` Agent CLI command.`resume`).
   - Built-in Claude Code gets `["--resume", "{session}"]` and Codex gets `["resume", "{session}"]` (R1).
   - Add unit tests: built-ins; a user agent; no CLI; no `resume`; an empty id; a `resume` without `{session}` or with it twice (gives `None`).
   - In the same file, implement `cli_launch(info, def, dir_exists) -> CliLaunch` (`data-model.md` CLI launch.`CliLaunch`), the pure choice between resume, a fresh CLI and a shell with its reason. Unit test each row of the `contracts/cli-handoff.md` Fallbacks table, a RUN AS Terminal session, and a running turn (`Wait`).
-- [ ] T004 [US1] Add `SessionInfo.in_terminal` (`#[serde(skip)]`, `data-model.md` Session hand-off state.`SessionInfo.in_terminal`) in `crates/coris_agent/src/lib.rs`. Add a test that a saved and restored session reads `false`.
-- [ ] T005 [US1] Implement the driver's `hand_off(session)` in `crates/coris_agent/src/driver.rs` and expose it as `AgentProcess::hand_off(id)` in `crates/coris_agent/src/lib.rs` (R2, `contracts/cli-handoff.md` Sequence steps 2–3).
+- [X] T004 [US1] Add `SessionInfo.in_terminal` (`#[serde(skip)]`, `data-model.md` Session hand-off state.`SessionInfo.in_terminal`) in `crates/coris_agent/src/lib.rs`. Add a test that a saved and restored session reads `false`.
+- [X] T005 [US1] Implement the driver's `hand_off(session)` in `crates/coris_agent/src/driver.rs` and expose it as `AgentProcess::hand_off(id)` in `crates/coris_agent/src/lib.rs` (R2, `contracts/cli-handoff.md` Sequence steps 2–3).
   - It refuses while a turn runs.
   - It sends `session/close` when the agent offers `close`, else forgets the session locally.
   - It makes the queue, steering, Clear, Edit and fork refuse while the session is handed off.
-- [ ] T006 [US1] Implement `OpenMode::ReloadFromAgent` in `crates/coris_agent/src/driver.rs`, with `AgentProcess::reload(id)` (R3, `data-model.md` Session hand-off state.`OpenMode::ReloadFromAgent`).
+- [X] T006 [US1] Implement `OpenMode::ReloadFromAgent` in `crates/coris_agent/src/driver.rs`, with `AgentProcess::reload(id)` (R3, `data-model.md` Session hand-off state.`OpenMode::ReloadFromAgent`).
   - It clears the conversation, calls `session/load` with the replay shown, and rebases the mirror.
   - A failed load or a missing `load_session` falls back to the existing `ContextLost` and `CannotResume` paths.
-- [ ] T007 [US1] Extend the fake agent in `crates/coris_agent/src/testing.rs`: it records `session/close` and replays a scripted history on `session/load`. Add driver tests in `crates/coris_agent/src/driver.rs` (or its test module):
+- [X] T007 [US1] Extend the fake agent in `crates/coris_agent/src/testing.rs`: it records `session/close` and replays a scripted history on `session/load`. Add driver tests in `crates/coris_agent/src/driver.rs` (or its test module):
   - hand-off refused during a turn;
   - close sent only when offered;
   - a prompt refused while handed off;
@@ -67,21 +67,21 @@ No shared prerequisite: each story builds on code that already exists (`027`, `0
 
 ### UI
 
-- [ ] T008 [US1] Carry `resume` from settings into the agent definition in `user_definition` in `crates/coris_ui/src/agent_sessions.rs`.
-- [ ] T009 [US1] Add `TerminalTab.bound` (`data-model.md` Terminal tab.`bound`) in `crates/coris_ui/src/terminals.rs`. Implement `open_session_cli(id)` in `crates/coris_ui/src/agent_sessions.rs`:
+- [X] T008 [US1] Carry `resume` from settings into the agent definition in `user_definition` in `crates/coris_ui/src/agent_sessions.rs`.
+- [X] T009 [US1] Add `TerminalTab.bound` (`data-model.md` Terminal tab.`bound`) in `crates/coris_ui/src/terminals.rs`. Implement `open_session_cli(id)` in `crates/coris_ui/src/agent_sessions.rs`:
   - wait for a running turn to end, with "Waiting for the chat's turn to end" shown in the bar;
   - ask `coris_agent::cli_launch` (T003) what to start, never deciding it in the view;
   - for `Resume`: set `in_terminal`, call `hand_off`, and start the command in `workdir.dir()` with the agent's `env` as a bound tab;
   - observe the pane's exit (any code, signal, or chip closed) to clear `in_terminal` and call `reload`.
-- [ ] T010 [US1] In `crates/coris_ui/src/terminals.rs`, start the selected chat session's CLI when the Terminal tab is selected and the session has no bound tab (FR-002).
+- [X] T010 [US1] In `crates/coris_ui/src/terminals.rs`, start the selected chat session's CLI when the Terminal tab is selected and the session has no bound tab (FR-002).
   - RUN AS Terminal sessions are unchanged.
   - `+` opens a shell in the selected session's directory, else in today's `start_folder`.
   - Apply the fallbacks of `contracts/cli-handoff.md` as `cli_launch` returns them.
   - Only the action of selecting the Terminal tab starts a CLI, never a render. After the bound CLI exits (its tab removed on a clean exit), the Terminal tab shows "Open <agent> CLI again" (`terminal-reopen`) and starts nothing by itself (`contracts/cli-handoff.md` After exit).
   - The bound chip is first among the session's chips.
-- [ ] T011 [US1] Draw the right-side slot of the terminal bar (`terminal-legend`) in `crates/coris_ui/src/terminals.rs`: "Same session as Chat, shown as the raw CLI" when the active chip is bound, or the fallback and wait messages (`contracts/ui.md` Terminal bar).
-- [ ] T012 [US1] Lock the composer in `crates/coris_ui/src/composer.rs` while `in_terminal`: `disabled_reason` returns "Continuing in Terminal", and a `composer-show-terminal` button selects the Terminal tab. Make `send_message` refuse in `crates/coris_ui/src/agent_sessions.rs` (`contracts/ui.md` Composer while in terminal).
-- [ ] T013 [US1] Add window tests in `crates/coris_ui/src/agent_sessions.rs` (or the crate's window test module) with the fake agent and a fake terminal program:
+- [X] T011 [US1] Draw the right-side slot of the terminal bar (`terminal-legend`) in `crates/coris_ui/src/terminals.rs`: "Same session as Chat, shown as the raw CLI" when the active chip is bound, or the fallback and wait messages (`contracts/ui.md` Terminal bar).
+- [X] T012 [US1] Lock the composer in `crates/coris_ui/src/composer.rs` while `in_terminal`: `disabled_reason` returns "Continuing in Terminal", and a `composer-show-terminal` button selects the Terminal tab. Make `send_message` refuse in `crates/coris_ui/src/agent_sessions.rs` (`contracts/ui.md` Composer while in terminal).
+- [X] T013 [US1] Add window tests in `crates/coris_ui/src/agent_sessions.rs` (or the crate's window test module) with the fake agent and a fake terminal program:
   - selecting Terminal binds a CLI tab and shows the legend;
   - the composer is locked and sending is refused;
   - an exit unlocks the composer and reloads the replayed history;

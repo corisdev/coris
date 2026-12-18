@@ -810,6 +810,7 @@ mod tests {
             cli: Some(coris_settings::CommandSettings {
                 program: "mine".into(),
                 args: Vec::new(),
+                resume: None,
             }),
             env: Default::default(),
         };

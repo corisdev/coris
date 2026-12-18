@@ -43,7 +43,7 @@ This plan covers four pieces the other specs left out.
 - `coris_agent` unit tests cover `resume_command` and `agent_lines` (several turns, rejected hunks,
   user edits, created and deleted files).
 - Driver tests with the fake agent of `coris_agent::testing` cover the hand-off: close, refusal
-  while `in_terminal`, and `ReloadFromAgent` replacing entries.
+  while `in_terminal`, and the reload appending only the turns after the local copy (R3).
 - A `coris_git` test covers `RepoStatus::kind_of`.
 - `coris_ui` window tests cover the agent menu, the tab letter, the bar after edits, and the locked
   composer and its unlock when a fake terminal exits.
@@ -76,7 +76,7 @@ no shell wrapping, as today.
 | Module | Change |
 |---|---|
 | `lib.rs` | `Command.resume: Option<Vec<String>>`. Built-in `resume` for Claude Code and Codex. `AgentDefinition::resume_command`. `cli_launch` and `CliLaunch`: the pure choice of what the Terminal tab starts (data-model.md). `SessionInfo.in_terminal` (`#[serde(skip)]`). |
-| `driver.rs` | `hand_off(session)`: refuses during a turn; `session/close` when offered, else a local forget; marks the session handed off so the queue and steering refuse. `OpenMode::ReloadFromAgent` for `open`: clears the conversation, shows the replay, rebases the mirror. |
+| `driver.rs` | `hand_off(session)`: refuses during a turn; `session/close` when offered, else a local forget; the driver forgets the session, so nothing can be sent to it until it is reloaded. `reload(…, users)` (`OpenMode::ReloadFromAgent`): loads with the replay gathered unseen and emits only the turns after the local copy's `users` user messages (R3). |
 | `lib.rs` / `AgentProcess` | `hand_off(id)` and `reload(id)` passed to the driver. |
 | `review.rs` | `agent_lines(path, current) -> Vec<Range<usize>>` (R5). |
 | `testing.rs` | The fake agent records `session/close` and replays a scripted history on `session/load`. |
