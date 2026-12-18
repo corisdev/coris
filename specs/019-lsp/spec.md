@@ -4,23 +4,24 @@
 
 **Created**: 2026-12-12
 
-**Status**: Draft, on hold (parked on 2026-12-12; syntax highlighting needs no language server and already comes from `018-editor`)
+**Status**: Draft (parked on 2026-12-12; resumed and brought up to date on 2026-12-17: settings are JSON, the Settings › Language servers page and the palette's symbols are part of this feature, trust as in `051-mcp-servers`, "Send to agent" works; amended on 2026-12-18: a folder's switches are kept in the user's settings, not in the folder)
 
 **Input**: User description: "Lãy lập spec cho tính năng tích hợp LSP để view file - hãy học Zed" (write the spec for integrating language servers into the file view, learning from Zed). Milestone M2 of `docs/ARCHITECTURE.md`, part 3 of 3, after the editor (`018-editor`) and workspace search (`010-search`).
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2` (synced 2026-12-14 from `caee77e`: `2a56330` replaces the status bar's "rust-analyzer on for api" text with a language server item and its menu, User Story 1 scenarios 4, 5, 7 and 10–14)
+**Design reference**: `corisdev/coris-design` @ `7c0beff` (synced 2026-12-17 from `dae88b2`: the commits in between rename Boron to Coris and add agent, subagent and MCP boards; none changes the language server parts of the screens listed below. Earlier, `2a56330` replaced the status bar's "rust-analyzer on for api" text with a language server item and its menu, User Story 1 scenarios 4, 5, 7 and 10–14)
 
-**Screens**: `screens/Main.dc.html` (error line and inline message in the code, PROBLEMS panel, LSP chips on Files roots, status bar counts, the language server item and its menu, path bar symbol), `screens/Notifications.dc.html` and `screens/Search.dc.html` (the same item, static), `screens/Dialogs.dc.html` (the warning before turning on language servers for a folder that is not trusted), `screens/CommandPalette.dc.html` (the "Language servers: turn off for api" command)
+**Screens**: `screens/Main.dc.html` (error line and inline message in the code, PROBLEMS panel, status bar counts, the language server item and its menu, path bar symbol), `screens/Notifications.dc.html` and `screens/Search.dc.html` (the same item, static), `screens/Dialogs.dc.html` (the warning before turning on language servers for a folder that is not trusted), `screens/CommandPalette.dc.html` (the "Language servers: turn off for api" command), `screens/Settings.dc.html` (the Language servers page: folder rows with switches, the server card, the saved-as preview; User Story 9)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 ## Scope
 
-`018-editor` made the File tab a real editor but left out everything a language server provides: its Deviations table lists the error line, the inline diagnostics, the PROBLEMS panel and the symbol at the end of the path bar. `001-app-shell` shows each folder's "LSP on / LSP off" chip from settings but cannot switch it, and nothing runs. This feature starts language servers for the folders that opt in and uses them to help the developer read and move through code, the way Zed does: diagnostics in the text and in a list, hover, go to definition, find references, the symbol under the cursor, and completion. Like Zed, Coris fetches the servers it knows when a folder first needs them.
+`018-editor` made the File tab a real editor but left out everything a language server provides: its Deviations table lists the error line, the inline diagnostics, the PROBLEMS panel and the symbol at the end of the path bar. `001-app-shell` showed each folder's "LSP on / LSP off" chip, which `037-workspace-polish` removed from Files so that the status bar manages language servers; nothing runs yet. This feature starts language servers for the folders that opt in and uses them to help the developer read and move through code, the way Zed does: diagnostics in the text and in a list, hover, go to definition, find references, the symbol under the cursor, and completion. Like Zed, Coris fetches the servers it knows when a folder first needs them.
 
 - `coris_lsp`: which servers exist for which files, starting and stopping them per folder as settings say, keeping them in step with open buffers and with files that change on disk, and turning their answers into Coris's own types (constitution V).
-- `coris_settings`: the per-folder switch (`[lsp] enabled`, `[lsp.servers.<name>] enabled`) already exists; this feature writes it from the switches and adds per-server keys for a program path, for user-declared servers, and for turning automatic downloads off.
-- `coris_ui`: diagnostics in the editor, the PROBLEMS panel, hover, navigation, the path bar symbol, and the real state behind the Files chip and the status bar entry.
+- `coris_settings`: the per-folder switch moves to the user's settings, keyed by the folder's path (`lsp.folders.<path>.enabled` and `.servers.<name>.enabled`, Clarifications 2026-12-18); this feature writes it from the switches and adds per-server keys for a program path, for user-declared servers, and for turning automatic downloads off.
+- `coris_workspace`: only read here for whether a folder is trusted (FR-026); confirming the warning dialog marks the folder trusted through the records it already keeps.
+- `coris_ui`: diagnostics in the editor, the PROBLEMS panel, hover, navigation, the path bar symbol, the real state behind the status bar entry and its menu, the Settings › Language servers page, and the palette's symbols.
 
 What Coris takes from Zed (behaviour, not code):
 
@@ -30,9 +31,12 @@ What Coris takes from Zed (behaviour, not code):
 | F8 / Shift F8 jump to the next / previous diagnostic | User Story 2 |
 | Project diagnostics view, opened from the status bar counts | User Story 3 (the PROBLEMS panel of the design) |
 | Hover popover after the mouse rests, rendered docs with highlighted code | User Story 4 |
-| Go to definition with F12 and Cmd/Ctrl click, the word underlined while the modifier is held, a list when there are several targets | User Story 5 |
+| Go to definition with F12 and Cmd/Ctrl click, the word underlined while the modifier is held, a list view ("Definitions for X") when there are several targets | User Story 5 |
 | Find all references (Shift F12) as one list of excerpts | User Story 5 |
-| Go back / go forward through jumps (Ctrl - / Ctrl Shift -) | User Story 5 |
+| Go back / go forward through jumps (Ctrl - / Ctrl Shift -) | User Story 5, through the history of places `008-command-palette` already keeps |
+| Outline and project symbols (Cmd Shift O, Cmd T) | User Story 10, in the palette of `008-command-palette` |
+| Language server settings per project | User Story 9, Settings › Language servers |
+| Trusted worktrees: no language server until the folder is trusted | User Story 1, scenarios 3 to 3b (FR-026) |
 | Breadcrumbs ending with the symbol at the cursor | User Story 6 |
 | Status bar language server status, progress messages ("indexing"), restart command; the language server menu (per server: logs, restart, stop) | User Story 1 |
 | Servers fetched from their releases on first use and kept up to date; a program already installed by the user is preferred | User Story 7 |
@@ -45,10 +49,10 @@ Not part of this feature:
 | Left out | Where it goes |
 |---|---|
 | Rename, code actions and quick fixes, formatting, inlay hints, signature help | A later spec; apart from completion, this one is about reading code |
-| Workspace symbol search in the palette (`@`) | `008-command-palette`, Part B, which takes symbols from this feature |
-| The Language servers section of Settings (server list, Restart, Turn off per server, `settings.toml` preview) | `007-settings`, Part B, built on the same switch |
+| Completion placeholders (snippets) and an item's extra edits (automatic imports) | The same later spec, with code actions; the editor component inserts completions as plain text only (plan research) |
 | The trusted folders page | `015-settings-permissions`; this feature only reads whether a folder is trusted |
-| "Send to agent" on a problem, the green bar of agent-added lines | Agent sessions (M3, M6) |
+| The green bar of agent-added lines and its legend | Agent review; not a language server feature |
+| Editing settings as text from the Settings page | Settings files are edited in the editor, as for every other page |
 | Fetching servers for user-declared languages, or for TypeScript, Terraform and the other servers the Settings screen lists | Later; this spec ships rust-analyzer and taplo, and any other server can be declared with its own program |
 
 ## Clarifications
@@ -59,33 +63,50 @@ Not part of this feature:
 - Q: Is completion part of this spec? → A: Yes, at P2 (User Story 8); it is the M2 exit criterion in `docs/ARCHITECTURE.md`.
 - Q: Which servers? → A: rust-analyzer (Rust) and taplo (TOML) are built in; users can declare any other server in settings, as Zed allows.
 
+### Session 2026-12-18
+
+- Q: Where is a folder's switch written? → A: In the user's settings, under the folder's path, never in the folder's `.coris/settings.json`: turning servers on or off writes no file into the repository, and a repository's committed settings cannot turn its own servers on. This replaces the 2026-12-17 answer that wrote `lsp.enabled` into the folder's file (asked while specifying `053-lsp-install-prompt`). The per-server Turn off / Turn on of Settings › Language servers is kept the same way. Declared servers and program paths stay readable from every layer.
+
+### Session 2026-12-17
+
+- Q: Who builds Settings › Language servers? → A: This feature (User Story 9). `007-settings` had moved the section here while this spec pointed back to `007`, Part B, so neither built it.
+- Q: The spec writes `[lsp] enabled` to `.coris/settings.toml`; the design shows TOML. → A: Coris's settings are JSON with comments (`docs/ARCHITECTURE.md`, Settings), as `051-mcp-servers` already records. The Settings page's preview shows JSON. The design decides labels, not the format. (Where the switch is written was changed on 2026-12-18, below.)
+- Q: A cloned repository can commit `.coris/settings.json` with `lsp.enabled = true` or a declared server; does opening it start that server? → A: No (constitution III: opening a folder executes nothing). As in Zed (its trusted worktrees), a folder that is not trusted runs no language server at all, whatever any settings layer says. Turning servers on for it shows the warning dialog, whose confirm button trusts the folder (the trusted folder records of `015-settings-permissions`) and turns its servers on. There is no separate approval per program (decided 2026-12-17, after comparing with Zed).
+- Q: Symbols in the palette? → A: This feature serves them. `008-command-palette` built the SYMBOLS group, `@` (symbols of the active editor) and "Go to Symbol in Workspace…" and waits for this feature to fill them (User Story 10).
+- Q: Go back / go forward? → A: `008-command-palette` already keeps a per-window history of places with Go Back and Go Forward. Jumps made here are recorded in that history; this feature adds no history of its own.
+- Q (from planning): what the editor component cannot do? → A: The component inserts completions as plain text (no placeholders, no extra edits) and shows hover after 150 ms; the spec follows it, and placeholders and extra edits move to the later spec with code actions. The Files chips were removed by `037-workspace-polish`; the status bar menu is the folder's switch. taplo publishes no checksums; Coris ships them for the version it downloads.
+- Q: "Send to agent" on a problem? → A: Agent sessions exist now, so it works: it puts the problem into the composer of the session shown in the Chat tab, without sending (User Story 3, scenario 6).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Turn language servers on for a folder (Priority: P1)
 
-The developer trusts the `api` folder and wants rust-analyzer to help them read it. They press the "LSP off" chip on the `api` root in Files (or Start beside `api` in the status bar's language server menu, or "Turn on for api" in the PROBLEMS panel). The chip turns to "LSP on", the status bar shows "Starting rust-analyzer…" with a spinner, then a green lightning icon and "1".
+The developer trusts the `api` folder and wants rust-analyzer to help them read it. They open the status bar's language server menu and press Start beside `api` (or "Turn on for api" in the PROBLEMS panel, or its switch in Settings). The button turns to Stop, the status bar shows "Starting rust-analyzer…" with a spinner, then a green lightning icon and "1".
 
 **Why this priority**: A language server runs code from the folder (build scripts, proc macros), so nothing else in this feature may happen until the user opts in (constitution III). Every other story needs a running server.
 
-**Independent Test**: Open a Rust folder with servers off; check that no server process exists. Press the chip, accept the warning, and see the server start, its progress, and the status bar item count it. Press it again; the process is gone.
+**Independent Test**: Open a Rust folder with servers off; check that no server process exists. Press Start for the folder in the status bar menu, accept the warning, and see the server start, its progress, and the status bar item count it. Press it again; the process is gone.
 
 **Acceptance Scenarios**:
 
 1. **Given** a folder whose resolved settings turn language servers off (the default), **When** it is opened and files in it are opened, **Then** no server process is started for it.
-2. **Given** the Files chip, the folder's Start / Stop button in the status bar's language server menu, the "Turn on for api" link in the PROBLEMS panel or the palette command "Language servers: turn on/off for <folder>", **When** the user uses any of them, **Then** that folder's master switch flips, `<folder>/.coris/settings.toml` is written with `[lsp] enabled = true|false` (other content of the file kept), and every place that shows the state follows.
-3. **Given** a folder that is not trusted, **When** the user turns its servers on, **Then** the warning dialog of `Dialogs.dc.html` asks first; Cancel leaves everything off and writes nothing, confirming turns them on and does not by itself mark the folder trusted.
+1a. **Given** a folder whose own `.coris/settings.json` (or the workspace file) sets a switch for language servers, **When** it is opened, trusted or not, **Then** that value has no effect: only the switch kept in the user's settings for that folder turns its servers on.
+2. **Given** the folder's Start / Stop button in the status bar's language server menu, the "Turn on for api" link in the PROBLEMS panel or the palette command "Language servers: turn on/off for <folder>", **When** the user uses any of them, **Then** that folder's master switch flips and is written in the user's settings file under the folder's path (other content and comments of the file kept; nothing is written inside the folder), and every place that shows the state follows.
+3. **Given** a folder that is not trusted, **When** the user turns its servers on, **Then** the warning dialog of `Dialogs.dc.html` asks first ("Turn on language servers for <folder>?", naming the programs that will run, "Only do this for folders you trust."); Cancel leaves everything off and writes nothing; "Trust and turn on" marks the folder trusted, as Settings › Permissions does, then turns its servers on.
+3a. **Given** a folder that is not trusted, **When** it is opened and its files are opened, **Then** no server starts whatever the user settings, the workspace file or its own `.coris/settings.json` say; its row in the language server menu and its switch in Settings read off with "Not trusted" in `muted`; Start or the switch shows the dialog of scenario 3 (which turns the folder on only if it is not already on).
+3b. **Given** a folder whose servers run, **When** it stops being trusted (Settings › Permissions), **Then** its servers stop within 2 seconds and it reads as in scenario 3a.
 4. **Given** servers turned on, **When** a file of a language with a known server is open in that folder (or opens later), **Then** that server starts for the folder, at most one per folder and server, and the status bar's language server item (design `2a56330`) shows a lightning icon (14 px) and the number of running servers in the workspace: `success` when some run, `muted` grey when none run; its tooltip reads "N language servers running in <workspace>".
 5. **Given** a starting server, **When** the status bar renders, **Then** a spinner and "Starting <server>…" (`muted`) stand before the icon, which turns `warning` yellow; once the server reports progress, its own message replaces the text (for example "rust-analyzer: indexing 34/120") until the work ends.
-6. **Given** servers turned off, or `[lsp.servers.<name>] enabled = false` written by hand, **When** the setting changes on disk or from a switch, **Then** the affected servers stop within 2 seconds, their diagnostics disappear, and no restart of the app is needed.
+6. **Given** servers turned off, or `lsp.servers.<name>.enabled` set to `false` by hand or from Settings › Language servers, **When** the setting changes on disk or from a switch, **Then** the affected servers stop within 2 seconds, their diagnostics disappear, and no restart of the app is needed.
 7. **Given** a server program that cannot be found or fetched (User Story 7), or exits at start, **When** it fails, **Then** its row in the language server menu (scenario 11) has a `danger` dot and "Failed", its submenu shows the reason and Restart Server, and the status bar icon is `danger` until no server has failed; nothing is retried in a loop.
 8. **Given** a running server that crashes, **When** it exits unexpectedly, **Then** it is restarted once automatically with the open buffers sent again; a second crash within 1 minute leaves it in the failed state of scenario 7.
 9. **Given** the palette, **When** the user runs "Language servers: restart for <folder>", **Then** that folder's servers stop and start again and their diagnostics are rebuilt.
 
 10. **Given** the status bar's language server item, **When** the user presses it, **Then** a menu (380 wide, `elevated` background, `border` outline, radius 8) opens above the status bar, right-aligned with the item, headed "LANGUAGE SERVERS · <workspace>"; a click outside or Escape closes it.
 11. **Given** the menu, **When** it renders, **Then** each workspace folder has a 28-high row: its name (600 weight), its language in `muted`, then on the right "N of M running" (" · 1 starting" while one starts) or "Stopped", and a Stop / Start button (20 high, `border` outline, tooltip "Stop the language servers of <folder>"); under it, one 26-high row per server the folder would run, indented 22, with a 7 px status dot (`success` running, `warning` starting, grey stopped), the server name, "Starting…" or "Stopped" when not running, and a "›".
-12. **Given** a folder's Stop / Start button, **When** pressed, **Then** it does what the folder's Files chip and its switch in Settings › Language servers do (scenario 2): the three always show the same state.
+12. **Given** a folder's Stop / Start button, **When** pressed, **Then** it does what the folder's switch in Settings › Language servers does (scenario 2): both always show the same state.
 13. **Given** a server row, **When** pressed, **Then** a 210-wide submenu opens to its left: its state ("Running · 4 min", "Starting…", "Stopped", "Failed: <reason>"), a separator, View Logs (the server's stderr and protocol log in a read-only editor tab), Restart Server, and Stop Server (Start Server when stopped). Stopping one server lasts until it is started again or Coris restarts; it does not write settings. Starting a server of a stopped folder turns the folder on first (scenario 2, with scenario 3's warning when not trusted).
-14. **Given** the end of the menu, **When** it renders, **Then** after a separator come Restart All Servers and Stop All Servers (every folder of the workspace, as scenario 9 and scenario 12 per folder), and after another separator "Language Server Settings…", which opens Settings at Language servers (`007-settings`).
+14. **Given** the end of the menu, **When** it renders, **Then** after a separator come Restart All Servers and Stop All Servers (every folder of the workspace, as scenario 9 and scenario 12 per folder), and after another separator "Language Server Settings…", which opens Settings at Language servers (User Story 9).
 
 ---
 
@@ -123,7 +144,7 @@ The developer opens the PROBLEMS panel under the code and sees every problem in 
 3. **Given** a row, **When** the user clicks it or presses Enter on it, **Then** the file opens (or its tab is selected) with the cursor at the start of the diagnostic.
 4. **Given** language servers off for the folder of the active file, **When** the panel renders, **Then** it reads "Language servers are off for <folder>, so there are no diagnostics." with the "Turn on for <folder>" link of User Story 1.
 5. **Given** servers on and no problems, **When** the panel renders, **Then** it reads "No problems in <folder>."
-6. **Given** a row's "Send to agent" button, **When** it renders, **Then** it is drawn as in the design and does nothing until agent sessions exist (Deviations).
+6. **Given** a row's "Send to agent" button, **When** the user presses it, **Then** the Chat tab shows, and the composer of its session (the New session composer when there is none) receives a mention of the file at the problem's line followed by the message and its source, at the end of any text already typed; nothing is sent, and focus is in the composer.
 
 ---
 
@@ -137,7 +158,7 @@ The developer rests the mouse on `payments::refund` and a popover shows its sign
 
 **Acceptance Scenarios**:
 
-1. **Given** servers on, **When** the mouse rests on a word for 300 ms, **Then** a popover opens next to it with the server's answer: code blocks highlighted in the file's language, other text as formatted docs (headings, lists, links, inline code).
+1. **Given** servers on, **When** the mouse rests on a word for 150 ms, **Then** a popover opens next to it with the server's answer: code blocks highlighted in the file's language, other text as formatted docs (headings, lists, links, inline code).
 2. **Given** the cursor in the text, **When** the user presses the "Show hover" shortcut, **Then** the same popover opens at the cursor.
 3. **Given** a word that has a diagnostic, **When** the popover opens, **Then** the full diagnostic messages come first, above the server's hover answer.
 4. **Given** an open popover, **When** the mouse moves into it, **Then** it stays open and its text can be selected and copied; it closes when the mouse leaves both the word and the popover, on Esc, or on typing.
@@ -148,19 +169,19 @@ The developer rests the mouse on `payments::refund` and a popover shows its sign
 
 ### User Story 5 - Go to definition and find references (Priority: P2)
 
-The developer Cmd/Ctrl-clicks `RefundRequest` and lands on its definition in `models.rs`, presses Ctrl - to come back, then presses Shift F12 on `refund_order` to see every place that calls it.
+The developer Cmd/Ctrl-clicks `RefundRequest` and lands on its definition in `models.rs`, goes back, then presses Shift F12 on `refund_order` to see every place that calls it.
 
 **Why this priority**: Following code across files is the other half of reading it.
 
-**Independent Test**: With servers on, F12 on a call jumps to the function in another file; Ctrl - returns to the call; Shift F12 on the function lists its call sites and each opens at its line.
+**Independent Test**: With servers on, F12 on a call jumps to the function in another file; Go Back returns to the call; Shift F12 on the function lists its call sites and each opens at its line.
 
 **Acceptance Scenarios**:
 
 1. **Given** the cursor on a symbol, **When** the user presses F12, **Then** the definition's file opens (or its tab is selected) with the cursor on the definition, scrolled into view.
 2. **Given** the mouse over a symbol, **When** the user holds Cmd (macOS) or Ctrl (Linux), **Then** the symbol is underlined in `accent` as a link and the pointer changes; a click goes to its definition.
-3. **Given** a symbol with several definitions, **When** the user goes to its definition, **Then** a list of the targets ("<file> <line>" and the line's text) opens at the cursor, and picking one goes there.
+3. **Given** a symbol with several definitions, **When** the user goes to its definition, **Then** the targets are listed in the Search tab as for references (scenario 4), titled "Definitions of <name>", and clicking one goes there (as Zed and Athas list them in a view, not a popup).
 4. **Given** the cursor on a symbol, **When** the user presses Shift F12, **Then** a references list opens in the Search tab of the right sidebar in the result style of `010-search` (one group per file, one row per reference with the line's text and the name highlighted), titled "References to <name>"; clicking a row opens the file at that reference.
-5. **Given** a jump made by scenarios 1 to 4, **When** the user presses Ctrl - (Go back) or Ctrl Shift - (Go forward), **Then** the cursor returns to the previous / next place, reopening its file if its tab was closed; Go back and Go forward work across files.
+5. **Given** a jump made by scenarios 1 to 4, a problem row, or a symbol (User Story 10), **When** it lands, **Then** the place left and the place reached are recorded in the window's history of places (`008-command-palette`), so Go Back and Go Forward, with their existing key bindings, return there, reopening a file whose tab was closed.
 6. **Given** a definition outside the workspace folders (a dependency or the standard library), **When** the user goes to it, **Then** it opens in a read-only tab marked "read only" in the path bar; typing in it does nothing, and its folder's settings are not read.
 7. **Given** no definition or no references, **When** the user asks, **Then** a short message says "No definition found for <name>" or "No references found for <name>" and nothing moves.
 
@@ -194,13 +215,13 @@ The developer turns servers on for `api` on a machine without rust-analyzer. The
 **Acceptance Scenarios**:
 
 1. **Given** a built-in server (rust-analyzer, taplo) needed by a folder whose servers are on, **When** Coris looks for its program, **Then** it uses, in order: the path set for that server in settings, a program of that name on `PATH`, the copy Coris downloaded before; only when none exists does it download one.
-2. **Given** a download, **When** it runs, **Then** it happens only after the user turned servers on for some folder, the status bar shows "Downloading <server>…" with progress, the file comes from the server project's official releases for this platform and architecture, it is checked against the published checksum (or rejected when none matches), and it is stored under Coris's data folder, never inside the workspace.
+2. **Given** a download, **When** it runs, **Then** it happens only after the user turned servers on for some folder, the status bar shows "Downloading <server>…" with progress, the file comes from the server project's official releases for this platform and architecture, it is checked against the checksum the release publishes (for a server whose releases publish none, such as taplo, the checksum Coris ships for that version) and rejected when it does not match, and it is stored under Coris's data folder, never inside the workspace.
 3. **Given** a download that fails (offline, server unreachable, checksum mismatch, disk full), **When** it fails, **Then** the server enters the failed state of User Story 1 with the reason and a Retry action; nothing partly downloaded is ever run.
-4. **Given** a downloaded server, **When** Coris starts it and its last update check is older than one day, **Then** Coris looks for a newer release in the background; a newer one is downloaded and verified while the current one keeps running, used from the next start (or Restart), and older copies are removed once the new one starts successfully.
+4. **Given** a downloaded server, **When** Coris starts it and its last update check is older than one day, **Then** Coris looks for a newer release in the background (for a server whose releases carry no published checksum, a newer version comes only with a Coris update, scenario 2); a newer one is downloaded and verified while the current one keeps running, used from the next start (or Restart), and older copies are removed once the new one starts successfully.
 5. **Given** the user setting that turns automatic downloads off, **When** a built-in server has no program in settings or on `PATH`, **Then** nothing is downloaded and the failure says "<server> is not installed" with the setting to change.
 6. **Given** a user-declared server in settings (a name, a program with arguments, and the file extensions or file names it serves), **When** a folder with servers on opens a matching file, **Then** that server starts for the folder like a built-in one, and its diagnostics, hover, navigation, symbols and completion work in the same way; a declared server is never downloaded.
 7. **Given** a declared server for extensions a built-in server also serves, **When** both are enabled, **Then** both run and their diagnostics are shown together; hover, definition and completion come from the declared server first.
-8. **Given** a declared server or a program path in a folder's `.coris/settings.toml`, **When** the folder's servers are off, **Then** nothing is started, exactly as for built-in servers; the warning dialog of User Story 1 names the program that will run.
+8. **Given** a declared server or a program path in a folder's `.coris/settings.json`, **When** the folder's servers are off, or the folder is not trusted, **Then** nothing is started, exactly as for built-in servers (User Story 1, scenarios 3 to 3b); the warning dialog names the program and arguments that will run.
 
 ---
 
@@ -218,15 +239,51 @@ The developer types `order.` and a menu lists the fields and methods of `Order`;
 2. **Given** the cursor in the text, **When** the user presses Ctrl Space, **Then** the menu opens at the cursor even without a trigger.
 3. **Given** an open menu, **When** the user keeps typing, **Then** the items are filtered and ranked by how well they match without waiting for the server; when nothing matches, the menu closes.
 4. **Given** an open menu, **When** the user moves with ↑ / ↓, **Then** the selected item's documentation is shown in a panel beside the menu, formatted as in User Story 4.
-5. **Given** an open menu, **When** the user presses Enter or Tab, **Then** the selected item replaces the typed word, any extra edits the item brings (such as an import at the top of the file) are applied, and one undo removes all of it.
-6. **Given** an item with placeholders (such as a function's arguments), **When** it is inserted, **Then** the first placeholder is selected, Tab moves to the next and Shift Tab to the previous, and Esc or typing elsewhere ends it.
+5. **Given** an open menu, **When** the user presses Enter or Tab, **Then** the selected item replaces the typed word as plain text, and one undo removes it. Items that would need placeholders or extra edits elsewhere in the file (such as an automatic import) are not offered in that form: servers are asked for plain-text items, and an item's extra edits are not applied (Not part of this feature).
 7. **Given** an open menu, **When** the user presses Esc, moves the cursor away, or the editor loses focus, **Then** the menu closes and nothing is inserted.
 8. **Given** a slow server, **When** the user keeps typing, **Then** typing is never held back by the menu, and a list that arrives for an older position is dropped.
+
+---
+
+### User Story 9 - Settings › Language servers (Priority: P3)
+
+The developer opens Settings › Language servers, sees which folders run servers and which servers each would run, turns `web` on, and turns taplo off for `api` without opening a settings file.
+
+**Why this priority**: The status bar menu, the PROBLEMS panel and the palette already switch a folder; this page adds the per-server switch that lasts and shows what is written. It needs User Story 1.
+
+**Independent Test**: In a workspace of two folders, turn one on from the page; the status bar menu follows, the user's settings file holds the folder's switch, and no file inside the folder changed. Turn one of its servers off; the server stops and the preview shows the entry that was written.
+
+**Acceptance Scenarios**:
+
+1. **Given** Settings, **When** it renders, **Then** the navigation lists "Language servers" between "MCP servers" and "Permissions", as in `Settings.dc.html`; "Language Server Settings…" in the status bar menu opens this page.
+2. **Given** the page, **When** it renders, **Then** it shows the title "Language servers" (16, weight 600, `foreground-bright`), the line "Off by default, because a language server runs code from the folder. Turn them on per folder." in `muted`, and a card (`border` outline, radius 8, background `#21252b`, rows divided by `#181a1f`) with one 44-high row per workspace folder: its name (500 weight, 60 wide), its main language in `muted` (90 wide), the servers it would run in mono 12 `muted` joined by " · " ("No language server" when none), "On" or "Off" in `muted` 12, and a 34 × 20 switch (`success` when on, `border` when off, a 16 px knob). The page has no scope chips: every switch is written in the user's settings, under its folder.
+3. **Given** a folder's switch, **When** the user flips it, **Then** it does exactly what Start / Stop in the status bar menu does (User Story 1, scenarios 2 to 3b), including the warning for a folder that is not trusted.
+4. **Given** folders that are on, **When** the page renders, **Then** under the folder card comes one card per folder that is on (margin 10), with one 40-high row per server: its name in mono `foreground-bright`, its state in 12 ("Running · <folder>" in `success`, "Starting… · <folder>" in `warning`, "Failed · <folder>" in `danger`, "Off for <folder>" in `muted`), then Restart and Turn off chips for a server that is running or failed, and a Turn on chip for one that is off.
+5. **Given** Turn off or Turn on on a server row, **When** pressed, **Then** the server's switch is written in the user's settings under that folder (other content kept) and the server stops or starts within 2 seconds; unlike Stop Server in the status bar menu, this lasts across restarts. Restart does what Restart Server does in the menu.
+6. **Given** the page, **When** it renders, **Then** at its end a preview (mono 12, `muted`, background `#1d1f23`, radius 6, padding 10 × 12) shows the entry of one folder in the user's settings file as JSON, headed by a comment with that file's path: the folder last switched on this page, else the first folder. It follows every change.
+7. **Given** a user settings file that cannot be read or holds an invalid value for a folder's switches, **When** the page renders, **Then** the affected rows show the last valid value and the error in `danger` 12 under the name, and their switches write nothing until the file is fixed, as the other Settings pages do.
+
+---
+
+### User Story 10 - Symbols in the palette (Priority: P3)
+
+The developer types `@refund` in the palette to jump to `refund_order` in the open file, and presses Ctrl T to find `RefundRequest` anywhere in the workspace.
+
+**Why this priority**: `008-command-palette` already draws the SYMBOLS group, `@` and "Go to Symbol in Workspace…" and leaves them empty until servers run; filling them is cheap once User Story 6 has symbols.
+
+**Independent Test**: With servers on for a Rust folder, open a file, type `@` and a few letters; its functions and types are listed and Enter moves the cursor there. Run "Go to Symbol in Workspace…" and find a type defined in another file.
+
+**Acceptance Scenarios**:
+
+1. **Given** servers on for the folder of the active file, **When** the user types `@` and a query in the palette, **Then** the SYMBOLS group lists that file's symbols (kind, name, line) ranked by match, in the row style of `008-command-palette`; Enter moves the cursor to the symbol and records the jump (User Story 5, scenario 5).
+2. **Given** "Go to Symbol in Workspace…", **When** the user types a query, **Then** symbols from every folder whose servers run are listed with their file and line; the list follows the query as the user types, and an answer for an older query is dropped.
+3. **Given** a query without a prefix, **When** results render, **Then** the SYMBOLS group shows the matching symbols of the active file among the other groups.
+4. **Given** no server running for the active file, or none in the workspace, **When** the user asks for symbols, **Then** the group is empty and the palette reads "Language servers are off for <folder>" in `muted` (for workspace symbols: "No language servers are running"); nothing starts.
 
 ### Edge Cases
 
 - A file that belongs to two workspace folders (nested roots) is handled by the server of the innermost folder only, so its diagnostics are not doubled.
-- A folder with no known server for its files: its chip still switches the setting, its row in the language server menu reads "No language server" with no server rows, and nothing starts.
+- A folder with no known server for its files: its switch still writes the setting, its row in the language server menu reads "No language server" with no server rows, and nothing starts.
 - Two folders in one workspace that both turn servers on get two separate server processes, one per folder, as `docs/ARCHITECTURE.md` keys them.
 - A file opened, edited and closed without saving: the server is told the file is closed and goes back to the disk text, so its diagnostics follow the disk again.
 - A file that an agent or another tool changes on disk while it is open and clean: the reloaded text (`018-editor`, User Story 4) is sent to the server like an edit; files not open that change on disk are reported to the server as changed, created or deleted.
@@ -234,16 +291,16 @@ The developer types `order.` and a menu lists the fields and methods of `Order`;
 - A server that stops answering: requests the user is waiting for (hover, definition, references) give up after 10 seconds with "rust-analyzer did not answer"; the editor never blocks on a server.
 - A refused file (binary, over 5 MiB, not UTF-8; `018-editor`, User Story 5) is never sent to a server; a definition inside one shows the refusal message instead of opening.
 - Closing a workspace or removing a folder stops its servers; quitting Coris stops every server, and no server process outlives the app.
-- Settings edited by hand to an invalid value: the switch reads the last valid value, as `001-app-shell` does for the chip.
+- Settings edited by hand to an invalid value: the switch reads the last valid value, as the other Settings pages do.
 - A server that sends messages for files outside its folder: they are ignored.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: A language server MUST start only for a folder whose resolved settings turn it on (`[lsp] enabled` and the server not disabled); the default is off, and opening a folder, a file, the palette or the PROBLEMS panel MUST NOT start one (constitution III).
-- **FR-002**: The Files chip, the folder's button in the status bar's language server menu, the PROBLEMS panel link and a palette command MUST each switch a folder's language servers, writing only the `[lsp] enabled` key of `<folder>/.coris/settings.toml` and keeping the rest of the file.
-- **FR-003**: Turning servers on for a folder that is not trusted MUST show the warning dialog first and MUST do nothing on Cancel.
+- **FR-001**: A language server MUST start only for a folder whose switch in the user's settings turns it on (and the server not disabled) and that is trusted (FR-026); the default is off, and opening a folder, a file, the palette or the PROBLEMS panel MUST NOT start one (constitution III).
+- **FR-002**: The folder's button in the status bar's language server menu, the PROBLEMS panel link, a palette command and the folder's switch in Settings › Language servers MUST each switch a folder's language servers, writing only that folder's switch in the user's settings file and keeping the rest of the file, comments included; Coris MUST NOT write a switch into any file inside a folder.
+- **FR-003**: Turning servers on for a folder that is not trusted MUST show the warning dialog first, naming the programs that will run, and MUST do nothing on Cancel.
 - **FR-004**: Settings changes (from a switch or from the file on disk) MUST start or stop the affected servers within 2 seconds without restarting the app.
 - **FR-005**: There MUST be at most one process per (folder, server); a file MUST be served by the server of the innermost folder that holds it.
 - **FR-006**: Each server's state (off, starting with progress, running, failed with a reason) MUST be shown in the status bar's language server item and its menu, for every folder of the workspace (User Story 1, scenarios 4, 5, 10–14); a failed server MUST offer Restart, a crashed server MUST be restarted once automatically, and no server MUST be restarted more than once per minute without the user asking.
@@ -252,31 +309,34 @@ The developer types `order.` and a menu lists the fields and methods of `Order`;
 - **FR-009**: F8 and Shift F8 MUST move to the next and previous diagnostic in the file.
 - **FR-010**: The status bar MUST show error and warning counts for the folder of the active file; pressing them MUST toggle the PROBLEMS panel.
 - **FR-011**: The PROBLEMS panel MUST list the folder's diagnostics, including those for files that are not open, sorted by severity then file and position, and MUST open a file at a problem on click or Enter.
-- **FR-012**: Resting the mouse 300 ms on a symbol, or the "Show hover" shortcut, MUST show the server's hover answer with highlighted code and the diagnostics at that position; nothing MUST show when there is no answer.
-- **FR-013**: F12 and Cmd/Ctrl click MUST go to a definition (a list when there are several), Shift F12 MUST list references in the Search tab, and Ctrl - / Ctrl Shift - MUST go back and forward through these jumps across files.
+- **FR-012**: Resting the mouse 150 ms on a symbol, or the "Show hover" shortcut, MUST show the server's hover answer with highlighted code and the diagnostics at that position; nothing MUST show when there is no answer.
+- **FR-013**: F12 and Cmd/Ctrl click MUST go to a definition (listed in the Search tab when there are several), Shift F12 MUST list references in the Search tab, and every such jump MUST be recorded in the window's existing history of places so Go Back and Go Forward return through it.
 - **FR-014**: Files outside the workspace folders reached by navigation MUST open read only and MUST NOT have their settings read or any server started for them beyond the one that answered.
 - **FR-015**: With servers on, the path bar MUST end with the chain of symbols that enclose the cursor; each part MUST move the cursor to that symbol when clicked.
 - **FR-016**: Answers that arrive after their text has changed MUST be dropped; requests the user waits for MUST time out after 10 seconds with a message; the editor MUST stay responsive while a server is slow or busy.
 - **FR-017**: Closing a workspace, removing a folder, or quitting MUST stop the servers involved; no server process MUST outlive Coris.
 - **FR-018**: Language server protocol types MUST NOT appear in the public API of any crate other than `coris_lsp`, and server management MUST live in core crates with no GPUI dependency (constitution I, V).
 - **FR-019**: File contents and server messages MUST NOT be sent anywhere outside the machine; server output kept for troubleshooting MUST stay local; a download or update check MUST send nothing about the user or the workspace beyond the request for the release (constitution IV).
-- **FR-020**: Sizes, colours, spacing and labels MUST come from `corisdev/coris-design` @ `caee77e`; where the design has no value (hover popover, definition list, failure state), the existing popover, menu and banner styles of earlier features MUST be reused.
+- **FR-020**: Sizes, colours, spacing and labels MUST come from `corisdev/coris-design` @ `7c0beff`; where the design has no value (hover popover, failure state), the existing popover, menu and banner styles of earlier features MUST be reused.
 - **FR-021**: For a built-in server, Coris MUST use the program set in settings, else one on `PATH`, else its own downloaded copy, and MUST download one only when none exists, only after a folder turned servers on, and only when automatic downloads are not turned off.
-- **FR-022**: A downloaded program MUST come from the server's official releases for the current platform, MUST match its published checksum before it is ever run, and MUST be stored under Coris's data folder; a failed or partial download MUST NOT be run.
+- **FR-022**: A downloaded program MUST come from the server's official releases for the current platform, MUST match its published checksum (or the one Coris ships for a release that publishes none) before it is ever run, and MUST be stored under Coris's data folder; a failed or partial download MUST NOT be run.
 - **FR-023**: Downloaded servers MUST be checked for updates at most once a day, updated in the background without stopping the running copy, and older copies MUST be removed after the new one starts.
 - **FR-024**: Users MUST be able to declare a server in settings with a name, a program and arguments, and the files it serves; a declared server MUST follow the same per-folder switch, trust warning and lifecycle as built-in servers and MUST NOT be downloaded.
-- **FR-025**: With servers on, completion MUST open on the server's trigger characters, on word characters and on Ctrl Space, MUST filter locally as the user types, MUST show the selected item's docs, and MUST insert on Enter or Tab with the item's extra edits and placeholders, as one undo step.
+- **FR-025**: With servers on, completion MUST open on the server's trigger characters, on word characters and on Ctrl Space, MUST filter locally as the user types, MUST show the selected item's docs, and MUST insert the item as plain text on Enter or Tab, as one undo step.
+- **FR-026**: A folder that is not trusted MUST run no language server, whatever any settings layer says; turning its servers on MUST go through the warning dialog, whose confirmation marks the folder trusted in the existing trusted folder records (never in a settings file); losing trust MUST stop its servers within 2 seconds.
+- **FR-027**: Settings › Language servers MUST list every workspace folder with its servers and switch, list the servers of each folder that is on with Restart and a lasting Turn off / Turn on (kept in the user's settings under the folder), and preview the JSON entry it writes.
+- **FR-028**: The palette's SYMBOLS group, its `@` mode and "Go to Symbol in Workspace…" MUST be filled from running servers only, MUST never start one, and MUST drop answers for an older query.
+- **FR-029**: "Send to agent" on a problem MUST put a mention of the file and line, the message and its source into the composer of the session shown in the Chat tab (or the New session composer), and MUST NOT send it.
 
 ### Key Entities
 
 - **Server definition**: a server's name as used in settings (`rust-analyzer`), the file extensions and file names it serves, and how to start it; built in (with where its releases come from) or declared by the user.
 - **Installed server**: a downloaded copy of a built-in server: its version, where it is stored, its checksum, and when updates were last checked.
-- **Completion item**: label, kind, detail, documentation, the text to insert (with placeholders), and extra edits.
+- **Completion item**: label, kind, detail, documentation, and the plain text to insert with the range it replaces.
 - **Server instance**: one definition running for one folder; its state (off, starting, running, failed), the latest progress message, the failure reason, and the open documents it knows.
 - **Diagnostic**: file, range, severity (error, warning, information, hint), message, source and code; owned by the server instance that reported it.
 - **Symbol**: name, kind (function, struct, method and the like), range, and its enclosing symbols; used for the path bar and later by the palette.
-- **Location**: a file and a range; the result of a definition or reference request, and the unit of the jump history.
-- **Jump history**: the ordered places the user jumped from and to, with a current position, per window.
+- **Location**: a file and a range; the result of a definition or reference request, recorded as a place in the window's existing history.
 
 ## Success Criteria *(mandatory)*
 
@@ -289,28 +349,39 @@ The developer types `order.` and a menu lists the fields and methods of `Order`;
 - **SC-005**: A hover popover appears within 100 ms after the server answers, and never for a position the mouse has left.
 - **SC-006**: In a Rust test folder, F12 lands on the correct definition and Shift F12 lists every reference for 100% of a fixed set of symbols covering functions, types, methods and modules across files.
 - **SC-007**: A server that crashes, hangs or is missing never freezes the window; the user can keep editing and saving in every such test.
-- **SC-008**: Compared with `Main.dc.html` @ `dae88b2` at 1440×900 with servers on, the error line, inline message, PROBLEMS panel, status bar counts, language server item and menu, and path bar symbol match in position, size and colour.
+- **SC-008**: Compared with `Main.dc.html` and `Settings.dc.html` @ `7c0beff` at 1440×900 with servers on, the error line, inline message, PROBLEMS panel, status bar counts, language server item and menu, path bar symbol and the Language servers page match in position, size and colour.
 - **SC-009**: On a machine with no server installed, turning servers on for a Rust folder leads to a running server with no other step from the user, and later starts need no download, in every test run.
 - **SC-010**: A downloaded file whose checksum does not match is never run, in 100% of test runs.
 - **SC-011**: The completion menu appears within 100 ms after the server answers, and filtering it as the user types takes under 16 ms for 1,000 items.
+- **SC-012**: Opening a folder that is not trusted and whose committed settings turn servers on or declare a server starts no process, in 100% of test runs, until the user trusts it.
+- **SC-013**: A user turns one server off for one folder from Settings in under 30 seconds without opening a file, and the change survives a restart of Coris.
 
 ## Assumptions
 
-- The built-in servers are rust-analyzer for Rust and taplo for TOML, the two the design shows for `api`; every other server is declared by the user (User Story 7). Both publish release builds with checksums for macOS and Linux on x86-64 and arm64.
+- The built-in servers are rust-analyzer for Rust and taplo for TOML, the two the design shows for `api`; every other server is declared by the user (User Story 7). Both publish release builds for macOS and Linux on x86-64 and arm64; rust-analyzer's carry a SHA-256 digest, taplo's (0.10.0) carry none, so Coris ships the digests of the taplo version it uses.
 - Automatic downloads are on by default; the user setting that turns them off lives in the user layer only, so a folder cannot turn them on or off.
 - Completion on word characters follows the server's own rules for when it has something to offer; Coris adds no completion source of its own (no words from the buffer, no snippets of its own).
-- Servers are started with the folder as their working directory and the environment Coris itself was started with; Coris does not run the user's shell to load a per-folder environment.
+- Servers are started with the folder as their working directory and the login environment Coris already reads for agents and MCP servers (so `PATH` holds `~/.cargo/bin` and the like when Coris is started from the Dock); Coris does not load a per-folder environment.
 - The "Show hover" shortcut is Cmd K Cmd I on macOS and Ctrl K Ctrl I on Linux (Zed's binding); all shortcuts here become rebindable with the keymap (`017-settings-keymap`).
-- Trust comes from the trusted folder records `coris_workspace` already keeps; the page that edits them is `015-settings-permissions`.
+- Trust comes from the trusted folder records `coris_workspace` already keeps; the page that edits them is `015-settings-permissions`. Trust covers a folder and everything under it (a trusted parent trusts its workspace folders), as it already does for agents, git and tasks.
+- A folder's "main language" in Settings and the menu is the language of the built-in or declared server that serves the most of its files that Coris has listed; with no server it is left empty.
+- Settings files are JSON with comments in the three layers of `docs/ARCHITECTURE.md`; the per-server keys for a program path, declared servers and automatic downloads, and the keys of a folder's switches in the user's settings, are named in the plan.
+- A folder's switches are keyed by its full path, as the trusted folder records are; a folder that is moved or renamed starts off again.
 - Diagnostics shown are those the server publishes; Coris does not run builds or linters itself.
-- The 300 ms hover delay, 10 second request timeout, 2 second stop time and one-restart-per-minute rule are constants, not settings.
+- The 150 ms hover delay (the editor's own), 10 second request timeout, 2 second stop time and one-restart-per-minute rule are constants, not settings.
 - Diagnostics are not saved between runs; they come back when the server starts again.
 
 ## Deviations
 
 | Design | This spec | Why |
 |---|---|---|
-| "Send to agent" on a problem row | Drawn, does nothing | Agent sessions are M3/M6. |
-| Green bar of agent-added lines and its legend | Not drawn | Needs agent edits (M6); not a language server feature. |
-| Settings › Language servers section | Not built here | `007-settings`, Part B; it uses the same switch and server state. |
-| Hover popover, definition list, references title, failure state, download progress, completion menu | Not in the design | Reuse earlier popover, menu, Search tab and banner styles (FR-020). |
+| Green bar of agent-added lines and its legend | Not drawn | Not a language server feature. |
+| Settings: saved-as preview in TOML (`# api/.coris/settings.toml`, `[lsp]`) | The folder's JSON entry in the user's settings file | Settings are JSON (Clarifications 2026-12-17); switches are kept in the user's settings (Clarifications 2026-12-18). |
+| Warning dialog: a "Trust this folder" checkbox beside Cancel and Turn on | No checkbox; the buttons are Cancel and "Trust and turn on" | A folder that is not trusted runs no server (FR-026, as Zed), so turning on always trusts it; the wording follows "Trust and start" of `051-mcp-servers`. |
+| "LSP on / LSP off" chips on Files roots | None; the status bar menu, the PROBLEMS panel, the palette and Settings switch a folder | `037-workspace-polish` removed the chips. |
+| Settings: scope chips above the page | No scope chips | Every switch is kept in the user's settings under its folder (Clarifications 2026-12-18). |
+| Settings: folder name column 60 px wide | 220 px in every row; a longer name ends in an ellipsis | Real folder names (`api-catalogues-ucommp`) wrapped onto several lines at 60 px; one width keeps the language and server columns aligned. |
+| Settings: one server card, for `api` | One card per folder that is on | The design shows one folder on; the rule generalises it. |
+| Settings: TypeScript and Terraform servers for `web` and `infra` | Built-in rust-analyzer and taplo, others declared by the user | Clarifications 2026-12-12. |
+| Error line: tint and a red bar at the left edge; end-of-line message in the severity colour | Tint and a severity mark in the gutter; the end-of-line message in the editor's hint colour | The editor component draws line backgrounds and gutter icons but no edge bar, and styles every inlay hint alike (research R2). |
+| Hover popover, definitions and references titles, failure state, download progress, completion menu | Not in the design | Reuse earlier popover, menu, Search tab and banner styles (FR-020). |
