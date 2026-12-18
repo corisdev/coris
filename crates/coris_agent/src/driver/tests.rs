@@ -3120,7 +3120,12 @@ fn a_hand_off_forgets_the_session_and_closes_it_when_offered() {
             .count(),
         prompts
     );
-    assert!(log.calls().iter().any(|c| c.starts_with("session/close:")));
+    // The close goes out on its own, after the hand-off.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !log.calls().iter().any(|c| c.starts_with("session/close:")) {
+        assert!(std::time::Instant::now() < deadline, "no session/close");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 #[test]

@@ -4029,7 +4029,7 @@ impl crate::Shell {
             .tabs
             .iter()
             .any(|t| t.bound && t.session.as_ref() == Some(&info.id));
-        (!open).then(|| format!("Open {} CLI", info.agent_name).into())
+        (!open).then(|| format!("Open {} CLI again", info.agent_name).into())
     }
 
     /// The agent's CLI in a terminal tab, in the session's directory; the
@@ -7013,7 +7013,10 @@ pub(crate) mod window_tests {
         cx.update(|cx| o.shell.update(cx, |s, cx| s.remove_terminal(tab, cx)));
         cx.run_until_parked();
         assert!(cx.update(|cx| o.shell.read(cx).terminals.tabs.is_empty()));
-        assert_eq!(label(cx, o.window, "terminal-reopen"), "Open Fake CLI");
+        assert_eq!(
+            label(cx, o.window, "terminal-reopen"),
+            "Open Fake CLI again"
+        );
         click(cx, o.window, "terminal-reopen");
         assert_eq!(cx.update(|cx| o.shell.read(cx).terminals.tabs.len()), 1);
     }
