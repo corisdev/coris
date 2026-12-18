@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11 · **Updated**: 2026-12-18 (brought up to date with the code and design `7c0beff`; only what is still unbuilt is left in scope)
 
-**Status**: Draft
+**Status**: Implemented (open: the real Claude Code and Codex walkthrough, T030; the visual comparison with the design, T032)
 
 ## Clarifications
 
@@ -40,10 +40,10 @@ The stories of the first version, and where they were built. They are not part o
 | US5 "Add Folder to Workspace…" | Built | `001-app-shell`, `037-workspace-polish` |
 | US5 "Add Agent…" opening Settings › Agents | Built | `027-agent-sessions` (New session) |
 | US6 Terminal tab with real terminals, `+` for a shell | Built | `020-terminal` |
-| US6 the agent's CLI bound to the chat session ("Same session as Chat") | **Left: User Story 1 below** | — |
+| US6 the agent's CLI bound to the chat session ("Same session as Chat") | Built | `012` (this spec) |
 | US7 file tab as an editor, path bar with the symbol at the cursor, error line | Built | `018-editor`, `019-lsp` |
-| US7 bar on lines the agent added, path bar legend | **Left: User Story 2 below** | — |
-| US7 git status letter on the file tab | **Left: User Story 3 below** (also named in the Deviations of `010-search` and `018-editor`) | — |
+| US7 bar on lines the agent added, path bar legend | Built | `012` (this spec) |
+| US7 git status letter on the file tab | Built | `012` (this spec) |
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -159,10 +159,11 @@ The developer opens the agent selector under the message field of a session and 
 
 ## Deviations from the design
 
-To be filled in during implementation.
-
 | Where | Design | Built | Why |
 |---|---|---|---|
+| Composer agent menu, moving a draft | The draft moves to the new session | Text, skills and attachments move; a mention moves as its "@label" text | The New session draft has no mentions; carrying them would need mentions in the draft first. |
+| Terminal tab while the chat's turn runs | — | "Waiting for the chat's turn to end"; the user then presses "Open <agent> CLI again" | The CLI is not started by itself when the turn ends. |
+| Codex resume | `codex resume <id>` | Built in, not yet checked against a real Codex | T030 is still open; if it does not open the ACP session, Codex's `resume` is removed. |
 
 ## Out of scope
 

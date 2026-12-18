@@ -377,7 +377,7 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 
 | Design | This spec | Why |
 |---|---|---|
-| Green bar of agent-added lines and its legend | Not drawn | Not a language server feature. |
+| Green bar of agent-added lines and its legend | Drawn by `012-main-window-controls` (US2) | Not a language server feature; resolved there. |
 | Settings: saved-as preview in TOML (`# api/.coris/settings.toml`, `[lsp]`) | The folder's JSON entry in the user's settings file | Settings are JSON (Clarifications 2026-12-17); switches are kept in the user's settings (Clarifications 2026-12-18). |
 | Warning dialog: a "Trust this folder" checkbox beside Cancel and Turn on | No checkbox; the buttons are Cancel and "Trust and turn on" | A folder that is not trusted runs no server (FR-026, as Zed), so turning on always trusts it; the wording follows "Trust and start" of `051-mcp-servers`. |
 | "LSP on / LSP off" chips on Files roots | None; the status bar menu, the PROBLEMS panel, the palette and Settings switch a folder | `037-workspace-polish` removed the chips. |

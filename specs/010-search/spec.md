@@ -156,6 +156,6 @@ The search reads real folders of any size without freezing the window and withou
 | Folder scope | Not drawn | "All folders ▾" at the end of the "files to include" line, with more than one folder | Keeps the existing folder scope until "files to include" works; VS Code puts it in that field. |
 | Match lines | Leading spaces kept | Leading spaces trimmed, hits moved to match | Same as VS Code; the text starts at the inset. |
 | Folder row icon | Circle | The root folder icon of the Material Icon Theme | The same icons as the Explorer roots. |
-| Open file tab | Status letter ("M") after the name | No letter | Same as `018-editor`: git status per tab comes with `012` Part B. |
+| Open file tab | Status letter ("M") after the name | Shown | Resolved by `012-main-window-controls` (US3): the letter of the file's git status. |
 | Status bar | Branch and language server state | Sample values kept; only "Ln L, Col C" is real | Those parts belong to `004` and the LSP spec. |
 | Icons | Lucide-style SVG paths | VS Code's codicons and Material Icon Theme file and folder icons (`assets/icons/README.md`) | The user asked for VS Code and Material icons. |

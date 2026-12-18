@@ -222,7 +222,7 @@ The developer prefers fish, nushell or a shell with arguments.
 | Design | This spec | Why |
 |---|---|---|
 | Chips "claude" and "zsh" are sample names | Chips name each terminal's foreground program | Real terminals. |
-| "Same session as Chat, shown as the raw CLI" on the right of the bar | Not shown | Binding a terminal to a chat session is M6. |
+| "Same session as Chat, shown as the raw CLI" on the right of the bar | Shown | Resolved by `012-main-window-controls` (US1): the Terminal tab resumes the chat session in its agent's CLI. |
 | Prompt line "api agent/refund $" | The shell's own prompt | The prompt belongs to the user's shell configuration. |
 | No close mark on chips | A close mark on hover | Terminals must be closable; the design shows none. |
 | Prompt icons (Powerline, Nerd Font) | Drawn with an installed Nerd Font as fallback when the mono font lacks them | Prompts such as starship and powerlevel10k use them; without a fallback they show as empty boxes. |
