@@ -19,6 +19,16 @@
 //! ```sh
 //! cargo build -p coris_agent --features test-support --bin coris-fake-agent
 //! ```
+//!
+//! `lsp=<file>` turns the folder's language servers on with
+//! `coris-fake-lsp` serving `.rs` and `.toml` files, opens `<file>` with
+//! an error and a warning, and shows PROBLEMS; `lsp-menu=<file>` also opens
+//! the status bar's language server menu, and `lsp-settings` shows
+//! Settings › Language servers (`019`). Build the server first with
+//!
+//! ```sh
+//! cargo build -p coris_lsp --features test-support --bin coris-fake-lsp
+//! ```
 
 use std::path::Path;
 use std::sync::Arc;
@@ -31,6 +41,47 @@ use crate::widgets::Fonts;
 use crate::{
     RightTab, Shell, apply_theme, assets, editing, git_panel, searching, terminals, theme,
 };
+
+/// User settings for the `lsp` views: `folder` on, the built-in servers
+/// off and `coris-fake-lsp` declared for `.rs` and `.toml`, publishing an
+/// error and a warning for the file named `file`.
+fn lsp_settings(folder: &Path, file: &str, user_dir: &Path, settings: &Path) {
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("coris-fake-lsp")))
+        .filter(|p| p.exists())
+        .expect("build coris-fake-lsp first (see the module docs)");
+    let at = |line: u32, from: u32, to: u32| {
+        serde_json::json!({ "start": { "line": line, "character": from },
+                            "end": { "line": line, "character": to } })
+    };
+    let name = Path::new(file)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let script = serde_json::json!({
+        "diagnostics": { name: [
+            { "range": at(1, 4, 12), "severity": 1, "source": "rustc", "code": "E0308",
+              "message": "mismatched types: expected `u32`, found `&str`" },
+            { "range": at(3, 8, 14), "severity": 2, "source": "rustc",
+              "message": "unused variable: `refund`" }
+        ] }
+    });
+    let script_file = user_dir.join("lsp-script.json");
+    std::fs::write(&script_file, script.to_string()).expect("the shot's server script");
+    let root = folder.canonicalize().expect("the folder exists");
+    let value = serde_json::json!({ "lsp": {
+        "folders": { coris_settings::folder_key(&root): { "enabled": true } },
+        "servers": {
+            "rust-analyzer": { "enabled": false },
+            "taplo": { "enabled": false },
+            "fake": { "command": program.display().to_string(),
+                      "args": ["--script", script_file.display().to_string()],
+                      "extensions": ["rs", "toml"] }
+        }
+    } });
+    std::fs::write(settings, value.to_string()).expect("the shot's settings");
+}
 
 /// Opens `folder` in a 1440×900 off-screen window, shows `view` in the right
 /// sidebar and writes the frame to `out`. Must run on the main thread.
@@ -90,6 +141,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             ),
         )
         .expect("the shot's settings");
+    } else if matches!(view, "lsp" | "lsp-menu" | "lsp-settings") {
+        lsp_settings(folder, query, &user_dir, &settings);
     } else {
         let _ = std::fs::remove_file(&settings);
     }
@@ -405,6 +458,39 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         for _ in 0..3 {
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+    }
+    if matches!(view, "lsp" | "lsp-menu" | "lsp-settings") {
+        // The registry finds a file's folder by its real path.
+        let path = folder
+            .canonicalize()
+            .expect("the folder exists")
+            .join(query);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let root = shell.workspace.projects.first().map(|p| p.root.clone());
+                if let Some(root) = root {
+                    shell.state.set_trusted(&root, true).expect("trusted");
+                }
+                // The fake needs no login environment: start at once.
+                shell.set_lsp_launcher(coris_lsp::Launcher::Process, cx);
+                if view == "lsp-settings" {
+                    shell.open_lsp_settings(cx);
+                } else {
+                    shell.open_file(path, window, cx);
+                    shell.show_problems(cx);
+                }
+            })
+        })
+        .expect("the window is open");
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+        if view == "lsp-menu" {
+            cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_lsp_menu(cx)));
+            cx.run_until_parked();
         }
     }
     if view == "open" {

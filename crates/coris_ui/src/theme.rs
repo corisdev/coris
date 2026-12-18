@@ -73,6 +73,8 @@ pub const APPROVAL_BORDER: u32 = 0x7d6347;
 pub const ADDED_BACKGROUND: u32 = 0x2f3a33;
 /// Tinted rows: a removed line, or a line with an error.
 pub const REMOVED_BACKGROUND: u32 = 0x3d2f35;
+/// A line with an error: `DANGER` at 10% over `BACKGROUND` (`019` US2.1).
+pub const ERROR_LINE_BACKGROUND: u32 = 0x3a323a;
 /// Background of a search match, with `FOREGROUND_BRIGHT` text (`Search.dc.html`).
 pub const MATCH_HIGHLIGHT: u32 = 0x5c4a2a;
 
@@ -215,6 +217,20 @@ pub const TERMINAL_CURSOR_HEIGHT: f32 = 16.;
 pub const PATH_BAR_HEIGHT: f32 = 28.;
 pub const GUTTER_WIDTH: f32 = 34.;
 pub const PROBLEMS_HEADING_HEIGHT: f32 = 24.;
+/// A PROBLEMS row (`.r`), the "servers are off" line, its `.btn`, and how
+/// tall the list grows before it scrolls.
+pub const PROBLEMS_ROW_HEIGHT: f32 = 26.;
+pub const PROBLEMS_OFF_HEIGHT: f32 = 40.;
+pub const PROBLEMS_BUTTON_HEIGHT: f32 = 28.;
+pub const PROBLEMS_MAX_HEIGHT: f32 = 200.;
+/// Settings › Language servers (`019` US9): a folder row and its name and
+/// language columns, and a server row.
+pub const LSP_PAGE_FOLDER_ROW_HEIGHT: f32 = 44.;
+/// Wider than the design's 60 so real folder names fit; a longer one ends
+/// in an ellipsis.
+pub const LSP_PAGE_NAME_WIDTH: f32 = 220.;
+pub const LSP_PAGE_LANGUAGE_WIDTH: f32 = 90.;
+pub const LSP_PAGE_SERVER_ROW_HEIGHT: f32 = 40.;
 /// The right sidebar (`Main.dc.html` @ `fc62caf`): the view's title row, the
 /// icon bar at the bottom and one of its icon buttons.
 pub const SIDEBAR_TITLE_HEIGHT: f32 = 35.;

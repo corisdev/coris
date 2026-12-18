@@ -13,6 +13,7 @@ publish = false
 # Internal crates
 coris_agent = { path = "crates/coris_agent" }
 coris_git = { path = "crates/coris_git" }
+coris_lsp = { path = "crates/coris_lsp" }
 coris_project = { path = "crates/coris_project" }
 coris_settings = { path = "crates/coris_settings" }
 coris_terminal = { path = "crates/coris_terminal" }
@@ -67,6 +68,14 @@ notify-rust = "4.19"
 # Git: reads through libgit2, built in; writes and the network go through the
 # `git` CLI, so no network or TLS features.
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+
+# Language servers (`019`): the protocol types, only inside `coris_lsp` (and,
+# in `coris_ui`, only as the input types of gpui-component's editor hooks).
+# Same version as gpui-component's.
+lsp-types = "0.97"
+# Decompresses downloaded language servers (`.gz`), only inside
+# `coris_lsp::install` (already in the lock file through gpui).
+flate2 = "1"
 
 # Settings files: JSON with comments, read and edited key by key.
 jsonc-parser = { version = "0.34", features = ["cst", "serde"] }

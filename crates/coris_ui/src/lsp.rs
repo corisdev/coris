@@ -1,0 +1,2163 @@
+//! Language servers in the window (`specs/019-lsp`): one [`Registry`] per
+//! window, fed the folders' plans and the open buffers' text. The logic
+//! lives in `coris_lsp`; this module only forwards.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use coris_lsp::completion::{CompletionList, filter};
+use coris_lsp::defs::{ServerDef, languages};
+use coris_lsp::diagnostics::{Diagnostic, Severity};
+use coris_lsp::plan::{FolderPlan, FolderSwitch, plan};
+use coris_lsp::{HoverBlock, Location};
+use coris_lsp::{Launcher, LspEvent, Registry, ServerState};
+use futures::channel::mpsc::UnboundedReceiver;
+use futures::{FutureExt, StreamExt as _};
+use gpui_kit::base::input::{
+    CompletionProvider, DefinitionProvider, Diagnostic as ComponentDiagnostic, DiagnosticSeverity,
+    HoverProvider,
+};
+use gpui_kit::component::input::{InlayHintProvider, Position, Rope, RopeExt as _};
+use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity, Window};
+use lsp_types::{
+    Hover, HoverContents, InlayHint, InlayHintLabel, LocationLink, MarkupContent, MarkupKind,
+};
+
+use crate::Shell;
+use crate::editor::DocId;
+
+/// The palette commands per folder: id prefix and label.
+const LSP_COMMANDS: [(&str, &str); 3] = [
+    ("lsp.on", "turn on"),
+    ("lsp.off", "turn off"),
+    ("lsp.restart", "restart"),
+];
+const LSP_COMMAND_SEP: char = '\u{1f}';
+
+/// The window's language servers.
+pub(crate) struct LspModel {
+    pub(crate) registry: Registry,
+    /// The login environment is read: plans may start servers (R13).
+    ready: bool,
+    /// The plans computed before then, applied once it is.
+    waiting: Vec<FolderPlan>,
+    /// The paths whose text the registry holds.
+    open: BTreeSet<PathBuf>,
+    /// Each folder's files per server, from the last look (the servers a
+    /// folder would run, and its language).
+    pub(crate) languages: BTreeMap<PathBuf, BTreeMap<String, usize>>,
+    /// The diagnostics generation last pushed into each open path's tabs.
+    pushed: BTreeMap<PathBuf, u64>,
+    /// Each open path's symbols, for the path bar (US6), and the request
+    /// that refreshes them.
+    pub(crate) symbols: BTreeMap<PathBuf, Vec<coris_lsp::symbols::Symbol>>,
+    symbol_tasks: BTreeMap<PathBuf, Task<()>>,
+    /// The folder last switched on the Settings page, whose saved entry it
+    /// shows (US9 s6).
+    pub(crate) last_switched: Option<PathBuf>,
+    /// Logs shown in tabs: the server, its file and the text last written.
+    logs: Vec<(coris_lsp::ServerKey, PathBuf, String)>,
+}
+
+impl LspModel {
+    /// A model whose servers start through `launcher`, and its event pump.
+    pub(crate) fn new(launcher: Launcher, ready: bool, cx: &mut App) -> Entity<Self> {
+        let mut registry = Registry::new(Vec::new(), coris_workspace::user_data_dir(), launcher);
+        let events = registry
+            .take_events()
+            .expect("a new registry has its events");
+        let model = cx.new(|_| Self {
+            registry,
+            ready,
+            waiting: Vec::new(),
+            open: BTreeSet::new(),
+            languages: BTreeMap::new(),
+            logs: Vec::new(),
+            pushed: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            symbol_tasks: BTreeMap::new(),
+            last_switched: None,
+        });
+        pump(&model, events, cx);
+        model
+    }
+
+    /// The login environment arrived: servers may start now.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn set_env(&mut self, env: Vec<(std::ffi::OsString, std::ffi::OsString)>) {
+        self.registry.set_env(env);
+        self.ready = true;
+        for plan in std::mem::take(&mut self.waiting) {
+            self.registry.apply(plan);
+        }
+    }
+
+    fn apply(&mut self, plans: Vec<FolderPlan>) {
+        let roots: BTreeSet<PathBuf> = plans.iter().map(|p| p.folder.clone()).collect();
+        let gone: Vec<PathBuf> = self
+            .registry
+            .folders()
+            .filter(|f| !roots.contains(*f))
+            .map(Path::to_path_buf)
+            .collect();
+        for folder in gone {
+            self.registry.remove_folder(&folder);
+        }
+        if !self.ready {
+            self.waiting = plans;
+            return;
+        }
+        for plan in plans {
+            if self.registry.plan(&plan.folder) != Some(&plan) {
+                self.registry.apply(plan);
+            }
+        }
+    }
+
+    /// The plan of `folder`, applied or waiting.
+    pub(crate) fn plan(&self, folder: &Path) -> Option<&FolderPlan> {
+        self.registry
+            .plan(folder)
+            .or_else(|| self.waiting.iter().find(|p| p.folder == folder))
+    }
+
+    /// The servers `folder` runs or would run once on: enabled, with files
+    /// of theirs in the folder (or running); every enabled one until the
+    /// folder was looked at.
+    pub(crate) fn shown_servers(&self, folder: &Path) -> Vec<(ServerDef, ServerState)> {
+        let Some(plan) = self.plan(folder) else {
+            return Vec::new();
+        };
+        let langs = self.languages.get(folder);
+        plan.servers
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| {
+                let key = coris_lsp::ServerKey {
+                    project_root: folder.to_path_buf(),
+                    server: p.def.name.clone(),
+                };
+                (p.def.clone(), self.registry.state(&key))
+            })
+            .filter(|(def, state)| {
+                langs.is_none_or(|l| l.contains_key(&def.name)) || *state != ServerState::Off
+            })
+            .collect()
+    }
+
+    /// The language of the server with the most files in `folder`.
+    pub(crate) fn language(&self, folder: &Path) -> Option<String> {
+        let langs = self.languages.get(folder)?;
+        let (name, _) = langs.iter().max_by_key(|(_, n)| **n)?;
+        let plan = self.plan(folder)?;
+        Some(plan.server(name)?.def.language.clone())
+    }
+
+    /// Rewrites the log files shown in tabs whose server logged more; the
+    /// tab follows as any file changed on disk.
+    fn write_logs(&mut self) {
+        for (key, path, written) in &mut self.logs {
+            let text = self.registry.log(key).join("\n");
+            if text.is_empty() || *written == text {
+                continue;
+            }
+            if std::fs::write(&*path, &text).is_ok() {
+                *written = text;
+            }
+        }
+    }
+
+    /// Brings the registry to the open buffers: new paths opened, closed
+    /// ones closed, and each text sent if it changed.
+    fn sync(&mut self, texts: Vec<(PathBuf, String)>) {
+        let now: BTreeSet<PathBuf> = texts.iter().map(|(p, _)| p.clone()).collect();
+        for gone in self.open.difference(&now).cloned().collect::<Vec<_>>() {
+            self.registry.close(&gone);
+            self.open.remove(&gone);
+            self.pushed.remove(&gone);
+        }
+        for (path, text) in texts {
+            if self.open.insert(path.clone()) {
+                self.registry.open(&path, &text);
+            } else {
+                self.registry.sync(&path, &text);
+            }
+        }
+    }
+}
+
+/// The component's diagnostic for one of Coris's: positions in characters
+/// from the byte range over `text`.
+fn component_diagnostic(item: &Diagnostic, text: &str) -> ComponentDiagnostic {
+    let start = Position::new(item.line.saturating_sub(1), item.column.saturating_sub(1));
+    let end_offset = item.range.end.min(text.len());
+    let start_offset = item.range.start.min(end_offset);
+    let span = text.get(start_offset..end_offset).unwrap_or("");
+    let end = match span.rfind('\n') {
+        Some(at) => Position::new(
+            start.line + span.matches('\n').count() as u32,
+            span[at + 1..].chars().count() as u32,
+        ),
+        None => Position::new(start.line, start.character + span.chars().count() as u32),
+    };
+    let mut diagnostic = ComponentDiagnostic::new(start..end, item.message.clone()).with_severity(
+        match item.severity {
+            Severity::Error => DiagnosticSeverity::Error,
+            Severity::Warning => DiagnosticSeverity::Warning,
+            Severity::Information => DiagnosticSeverity::Info,
+            Severity::Hint => DiagnosticSeverity::Hint,
+        },
+    );
+    if let Some(source) = &item.source {
+        diagnostic = diagnostic.with_source(source.clone());
+    }
+    if let Some(code) = &item.code {
+        diagnostic = diagnostic.with_code(code.clone());
+    }
+    diagnostic
+}
+
+/// The longest end-of-line message, in characters, before "…".
+const HINT_CHARS: usize = 120;
+
+/// Each line's worst problem, after its end (US2.2): the message and the
+/// server's name.
+struct ProblemHints {
+    lsp: WeakEntity<LspModel>,
+    path: PathBuf,
+}
+
+impl InlayHintProvider for ProblemHints {
+    fn inlay_hints(
+        &self,
+        text: &Rope,
+        _: std::ops::Range<usize>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<gpui_kit::Result<Vec<InlayHint>>> {
+        let Some(lsp) = self.lsp.upgrade() else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let mut worst: BTreeMap<usize, Diagnostic> = BTreeMap::new();
+        for item in lsp.read(cx).registry.diagnostics(&self.path) {
+            let row = item.line.saturating_sub(1) as usize;
+            if worst.get(&row).is_none_or(|w| item.severity < w.severity) {
+                worst.insert(row, item);
+            }
+        }
+        let hints = worst
+            .into_iter()
+            .filter(|(row, _)| *row < text.lines_len())
+            .map(|(row, item)| {
+                let mut label: String = item.message.lines().next().unwrap_or("").to_owned();
+                if let Some(source) = &item.source {
+                    label = format!("{label}  {source}");
+                }
+                if label.chars().count() > HINT_CHARS {
+                    label = label.chars().take(HINT_CHARS).collect::<String>() + "\u{2026}";
+                }
+                InlayHint {
+                    position: text.offset_to_position(text.line_end_offset(row)),
+                    label: InlayHintLabel::String(label),
+                    kind: None,
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: Some(true),
+                    padding_right: None,
+                    data: None,
+                }
+            })
+            .collect();
+        Task::ready(Ok(hints))
+    }
+}
+
+/// The hover popover (US4): the diagnostics at the offset, in full, then
+/// the server's answer as markdown; nothing when both are empty.
+struct HoverDocs {
+    lsp: WeakEntity<LspModel>,
+    path: PathBuf,
+}
+
+impl HoverProvider for HoverDocs {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<gpui_kit::Result<Option<Hover>>> {
+        let Some(lsp) = self.lsp.upgrade() else {
+            return Task::ready(Ok(None));
+        };
+        let registry = &lsp.read(cx).registry;
+        let problems: Vec<String> = registry
+            .diagnostics(&self.path)
+            .into_iter()
+            .filter(|d| d.range.start <= offset && offset <= d.range.end)
+            .map(|d| match d.source {
+                Some(source) => format!("{} ({source})", d.message),
+                None => d.message,
+            })
+            .collect();
+        let request = registry.hover(&self.path, offset);
+        let language = self
+            .path
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let text = text.clone();
+        cx.background_spawn(async move {
+            let info = match request {
+                Some(request) => request.await.ok().flatten(),
+                None => None,
+            };
+            let mut parts = problems;
+            let mut range = None;
+            if let Some(info) = info {
+                range = info.range.map(|r| {
+                    lsp_types::Range::new(
+                        text.offset_to_position(r.start),
+                        text.offset_to_position(r.end),
+                    )
+                });
+                parts.extend(info.blocks.into_iter().map(|block| match block {
+                    HoverBlock::Markdown(text) => text,
+                    HoverBlock::Code {
+                        language: lang,
+                        text,
+                    } => {
+                        let lang = if lang.is_empty() { &language } else { &lang };
+                        format!("```{lang}\n{}\n```", text.trim_end())
+                    }
+                }));
+            }
+            if parts.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(Hover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: parts.join("\n\n---\n\n"),
+                }),
+                range,
+            }))
+        })
+    }
+}
+
+/// How long after the last edit the symbols are asked again (US6 s3).
+const SYMBOLS_DELAY: Duration = Duration::from_millis(500);
+
+/// The most items the menu gets after filtering.
+const COMPLETION_ITEMS: usize = 200;
+
+/// The completion menu (US8): one request per word start, narrowed here as
+/// the word grows, again only when the start moves or the list was
+/// incomplete (R2). Items go in as plain text over their range.
+struct Completions {
+    lsp: WeakEntity<LspModel>,
+    path: PathBuf,
+    cache: Rc<std::cell::RefCell<Option<(usize, CompletionList)>>>,
+}
+
+/// `list` narrowed to `query`, as the component's items: each replaces its
+/// range (or the word) up to `offset`.
+fn menu_items(
+    list: &CompletionList,
+    query: &str,
+    start: usize,
+    offset: usize,
+    text: &Rope,
+) -> Vec<lsp_types::CompletionItem> {
+    filter(&list.items, query)
+        .into_iter()
+        .take(COMPLETION_ITEMS)
+        .enumerate()
+        .map(|(ix, item)| {
+            let from = item.replace.as_ref().map_or(start, |r| r.start.min(start));
+            let range = lsp_types::Range::new(
+                text.offset_to_position(from),
+                text.offset_to_position(offset),
+            );
+            lsp_types::CompletionItem {
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                documentation: item.documentation.clone().map(|value| {
+                    lsp_types::Documentation::MarkupContent(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value,
+                    })
+                }),
+                text_edit: Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit {
+                    range,
+                    new_text: item.insert.clone(),
+                })),
+                sort_text: Some(format!("{ix:04}")),
+                filter_text: item.filter_text.clone(),
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+impl CompletionProvider for Completions {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: lsp_types::CompletionContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<gpui_kit::Result<lsp_types::CompletionResponse>> {
+        let empty = || Task::ready(Ok(lsp_types::CompletionResponse::Array(Vec::new())));
+        let Some(lsp) = self.lsp.upgrade() else {
+            return empty();
+        };
+        let value = text.to_string();
+        let start = word_at(&value, offset).start.min(offset);
+        let query = value[start..offset].to_owned();
+        if let Some((at, list)) = self.cache.borrow().as_ref()
+            && *at == start
+            && !list.incomplete
+        {
+            let items = menu_items(list, &query, start, offset, text);
+            return Task::ready(Ok(lsp_types::CompletionResponse::Array(items)));
+        }
+        // The edit that asked has not reached the servers yet.
+        let path = self.path.clone();
+        lsp.update(cx, |lsp, _| {
+            if lsp.open.contains(&path) {
+                lsp.registry.sync(&path, &value);
+            }
+        });
+        let registry = &lsp.read(cx).registry;
+        let trigger = value[..start]
+            .chars()
+            .next_back()
+            .map(String::from)
+            .filter(|c| query.is_empty() && registry.completion_triggers(&path).contains(c));
+        let Some(request) = registry.completion(&path, offset, trigger.as_deref()) else {
+            return empty();
+        };
+        let (cache, text) = (self.cache.clone(), text.clone());
+        cx.spawn(async move |_| {
+            let list = request.await.unwrap_or_default();
+            let items = menu_items(&list, &query, start, offset, &text);
+            *cache.borrow_mut() = Some((start, list));
+            Ok(lsp_types::CompletionResponse::Array(items))
+        })
+    }
+
+    fn is_completion_trigger(&self, _: usize, new_text: &str, cx: &mut App) -> bool {
+        let Some(lsp) = self.lsp.upgrade() else {
+            return false;
+        };
+        new_text
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            || lsp
+                .read(cx)
+                .registry
+                .completion_triggers(&self.path)
+                .iter()
+                .any(|t| t == new_text)
+    }
+}
+
+/// The word around `offset`: letters, digits and `_`.
+fn word_at(text: &str, offset: usize) -> std::ops::Range<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let offset = offset.min(text.len());
+    let start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_word(*c))
+        .last()
+        .map_or(offset, |(i, _)| i);
+    let end = text[offset..]
+        .char_indices()
+        .find(|(_, c)| !is_word(*c))
+        .map_or(text.len(), |(i, _)| offset + i);
+    start..end
+}
+
+/// A `file:` URI for the component's links; only `show_document` reads
+/// it, and it goes by the answer kept beside it.
+fn file_uri(path: &Path) -> Option<lsp_types::Uri> {
+    let path = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace(' ', "%20");
+    let path = if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    };
+    format!("file://{path}").parse().ok()
+}
+
+/// Cmd/Ctrl hover and click (US5 s2): the component underlines the word
+/// when there is an answer; the click goes through `show_document`, which
+/// reads the whole answer kept here.
+struct Definitions {
+    lsp: WeakEntity<LspModel>,
+    path: PathBuf,
+    last: Rc<std::cell::RefCell<(String, Vec<Location>)>>,
+}
+
+impl DefinitionProvider for Definitions {
+    fn definitions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<gpui_kit::Result<Vec<LocationLink>>> {
+        let Some(request) = self
+            .lsp
+            .upgrade()
+            .and_then(|lsp| lsp.read(cx).registry.definition(&self.path, offset))
+        else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let value = text.to_string();
+        let word = word_at(&value, offset);
+        let name = value[word.clone()].to_owned();
+        let origin = lsp_types::Range::new(
+            text.offset_to_position(word.start),
+            text.offset_to_position(word.end),
+        );
+        let last = self.last.clone();
+        cx.spawn(async move |_| {
+            let found = request.await.unwrap_or_default();
+            let links = found
+                .iter()
+                .filter_map(|l| {
+                    let uri = file_uri(&l.path)?;
+                    let at = Position::new(l.line.saturating_sub(1), l.column.saturating_sub(1));
+                    Some(LocationLink {
+                        origin_selection_range: Some(origin),
+                        target_uri: uri,
+                        target_range: lsp_types::Range::new(at, at),
+                        target_selection_range: lsp_types::Range::new(at, at),
+                    })
+                })
+                .collect();
+            *last.borrow_mut() = (name, found);
+            Ok(links)
+        })
+    }
+}
+
+/// Folds the servers' events into the model on the foreground, a batch per
+/// wake-up.
+fn pump(model: &Entity<LspModel>, mut events: UnboundedReceiver<LspEvent>, cx: &mut App) {
+    let model = model.downgrade();
+    cx.spawn(async move |cx| {
+        while let Some(first) = events.next().await {
+            let mut batch = vec![first];
+            while let Ok(event) = events.try_recv() {
+                batch.push(event);
+            }
+            let alive = model.update(cx, |model, cx| {
+                let mut redraw = false;
+                for event in batch {
+                    redraw |= model.registry.handle(event);
+                }
+                if redraw {
+                    model.write_logs();
+                    cx.notify();
+                }
+                redraw
+            });
+            match alive {
+                Err(_) => break,
+                // A burst of publishes rebuilds the views at most every
+                // 50 ms (US3): the rest wait and go in one batch.
+                Ok(true) => {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await
+                }
+                Ok(false) => {}
+            }
+        }
+    })
+    .detach();
+}
+
+impl Shell {
+    /// The window's model: real programs, started once the login
+    /// environment is read off the foreground.
+    pub(crate) fn init_lsp(cx: &mut Context<Self>) -> Entity<LspModel> {
+        let model = LspModel::new(Launcher::Process, false, cx);
+        cx.observe(&model, Self::lsp_changed).detach();
+        #[cfg(not(test))]
+        {
+            let task = cx
+                .background_executor()
+                .spawn(async { coris_terminal::login_environment().to_vec() });
+            let weak = model.downgrade();
+            cx.spawn(async move |_, cx| {
+                let env = task.await;
+                weak.update(cx, |model, cx| {
+                    model.set_env(env);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        model
+    }
+
+    /// Every available folder's plan from its settings and trust, after a
+    /// change to either or to the folders (FR-001, FR-026).
+    pub(crate) fn refresh_lsp(&mut self, cx: &mut Context<Self>) {
+        let plans: Vec<FolderPlan> = self
+            .workspace
+            .projects
+            .iter()
+            .filter(|p| p.available)
+            .map(|p| {
+                let settings = self.settings.resolve(Some(&p.root)).lsp;
+                let trusted = self.state.is_trusted(&p.root).unwrap_or(false);
+                plan(&p.root, &settings, trusted)
+            })
+            .collect();
+        self.lsp.update(cx, |lsp, cx| {
+            lsp.apply(plans);
+            cx.notify();
+        });
+        self.lsp_sync_docs(cx);
+    }
+
+    /// Looks again, off the foreground, at which servers each folder's
+    /// files need (the menu and the warning list them).
+    pub(crate) fn lsp_scan_languages(&mut self, cx: &mut Context<Self>) {
+        let folders: Vec<(PathBuf, Vec<ServerDef>)> = {
+            let lsp = self.lsp.read(cx);
+            self.workspace
+                .projects
+                .iter()
+                .filter(|p| p.available)
+                .filter_map(|p| {
+                    let defs = lsp.plan(&p.root)?.servers.iter().map(|s| s.def.clone());
+                    Some((p.root.clone(), defs.collect()))
+                })
+                .collect()
+        };
+        let task = cx.background_spawn(async move {
+            folders
+                .into_iter()
+                .map(|(root, defs)| {
+                    let langs = languages(&root, &defs);
+                    (root, langs)
+                })
+                .collect::<Vec<_>>()
+        });
+        let lsp = self.lsp.downgrade();
+        cx.spawn(async move |_, cx| {
+            let found = task.await;
+            lsp.update(cx, |lsp, cx| {
+                lsp.languages.extend(found);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The folder's switch, in one place for the menu, the PROBLEMS panel,
+    /// Settings and the palette (US1.2, FR-026): off turns the folder off
+    /// in the user's settings, never in the folder's own file; on turns it
+    /// on, after the warning and trusting the folder when it is not trusted.
+    pub(crate) fn set_lsp_enabled(
+        &mut self,
+        root: PathBuf,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trusted = self.state.is_trusted(&root).unwrap_or(false);
+        if !on || trusted {
+            let result = self.settings.write_lsp_switch(&root, None, on);
+            self.after_general_write(result, window, cx);
+            return;
+        }
+        let name = self
+            .workspace
+            .projects
+            .iter()
+            .find(|p| p.root == root)
+            .map_or_else(|| root.display().to_string(), |p| p.name.clone());
+        let programs: Vec<String> = self
+            .lsp
+            .read(cx)
+            .shown_servers(&root)
+            .iter()
+            .map(|(def, _)| def.command_line())
+            .collect();
+        let programs: Vec<SharedString> = if programs.is_empty() {
+            Vec::new()
+        } else {
+            vec![programs.join(", ").into()]
+        };
+        let shell = cx.entity().downgrade();
+        crate::dialog::trust_lsp(
+            &name,
+            programs,
+            Rc::new(move |window, cx| {
+                let root = root.clone();
+                shell
+                    .update(cx, |this, cx| {
+                        this.set_folder_trust(root.clone(), true, window, cx);
+                        if !this.settings.resolve(Some(&root)).lsp.is_folder_on(&root) {
+                            let result = this.settings.write_lsp_switch(&root, None, true);
+                            this.after_general_write(result, window, cx);
+                        }
+                    })
+                    .ok();
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// View Logs: the server's stderr and protocol log in a read-only tab
+    /// "<server> (<folder>) log", following new lines (US1.13).
+    pub(crate) fn open_lsp_log(
+        &mut self,
+        key: coris_lsp::ServerKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self
+            .workspace
+            .projects
+            .iter()
+            .find(|p| p.root == key.project_root)
+            .map_or_else(|| "folder".to_owned(), |p| p.name.clone());
+        let dir = std::env::temp_dir().join("coris-lsp-logs");
+        let path = dir.join(format!("{} ({folder}) log", key.server));
+        let text = self.lsp.read(cx).registry.log(&key).join("\n");
+        let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &text));
+        if let Err(e) = written {
+            crate::toast::show(
+                crate::toast::Toast::error(format!("Could not show the log: {e}")),
+                window,
+                cx,
+            );
+            return;
+        }
+        self.lsp.update(cx, |lsp, _| {
+            lsp.logs.retain(|(k, _, _)| *k != key);
+            lsp.logs.push((key, path.clone(), text));
+        });
+        self.open_file(path.clone(), window, cx);
+        let editors = self.editors.read(cx);
+        if let Some(state) = editors
+            .find(&path)
+            .and_then(|id| editors.doc(id))
+            .map(|d| d.state.clone())
+        {
+            state.update(cx, |state, cx| state.set_readonly(true, cx));
+        }
+    }
+
+    /// "Language Server Settings…": Settings at Language servers.
+    pub(crate) fn open_lsp_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+        self.settings_section = crate::settings_view::SettingsSection::LanguageServers;
+        cx.notify();
+    }
+
+    /// The palette's "Language servers: turn on / turn off / restart for
+    /// <folder>" per folder (US1.2, US1.9): id and title.
+    pub(crate) fn lsp_commands(&self) -> Vec<(String, String)> {
+        let mut commands = Vec::new();
+        for p in self.workspace.projects.iter().filter(|p| p.available) {
+            let root = p.root.to_string_lossy();
+            for (verb, label) in LSP_COMMANDS {
+                commands.push((
+                    format!("{verb}{LSP_COMMAND_SEP}{root}"),
+                    format!("Language servers: {label} for {}", p.name),
+                ));
+            }
+        }
+        commands
+    }
+
+    /// Runs a command of [`Self::lsp_commands`]; false for another id.
+    pub(crate) fn run_lsp_command(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((verb, root)) = id.split_once(LSP_COMMAND_SEP) else {
+            return false;
+        };
+        let root = PathBuf::from(root);
+        match verb {
+            "lsp.on" => self.set_lsp_enabled(root, true, window, cx),
+            "lsp.off" => self.set_lsp_enabled(root, false, window, cx),
+            "lsp.restart" => self.lsp.update(cx, |lsp, cx| {
+                lsp.registry.restart_folder(&root);
+                cx.notify();
+            }),
+            _ => return false,
+        }
+        true
+    }
+
+    /// F8 / Shift F8: the cursor to the start of the next or previous
+    /// problem of the active file, wrapping at the ends (US2.3).
+    pub(crate) fn go_to_problem(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.active_doc() else { return };
+        let Some((path, state)) = self
+            .editors
+            .read(cx)
+            .doc(id)
+            .map(|d| (d.path.clone(), d.state.clone()))
+        else {
+            return;
+        };
+        let mut starts: Vec<(u32, u32)> = self
+            .lsp
+            .read(cx)
+            .registry
+            .diagnostics(&path)
+            .iter()
+            .map(|d| (d.line.saturating_sub(1), d.column.saturating_sub(1)))
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let cursor = state.read(cx).cursor_position();
+        let at = (cursor.line, cursor.character);
+        let target = if forward {
+            starts.iter().find(|s| **s > at).or(starts.first())
+        } else {
+            starts.iter().rev().find(|s| **s < at).or(starts.last())
+        };
+        if let Some(&(line, character)) = target {
+            state.update(cx, |state, cx| {
+                state.set_cursor_position(Position::new(line, character), window, cx)
+            });
+        }
+    }
+
+    /// F12 (`references` false) and Shift F12 at the cursor of the
+    /// active file (US5 s1, s3, s4, s7).
+    pub(crate) fn lsp_go_to(
+        &mut self,
+        references: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.active_doc() else { return };
+        let Some((path, state)) = self
+            .editors
+            .read(cx)
+            .doc(id)
+            .map(|d| (d.path.clone(), d.state.clone()))
+        else {
+            return;
+        };
+        let (text, offset) = {
+            let state = state.read(cx);
+            (state.value().to_string(), state.cursor())
+        };
+        let name = text[word_at(&text, offset)].to_owned();
+        let registry = &self.lsp.read(cx).registry;
+        let request = if references {
+            registry.references(&path, offset).map(FutureExt::boxed)
+        } else {
+            registry.definition(&path, offset).map(FutureExt::boxed)
+        };
+        let Some(request) = request else {
+            self.lsp_show_locations(&path, &name, references, Vec::new(), window, cx);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let found = request.await.unwrap_or_default();
+            this.update_in(cx, |this, window, cx| {
+                this.lsp_show_locations(&path, &name, references, found, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// One definition opens; several, or references, list in the Search
+    /// tab; none says so (US5 s1, s3, s4, s7).
+    pub(crate) fn lsp_show_locations(
+        &mut self,
+        from: &Path,
+        name: &str,
+        references: bool,
+        found: Vec<Location>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if found.is_empty() {
+            let text = if references {
+                format!("No references found for {name}")
+            } else {
+                format!("No definition found for {name}")
+            };
+            crate::toast::show(crate::toast::Toast::note(text), window, cx);
+            return;
+        }
+        if !references && found.len() == 1 {
+            self.open_location(from, &found[0], window, cx);
+            return;
+        }
+        let title = if references {
+            format!("References to {name}")
+        } else {
+            format!("Definitions of {name}")
+        };
+        let query = coris_project::search::Query {
+            text: name.to_owned(),
+            match_case: true,
+            whole_word: true,
+            regex: false,
+        };
+        let Ok(matcher) = query.matcher() else { return };
+        let registry = &self.lsp.read(cx).registry;
+        let places = found
+            .into_iter()
+            .map(|l| {
+                let root = registry
+                    .folder_of(&l.path)
+                    .filter(|r| l.path.starts_with(r))
+                    .map(Path::to_path_buf)
+                    .or_else(|| l.path.parent().map(Path::to_path_buf))
+                    .unwrap_or_default();
+                let folder = crate::tasks_panel::folder_name(self, &root);
+                let rel = l.path.strip_prefix(&root).unwrap_or(&l.path).to_path_buf();
+                let line = coris_project::search::LineMatch {
+                    line: l.line.saturating_sub(1),
+                    column: l.column.saturating_sub(1),
+                    ranges: matcher.ranges(&l.text),
+                    text: l.text,
+                };
+                (folder, root, rel, line)
+            })
+            .collect();
+        self.show_right(crate::RightTab::Search, cx);
+        self.search.update(cx, |search, cx| {
+            search.show_references(title, matcher, places, cx)
+        });
+    }
+
+    /// Opens a definition with the cursor on it, read only outside every
+    /// folder, and records the jump (US5 s1, s5, s6).
+    pub(crate) fn open_location(
+        &mut self,
+        from: &Path,
+        place: &Location,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.nav_sync(cx);
+        if place.read_only {
+            let folder = self
+                .lsp
+                .read(cx)
+                .registry
+                .folder_of(from)
+                .map(Path::to_path_buf);
+            if let Some(folder) = folder {
+                self.lsp
+                    .update(cx, |lsp, _| lsp.registry.adopt(&place.path, &folder));
+            }
+        }
+        self.open_file(place.path.clone(), window, cx);
+        let Some(id) = self.active_doc().filter(|id| {
+            self.editors
+                .read(cx)
+                .doc(*id)
+                .is_some_and(|d| d.path == place.path)
+        }) else {
+            return;
+        };
+        if place.read_only {
+            self.editors
+                .update(cx, |editors, cx| editors.set_read_only(id, cx));
+        }
+        if let Some(state) = self.editors.read(cx).doc(id).map(|d| d.state.clone()) {
+            let at = Position::new(place.line.saturating_sub(1), place.column.saturating_sub(1));
+            state.update(cx, |state, cx| {
+                state.set_cursor_position(at, window, cx);
+                state.focus(window, cx);
+            });
+        }
+        self.record_place(cx);
+    }
+
+    /// The folder the problems are counted and listed for: the active
+    /// file's, else the first (US2.5, US3).
+    pub(crate) fn problems_folder(&self, cx: &App) -> Option<PathBuf> {
+        let active = self
+            .active_doc()
+            .and_then(|id| self.editors.read(cx).doc(id).map(|d| d.path.clone()));
+        let lsp = self.lsp.read(cx);
+        active
+            .and_then(|p| lsp.registry.folder_of(&p).map(Path::to_path_buf))
+            .or_else(|| {
+                self.workspace
+                    .projects
+                    .iter()
+                    .find(|p| p.available)
+                    .map(|p| p.root.clone())
+            })
+    }
+
+    /// Errors and warnings in [`Self::problems_folder`].
+    pub(crate) fn lsp_problem_counts(&self, cx: &App) -> (usize, usize) {
+        self.problems_folder(cx)
+            .map_or((0, 0), |f| self.lsp.read(cx).registry.counts(&f))
+    }
+
+    /// Whether `root`'s servers are on (its switch), whatever runs now.
+    pub(crate) fn lsp_folder_on(&self, root: &Path, cx: &App) -> bool {
+        self.lsp
+            .read(cx)
+            .plan(root)
+            .is_some_and(|p| p.state == FolderSwitch::On)
+    }
+
+    /// Tabs opened, closed or reloaded: every text buffer's path and text.
+    pub(crate) fn lsp_sync_docs(&mut self, cx: &mut Context<Self>) {
+        let mut texts: Vec<(PathBuf, String)> = Vec::new();
+        for doc in self.editors.read(cx).docs() {
+            if doc.picture.as_ref().is_some_and(|p| p.kind.is_raster())
+                || texts.iter().any(|(p, _)| *p == doc.path)
+            {
+                continue;
+            }
+            texts.push((doc.path.clone(), doc.state.read(cx).value().to_string()));
+        }
+        self.lsp.update(cx, |lsp, _| lsp.sync(texts));
+        let model = self.lsp.downgrade();
+        let docs: Vec<_> = (self.editors.read(cx).docs().iter())
+            .map(|d| (d.path.clone(), d.state.clone()))
+            .collect();
+        let shell = cx.entity().downgrade();
+        for (path, state) in docs {
+            let model = model.clone();
+            let shell = shell.clone();
+            state.update(cx, |state, _| {
+                let lsp = state.lsp_mut();
+                if lsp.hover_provider.is_some() {
+                    return;
+                }
+                lsp.hover_provider = Some(Rc::new(HoverDocs {
+                    lsp: model.clone(),
+                    path: path.clone(),
+                }));
+                lsp.completion_provider = Some(Rc::new(Completions {
+                    lsp: model.clone(),
+                    path: path.clone(),
+                    cache: Rc::default(),
+                }));
+                let last = Rc::new(std::cell::RefCell::new((String::new(), Vec::new())));
+                lsp.definition_provider = Some(Rc::new(Definitions {
+                    lsp: model,
+                    path: path.clone(),
+                    last: last.clone(),
+                }));
+                lsp.show_document = Some(Rc::new(move |_, window, cx| {
+                    let (name, found) = last.borrow().clone();
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell.lsp_show_locations(&path, &name, false, found, window, cx)
+                        })
+                        .is_ok()
+                }));
+            });
+        }
+    }
+
+    /// The text of `id` changed: its path's new text.
+    pub(crate) fn lsp_edited(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some((path, text)) = self
+            .editors
+            .read(cx)
+            .doc(id)
+            .map(|d| (d.path.clone(), d.state.read(cx).value().to_string()))
+        else {
+            return;
+        };
+        let open = self.lsp.update(cx, |lsp, _| {
+            let open = lsp.open.contains(&path);
+            if open {
+                lsp.registry.sync(&path, &text);
+            }
+            open
+        });
+        // The component dropped them on the edit; back, moved with the text.
+        if open {
+            self.lsp_fetch_symbols(path.clone(), SYMBOLS_DELAY, cx);
+            self.lsp_push_diagnostics(&path, cx);
+        }
+    }
+
+    /// The servers reported: the tabs of each path whose diagnostics
+    /// changed get them.
+    fn lsp_changed(&mut self, _: Entity<LspModel>, cx: &mut Context<Self>) {
+        let changed: Vec<PathBuf> = {
+            let lsp = self.lsp.read(cx);
+            lsp.open
+                .iter()
+                .filter(|p| lsp.pushed.get(*p) != Some(&lsp.registry.diagnostics_generation(p)))
+                .cloned()
+                .collect()
+        };
+        for path in changed {
+            self.lsp_push_diagnostics(&path, cx);
+        }
+        // A server became ready for a file: its symbols.
+        let unasked: Vec<PathBuf> = {
+            let lsp = self.lsp.read(cx);
+            lsp.open
+                .iter()
+                .filter(|p| !lsp.symbol_tasks.contains_key(*p) && lsp.registry.has_server(p))
+                .cloned()
+                .collect()
+        };
+        for path in unasked {
+            self.lsp_fetch_symbols(path, Duration::ZERO, cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks for `path`'s symbols after `delay`; a newer ask replaces it.
+    fn lsp_fetch_symbols(&mut self, path: PathBuf, delay: Duration, cx: &mut Context<Self>) {
+        let key = path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let Ok(Some(request)) = this.update(cx, |this, cx| {
+                this.lsp.read(cx).registry.document_symbols(&path)
+            }) else {
+                return;
+            };
+            let Ok(found) = request.await else { return };
+            this.update(cx, |this, cx| {
+                this.lsp
+                    .update(cx, |lsp, _| lsp.symbols.insert(path, found));
+                cx.notify();
+            })
+            .ok();
+        });
+        self.lsp
+            .update(cx, |lsp, _| lsp.symbol_tasks.insert(key, task));
+    }
+
+    /// The symbols around the cursor of `id`, outermost first, with where
+    /// each starts (US6); none when no server serves the file.
+    pub(crate) fn symbol_chain(&self, id: DocId, cx: &App) -> Vec<(String, usize)> {
+        let Some(doc) = self.editors.read(cx).doc(id) else {
+            return Vec::new();
+        };
+        let lsp = self.lsp.read(cx);
+        if !lsp.registry.has_server(&doc.path) {
+            return Vec::new();
+        }
+        let Some(symbols) = lsp.symbols.get(&doc.path) else {
+            return Vec::new();
+        };
+        let offset = doc.state.read(cx).cursor();
+        coris_lsp::symbols::symbol_chain(symbols, offset)
+            .into_iter()
+            .map(|s| (s.name.clone(), s.selection.start))
+            .collect()
+    }
+
+    /// The active file's symbols for the palette's `@` and SYMBOLS group,
+    /// or why there are none (US10 s1, s3, s4).
+    pub(crate) fn lsp_palette_symbols(
+        &self,
+        cx: &App,
+    ) -> (Vec<crate::palette::PaletteSymbol>, Option<String>) {
+        let Some(doc) = self
+            .active_doc()
+            .and_then(|id| self.editors.read(cx).doc(id))
+        else {
+            return (Vec::new(), None);
+        };
+        let lsp = self.lsp.read(cx);
+        if !lsp.registry.has_server(&doc.path) {
+            let folder = lsp
+                .registry
+                .folder_of(&doc.path)
+                .map(Path::to_path_buf)
+                .or_else(|| self.problems_folder(cx));
+            let off = folder.map(|f| {
+                format!(
+                    "Language servers are off for {}",
+                    crate::tasks_panel::folder_name(self, &f)
+                )
+            });
+            return (Vec::new(), off);
+        }
+        let Some(symbols) = lsp.symbols.get(&doc.path) else {
+            return (Vec::new(), None);
+        };
+        let text = doc.state.read(cx).value();
+        let found = coris_lsp::symbols::flatten(symbols)
+            .into_iter()
+            .map(|s| crate::palette::PaletteSymbol {
+                kind: s.kind.clone(),
+                name: s.name.clone(),
+                path: doc.path.clone(),
+                line: text
+                    .get(..s.selection.start)
+                    .map_or(0, |t| t.matches('\n').count()) as u32
+                    + 1,
+            })
+            .collect();
+        (found, None)
+    }
+
+    /// A path bar symbol was clicked: the cursor goes to it (US6 s4).
+    pub(crate) fn go_to_symbol_at(
+        &mut self,
+        id: DocId,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.editors.read(cx).doc(id).map(|d| d.state.clone()) else {
+            return;
+        };
+        state.update(cx, |state, cx| {
+            let at = state.text().offset_to_position(offset);
+            state.set_cursor_position(at, window, cx);
+            state.focus(window, cx);
+        });
+    }
+
+    /// Puts the registry's diagnostics of `path` into its tabs: underlines,
+    /// row marks, and the end-of-line message through the inlay hints.
+    pub(crate) fn lsp_push_diagnostics(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let (items, generation) = {
+            let lsp = self.lsp.read(cx);
+            (
+                lsp.registry.diagnostics(path),
+                lsp.registry.diagnostics_generation(path),
+            )
+        };
+        self.lsp.update(cx, |lsp, _| {
+            lsp.pushed.insert(path.to_path_buf(), generation);
+        });
+        let mut rows: BTreeMap<usize, Severity> = BTreeMap::new();
+        for item in &items {
+            let row = item.line.saturating_sub(1) as usize;
+            let worst = rows.entry(row).or_insert(item.severity);
+            if item.severity < *worst {
+                *worst = item.severity;
+            }
+        }
+        let rows: Vec<(usize, Severity)> = rows.into_iter().collect();
+        let model = self.lsp.downgrade();
+        for id in self.editors.read(cx).docs_of(path) {
+            let Some(state) = self.editors.read(cx).doc(id).map(|d| d.state.clone()) else {
+                continue;
+            };
+            state.update(cx, |state, cx| {
+                let text = state.value().to_string();
+                if let Some(set) = state.diagnostics_mut() {
+                    set.clear();
+                    set.extend(items.iter().map(|d| component_diagnostic(d, &text)));
+                }
+                let lsp = state.lsp_mut();
+                if lsp.inlay_hint_provider.is_none() {
+                    lsp.inlay_hint_provider = Some(Rc::new(ProblemHints {
+                        lsp: model.clone(),
+                        path: path.to_path_buf(),
+                    }));
+                }
+                state.refresh(cx);
+            });
+            self.editors.update(cx, |editors, cx| {
+                editors.set_problem_rows(id, rows.clone(), cx)
+            });
+        }
+    }
+
+    pub(crate) fn lsp_saved(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let Some(path) = self.editors.read(cx).doc(id).map(|d| d.path.clone()) else {
+            return;
+        };
+        self.lsp_edited(id, cx);
+        self.lsp.update(cx, |lsp, _| lsp.registry.save(&path));
+    }
+
+    /// Files in `dir` changed on disk; the servers hear of those not open.
+    pub(crate) fn lsp_dir_changed(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let lsp = self.lsp.read(cx);
+        if lsp.registry.running() == 0 || lsp.registry.folder_of(dir).is_none() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.path())
+            .take(500)
+            .collect();
+        self.lsp
+            .update(cx, |lsp, _| lsp.registry.files_changed(&files));
+    }
+}
+
+#[cfg(any(test, feature = "visual-test"))]
+impl Shell {
+    /// Servers from `launcher` (the fake), started at once.
+    pub(crate) fn set_lsp_launcher(&mut self, launcher: Launcher, cx: &mut Context<Self>) {
+        self.lsp = LspModel::new(launcher, true, cx);
+        cx.observe(&self.lsp, Self::lsp_changed).detach();
+        self.refresh_lsp(cx);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use coris_lsp::testing::Script;
+    use coris_project::FsEvent;
+    use gpui_kit::{TestAppContext, Window};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::files::tests::{Opened, open_proj, write};
+    use crate::git_panel::tests::with;
+
+    /// Stands for the test folder's path in `lsp.folders` until
+    /// [`with_proj`] puts the real one in.
+    pub(crate) const PROJ: &str = "<proj>";
+
+    /// User settings turning the test folder on, with only the declared
+    /// `fake` server, for `.txt` files.
+    pub(crate) fn settings_on() -> Value {
+        json!({ "lsp": { "folders": { "<proj>": { "enabled": true } }, "servers": {
+            "rust-analyzer": { "enabled": false },
+            "taplo": { "enabled": false },
+            "fake": { "command": "fake", "extensions": ["txt"] }
+        } } })
+    }
+
+    /// `text` with [`PROJ`] replaced by `proj`'s key.
+    pub(crate) fn with_proj(text: &str, proj: &Path) -> String {
+        // The workspace keeps folders by their real path.
+        let proj = std::fs::canonicalize(proj).unwrap_or_else(|_| proj.to_path_buf());
+        let key = serde_json::to_string(&coris_settings::folder_key(&proj)).unwrap();
+        text.replace(&format!("\"{PROJ}\""), &key)
+    }
+
+    /// The user's settings file of `o`.
+    pub(crate) fn user_text(o: &Opened) -> String {
+        let file = o
+            .proj()
+            .parent()
+            .unwrap()
+            .join("user")
+            .join("settings.json");
+        std::fs::read_to_string(file).unwrap_or_default()
+    }
+
+    /// The test folder's master switch as written in the user's settings.
+    pub(crate) fn written_switch(o: &Opened) -> Option<bool> {
+        let user: Value = serde_json::from_str(&user_text(o)).ok()?;
+        user["lsp"]["folders"][coris_settings::folder_key(&o.proj())]["enabled"].as_bool()
+    }
+
+    /// `proj` with `a.txt`, the user settings `user` and trusted or not;
+    /// servers are the fake running `script`.
+    pub(crate) fn open_lsp(
+        cx: &mut TestAppContext,
+        user: Value,
+        trusted: bool,
+        script: &Script,
+    ) -> Opened {
+        let o = open_proj(cx, |proj| {
+            write(proj, "a.txt", "hello\n");
+            write(proj, "b.txt", "other\n");
+            write(
+                &proj.parent().unwrap().join("user"),
+                "settings.json",
+                &with_proj(&user.to_string(), proj),
+            );
+        });
+        let given = script.clone();
+        let root = o.proj();
+        act(cx, &o, move |shell, _, cx| {
+            if trusted {
+                shell.state.set_trusted(&root, true).unwrap();
+            }
+            shell.set_lsp_launcher(Launcher::Fake(Arc::new(move |_| given.clone())), cx);
+        });
+        o
+    }
+
+    pub(crate) fn act<R>(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
+    ) -> R {
+        let shell = o.shell.clone();
+        let out = cx
+            .update_window(o.window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| f(shell, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        out
+    }
+
+    /// Runs the window until `done` holds, for up to 3 s: the servers are
+    /// threads outside the test's executor.
+    pub(crate) fn wait(
+        cx: &mut TestAppContext,
+        what: &str,
+        mut done: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            // Past the 50 ms the pump waits after a redraw.
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub(crate) fn received(
+        cx: &mut TestAppContext,
+        script: &Script,
+        method: &str,
+        count: usize,
+    ) -> Vec<Value> {
+        let recorder = script.recorder.clone();
+        wait(cx, method, |_| recorder.with(method).len() >= count);
+        recorder.with(method)
+    }
+
+    fn open(cx: &mut TestAppContext, o: &Opened, rel: &str) -> DocId {
+        let path = o.proj().join(rel);
+        act(cx, o, |s, w, cx| {
+            s.open_file(path.clone(), w, cx);
+            s.editors.read(cx).find(&path).unwrap()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn buffers_reach_the_server_as_typed_saved_reloaded_and_closed(cx: &mut TestAppContext) {
+        let script = Script::default();
+        let o = open_lsp(cx, settings_on(), true, &script);
+        let id = open(cx, &o, "a.txt");
+        let opened = received(cx, &script, "textDocument/didOpen", 1);
+        assert_eq!(opened[0]["params"]["textDocument"]["text"], "hello\n");
+
+        // Typing sends the changed span only.
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| s.insert("Hi ", window, cx))
+        })
+        .unwrap();
+        let changes = received(cx, &script, "textDocument/didChange", 1);
+        let change = &changes[0]["params"]["contentChanges"][0];
+        assert_eq!(change["text"], "Hi ");
+        assert_eq!(
+            change["range"]["start"],
+            json!({ "line": 0, "character": 0 })
+        );
+
+        act(cx, &o, |s, _, cx| s.save_active(cx));
+        received(cx, &script, "textDocument/didSave", 1);
+
+        // Changed on disk and reloaded: the new text is sent.
+        write(&o.proj(), "a.txt", "reloaded\n");
+        crate::tests::deliver(cx, o.window, &o.shell, FsEvent::DirChanged(o.proj()));
+        let changes = received(cx, &script, "textDocument/didChange", 2);
+        assert!(
+            changes[1]["params"]["contentChanges"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("reloaded")
+        );
+
+        act(cx, &o, |s, _, cx| s.close_doc(id, cx));
+        received(cx, &script, "textDocument/didClose", 1);
+    }
+
+    fn diagnostic(line: u32, start: u32, end: u32, severity: u8, message: &str) -> Value {
+        json!({
+            "range": { "start": { "line": line, "character": start },
+                       "end": { "line": line, "character": end } },
+            "severity": severity, "message": message, "source": "fake"
+        })
+    }
+
+    fn underlines(cx: &mut TestAppContext, o: &Opened, id: DocId) -> Vec<std::ops::Range<usize>> {
+        cx.update(|cx| {
+            let state = o
+                .shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone();
+            let state = state.read(cx);
+            state
+                .diagnostics()
+                .map(|set| set.range(0..usize::MAX).map(|e| e.range.clone()).collect())
+                .unwrap_or_default()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn problems_show_in_the_text_follow_edits_and_take_f8(cx: &mut TestAppContext) {
+        // Answers on open and save only, so edits are moved by Coris.
+        let script = Script {
+            hang: vec!["textDocument/didChange".into()],
+            ..Default::default()
+        }
+        .publish(
+            "c.txt",
+            json!([
+                diagnostic(0, 0, 5, 1, "bad hello"),
+                diagnostic(1, 0, 5, 2, "meh")
+            ]),
+        );
+        let o = open_lsp(cx, settings_on(), true, &script);
+        write(&o.proj(), "c.txt", "hello\nworld\n");
+        let id = open(cx, &o, "c.txt");
+        wait(cx, "underlines", |cx| underlines(cx, &o, id).len() == 2);
+        assert_eq!(underlines(cx, &o, id), [0..5, 6..11]);
+        let rows = cx.update(|cx| o.shell.read(cx).editors.read(cx).problem_rows(id));
+        assert_eq!(rows, [(0, Severity::Error), (1, Severity::Warning)]);
+        assert_eq!(
+            crate::git_panel::tests::label(cx, o.window, "status-problems"),
+            "1 error, 1 warning"
+        );
+
+        // Typing before them moves them with the text.
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| s.insert("Hi ", window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(underlines(cx, &o, id), [3..8, 9..14]);
+
+        // F8 from the cursor (after "Hi ") goes to the next one, then wraps.
+        let cursor = |cx: &mut TestAppContext| cx.update(|cx| state.read(cx).cursor_position());
+        act(cx, &o, |s, w, cx| s.go_to_problem(true, w, cx));
+        assert_eq!(cursor(cx), Position::new(1, 0));
+        act(cx, &o, |s, w, cx| s.go_to_problem(true, w, cx));
+        assert_eq!(cursor(cx), Position::new(0, 3));
+        act(cx, &o, |s, w, cx| s.go_to_problem(false, w, cx));
+        assert_eq!(cursor(cx), Position::new(1, 0));
+
+        // A new publish (on save) replaces them.
+        act(cx, &o, |s, _, cx| s.save_active(cx));
+        wait(cx, "republished", |cx| {
+            underlines(cx, &o, id) == [0..5, 9..14]
+        });
+    }
+
+    /// The hover popover's markdown for `id` at the cursor, once settled.
+    fn hover_at(cx: &mut TestAppContext, o: &Opened, id: DocId, at: Position) -> Option<String> {
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| {
+                s.set_cursor_position(at, window, cx);
+                s.show_hover(window, cx);
+            })
+        })
+        .unwrap();
+        // The answer comes from the server's thread.
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        cx.update(|cx| {
+            state
+                .read(cx)
+                .hover_popover()
+                .map(|p| match &p.hover.contents {
+                    lsp_types::HoverContents::Markup(m) => m.value.clone(),
+                    other => format!("{other:?}"),
+                })
+        })
+    }
+
+    #[gpui_kit::test]
+    fn hover_shows_problems_first_then_the_answer_and_nothing_when_empty(cx: &mut TestAppContext) {
+        let script = Script::default()
+            .reply(
+                "textDocument/hover",
+                json!({ "contents": [{ "language": "", "value": "fn hello()" }, "Says hi."] }),
+            )
+            .publish("c.txt", json!([diagnostic(0, 0, 5, 1, "bad hello")]));
+        let o = open_lsp(cx, settings_on(), true, &script);
+        write(&o.proj(), "c.txt", "hello\nworld\n");
+        let id = open(cx, &o, "c.txt");
+        wait(cx, "underlines", |cx| underlines(cx, &o, id).len() == 1);
+
+        let shown = hover_at(cx, &o, id, Position::new(0, 2)).expect("a popover");
+        assert_eq!(
+            shown,
+            "bad hello (fake)\n\n---\n\n```txt\nfn hello()\n```\n\n---\n\nSays hi."
+        );
+        // Away from the problem, the answer alone.
+        let shown = hover_at(cx, &o, id, Position::new(1, 2)).expect("a popover");
+        assert!(shown.starts_with("```txt"), "{shown}");
+    }
+
+    #[gpui_kit::test]
+    fn no_answer_and_no_problem_shows_no_popover(cx: &mut TestAppContext) {
+        let script = Script::default();
+        let o = open_lsp(cx, settings_on(), true, &script);
+        let id = open(cx, &o, "a.txt");
+        received(cx, &script, "textDocument/didOpen", 1);
+        assert_eq!(hover_at(cx, &o, id, Position::new(0, 1)), None);
+        assert_eq!(received(cx, &script, "textDocument/hover", 1).len(), 1);
+    }
+
+    /// The servers of `o` run `script` from now on (before any starts),
+    /// for scripts that name the folder's paths.
+    fn relaunch(cx: &mut TestAppContext, o: &Opened, script: &Script) {
+        let given = script.clone();
+        act(cx, o, move |shell, _, cx| {
+            shell.set_lsp_launcher(Launcher::Fake(Arc::new(move |_| given.clone())), cx)
+        });
+    }
+
+    fn place(path: &Path, line: u32, start: u32, end: u32) -> Value {
+        json!({ "uri": format!("file://{}", path.display()),
+                "range": { "start": { "line": line, "character": start },
+                           "end": { "line": line, "character": end } } })
+    }
+
+    /// The active file's name and cursor.
+    fn here(cx: &mut TestAppContext, o: &Opened) -> (String, Position) {
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let doc = shell
+                .editors
+                .read(cx)
+                .doc(shell.active_doc().unwrap())
+                .unwrap();
+            let name = doc.path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, doc.state.read(cx).cursor_position())
+        })
+    }
+
+    /// Opens `rel` with the cursor at `at` and waits for its server.
+    fn open_at(cx: &mut TestAppContext, o: &Opened, script: &Script, rel: &str, at: Position) {
+        let id = open(cx, o, rel);
+        received(cx, script, "textDocument/didOpen", 1);
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        with(cx, o.window, |window, cx| {
+            state.update(cx, |s, cx| s.set_cursor_position(at, window, cx))
+        });
+    }
+
+    fn go(cx: &mut TestAppContext, o: &Opened, references: bool) {
+        act(cx, o, |s, w, cx| s.lsp_go_to(references, w, cx));
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn f12_opens_the_definition_and_go_back_returns(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let b = o.proj().join("b.txt");
+        let script =
+            Script::default().reply("textDocument/definition", json!([place(&b, 0, 1, 4)]));
+        relaunch(cx, &o, &script);
+        open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
+        go(cx, &o, false);
+        assert_eq!(here(cx, &o), ("b.txt".into(), Position::new(0, 1)));
+        act(cx, &o, |s, w, cx| s.go_back(w, cx));
+        assert_eq!(here(cx, &o).0, "a.txt");
+    }
+
+    #[gpui_kit::test]
+    fn cmd_click_goes_through_the_component_to_the_definition(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let b = o.proj().join("b.txt");
+        let script =
+            Script::default().reply("textDocument/definition", json!([place(&b, 0, 1, 4)]));
+        relaunch(cx, &o, &script);
+        open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
+        let state = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            shell
+                .editors
+                .read(cx)
+                .doc(shell.active_doc().unwrap())
+                .unwrap()
+                .state
+                .clone()
+        });
+        // What the component does on a Cmd/Ctrl hover, then the click.
+        let task = cx
+            .update_window(o.window.into(), |_, window, cx| {
+                let (provider, text) = state.update(cx, |s, _| {
+                    (
+                        s.lsp_mut().definition_provider.clone().unwrap(),
+                        s.text().clone(),
+                    )
+                });
+                provider.definitions(&text, 2, window, cx)
+            })
+            .unwrap();
+        let mut task = task;
+        let links = loop {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+            if let Some(result) = futures::FutureExt::now_or_never(&mut task) {
+                break result.unwrap();
+            }
+        };
+        assert_eq!(links.len(), 1);
+        let underline = links[0].origin_selection_range.unwrap();
+        assert_eq!((underline.start.character, underline.end.character), (0, 5));
+        let params = lsp_types::ShowDocumentParams {
+            uri: links[0].target_uri.clone(),
+            external: Some(false),
+            take_focus: Some(true),
+            selection: Some(links[0].target_selection_range),
+        };
+        let shown = cx
+            .update_window(o.window.into(), |_, window, cx| {
+                let handler = state.update(cx, |s, _| s.lsp_mut().show_document.clone().unwrap());
+                handler(&params, window, cx)
+            })
+            .unwrap();
+        assert!(shown);
+        cx.run_until_parked();
+        assert_eq!(here(cx, &o), ("b.txt".into(), Position::new(0, 1)));
+    }
+
+    #[gpui_kit::test]
+    fn several_definitions_and_references_list_in_the_search_tab(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        write(&o.proj(), "c.txt", "say hello\nhello\n");
+        let (a, c) = (o.proj().join("a.txt"), o.proj().join("c.txt"));
+        let script = Script::default()
+            .reply(
+                "textDocument/definition",
+                json!([place(&a, 0, 0, 5), place(&c, 1, 0, 5)]),
+            )
+            .reply(
+                "textDocument/references",
+                json!([place(&a, 0, 0, 5), place(&c, 0, 4, 9), place(&c, 1, 0, 5)]),
+            );
+        relaunch(cx, &o, &script);
+        open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
+        go(cx, &o, false);
+        assert_eq!(here(cx, &o).0, "a.txt", "several: nothing moves");
+        assert_eq!(
+            crate::git_panel::tests::label(cx, o.window, "search-summary"),
+            "Definitions of hello \u{b7} 2 results in 2 files"
+        );
+
+        go(cx, &o, true);
+        assert_eq!(
+            crate::git_panel::tests::label(cx, o.window, "search-summary"),
+            "References to hello \u{b7} 3 results in 2 files"
+        );
+        crate::git_panel::tests::click(cx, o.window, "search-match-proj-c.txt-0");
+        assert_eq!(here(cx, &o), ("c.txt".into(), Position::new(0, 4)));
+    }
+
+    #[gpui_kit::test]
+    fn no_answer_says_so_and_nothing_moves(cx: &mut TestAppContext) {
+        let script = Script::default();
+        let o = open_lsp(cx, settings_on(), true, &script);
+        open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
+        go(cx, &o, false);
+        go(cx, &o, true);
+        assert_eq!(here(cx, &o), ("a.txt".into(), Position::new(0, 2)));
+        let texts = with(cx, o.window, |window, cx| crate::toast::texts(window, cx));
+        assert!(
+            texts.iter().any(|t| t == "No definition found for hello"),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "No references found for hello"),
+            "{texts:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_definition_outside_the_folders_opens_read_only(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let lib = o.dir.path().join("lib").join("std.txt");
+        write(lib.parent().unwrap(), "std.txt", "pub fn hello\n");
+        let script =
+            Script::default().reply("textDocument/definition", json!([place(&lib, 0, 7, 12)]));
+        relaunch(cx, &o, &script);
+        open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
+        go(cx, &o, false);
+        assert_eq!(here(cx, &o), ("std.txt".into(), Position::new(0, 7)));
+        assert!(crate::git_panel::tests::present(
+            cx,
+            o.window,
+            "path-read-only"
+        ));
+        // The server that answered is given the file.
+        received(cx, &script, "textDocument/didOpen", 2);
+        // Typing does nothing.
+        let editable = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let doc = shell
+                .editors
+                .read(cx)
+                .doc(shell.active_doc().unwrap())
+                .unwrap();
+            doc.state.read(cx).is_editable()
+        });
+        assert!(!editable);
+        cx.simulate_input(o.window.into(), "x");
+        let text = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let doc = shell
+                .editors
+                .read(cx)
+                .doc(shell.active_doc().unwrap())
+                .unwrap();
+            doc.state.read(cx).value().to_string()
+        });
+        assert_eq!(text, "pub fn hello\n");
+    }
+
+    fn completion_item(label: &str, sort: &str) -> Value {
+        json!({ "label": label, "kind": 2, "detail": format!("fn {label}()"),
+                "documentation": { "kind": "markdown", "value": "**doc**" },
+                "sortText": sort })
+    }
+
+    fn menu(
+        cx: &mut TestAppContext,
+        state: &Entity<gpui_kit::component::input::EditorState>,
+    ) -> Option<Vec<String>> {
+        cx.update(|cx| {
+            let menu = state.read(cx).completion_menu_state();
+            menu.open
+                .then(|| menu.items.iter().map(|i| i.label.clone()).collect())
+        })
+    }
+
+    fn type_in(cx: &mut TestAppContext, o: &Opened, text: &str) {
+        cx.simulate_input(o.window.into(), text);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn completion_opens_on_a_trigger_narrows_locally_and_inserts_plain_text(
+        cx: &mut TestAppContext,
+    ) {
+        let script = Script::default().reply(
+            "textDocument/completion",
+            json!({ "isIncomplete": false, "items": [
+                completion_item("refund", "1"),
+                completion_item("reference", "0"),
+                completion_item("total", "2"),
+            ] }),
+        );
+        let o = open_lsp(cx, settings_on(), true, &script);
+        write(&o.proj(), "c.txt", "order\n");
+        let id = open(cx, &o, "c.txt");
+        received(cx, &script, "textDocument/didOpen", 1);
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        with(cx, o.window, |window, cx| {
+            state.update(cx, |s, cx| {
+                s.set_cursor_position(Position::new(0, 5), window, cx);
+                s.focus(window, cx);
+            })
+        });
+
+        type_in(cx, &o, ".");
+        assert_eq!(menu(cx, &state).unwrap(), ["reference", "refund", "total"]);
+        let context = &received(cx, &script, "textDocument/completion", 1)[0]["params"]["context"];
+        assert_eq!(context["triggerKind"], 2);
+        assert_eq!(context["triggerCharacter"], ".");
+
+        // Narrowed here: no new request.
+        type_in(cx, &o, "refu");
+        assert_eq!(menu(cx, &state).unwrap(), ["refund"]);
+        assert_eq!(script.recorder.with("textDocument/completion").len(), 1);
+
+        cx.simulate_keystrokes(o.window.into(), "enter");
+        cx.run_until_parked();
+        let text = |cx: &mut TestAppContext| cx.update(|cx| state.read(cx).value().to_string());
+        assert_eq!(text(cx), "order.refund\n");
+        assert!(menu(cx, &state).is_none());
+        // One undo takes the item back to what was typed.
+        cx.update_window(o.window.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(gpui_kit::base::input::Undo), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(text(cx), "order.refu\n");
+
+        // Esc closes an open menu.
+        type_in(cx, &o, "n");
+        assert!(menu(cx, &state).is_some());
+        cx.simulate_keystrokes(o.window.into(), "escape");
+        assert!(menu(cx, &state).is_none());
+        // With no menu, Enter is a new line again.
+        cx.simulate_keystrokes(o.window.into(), "enter");
+        assert_eq!(text(cx), "order.refun\n\n");
+    }
+
+    #[gpui_kit::test]
+    fn the_path_bar_ends_with_the_symbols_around_the_cursor(cx: &mut TestAppContext) {
+        let range = |l0: u32, c0: u32, l1: u32, c1: u32| {
+            json!({ "start": { "line": l0, "character": c0 },
+                    "end": { "line": l1, "character": c1 } })
+        };
+        let script = Script::default().reply(
+            "textDocument/documentSymbol",
+            json!([{ "name": "Order", "kind": 23, "range": range(0, 0, 2, 1),
+                     "selectionRange": range(0, 7, 0, 12),
+                     "children": [{ "name": "total", "kind": 6, "range": range(1, 2, 1, 14),
+                                    "selectionRange": range(1, 5, 1, 10) }] }]),
+        );
+        let o = open_lsp(cx, settings_on(), true, &script);
+        write(&o.proj(), "c.txt", "struct Order {\n  fn total() {}\n}\n");
+        open_at(cx, &o, &script, "c.txt", Position::new(1, 8));
+        let label =
+            |cx: &mut TestAppContext, id: &str| crate::git_panel::tests::label(cx, o.window, id);
+        let present =
+            |cx: &mut TestAppContext, id: &str| crate::git_panel::tests::present(cx, o.window, id);
+        wait(cx, "symbols", |cx| present(cx, "path-symbol-1"));
+        assert_eq!(label(cx, "path-symbol-0"), "Order");
+        assert_eq!(label(cx, "path-symbol-1"), "total");
+
+        // Clicking the outer one moves the cursor to it.
+        crate::git_panel::tests::click(cx, o.window, "path-symbol-0");
+        assert_eq!(here(cx, &o), ("c.txt".into(), Position::new(0, 7)));
+        assert!(present(cx, "path-symbol-0") && !present(cx, "path-symbol-1"));
+
+        // Outside every symbol: the file name ends it.
+        let id = cx.update(|cx| o.shell.read(cx).active_doc().unwrap());
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        with(cx, o.window, |window, cx| {
+            state.update(cx, |s, cx| {
+                s.set_cursor_position(Position::new(3, 0), window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, "path-symbol-0"));
+    }
+
+    /// SC-003, SC-004: in a 1 MiB file with a running server, Coris's own
+    /// work per keystroke stays under 5 ms, and handing a thousand
+    /// diagnostics to the editor fits in the 100 ms after their arrival
+    /// with the 50 ms batching.
+    #[gpui_kit::test]
+    fn a_keystroke_and_a_diagnostics_batch_in_a_1_mib_file_stay_fast(cx: &mut TestAppContext) {
+        let line = "let total = order.amount * rate; // some words to fill it\n";
+        let text = line.repeat((1 << 20) / line.len());
+        let problems: Vec<Value> = (0..1000)
+            .map(|i| {
+                json!({ "range": { "start": { "line": i * 10, "character": 4 },
+                                   "end": { "line": i * 10, "character": 9 } },
+                        "severity": 2, "message": "unused" })
+            })
+            .collect();
+        let mut script = Script::default();
+        script
+            .diagnostics
+            .insert("big.txt".into(), Value::Array(problems));
+        let o = open_lsp(cx, settings_on(), true, &script);
+        write(&o.proj(), "big.txt", &text);
+        let id = open(cx, &o, "big.txt");
+        let path = o.proj().join("big.txt");
+        let shell = o.shell.clone();
+        let has = path.clone();
+        wait(cx, "diagnostics", move |cx| {
+            cx.update(|cx| shell.read(cx).lsp.read(cx).registry.diagnostics(&has).len() == 1000)
+        });
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+
+        let rounds = 20;
+        let mut spent = Duration::ZERO;
+        for _ in 0..rounds {
+            cx.update_window(o.window.into(), |_, window, cx| {
+                state.update(cx, |s, cx| s.insert("x", window, cx))
+            })
+            .unwrap();
+            spent += act(cx, &o, |s, _, cx| {
+                let started = Instant::now();
+                s.lsp_edited(id, cx);
+                started.elapsed()
+            });
+        }
+        let per_key = spent / rounds;
+        let push = act(cx, &o, |s, _, cx| {
+            let started = Instant::now();
+            s.lsp_push_diagnostics(&path, cx);
+            started.elapsed()
+        });
+        assert!(per_key < Duration::from_millis(5), "{per_key:?}");
+        assert!(push < Duration::from_millis(50), "{push:?}");
+        assert_eq!(underlines(cx, &o, id).len(), 1000);
+    }
+
+    /// SC-007: a server that never answers, not even `initialize`, does
+    /// not hold back typing or saving.
+    #[gpui_kit::test]
+    fn a_hung_server_never_blocks_typing_or_saving(cx: &mut TestAppContext) {
+        let script = Script {
+            hang: [
+                "initialize",
+                "shutdown",
+                "textDocument/hover",
+                "textDocument/documentSymbol",
+                "textDocument/completion",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..Default::default()
+        };
+        let o = open_lsp(cx, settings_on(), true, &script);
+        let id = open(cx, &o, "a.txt");
+        received(cx, &script, "initialize", 1);
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(id)
+                .unwrap()
+                .state
+                .clone()
+        });
+        let started = Instant::now();
+        for _ in 0..20 {
+            cx.update_window(o.window.into(), |_, window, cx| {
+                state.update(cx, |s, cx| s.insert("x", window, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        act(cx, &o, |s, _, cx| s.save_active(cx));
+        cx.run_until_parked();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        let saved = std::fs::read_to_string(o.proj().join("a.txt")).unwrap();
+        assert!(saved.starts_with(&"x".repeat(20)), "{saved}");
+    }
+
+    #[gpui_kit::test]
+    fn an_untrusted_folder_sends_nothing(cx: &mut TestAppContext) {
+        let script = Script::default();
+        let o = open_lsp(cx, settings_on(), false, &script);
+        open(cx, &o, "a.txt");
+        std::thread::sleep(Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(script.recorder.messages().is_empty());
+    }
+}

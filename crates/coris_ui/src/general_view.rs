@@ -364,7 +364,7 @@ impl Shell {
         }
     }
 
-    fn after_general_write(
+    pub(crate) fn after_general_write(
         &mut self,
         result: Result<PathBuf, coris_settings::SettingsError>,
         window: &mut Window,

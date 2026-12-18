@@ -15,9 +15,11 @@ pub use apply::{
     AFTER_UPDATE_ARG, ApplyError, ApplyMode, Pending, STAGING_PREFIX, UpdateResult,
     clean_leftovers, prepare, run_helper, take_result, wait_for_swap,
 };
+// `asset`, `github_json`, `progress` and `sha256_file` are also used by
+// `coris_lsp` to fetch language servers (`019` research R7).
 pub use fetch::{
-    Downloaded, FetchError, MAX_ASSET_BYTES, RELEASES_URL, ReadyInfo, UpdateDir, part_file,
-    progress, release_list,
+    Downloaded, FetchError, MAX_ASSET_BYTES, RELEASES_URL, ReadyInfo, UpdateDir, asset,
+    github_json, part_file, progress, release_list,
 };
 pub use install::{
     AnnounceReason, InstallKind, InstallProbe, Os, PACKAGE_MARKER, classify, is_source_build,

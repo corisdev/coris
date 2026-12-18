@@ -56,6 +56,8 @@ pub enum EditorsEvent {
     Changed,
     /// The text of a buffer changed.
     Edited(DocId),
+    /// A buffer was written to disk.
+    Saved(DocId),
     /// A message for the user: a save or read that failed.
     Notice(String),
 }
@@ -82,6 +84,9 @@ pub struct OpenDoc {
     /// Kept leftmost, shrunk to its icon and spared by the bulk close
     /// items (`018` FR-019).
     pub pinned: bool,
+    /// Opened from a definition outside every folder: typing does nothing
+    /// (`019` US5 s6).
+    pub read_only: bool,
     pub notice: Option<Notice>,
     /// Applied the first time the tab is shown.
     pending_line: Option<u32>,
@@ -95,6 +100,10 @@ pub struct OpenDoc {
     /// renders and painted by `_agent_marks`.
     agent_rows: Rc<RefCell<Vec<Range<usize>>>>,
     _agent_marks: LineDecorationCollection,
+    /// Rows with problems and their worst severity, set by the shell when
+    /// diagnostics change (`019`).
+    problem_rows: Rc<RefCell<Vec<(usize, coris_lsp::diagnostics::Severity)>>>,
+    _problem_marks: LineDecorationCollection,
     _subscriptions: [Subscription; 2],
 }
 
@@ -134,6 +143,43 @@ impl LineDecorationProvider for AgentRows {
                         gpui_kit::assets::IconName::Dot.path(),
                         color(theme::AGENT).into(),
                     )
+            })
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
+/// Marks the rows with problems (`019` US2.1): the error tint, and a
+/// severity mark in the gutter.
+struct ProblemRows(Rc<RefCell<Vec<(usize, coris_lsp::diagnostics::Severity)>>>);
+
+impl LineDecorationProvider for ProblemRows {
+    fn line_decorations(&self, rows: Range<usize>, _: &App) -> Vec<LineDecoration> {
+        use coris_lsp::diagnostics::Severity;
+        self.0
+            .borrow()
+            .iter()
+            .filter(|(row, _)| rows.contains(row))
+            .map(|&(row, severity)| {
+                let (icon, token) = match severity {
+                    Severity::Error => (gpui_kit::assets::IconName::CircleX, theme::DANGER),
+                    Severity::Warning => {
+                        (gpui_kit::assets::IconName::TriangleAlert, theme::WARNING)
+                    }
+                    Severity::Information | Severity::Hint => {
+                        (gpui_kit::assets::IconName::Info, theme::PRIMARY)
+                    }
+                };
+                let line =
+                    LineDecoration::new(row).with_gutter_icon(icon.path(), color(token).into());
+                if severity == Severity::Error {
+                    line.with_background(color(theme::ERROR_LINE_BACKGROUND).into())
+                } else {
+                    line
+                }
             })
             .collect()
     }
@@ -508,6 +554,10 @@ impl Editors {
         let agent_marks = state.update(cx, |state, cx| {
             state.create_line_decorations_collection(Rc::new(AgentRows(agent_rows.clone())), cx)
         });
+        let problem_rows = Rc::new(RefCell::new(Vec::new()));
+        let problem_marks = state.update(cx, |state, cx| {
+            state.create_line_decorations_collection(Rc::new(ProblemRows(problem_rows.clone())), cx)
+        });
         let moves = cx.observe(&state, move |this, state, cx| {
             let cursor = state.read(cx).cursor_position();
             if let Some(doc) = this.doc_mut(id)
@@ -532,6 +582,7 @@ impl Editors {
                 .filter(|k| *k == MediaKind::Svg)
                 .map(|k| Picture::new(k, text_len)),
             pinned: false,
+            read_only: false,
             notice: None,
             pending_line: None,
             save_failed: false,
@@ -540,6 +591,8 @@ impl Editors {
             cursor: Position::new(0, 0),
             agent_rows,
             _agent_marks: agent_marks,
+            problem_rows,
+            _problem_marks: problem_marks,
             _subscriptions: [subscription, moves],
         });
         id
@@ -592,6 +645,36 @@ impl Editors {
     pub fn set_agent_rows(&self, id: DocId, rows: Vec<Range<usize>>) {
         if let Some(doc) = self.doc(id) {
             *doc.agent_rows.borrow_mut() = rows;
+        }
+    }
+
+    /// The rows with problems in the file of `id`, and their worst
+    /// severity.
+    pub fn set_problem_rows(
+        &self,
+        id: DocId,
+        rows: Vec<(usize, coris_lsp::diagnostics::Severity)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = self.doc(id) {
+            *doc.problem_rows.borrow_mut() = rows;
+            doc.state.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn problem_rows(&self, id: DocId) -> Vec<(usize, coris_lsp::diagnostics::Severity)> {
+        self.doc(id)
+            .map(|d| d.problem_rows.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    /// The tab only shows its file (`019` US5 s6).
+    pub fn set_read_only(&mut self, id: DocId, cx: &mut Context<Self>) {
+        if let Some(doc) = self.doc_mut(id) {
+            doc.read_only = true;
+            // The editor element applies it when it renders.
+            cx.notify();
         }
     }
 
@@ -839,6 +922,7 @@ impl Editors {
                     doc.autosave = None;
                 }
                 cx.emit(EditorsEvent::Changed);
+                cx.emit(EditorsEvent::Saved(id));
                 cx.notify();
                 Ok(())
             }
@@ -1112,6 +1196,11 @@ pub struct FileView {
     pub blame_reason: Option<String>,
     /// `editor.font_size`, in pixels.
     pub font_size: f32,
+    /// "read only" in the path bar (`019` US5 s6).
+    pub read_only: bool,
+    /// The symbols around the cursor, outermost first, and where each
+    /// starts (`019` US6).
+    pub symbols: Vec<(String, usize)>,
 }
 
 /// The id of a center tab's element.
@@ -1148,7 +1237,7 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         if index > 0 {
             crumbs = crumbs.child("\u{203a}");
         }
-        crumbs = crumbs.child(if index == last {
+        crumbs = crumbs.child(if index == last && view.symbols.is_empty() {
             div()
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child(part.clone())
@@ -1156,7 +1245,36 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
             div().child(part.clone())
         });
     }
+    let innermost = view.symbols.len().saturating_sub(1);
+    for (index, (name, offset)) in view.symbols.iter().enumerate() {
+        let offset = *offset;
+        crumbs = crumbs.child("\u{203a}").child(
+            div()
+                .id(gpui_kit::ElementId::Name(
+                    format!("path-symbol-{index}").into(),
+                ))
+                .cursor_pointer()
+                .when(index == innermost, |s| {
+                    s.text_color(color(theme::FOREGROUND_BRIGHT))
+                })
+                .aria_label(name.clone())
+                .child(name.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.go_to_symbol_at(id, offset, window, cx)
+                }))
+                .test_support(),
+        );
+    }
     let crumbs = crumbs
+        .when(view.read_only, |this| {
+            this.child(
+                div()
+                    .id("path-read-only")
+                    .text_color(color(theme::MUTED))
+                    .child("read only")
+                    .test_support(),
+            )
+        })
         .child(div().flex_1())
         .when_some(view.counter, |this, (current, total)| {
             this.child(
@@ -1365,11 +1483,20 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                 ))
                             })
                             .child(
-                                div().flex_1().min_w_0().h_full().child(
-                                    Editor::new(&view.state)
-                                        .h(relative(1.))
-                                        .text_size(size(view.font_size)),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    // The completion menu takes Enter but lets
+                                    // it go on, so it would also be typed as a
+                                    // new line; the editor itself never does.
+                                    .on_action(|_: &gpui_kit::base::input::Enter, _, _| {})
+                                    .child(
+                                        Editor::new(&view.state)
+                                            .readonly(view.read_only)
+                                            .h(relative(1.))
+                                            .text_size(size(view.font_size)),
+                                    ),
                             )
                             .child(crate::blame_view::inline(
                                 &view.state,

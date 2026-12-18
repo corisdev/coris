@@ -15,6 +15,7 @@ mod layers;
 mod write;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub use layers::{Layer, LayerError, SettingsStore};
 
@@ -25,7 +26,15 @@ pub use write::{Scope, SettingsError};
 
 /// Dotted keys (and whole sections) that only the user layer may set. A
 /// workspace or project layer that sets one is ignored.
-pub const USER_ONLY: &[&str] = &["startup", "terminal", "agents", "notifications", "updates"];
+pub const USER_ONLY: &[&str] = &[
+    "startup",
+    "terminal",
+    "agents",
+    "notifications",
+    "updates",
+    "lsp.auto_download",
+    "lsp.folders",
+];
 
 use serde::{Deserialize, Serialize};
 
@@ -373,36 +382,126 @@ impl Default for TerminalSettings {
     }
 }
 
-/// Language server settings for one project.
+/// Language server settings (`019`, `contracts/settings.md`).
 ///
-/// `enabled` defaults to `false`: a language server runs code chosen by the
-/// repository, so a project must opt in.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Every folder is off by default: a language server runs code chosen by
+/// the repository, so a folder must opt in. Its switches live in the user
+/// layer under [`LspSettings::folders`], never in the folder itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LspSettings {
-    /// Master switch for every language server in the project.
-    pub enabled: bool,
-    /// Per-server overrides, keyed by server name (for example `rust-analyzer`).
+    /// Each folder's switches, keyed by [`folder_key`]. User layer only
+    /// ([`USER_ONLY`]), so a repository cannot turn its own servers on.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub folders: BTreeMap<String, LspFolderSettings>,
+    /// Whether Coris may download a built-in server it cannot find. User
+    /// layer only ([`USER_ONLY`]).
+    pub auto_download: bool,
+    /// Per-server overrides and declared servers, keyed by server name (for
+    /// example `rust-analyzer`).
     pub servers: BTreeMap<String, LspServerSettings>,
 }
 
+impl Default for LspSettings {
+    fn default() -> Self {
+        Self {
+            folders: BTreeMap::new(),
+            auto_download: true,
+            servers: BTreeMap::new(),
+        }
+    }
+}
+
+/// One `lsp.servers.<name>` entry. An entry with `command` declares a
+/// server; one without overrides a built-in server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LspServerSettings {
     pub enabled: bool,
+    /// A built-in server's program, used instead of looking for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Arguments for the program (built-in or declared).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    /// A declared server's program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// File extensions a declared server serves, without the dot.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+    /// File names a declared server serves (`go.mod`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub file_names: Vec<String>,
 }
 
 impl Default for LspServerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            path: None,
+            args: None,
+            command: None,
+            extensions: Vec::new(),
+            file_names: Vec::new(),
+        }
+    }
+}
+
+/// One `lsp.folders.<path>` entry: a folder's master switch and its
+/// lasting per-server switches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LspFolderSettings {
+    pub enabled: bool,
+    /// Servers turned off or on for this folder only.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub servers: BTreeMap<String, LspFolderServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LspFolderServer {
+    pub enabled: bool,
+}
+
+impl Default for LspFolderServer {
     fn default() -> Self {
         Self { enabled: true }
     }
 }
 
+/// The key of a folder in [`LspSettings::folders`]: its full path.
+pub fn folder_key(root: &Path) -> String {
+    root.to_string_lossy().into_owned()
+}
+
 impl LspSettings {
-    /// Whether `server` may run: the master switch is on and the server is
-    /// not individually disabled.
-    pub fn is_server_enabled(&self, server: &str) -> bool {
-        self.enabled && self.servers.get(server).is_none_or(|s| s.enabled)
+    /// Whether `root`'s master switch is on.
+    pub fn is_folder_on(&self, root: &Path) -> bool {
+        self.folders
+            .get(&folder_key(root))
+            .is_some_and(|f| f.enabled)
+    }
+
+    /// Whether `server` may run in `root`: the folder is on and the server
+    /// is not turned off (see [`LspSettings::server_allowed`]).
+    pub fn is_server_enabled(&self, root: &Path, server: &str) -> bool {
+        self.is_folder_on(root) && self.server_allowed(root, server)
+    }
+
+    /// Whether `server` is on for `root`: the folder's own switch for it
+    /// when there is one (Settings › Language servers), else
+    /// `lsp.servers.<name>.enabled`, which applies to every folder.
+    pub fn server_allowed(&self, root: &Path, server: &str) -> bool {
+        match self
+            .folders
+            .get(&folder_key(root))
+            .and_then(|f| f.servers.get(server))
+        {
+            Some(own) => own.enabled,
+            None => self.servers.get(server).is_none_or(|s| s.enabled),
+        }
     }
 }
 
@@ -531,16 +630,50 @@ mod tests {
     #[test]
     fn lsp_is_off_by_default() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
-        assert!(!settings.lsp.is_server_enabled("rust-analyzer"));
+        assert!(!settings.lsp.is_folder_on(Path::new("/api")));
+        assert!(
+            !settings
+                .lsp
+                .is_server_enabled(Path::new("/api"), "rust-analyzer")
+        );
     }
 
     #[test]
-    fn server_can_be_disabled_individually() {
+    fn folders_are_switched_by_their_path() {
         let settings: Settings = serde_json::from_str(
-            r#"{ "lsp": { "enabled": true, "servers": { "rust-analyzer": { "enabled": false } } } }"#,
+            r#"{ "lsp": { "folders": { "/src/api.v2": { "enabled": true } } } }"#,
         )
         .unwrap();
-        assert!(!settings.lsp.is_server_enabled("rust-analyzer"));
-        assert!(settings.lsp.is_server_enabled("gopls"));
+        assert!(settings.lsp.is_folder_on(Path::new("/src/api.v2")));
+        assert!(!settings.lsp.is_folder_on(Path::new("/src/web")));
+    }
+
+    #[test]
+    fn server_can_be_disabled_everywhere_or_per_folder() {
+        let settings: Settings = serde_json::from_str(
+            r#"{ "lsp": {
+                "servers": { "rust-analyzer": { "enabled": false } },
+                "folders": {
+                    "/api": { "enabled": true, "servers": { "taplo": { "enabled": false } } },
+                    "/web": { "enabled": true }
+                }
+            } }"#,
+        )
+        .unwrap();
+        let (api, web) = (Path::new("/api"), Path::new("/web"));
+        assert!(!settings.lsp.is_server_enabled(api, "rust-analyzer"));
+        assert!(!settings.lsp.is_server_enabled(web, "rust-analyzer"));
+        // A folder's own switch wins over the one for every folder.
+        let on: Settings = serde_json::from_str(
+            r#"{ "lsp": {
+                "servers": { "taplo": { "enabled": false } },
+                "folders": { "/api": { "enabled": true, "servers": { "taplo": { "enabled": true } } } }
+            } }"#,
+        )
+        .unwrap();
+        assert!(on.lsp.is_server_enabled(api, "taplo"));
+        assert!(!settings.lsp.is_server_enabled(api, "taplo"));
+        assert!(settings.lsp.is_server_enabled(web, "taplo"));
+        assert!(settings.lsp.is_server_enabled(api, "gopls"));
     }
 }

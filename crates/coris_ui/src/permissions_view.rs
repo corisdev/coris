@@ -211,11 +211,12 @@ impl Shell {
         self.agents
             .update(cx, |agents, _| agents.set_policies(policies));
         self.refresh_mcp(cx);
+        self.refresh_lsp(cx);
     }
 
     /// Saves a folder's trust in the user's data, never in the folder
     /// (FR-009), and tells the git panel and the sessions.
-    fn set_folder_trust(
+    pub(crate) fn set_folder_trust(
         &mut self,
         root: PathBuf,
         trusted: bool,

@@ -887,12 +887,12 @@ mod tests {
         write(
             &dir.path().join("user"),
             "settings.json",
-            r#"{ "lsp": { "enabled": false } }"#,
+            r#"{ "files": { "hide_ignored": true } }"#,
         );
         write(
             &proj,
             ".coris/settings.json",
-            r#"{ "lsp": { "enabled": true } }"#,
+            r#"{ "files": { "hide_ignored": false } }"#,
         );
         let mut workspace = Workspace::single(proj.clone());
         workspace.add_folder(other).unwrap();
@@ -902,41 +902,41 @@ mod tests {
             let shell = shell.read(cx);
             [0, 1].map(|ix| shell.workspace.projects[ix].root.clone())
         });
-        let lsp = |cx: &mut TestAppContext, ix: usize| {
+        let shows_ignored = |cx: &mut TestAppContext, ix: usize| {
             cx.update(|cx| {
-                shell
+                !shell
                     .read(cx)
                     .settings
                     .resolve(Some(&roots[ix]))
-                    .lsp
-                    .enabled
+                    .files
+                    .hide_ignored
             })
         };
-        assert!(lsp(cx, 0));
-        assert!(!lsp(cx, 1));
+        assert!(shows_ignored(cx, 0));
+        assert!(!shows_ignored(cx, 1));
 
         // A syntax error keeps the last valid values and shows the banner.
         let coris_dir = std::fs::canonicalize(&proj).unwrap().join(".coris");
         write(
             &proj,
             ".coris/settings.json",
-            "{ \"lsp\": { \"enabled\": : false } }",
+            "{ \"files\": { \"hide_ignored\": : true } }",
         );
         let event = FsEvent::DirChanged(coris_dir.clone());
         crate::tests::deliver(cx, window, &shell, event);
         assert!(present(cx, window, "banner-settings"));
-        assert!(lsp(cx, 0));
+        assert!(shows_ignored(cx, 0));
 
         // Fixing it applies the new value and removes the banner.
         write(
             &proj,
             ".coris/settings.json",
-            r#"{ "lsp": { "enabled": false } }"#,
+            r#"{ "files": { "hide_ignored": true } }"#,
         );
         let event = FsEvent::DirChanged(coris_dir);
         crate::tests::deliver(cx, window, &shell, event);
         assert!(!present(cx, window, "banner-settings"));
-        assert!(!lsp(cx, 0));
+        assert!(!shows_ignored(cx, 0));
         with(cx, window, |_, _| {});
     }
 

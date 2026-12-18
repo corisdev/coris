@@ -1,14 +1,39 @@
 [package]
 name = "coris_lsp"
-description = "Language server lifecycle, keyed per project."
+description = "Language servers: processes per folder, protocol, installs."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The scripted fake server (`testing`) and the `coris-fake-lsp` binary.
+test-support = []
+
 [dependencies]
 coris_settings.workspace = true
+coris_workspace.workspace = true
+flate2.workspace = true
+futures.workspace = true
+lsp-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "coris-fake-lsp"
+path = "src/bin/coris-fake-lsp.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "install"
+
+[[test]]
+name = "registry"
+required-features = ["test-support"]
 
 [lints]
 workspace = true

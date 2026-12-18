@@ -183,17 +183,8 @@ pub const REPOS: &[SampleRepo] = &[
 /// The row selected when the window opens: repository and path.
 pub const SELECTED_CHANGE: (&str, &str) = ("api", "src/models.rs");
 
-/// Diagnostics counted in the status bar: true for an error, false for a
-/// warning. The list itself arrives with the language server spec.
-pub const PROBLEMS: &[Problem] = &[Problem { error: true }, Problem { error: false }];
-
-pub struct Problem {
-    pub error: bool,
-}
-
 /// Status bar: commits ahead and behind the upstream.
 pub const AHEAD_BEHIND: (u32, u32) = (1, 0);
-pub const LSP_STATUS: &str = "rust-analyzer on for api";
 pub const AGENT_PROTOCOL: &str = "ACP";
 
 #[cfg(test)]

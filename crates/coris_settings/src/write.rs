@@ -61,6 +61,55 @@ impl SettingsStore {
         self.edit(scope, key, None)
     }
 
+    /// Sets one of `root`'s language server switches in the user layer
+    /// (`019`, `contracts/settings.md`): its master switch when `server` is
+    /// `None`, else that server's switch for this folder. `lsp.folders` is
+    /// written whole, because a folder's path cannot be a dotted key.
+    pub fn write_lsp_switch(
+        &mut self,
+        root: &Path,
+        server: Option<&str>,
+        on: bool,
+    ) -> Result<PathBuf, SettingsError> {
+        let mut folders = match self.layer_value(Scope::User, "lsp.folders") {
+            Some(serde_json::Value::Object(map)) => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        let entry = folders
+            .entry(crate::folder_key(root))
+            .or_insert_with(|| serde_json::json!({}));
+        if !entry.is_object() {
+            *entry = serde_json::json!({});
+        }
+        let target = match server {
+            None => entry,
+            Some(name) => {
+                let servers = entry
+                    .as_object_mut()
+                    .expect("an object")
+                    .entry("servers")
+                    .or_insert_with(|| serde_json::json!({}));
+                if !servers.is_object() {
+                    *servers = serde_json::json!({});
+                }
+                let one = servers
+                    .as_object_mut()
+                    .expect("an object")
+                    .entry(name)
+                    .or_insert_with(|| serde_json::json!({}));
+                if !one.is_object() {
+                    *one = serde_json::json!({});
+                }
+                one
+            }
+        };
+        target
+            .as_object_mut()
+            .expect("an object")
+            .insert("enabled".into(), on.into());
+        self.write(Scope::User, "lsp.folders", folders.into())
+    }
+
     /// Sets `key` to `value`, or removes it when `None`.
     fn edit(
         &mut self,
@@ -262,7 +311,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config/coris/settings.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let before = "// my settings\n{\n    \"lsp\": { \"enabled\": true }, // on\n    \"files\": {\n        // keep\n        \"hide_ignored\": true, // old\n    },\n}\n";
+        let before = "// my settings\n{\n    \"lsp\": { \"auto_download\": false }, // on\n    \"files\": {\n        // keep\n        \"hide_ignored\": true, // old\n    },\n}\n";
         std::fs::write(&file, before).unwrap();
         let mut s = store(dir.path());
         s.write(Scope::User, "files.hide_ignored", false.into())
@@ -273,7 +322,7 @@ mod tests {
             before.replace("\"hide_ignored\": true", "\"hide_ignored\": false")
         );
         assert!(!s.resolve(None).files.hide_ignored);
-        assert!(s.resolve(None).lsp.enabled);
+        assert!(!s.resolve(None).lsp.auto_download);
     }
 
     #[test]
@@ -283,17 +332,17 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(
             &file,
-            "{\n  // first\n  \"lsp\": { \"enabled\": true }\n}\n",
+            "{\n  // first\n  \"lsp\": { \"auto_download\": false }\n}\n",
         )
         .unwrap();
         let mut s = store(dir.path());
         s.write(Scope::User, "files.hide_ignored", false.into())
             .unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.starts_with("{\n  // first\n  \"lsp\": { \"enabled\": true },\n"));
+        assert!(text.starts_with("{\n  // first\n  \"lsp\": { \"auto_download\": false },\n"));
         assert!(s.errors().is_empty());
         assert!(!s.resolve(None).files.hide_ignored);
-        assert!(s.resolve(None).lsp.enabled);
+        assert!(!s.resolve(None).lsp.auto_download);
     }
 
     #[test]
@@ -390,17 +439,50 @@ mod tests {
     }
 
     #[test]
+    fn lsp_switches_are_written_in_the_user_file_under_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("api.v2");
+        let other = dir.path().join("web");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = dir.path().join("config/coris/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            "// mine\n{ \"files\": { \"hide_ignored\": false } }\n",
+        )
+        .unwrap();
+        let mut s = store(dir.path());
+        s.add_project(&root);
+        assert_eq!(s.write_lsp_switch(&root, None, true).unwrap(), file);
+        s.write_lsp_switch(&other, None, true).unwrap();
+        s.write_lsp_switch(&root, Some("taplo"), false).unwrap();
+        s.write_lsp_switch(&other, None, false).unwrap();
+        let lsp = s.resolve(Some(&root)).lsp;
+        assert!(lsp.is_folder_on(&root));
+        assert!(!lsp.is_folder_on(&other));
+        assert!(!lsp.is_server_enabled(&root, "taplo"));
+        assert!(lsp.is_server_enabled(&root, "rust-analyzer"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("// mine"), "{text}");
+        assert!(!s.resolve(None).files.hide_ignored);
+        assert!(
+            !root.join(".coris").exists(),
+            "nothing is written in the folder"
+        );
+    }
+
+    #[test]
     fn a_project_layer_is_written_to_its_own_file() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("api");
         std::fs::create_dir_all(&root).unwrap();
         let mut s = store(dir.path());
         s.add_project(&root);
-        s.write(Scope::Project(&root), "lsp.enabled", true.into())
+        s.write(Scope::Project(&root), "files.hide_ignored", false.into())
             .unwrap();
         assert!(root.join(".coris/settings.json").exists());
-        assert!(s.resolve(Some(&root)).lsp.enabled);
-        assert!(!s.resolve(None).lsp.enabled);
+        assert!(!s.resolve(Some(&root)).files.hide_ignored);
+        assert!(s.resolve(None).files.hide_ignored);
     }
 
     #[test]
@@ -451,11 +533,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());
         assert!(matches!(
-            s.write(Scope::Workspace, "lsp.enabled", true.into()),
+            s.write(Scope::Workspace, "files.hide_ignored", true.into()),
             Err(SettingsError::NoWorkspaceFile)
         ));
         assert!(matches!(
-            s.write(Scope::Project(dir.path()), "lsp.enabled", true.into()),
+            s.write(
+                Scope::Project(dir.path()),
+                "files.hide_ignored",
+                true.into()
+            ),
             Err(SettingsError::UnknownProject(_))
         ));
     }
@@ -465,7 +551,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config/coris/settings.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let before = "// mine\n{\n  \"files\": {\n    // keep\n    \"hide_ignored\": false,\n  },\n  \"lsp\": { \"enabled\": true },\n}\n";
+        let before = "// mine\n{\n  \"files\": {\n    // keep\n    \"hide_ignored\": false,\n  },\n  \"lsp\": { \"auto_download\": false },\n}\n";
         std::fs::write(&file, before).unwrap();
         let mut s = store(dir.path());
         assert!(!s.resolve(None).files.hide_ignored);
@@ -479,7 +565,7 @@ mod tests {
         );
         assert!(s.errors().is_empty());
         assert!(s.resolve(None).files.hide_ignored);
-        assert!(s.resolve(None).lsp.enabled);
+        assert!(!s.resolve(None).lsp.auto_download);
         assert_eq!(s.last_written(), Some(file.as_path()));
     }
 
@@ -512,7 +598,7 @@ mod tests {
         assert_eq!(s.remove(Scope::User, "files.hide_ignored").unwrap(), file);
         assert!(!file.exists());
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let before = "{\n  // only\n  \"lsp\": { \"enabled\": true }\n}\n";
+        let before = "{\n  // only\n  \"lsp\": { \"auto_download\": false }\n}\n";
         std::fs::write(&file, before).unwrap();
         s.reload(&file);
         s.remove(Scope::User, "files.hide_ignored").unwrap();

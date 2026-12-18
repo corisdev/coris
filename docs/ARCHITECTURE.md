@@ -18,7 +18,7 @@ GPUI, so they are tested without a window. `coris_ui` holds thin views over them
 coris ──► coris_ui ──► (core crates, as panels are built)
   └─────► coris_workspace (the update helper, before any UI)
                         coris_workspace ──► coris_settings
-                        coris_lsp ───────► coris_settings
+                        coris_lsp ───────► coris_settings, coris_workspace
                         coris_project
                         coris_git
                         coris_terminal
@@ -32,7 +32,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`). | no |
-| `coris_lsp` | Language server processes, keyed by `(project root, server)`. | no |
+| `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), downloading and updating the built-in servers (`install`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
 | `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`). | no |
@@ -54,7 +54,7 @@ added by the milestone that first uses it.
 | Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout and trusted folders | in use |
 | UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
 | Text buffer | the `gpui-component` editor's own rope | M2 |
-| LSP | `lsp-types` 0.97 (the version `gpui-component` uses), own stdio client | M2 |
+| LSP | `lsp-types` 0.97 (the version `gpui-component` uses), only inside `coris_lsp` and the editor hooks of `coris_ui` (the component's own types); own stdio client on threads, no async runtime. `flate2` 1, only inside `coris_lsp::install`: the `.gz` release assets of rust-analyzer and taplo, downloaded with the `curl` CLI and checked against their SHA-256 before they are unpacked (`019`) | in use |
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push, clone | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
@@ -222,18 +222,66 @@ interceptor, one second for a chord's second step) and the page live in
 ### Language servers, per project
 
 ```jsonc
+// ~/.config/coris/settings.json (the folder switches are user only)
 {
   "lsp": {
-    "enabled": true,                                // master switch for this project
-    "servers": { "rust-analyzer": { "enabled": false } } // switch off one server
+    "folders": {
+      "/Users/me/src/api": {                        // master switch for this folder
+        "enabled": true,
+        "servers": { "taplo": { "enabled": false } } // switch off one server here
+      }
+    },
+    "servers": { "rust-analyzer": { "enabled": false } } // off in every folder
   }
 }
 ```
+
+A folder's switches live in the user's settings under its full path, never in
+the folder: turning servers on writes nothing into the repository, and a
+repository's own `.coris/settings.json` cannot turn them on (`lsp.folders` is
+user only).
 
 `coris_lsp` keys servers by `(project root, server name)`. When settings change
 it starts and stops servers immediately. The status bar shows the state and
 offers the switch. The master switch defaults to off, because a language
 server runs code chosen by the repository.
+
+Trust works as in Zed: a folder that is not trusted runs no server whatever
+its settings say. Turning servers on for such a folder asks first, and
+"Trust and turn on" trusts the folder in the same SQLite records as tasks and
+agents; there is no separate approval list. The plan of a folder
+(`plan::plan`) is computed from its resolved settings and its trust; the
+registry starts a server only when a file of its language is opened.
+
+- **Processes and threads.** One process per `(folder, server)`, started with
+  the login environment read once off the foreground. Each has a reader and a
+  writer thread; requests return futures with a timeout (10 s) that send
+  `$/cancelRequest` when they give up. Events (state, progress, diagnostics,
+  logs) go through one unbounded channel that the window folds in on the
+  foreground, at most every 50 ms during a burst. A crash restarts the server
+  once; a second within a minute leaves it failed with the stderr line.
+- **Documents.** The registry keeps its own copy of each open file. Coris
+  sends `didOpen` once per path (split views share it), then one changed span
+  per edit (`document::diff`), in UTF-16 positions. Diagnostics are stored in
+  UTF-8 ranges and moved with edits until the server publishes again.
+  Definitions outside every folder open read only and are given to the folder
+  whose server answered (`Registry::adopt`).
+- **Install.** rust-analyzer and taplo are fetched on first use when
+  `lsp.auto_download` allows it: rust-analyzer from its latest GitHub release
+  with the asset's published SHA-256, taplo at a pinned version with checksums
+  built in. A program on the `PATH` or set in `lsp.servers.<name>.command` is
+  preferred. Newer releases are checked once a day in the background.
+- **Editor hooks.** `coris_ui::lsp` fills the `gpui-component` editor's
+  providers: diagnostics (`DiagnosticSet`), the end-of-line message (inlay
+  hints), hover, definition with `show_document`, completion (one request per
+  word start, narrowed locally, plain text only), and its own line marks.
+  Gaps the component leaves: snippets and extra edits of completions are not
+  applied, and the completion menu lets Enter through, which the file view
+  swallows.
+- **Views.** The status bar item and its menu, the PROBLEMS panel, the path
+  bar's symbols, the Search tab for references, the palette's `@` and
+  Settings › Language servers render the registry's state and forward
+  actions.
 
 ### Source control
 
@@ -597,12 +645,12 @@ runner image.
 |---|---|---|
 | M0 | Workspace of crates with their boundaries, empty window, CI, docs | **done** |
 | M1 | Multi-folder workspace, Files tab, layered settings, saved layout (Settings › General with its scopes **done**, `014-settings-general`; Settings › Git **done**, `026-settings-git`) | a folder opens and its tree can be browsed (**done**) |
-| M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; LSP open) | completion and diagnostics from rust-analyzer |
+| M2 | Editor: tabs, edit, save, highlighting, search, LSP with per-project switch (editor tabs, edit, save, highlighting **done**, `018-editor`; workspace search **done**, `010-search`; language servers built, `019-lsp`, with the walk-through on real rust-analyzer and taplo still to do) | completion and diagnostics from rust-analyzer |
 | M3 | Terminal: PTY, tabs, agent CLIs (**done**, `020-terminal`) | `claude` runs inside the app |
 | M4 | Source control: status, diff, hunk staging, commit, branches, sync (**done**: status, stage, commit, sync on real repositories, `004-git-panel`; diff view, hunk staging, branch switch and create, `021-source-control-review`) | a full commit without leaving the app |
 | M5 | Commit graph (**done**, `005-git-graph`: graph, action bar, repository selector and branch filter; tag, merge, reset, fetch and find from the graph, `023-graph-git-operations`; stashes and tags, `024-graph-stashes-tags`; interactive rebase, `025-interactive-rebase`; merge editor, `032-merge-editor`; branch menu and Drop Commit, `038-graph-branch-menu`) | smooth on a repository of 100,000 commits |
 | M6 | Agents over ACP: chat, permissions, diff review, parallel sessions, worktrees (built, `027-agent-sessions`; two sessions side by side in a split, `011-split-view`; the side-by-side check with the real adapters is still to be walked through) | Claude Code and Codex run side by side |
-| M7 | Command palette, keymap, themes, packaging for macOS and Linux (command palette **done**, `008-command-palette`; symbols wait for `019-lsp`; keymap **done**, `017-settings-keymap`) | installable builds |
+| M7 | Command palette, keymap, themes, packaging for macOS and Linux (command palette **done**, `008-command-palette`; the file's and the workspace's symbols from `019-lsp`; keymap **done**, `017-settings-keymap`) | installable builds |
 
 The terminal comes before ACP because it gives a working agent at the lowest
 cost. Each milestone is specified under `specs/` before it is built; M1 is

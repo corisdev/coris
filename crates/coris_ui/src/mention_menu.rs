@@ -406,6 +406,59 @@ impl Shell {
         true
     }
 
+    /// A file-range chip for `lines` of `path` and then `tail`, at the end
+    /// of session `id`'s composer, which takes the focus (`019` US3.6).
+    pub(crate) fn append_range_mention(
+        &mut self,
+        id: &SessionId,
+        path: PathBuf,
+        lines: std::ops::RangeInclusive<u32>,
+        tail: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = coris_agent::EditorCopy {
+            path: path.clone(),
+            lines: lines.clone(),
+            text: String::new(),
+        }
+        .label();
+        let mention = Mention {
+            kind: MentionKind::FileRange,
+            label: label.clone(),
+            target: MentionTarget::Range { path, lines },
+        };
+        let token = self.agents.update(cx, |a, _| {
+            let s = a.session_mut(id)?;
+            let token_id = format!("mention:{}", s.next_token);
+            s.next_token += 1;
+            s.token_kinds
+                .insert(token_id.clone(), TokenKind::Mention(mention));
+            Some((s.composer.clone(), token_id))
+        });
+        let Some((composer, token_id)) = token else {
+            return;
+        };
+        composer.update(cx, |c, cx| {
+            let draft = c.value();
+            let mut end = draft.len();
+            if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+                c.set_selected_range(end..end, cx);
+                c.insert(" ", window, cx);
+                end += 1;
+            }
+            let token = InlineToken::new(token_id, format!("@{label}"));
+            if c.replace_range_with_token(end..end, token, window, cx)
+                .is_ok()
+            {
+                let end = c.value().len();
+                c.set_selected_range(end..end, cx);
+                c.insert(tail.to_owned(), window, cx);
+            }
+            c.focus(window, cx);
+        });
+    }
+
     /// Lists the folder's files in the background, for the "@" menu.
     fn walk_mention_files(&mut self, id: SessionId, folder: PathBuf, cx: &mut Context<Self>) {
         let walk_root = folder.clone();

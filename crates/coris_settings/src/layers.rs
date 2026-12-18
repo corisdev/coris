@@ -624,23 +624,98 @@ mod tests {
     #[test]
     fn the_most_specific_layer_wins_per_project() {
         let dir = tempfile::tempdir().unwrap();
-        user(dir.path(), r#"{ "lsp": { "enabled": false } }"#);
+        let web = project(dir.path(), "web", "");
+        let key = crate::folder_key(&web);
+        user(
+            dir.path(),
+            &serde_json::json!({ "lsp": { "folders": { key: { "enabled": true } } } }).to_string(),
+        );
         let mut s = store(dir.path());
         s.set_workspace(
             Some(dir.path().join("w.coris-workspace")),
             table(serde_json::json!({
-                "lsp": { "enabled": true, "servers": { "gopls": { "enabled": false } } }
+                "lsp": { "servers": { "gopls": { "enabled": false } } }
             })),
         );
-        let api = project(dir.path(), "api", r#"{ "lsp": { "enabled": false } }"#);
-        let web = project(dir.path(), "web", "");
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "lsp": { "servers": { "gopls": { "enabled": true } } } }"#,
+        );
         s.add_project(&api);
         s.add_project(&web);
-        assert!(!s.resolve(Some(&api)).lsp.enabled);
-        assert!(s.resolve(Some(&web)).lsp.enabled);
         // Objects merge per key, not per object.
-        assert!(!s.resolve(Some(&web)).lsp.is_server_enabled("gopls"));
-        assert!(s.resolve(None).lsp.enabled);
+        assert!(s.resolve(Some(&web)).lsp.is_folder_on(&web));
+        assert!(!s.resolve(Some(&web)).lsp.is_server_enabled(&web, "gopls"));
+        assert!(s.resolve(Some(&api)).lsp.servers["gopls"].enabled);
+    }
+
+    /// `019` (Clarifications 2026-12-18): a folder's switches come from the
+    /// user layer only; a repository cannot turn its own servers on.
+    #[test]
+    fn folder_switches_are_user_only() {
+        let dir = tempfile::tempdir().unwrap();
+        // A dot in the path stays inside one key.
+        let api = project(dir.path(), "api.v2", "");
+        let key = crate::folder_key(&api);
+        let on = serde_json::json!({ "lsp": { "enabled": true, "folders": { &key: { "enabled": true } } } });
+        std::fs::write(api.join(".coris/settings.json"), on.to_string()).unwrap();
+        let mut s = store(dir.path());
+        s.set_workspace(Some(dir.path().join("w.coris-workspace")), table(on));
+        s.add_project(&api);
+        assert!(!s.resolve(Some(&api)).lsp.is_folder_on(&api));
+        assert!(matches!(
+            s.write(Scope::Project(&api), "lsp.folders", serde_json::json!({})),
+            Err(crate::SettingsError::UserOnly { .. })
+        ));
+        s.write(
+            Scope::User,
+            "lsp.folders",
+            serde_json::json!({ &key: { "enabled": true } }),
+        )
+        .unwrap();
+        assert!(s.resolve(Some(&api)).lsp.is_folder_on(&api));
+    }
+
+    #[test]
+    fn lsp_server_entries_merge_per_key_and_auto_download_is_user_only() {
+        let dir = tempfile::tempdir().unwrap();
+        user(
+            dir.path(),
+            r#"{ "lsp": { "auto_download": false, "servers": {
+                "rust-analyzer": { "path": "/opt/ra", "args": ["-v"] } } } }"#,
+        );
+        let mut s = store(dir.path());
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "lsp": { "auto_download": true, "servers": {
+                "rust-analyzer": { "enabled": false },
+                "gopls": { "command": "gopls", "args": ["serve"],
+                           "extensions": ["go"], "file_names": ["go.mod"] } } } }"#,
+        );
+        s.add_project(&api);
+        let lsp = s.resolve(Some(&api)).lsp;
+        assert!(!lsp.auto_download, "a project may not turn downloads on");
+        let ra = &lsp.servers["rust-analyzer"];
+        assert!(!ra.enabled);
+        assert_eq!(ra.path.as_deref(), Some("/opt/ra"));
+        assert_eq!(ra.args.as_deref(), Some(&["-v".to_string()][..]));
+        let go = &lsp.servers["gopls"];
+        assert_eq!(go.command.as_deref(), Some("gopls"));
+        assert_eq!(go.extensions, ["go"]);
+        assert_eq!(go.file_names, ["go.mod"]);
+        assert!(!lsp.server_allowed(&api, "rust-analyzer"));
+        assert!(lsp.server_allowed(&api, "gopls"));
+    }
+
+    #[test]
+    fn lsp_defaults_are_off_with_downloads_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let lsp = store(dir.path()).resolve(None).lsp;
+        assert!(lsp.folders.is_empty());
+        assert!(lsp.auto_download);
+        assert!(lsp.servers.is_empty());
     }
 
     #[test]
@@ -810,15 +885,15 @@ mod tests {
         let file = dir.path().join("w.coris-workspace");
         std::fs::write(
             &file,
-            r#"{"folders": [], "settings": {"lsp": {"enabled": true}}}"#,
+            r#"{"folders": [], "settings": {"files": {"hide_ignored": false}}}"#,
         )
         .unwrap();
         let mut s = store(dir.path());
         s.workspace = Some(Layer::new(SettingsScope::Workspace, file.clone()));
-        assert!(s.resolve(None).lsp.enabled);
+        assert!(!s.resolve(None).files.hide_ignored);
         std::fs::write(&file, "{\n  \"folders\": [,]\n}").unwrap();
         assert!(!s.reload(&file));
-        assert!(s.resolve(None).lsp.enabled);
+        assert!(!s.resolve(None).files.hide_ignored);
         assert_eq!(s.errors()[0].line, 2);
     }
 

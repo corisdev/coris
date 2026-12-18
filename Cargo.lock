@@ -1379,6 +1379,13 @@ name = "coris_lsp"
 version = "0.1.0-alpha.11"
 dependencies = [
  "coris_settings",
+ "coris_workspace",
+ "flate2",
+ "futures",
+ "lsp-types",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -1427,6 +1434,7 @@ version = "0.1.0-alpha.11"
 dependencies = [
  "coris_agent",
  "coris_git",
+ "coris_lsp",
  "coris_project",
  "coris_settings",
  "coris_terminal",
@@ -1435,6 +1443,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "jiff 1.1.1",
+ "lsp-types",
  "notify-rust",
  "serde_json",
  "tempfile",

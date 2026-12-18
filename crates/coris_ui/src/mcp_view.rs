@@ -1480,8 +1480,9 @@ pub(crate) mod tests {
     fn the_nav_lists_mcp_servers_after_agents_and_an_empty_page_offers_add(
         cx: &mut TestAppContext,
     ) {
-        assert_eq!(SettingsSection::ALL[2], SettingsSection::Permissions);
-        assert_eq!(SettingsSection::ALL[3], SettingsSection::McpServers);
+        // As `Settings.dc.html`: MCP servers, Language servers, Permissions.
+        assert_eq!(SettingsSection::ALL[1], SettingsSection::Agents);
+        assert_eq!(SettingsSection::ALL[2], SettingsSection::McpServers);
         let o = open_two(cx, "", json!({}), "");
         open_page(cx, &o);
         assert_eq!(
