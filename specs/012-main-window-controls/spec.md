@@ -2,211 +2,160 @@
 
 **Feature Branch**: `feat/012-main-window-controls`
 
-**Created**: 2026-12-11
+**Created**: 2026-12-11 · **Updated**: 2026-12-18 (brought up to date with the code and design `7c0beff`; only what is still unbuilt is left in scope)
 
 **Status**: Draft
 
-**Input**: The parts of the design that no other spec covers: composer controls (agent menu, model, attach, commands, dictate, permission mode, attached file chip), the permission card in the chat, the language server switches outside Settings and the Problems panel, the title bar's workspace chip and session counters, the "+ Add" and "+ Add folder to workspace" entries, and the Terminal and file tabs with real data. It also lists the menus and forms the design names but does not draw, and the Brand screen. Depends on `003-main-shell`; relates to `006-new-session` (agents), `007-settings` (language server switches, agents) and `011-split-view` (chat in a pane).
+## Clarifications
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`
+### Session 2026-12-18
 
-**Screens**: `screens/Main.dc.html`; `screens/Split.dc.html` (the same permission card and composer in a pane); `screens/Dialogs.dc.html` (permission from another session, language server warning); `screens/SettingsPermissions.dc.html` (modes, command rules, trusted folders); `screens/SettingsGeneral.dc.html` (notifications); `screens/SettingsKeymap.dc.html` (approve and deny keys); `screens/Brand.dc.html` (listed only to record that it is out of scope)
+- Q: May the chat and the CLI work on the same conversation at once? → A: No, one at a time: while the CLI runs, the chat's composer is locked ("Continuing in Terminal"); when the CLI exits, the chat loads the new turns (US1 sc. 3, FR-005).
+- Q: What does picking another agent in a started session do? → A: It starts a new session with that agent in the same folder and moves the draft to it; the old session stays (US4 sc. 4, FR-011). Made precise in plan R8: a New session draft opens with the text, and sending it starts the session, since starting with a task sends that task.
+
+**Input**: User description: "012". Resume this spec. Written on 2026-12-11 (design `c6021cd`) for every control of the main window no other spec covered; since then `019-lsp`, `027-agent-sessions`, `037-workspace-polish`, `048-chat-context` and `052-mcp-in-session` built most of it. This update records where each part went and keeps four things nobody owns yet: the Terminal tab that shows a chat session as its agent's raw CLI, the bar on lines the agent added, the git status letter on a file tab, and picking another agent in the composer of a session.
+
+**Design reference**: `corisdev/coris-design` @ `7c0beff`
+
+**Screens**: `screens/Main.dc.html` (Terminal tab bar with "Same session as Chat, shown as the raw CLI"; file tab with its status letter and the path bar legend "Green bar: lines the agent added"; the composer's "Choose agent" menu); the same parts in `screens/Timeline.dc.html`, `screens/Tasks.dc.html` and `screens/Split.dc.html`.
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
-## Two parts
+## Built elsewhere
 
-- **Part A, interface with sample data**: User Stories 1 to 5 as far as the design's `this.state` and `setState` calls go: the agent menu opens and picks an agent (`agentMenu`, `agent`), the permission card moves between pending, allowed and denied with Undo (`perm`), and the language server switch changes the chip, the status bar, the Problems panel and the editor's error line (`lsp`). Placeholder content comes from `crates/coris_ui/src/sample.rs`.
-- **Part B, real data**: the same controls fed by the core crates: sessions, agents and permission decisions from `coris_agent` (M6 in `docs/ARCHITECTURE.md`); language server state and diagnostics from `coris_lsp` (M2) and its switch from `coris_settings` (M1); folders and the workspace from `coris_workspace` (M1); the Terminal tab from `coris_terminal` (M3); the file tab from the editor (M2). User Stories 6 and 7 are Part B only.
+The stories of the first version, and where they were built. They are not part of this feature any more.
+
+| First version | Now | Built by |
+|---|---|---|
+| US1 permission card: Allow once, Always allow (adds a command rule), Deny, result rows, sidebar "Approve" chip and "N needs you" | Built | `027-agent-sessions` (card, outcomes), `015-settings-permissions` (rules), `027` US9 (counters) |
+| US1 Undo of a denied request | Dropped | Part A only; an agent cannot take a decision back (first version, Out of scope) |
+| US1 permission from another session (dialog, system notification) | Built | `013-dialogs`, `014-settings-general` |
+| US1 Ctrl Enter / Ctrl Backspace to allow or deny a focused request | Not built | `017-settings-keymap` lists it as a deviation (no keys bound for these); it stays there, not here |
+| US2 model selector, permission mode chip and menu, Commands button, attach button and file chips | Built | `027-agent-sessions`, `048-chat-context`, `052-mcp-in-session` |
+| US2 agent menu in the composer of a session | **Left: User Story 4 below** | — |
+| US3 language server switch in the status bar, Problems "Turn on for <folder>", error tint and counts | Built | `019-lsp`, `053-lsp-install-prompt` |
+| US3 "LSP on / LSP off" chip on the Files folder rows | Removed | User feedback, `037-workspace-polish` |
+| US4 Problems panel and "Send to agent" | Built | `019-lsp` |
+| US5 workspace chip and counters in the title bar | Removed by the design | `de6c5d2`, `dae88b2` (`003-main-shell` FR-009) |
+| US5 "Add Folder to Workspace…" | Built | `001-app-shell`, `037-workspace-polish` |
+| US5 "Add Agent…" opening Settings › Agents | Built | `027-agent-sessions` (New session) |
+| US6 Terminal tab with real terminals, `+` for a shell | Built | `020-terminal` |
+| US6 the agent's CLI bound to the chat session ("Same session as Chat") | **Left: User Story 1 below** | — |
+| US7 file tab as an editor, path bar with the symbol at the cursor, error line | Built | `018-editor`, `019-lsp` |
+| US7 bar on lines the agent added, path bar legend | **Left: User Story 2 below** | — |
+| US7 git status letter on the file tab | **Left: User Story 3 below** (also named in the Deviations of `010-search` and `018-editor`) | — |
 
 ## User Scenarios & Testing *(mandatory)*
 
-### User Story 1 - Approve or deny what the agent asks to run (Priority: P1)
+### User Story 1 - See a chat session as its agent's raw CLI (Priority: P1)
 
-A developer reads a pending request in the chat, sees the exact command, and allows it once, allows it from now on, or denies it.
+The developer selects the Terminal tab of a chat session and gets the agent's own CLI on the same conversation, to use something the chat does not offer, then goes back to the chat.
 
-**Why this priority**: Coris never approves a tool call on the user's behalf (constitution III); this card is where the user decides.
+**Why this priority**: The terminal is the fallback when an ACP adapter lacks a feature or breaks (`docs/ARCHITECTURE.md`); the design's Terminal tab promises exactly this, and today it opens an unrelated shell.
 
-**Independent Test**: With the sample data, press each of the three buttons and Undo; the card and the messages after it change as in `Main.dc.html`.
+**Independent Test**: Start a Claude Code chat session, send one message, select the Terminal tab: `claude` opens on that conversation with the message visible; quit it and select Chat: the session continues.
 
 **Acceptance Scenarios**:
 
-1. **Given** a pending request, **When** the chat renders, **Then** a card with `approval-border`, `approval-background`, a radius of 8 and a padding of 14 shows "<agent> wants to run a command", the command in the code font at 13 on `sunken`, and the buttons "Allow once" (`agent` fill), "Always allow <command prefix>" and "Deny".
-2. **Given** the card, **When** the user presses Allow once or Always allow, **Then** the card is replaced by a 32-high result row with a `success` check, "Run", the command in `muted` and its outcome on the right, followed by the agent's next message.
-3. **Given** the card, **When** the user presses Deny, **Then** it is replaced by a row with a `danger` cross, "Denied", the command and an Undo button, followed by the agent's reply.
-4. **Given** a denied request in Part A, **When** the user presses Undo, **Then** the card returns to pending.
-5. **Given** the sessions sidebar and the title bar, **When** a request is pending, **Then** the session row shows the "Approve" chip and the Sessions header's "N needs you" pill includes it (`027` User Story 9; the title bar until `dae88b2`); when it is decided, both update.
-6. **Given** Always allow, **When** the user presses it, **Then** an Allow command rule for the command's prefix (`<prefix> *`) is added to Settings › Permissions › Command rules (`015-settings-permissions`), scoped to the session's folder as the design's rules show ("cargo test *" · api), where the user can see and remove it.
-7. **Given** a pending request that has focus, **When** the user presses Ctrl Enter or Ctrl Backspace (default keymap, `017-settings-keymap`), **Then** the request is allowed once or denied.
+1. **Given** a chat session whose agent has a CLI that can resume its sessions (Claude Code, Codex), **When** the user selects the Terminal tab and the session has no terminal yet, **Then** the agent's CLI starts in the session's directory (its worktree when it has one), resumes the same conversation, and shows as the first chip, outlined in `primary` while active.
+2. **Given** that terminal bar, **When** it renders, **Then** "Same session as Chat, shown as the raw CLI" shows on the right in `muted`.
+3. **Given** the CLI is open on the session, **When** the user returns to Chat, **Then** only one of them works on the conversation at a time: while the CLI runs, the chat shows the conversation as it was and its composer is locked with "Continuing in Terminal" and a button that selects the Terminal tab; the agent's chat connection stays closed until the CLI exits.
+4. **Given** the CLI exits, **When** the user selects Chat, **Then** the chat shows the turns made in the CLI and the next message continues from them.
+4a. **Given** the CLI exited while the Terminal tab is still shown, **When** the tab renders, **Then** no CLI starts by itself; the bar offers "Open <agent> CLI again".
+5. **Given** a session whose agent has no CLI, or whose CLI cannot resume a session, **When** the user selects the Terminal tab, **Then** a plain shell opens in the session's directory as today (`020-terminal`), and the right of the bar says the agent's CLI cannot open this session.
+6. **Given** the bar, **When** the user presses `+`, **Then** a shell opens in the session's directory as a new chip after the CLI.
+7. **Given** a terminal session (RUN AS Terminal, `027` User Story 6), **When** its Terminal tab renders, **Then** nothing changes: the CLI is the session itself and the legend is not shown.
 
 ---
 
-### User Story 2 - Choose the agent and see the composer's controls (Priority: P1)
+### User Story 2 - See which lines the agent added (Priority: P2)
 
-The developer opens the agent menu under the message field, picks another agent, and sees the model, the permission mode and the attached file in the composer.
+The developer opens a file the agent changed in this session and sees the lines it added marked, to know what to read first.
 
-**Why this priority**: The composer is used for every message; the agent menu is the only designed control beyond typing and sending.
+**Why this priority**: Shortens review of the agent's work; the diff and the timeline (`034-timeline`) already give the same information in other places.
 
-**Independent Test**: With the sample data, open the agent menu, pick Codex; the selector, the placeholder and the model change; pick Claude Code again.
+**Independent Test**: Let the agent add a function to a file, open the file: each line of the function has the bar and the path bar shows the legend; type on one of them: that line loses its bar.
 
 **Acceptance Scenarios**:
 
-1. **Given** the composer, **When** the user presses the agent selector ("Choose agent"), **Then** a menu 260 wide opens above it on `panel` with an AGENT heading and one 32-high row per agent: a `success` check on the current one, the name in `foreground-bright`, and "chat + terminal" in `muted`.
+1. **Given** lines the selected session's agent added to the open file, **When** the editor renders, **Then** each has a 3 px `success` bar on its left edge.
+2. **Given** such a file, **When** the path bar renders, **Then** "Green bar: lines the agent added" shows on its right in `muted`; it is not shown when the file has no such line.
+3. **Given** a marked line, **When** the user edits it or the agent rewrites it in a later edit that the session records, **Then** the bar follows the line's current state: a line the user changed loses it; a line the agent rewrote keeps it.
+4. **Given** lines above a marked line are added or removed, **When** the editor renders, **Then** the bar stays on the same text.
+5. **Given** an edit the user rejected in review (`030-agent-review`), **When** the editor renders, **Then** its lines carry no bar.
+6. **Given** the agent's lines, **When** Coris decides which lines to mark, **Then** it uses only the session's own record of its edits, never git authorship or commit metadata (decided 2026-12-13: Coris does not attribute commits to agents).
+
+---
+
+### User Story 3 - The file tab shows the file's git status (Priority: P2)
+
+The developer sees on each file tab whether the file is changed in git.
+
+**Why this priority**: Small, and asked for twice in other specs' deviations; makes changed files stand out among open tabs.
+
+**Independent Test**: Open a tracked file, edit and save it: its tab shows `M` in `warning`; commit it: the letter goes away.
+
+**Acceptance Scenarios**:
+
+1. **Given** an open file that is changed in git, **When** its tab renders, **Then** the tab shows the file's status letter after its name in that status's color, the same letter and color as the Changes tab (for example `M` in `warning`).
+2. **Given** an unchanged file, or a file outside any repository, **When** its tab renders, **Then** it shows no letter.
+3. **Given** the file's git status changes (save, stage, commit, discard, switch branch, a change made outside Coris), **When** the Changes tab updates, **Then** the tab's letter updates with it.
+4. **Given** a tab with unsaved edits, **When** it renders, **Then** the unsaved mark and the letter both show; the letter describes the file on disk.
+
+---
+
+### User Story 4 - Pick the agent in the composer (Priority: P3)
+
+The developer opens the agent selector under the message field of a session and picks another agent.
+
+**Why this priority**: The design draws it, but New session already chooses the agent; this only matters for changing agent mid-way.
+
+**Independent Test**: In a Claude Code session with a draft, open the agent selector, pick Codex: a New session draft with Codex holds the text and the Claude Code session is unchanged.
+
+**Acceptance Scenarios**:
+
+1. **Given** the composer of a session, **When** the user presses the agent selector ("Choose agent"), **Then** a menu 260 wide opens above it on `panel` with an AGENT heading and one 32-high row per agent of the registry: a `success` check on the session's agent, the name in `foreground-bright`, and what it can run ("chat + terminal", "chat", "terminal") in `muted`.
 2. **Given** an agent that is not installed, **When** the menu renders, **Then** its row is in `muted`, says "Not installed", and cannot be picked.
-3. **Given** the menu, **When** the user picks an agent, **Then** the menu closes, the selector shows that agent, the placeholder reads "Ask <agent>", and the model selector shows that agent's model (and effort, when the agent has one).
-4. **Given** the menu, **When** the user presses "+ Add agent" (below a `border` divider), **Then** Settings opens at the Agents section (`007-settings`).
-5. **Given** the composer, **When** a file is attached, **Then** a chip with the file name and a `×` shows above the field; pressing `×` removes it.
-6. **Given** the attach button ("Attach a file"), **When** the user presses it, **Then** the system file dialog opens and the chosen file is added as a chip.
-7. **Given** the permission mode control, **When** it renders, **Then** it shows a circled initial and the session's mode, one of the modes of Settings › Permissions (`015-settings-permissions`): Ask ("Every edit and every command asks first."), Accept edits ("File edits in the workspace go through; commands still ask."), Auto ("The agent decides. Deny rules and untrusted folders still apply."); a new session starts in the default mode set there. The menu that changes it for one session is not drawn (see Waiting for design).
-8. **Given** a session that has already started, **When** the user picks another agent in the menu, **Then** [NEEDS CLARIFICATION: does picking another agent switch the running session to it, start a new session with the same context, or apply only to sessions that have not started?]
-
----
-
-### User Story 3 - Turn language servers on and off where the problem is (Priority: P1)
-
-The developer sees whether a folder's language servers are on from the Files tab and the status bar, and switches them from there or from the Problems panel, without opening Settings.
-
-**Why this priority**: Language servers are off by default (constitution III); the user meets that state in the editor, not in Settings.
-
-**Independent Test**: With the sample data, press the status bar switch; the Files chip, the status bar label, the Problems panel and the editor's error line all follow.
-
-**Acceptance Scenarios**:
-
-1. **Given** the Files tab, **When** a folder row renders, **Then** it ends with a chip with a 6 px dot (`success` on, `subtle` off) and "LSP on" or "LSP off".
-2. **Given** the status bar, **When** it renders, **Then** it shows a 7 px dot and "<server> on for <folder>" or "Language servers off for <folder>" for the folder of the active file or session.
-3. **Given** the Files chip or the status bar entry, **When** the user presses it, **Then** that folder's language servers switch on or off, and every place listed here updates; turning them on for a folder that is not trusted first shows the warning dialog of `007-settings`, User Story 2, scenario 7.
-4. **Given** language servers off, **When** the Problems panel renders, **Then** it reads "Language servers are off for <folder>, so there are no diagnostics." with a "Turn on for <folder>" button, which switches them on.
-5. **Given** language servers off, **When** the editor and the status bar render, **Then** the error line has no tint and the error and warning counts read 0.
-6. **Given** a switch from any of these places, **When** it changes, **Then** the result is the same as switching the folder in Settings (`007-settings`, User Story 2), written to the same layer.
-
----
-
-### User Story 4 - Act on problems (Priority: P2)
-
-The developer reads the diagnostics of the open file and hands one to the agent.
-
-**Why this priority**: Closes the loop between the language server and the agent, but reading problems works without it.
-
-**Independent Test**: With the sample data and language servers on, press "Send to agent" on the error; the Chat tab opens.
-
-**Acceptance Scenarios**:
-
-1. **Given** the file tab with language servers on, **When** the Problems panel renders below the editor (on `panel`, `border` above, heading 24 high), **Then** the heading reads "PROBLEMS · N" and each row shows a `danger` dot for an error or a `warning` triangle for a warning, the message, and "<file> <line>:<col> · <server>" in `muted`.
-2. **Given** an error row, **When** the user presses "Send to agent", **Then** the center switches to the Chat tab and the diagnostic is added to the composer of the current session as context.
-3. **Given** the status bar, **When** diagnostics exist, **Then** it shows the error count after a `danger` dot and the warning count after a `warning` triangle.
-
----
-
-### User Story 5 - Read the window's header and add what is missing (Priority: P2)
-
-The developer sees the workspace's name and size, how many agents run and how many wait, and adds an agent or a folder from where they look for it.
-
-**Why this priority**: Orientation and shortcuts; every action here is also reachable elsewhere.
-
-**Independent Test**: With the sample data, the title bar chips read as in the design; "+ Add" opens Settings at Agents; "+ Add folder to workspace" opens a folder dialog.
-
-**Acceptance Scenarios**:
-
-1. ~~**Given** the title bar, **When** it renders, **Then** the workspace chip (26 high) shows the workspace name in `foreground-bright` and "workspace · N folders ▾" in `muted`.~~ Removed by design `de6c5d2`: the workspace name is in the command center (`008-command-palette`, User Story 4) and the workspace actions in the File menu (`035-menu-bar`).
-2. ~~**Given** sessions running and waiting, **When** the title bar renders, **Then** it shows "N agents running" with an `agent` dot and "N needs approval" with `approval-border` and `agent` text.~~ Moved by design `dae88b2` to the Sessions header ("● N" and "N needs you"), `027-agent-sessions` User Story 9.
-3. **Given** the AGENTS block at the bottom of the sessions sidebar, **When** the user presses "+ Add", **Then** Settings opens at the Agents section.
-4. **Given** the Files tab, **When** the user presses "+ Add folder to workspace", **Then** the system folder dialog opens, and the chosen folder is added to the workspace as `001-app-shell` User Story 2 requires: it appears in the Files tab, the sessions sidebar and the Changes tab.
-
----
-
-### User Story 6 - The Terminal tab runs the session's CLI (Priority: P2)
-
-Part B. The Terminal tab shows the same session as the chat, running the agent's own CLI, plus any shells the user opens.
-
-**Why this priority**: The terminal is the fallback when an ACP adapter breaks (`docs/ARCHITECTURE.md`); M3 is defined by `claude` running inside the app.
-
-**Independent Test**: Select the Terminal tab of a Claude Code session; the CLI resumes the same session in its worktree; open a second tab with `+`.
-
-**Acceptance Scenarios**:
-
-1. **Given** the Terminal tab, **When** it renders, **Then** a 30-high bar shows one chip per terminal (the agent's CLI first, with a `primary` outline when active; then shells), a `+`, and on the right "Same session as Chat, shown as the raw CLI" in `muted`.
-2. **Given** a session, **When** its Terminal tab opens, **Then** the agent's CLI runs in the session's directory (its worktree when it has one) and resumes the same session.
-3. **Given** `+`, **When** pressed, **Then** a new shell opens in the session's directory as a new chip.
-4. **Given** the terminal, **When** it renders, **Then** text is in the code font at 13 with a line height of 21, and keyboard input goes to the terminal while it has focus.
-
----
-
-### User Story 7 - The file tab is an editor that shows the agent's lines (Priority: P3)
-
-Part B. The file tab edits the file and marks the lines the agent added.
-
-**Why this priority**: The editor belongs to M2; this story only fixes what the design adds to it.
-
-**Independent Test**: Open a file the agent changed; its added lines carry the bar; the path bar shows folder, directories, file and the symbol at the cursor.
-
-**Acceptance Scenarios**:
-
-1. **Given** the file tab, **When** it renders, **Then** a 28-high path bar shows "folder › dir › … › file › symbol" in `muted`, the file in `foreground-bright`, and on the right "Green bar: lines the agent added".
-2. **Given** lines the current session's agent added, **When** the editor renders, **Then** each has a 3 px `success` bar on its left edge.
-3. **Given** a line with an error and language servers on, **When** the editor renders, **Then** the line has `removed-background`.
-4. **Given** the tab label, **When** the file is changed in git, **Then** it shows the status letter in its color (for example `M` in `warning`).
+3. **Given** the menu, **When** the user presses "Add Agent…" below a `border` divider, **Then** Settings opens at the Agents section.
+4. **Given** a session that has already started, **When** the user picks another agent, **Then** a new session draft opens with that agent in the same folder (its worktree choice as the default of Settings › General), the composer's draft text and attachments move to it, and the old session stays as it was in the sidebar; sending the draft starts the new session.
+5. **Given** the menu is open, **When** the user presses Esc or clicks outside it, **Then** it closes and nothing changes.
 
 ### Edge Cases
 
-- A workspace with no sessions: both Sessions header counts are hidden.
-- A folder whose language has no known server: its Files chip reads "LSP off" and the switch explains there is nothing to start.
-- A permission request that arrives while the user types: the card appears in the conversation; focus stays in the composer.
-- A permission request for a session not on screen: the session row's Approve chip and the Sessions header's "needs you" pill show it, and the "agent permission from another session" dialog of `Dialogs.dc.html` opens (agent-colored frame, the session and folder, the command, "Open session", Deny, Allow once as the default). When Coris is in the background, Settings › General "An agent needs approval" decides whether a system notification is sent (`014-settings-general`).
-- An attached file that is deleted before sending: its chip says it is missing and the message sends without it.
-- Long commands in the permission card wrap inside the code block rather than widening the card.
+- The CLI crashes, or the user closes its chip: this counts as the CLI exiting; the chat unlocks and loads the turns the CLI made.
+- A chat turn is still running when the user selects the Terminal tab: the CLI does not start until the turn ends or the user stops it; the bar says so.
+
+- The session's worktree was removed: the Terminal tab says the directory is gone and offers no CLI; Chat behaves as `027` already defines.
+- The CLI was found when Coris started and removed since: starting it fails in the terminal with the shell's message; the chip stays so the user can read it.
+- The agent's conversation was never saved by the agent (no message sent yet): the Terminal tab starts the CLI with a new conversation in the session's directory and says so on the right of the bar instead of the "Same session" legend.
+- A file the agent created entirely: every line has the bar, and the tab shows `U` or `A`.
+- A file edited by two sessions: only the selected session's lines are marked; selecting the other session marks its lines.
+- A file reloaded from disk after a change made outside Coris: bars stay only on lines whose text still matches what the agent wrote.
+- A file open in two groups of a split (`011-split-view`): both show the same bars and letter.
+- A conflicted file: the tab shows `!` in its conflict color.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-**Part A, interface with sample data**
-
-- **FR-001**: The agent menu MUST open and close from the agent selector, mark the current agent, refuse agents that are not installed, and update the selector, placeholder and model on pick.
-- **FR-002**: The permission card MUST move between pending, allowed and denied as in User Story 1, with Undo from denied back to pending.
-- **FR-003**: One language server state per folder MUST drive the Files chip, the status bar entry, the Problems panel, the editor's error tint and the diagnostic counts; each of the three switches MUST toggle it.
-- **FR-004**: "Send to agent" MUST select the Chat tab (as `003-main-shell` already does) and, in Part A, add the diagnostic text to the composer.
-- **FR-005**: "+ Add" and "+ Add agent" MUST open Settings at the Agents section once `007-settings` exists; until then they render without effect.
-- **FR-006**: Colors, sizes and fonts MUST come from `crates/coris_ui/src/theme.rs`; sample content from `crates/coris_ui/src/sample.rs`.
-
-**Part B, real data** (depends on `coris_agent`, M6; `coris_lsp`, M2; `coris_settings` and `coris_workspace`, M1; `coris_terminal`, M3; the editor, M2)
-
-- **FR-007**: Permission requests MUST come from the session's agent and each decision MUST go back to that session only; Coris MUST NOT decide on the user's behalf (constitution III). A request is decided without asking only by the session's mode, the per-action settings and the command rules the user set (`015-settings-permissions`); Deny rules and untrusted folders always apply.
-- **FR-008**: Once a decision has reached the agent it MUST NOT be presented as reversible; Undo is shown only in Part A (see Out of scope).
-- **FR-009**: The agent menu MUST list the agent registry with each agent's installed state, found without running it.
-- **FR-010**: The language server switches MUST write the folder setting through `coris_settings`, and `coris_lsp` MUST start or stop that folder's servers without restarting Coris.
-- **FR-011**: Diagnostics, their counts and the error tint MUST come from `coris_lsp` for the open file's folder only.
-- **FR-012**: The Sessions header counts (title bar until design `dae88b2`) MUST count the workspace's running sessions and pending permission requests.
-- **FR-013**: The Terminal tab MUST run the session's agent CLI in the session's directory through `coris_terminal`; Coris passes no credential to it (constitution IV).
-- **FR-014**: The editor MUST mark lines added by the current session's agent, as recorded by `coris_agent`, not guessed from git authorship.
+- **FR-001**: The Terminal tab of a chat session MUST start the agent's CLI on the same conversation in the session's directory when the agent's registry entry says how to resume a session; otherwise it MUST open a plain shell and say why.
+- **FR-002**: Starting a session, selecting it or restoring a workspace MUST NOT start its CLI; only selecting its Terminal tab does (as `020-terminal` FR-012).
+- **FR-003**: Coris MUST pass no credential to the CLI and MUST NOT read or store any credential the CLI uses (constitution IV); the CLI runs with the user's environment as in `020-terminal`.
+- **FR-004**: After the CLI has worked on the conversation, the chat MUST show those turns before its next message is sent, and MUST NOT lose any turn made in either place.
+- **FR-005**: While a session's CLI runs, the chat MUST NOT send to the agent; it MUST lock its composer and reconnect only after the CLI exits, so that no turn of one overwrites a turn of the other.
+- **FR-006**: The editor MUST mark with a bar exactly the lines of the open file that the selected session's agent added or rewrote, as recorded by that session, and whose text has not changed since; edits rejected in review MUST NOT be marked.
+- **FR-007**: The path bar legend MUST show only when the open file has at least one marked line.
+- **FR-008**: Marks MUST NOT be derived from git blame, authors, trailers or branch names.
+- **FR-009**: A file tab MUST show the git status letter and color of its file as the Changes tab shows them, and MUST update whenever the Changes tab updates.
+- **FR-010**: The composer's agent selector MUST list the agent registry with each agent's installed state, found without running the agent, and MUST NOT let a missing agent be picked.
+- **FR-011**: Picking another agent in a started session MUST open a new session draft with that agent in the same folder and move the draft and attachments to it, leaving the old session unchanged; nothing MUST be sent to either agent until the user sends the draft.
+- **FR-012**: Colors, sizes and labels MUST come from `crates/coris_ui/src/theme.rs` and match the design screens listed above.
 
 ### Key Entities
 
-- **Permission request**: session, kind (command, edit, …), the exact command or change, state (pending, allowed once, always allowed, denied), and for "always" the rule it creates.
-- **Composer state**: agent, model and effort, permission mode, attached files, draft text.
-- **Folder language server state**: on or off, the running servers, diagnostics per file.
-- **Terminal**: a PTY bound to a session (its CLI) or a plain shell, with its working directory.
-
-## Waiting for design
-
-The design names these controls but does not draw what they open. They render without effect in this feature and get a spec when the design adds them:
-
-| Control | Where | Spec it would extend |
-|---|---|---|
-| Model selector menu | Composer | this spec |
-| Commands button ("Commands") | Composer | this spec |
-| Dictate button ("Dictate") | Composer | this spec |
-| Permission mode menu (the modes are known, the menu is not drawn) | Composer | this spec |
-| "More" and "More commit actions" menus | Git panel | `004-git-panel` |
-| Commit context menu ("checkout, cherry-pick, revert, branch and tag" in `docs/ARCHITECTURE.md`) | Git Graph | `005-git-graph` |
-| Agent Edit and "+ Add agent" forms | Settings | `007-settings` |
-| "Install guide" target | Welcome | `009-welcome` |
-
-## Out of scope
-
-- The Brand screen (`Brand.dc.html`): it documents the mark, app icon, lockups and brand colors, not a screen of the application. The assets it describes are already in `assets/brand/` (`002-rebrand-coris`); building installers and app icons belongs to packaging (M7).
-- Undo of a permission decision in Part B: the agent protocol has no way to take a decision back once sent.
-- Everything in "Waiting for design".
-- Voice input, slash commands and model switching behavior, beyond showing the current model.
+- **Session terminal**: the terminal bound to a chat session: the agent's CLI on that conversation, its directory, whether it is running, and any shells the user added after it.
+- **Agent-added lines**: per session and per file, the lines the agent's recorded edits produced and still present unchanged in the file.
+- **File tab status**: the git status of the file a tab shows, as known to the Changes tab.
 
 ## Deviations from the design
 
@@ -215,19 +164,28 @@ To be filled in during implementation.
 | Where | Design | Built | Why |
 |---|---|---|---|
 
+## Out of scope
+
+- The Dictate button and voice input.
+- The Brand screen (`Brand.dc.html`): not a screen of the application (first version, Out of scope).
+- Undo of a permission decision.
+- Attributing commits or blame lines to agents.
+
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- **SC-002**: At 1440×900 with the sample data, the agent menu (260 wide, rows 32), the permission card and result rows (32), the Problems heading (24), the terminal bar (30) and the path bar (28) match `Main.dc.html` within 1 px.
-- **SC-003**: Window tests show the agent menu, the three permission outcomes with Undo, and the language server switch updating all five places with the sample data.
-- **SC-004** (Part B): A permission decision reaches the agent within 1 second of the click, and no tool call runs without one unless a rule the user created allows it.
-- **SC-005** (Part B): Switching language servers from the status bar starts or stops them within 2 seconds.
+- **SC-002**: With every agent that keeps a `resume` command after the walk-through (Claude Code; Codex if its session id is confirmed, otherwise recorded as a deviation), selecting the Terminal tab of a chat session shows the same conversation in the agent's CLI in under 3 seconds, and after quitting it the chat shows every turn made there, in 100% of the walk-through runs.
+- **SC-003**: In tests over recorded edits, the marked lines equal the lines the agent added and the user did not change afterwards, with no line missing and none extra.
+- **SC-004**: A file tab's status letter matches the Changes tab within 1 second of every change the Changes tab shows.
+- **SC-005**: At 1440×900 the terminal bar (30 high), the path bar legend, the bar (3 px), the tab letter and the agent menu (260 wide, rows 32) match `Main.dc.html` within 1 px.
+- **SC-006**: Window tests cover the agent menu (open, missing agent, Esc), the tab letter, and the bar following edits above and on a marked line.
 
 ## Assumptions
 
-- The status bar's language server entry follows the folder of the active file tab, or of the selected session when no file tab is active.
-- "chat + terminal" in the agent menu says the agent can run either way; an agent with only one mode would say so.
-- The Sessions header counts are hidden when they are 0; the design shows only non-zero values.
-- Sample commands, agents, models, diagnostics and terminal output in the design are illustrative.
+- "Selected session" for the bar is the session selected in the sessions sidebar; with none selected, no line is marked.
+- Claude Code and Codex CLIs can open a conversation started through their ACP adapters by its id; other agents declare in their registry entry whether and how they can (the registry already has a CLI command per agent, `027` User Story 6).
+- The CLI chip is named after the program in the foreground, as `020-terminal` already does.
+- The status letters and colors are the ones `coris_git` already gives the Changes tab; no new letter is introduced.
+- The bar uses the edits the session already records for review and the timeline (`030-agent-review`, `034-timeline`); no new recording is needed.

@@ -1,7 +1,7 @@
 # Specification Quality Checklist: Main window controls not covered by other specs
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
-**Created**: 2026-12-11
+**Created**: 2026-12-11 · **Updated**: 2026-12-18
 **Feature**: [spec.md](../spec.md)
 
 ## Content Quality
@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,6 +31,6 @@
 
 ## Notes
 
-- 1 [NEEDS CLARIFICATION] marker(s) left in the spec on purpose (permission modes and the reach of "Always allow" were resolved by design `c6021cd`), to be answered with `/speckit-clarify` before `/speckit-plan`.
-- As in `003-main-shell`, the spec names project files (`theme.rs`, `sample.rs`), core crates and milestones from `docs/ARCHITECTURE.md` so the two parts and their dependencies are explicit; this is the project's convention, not a leak of implementation choices.
-- Success criteria include the project's quality gates (fmt, clippy, test) as in `003-main-shell`.
+- 2026-12-18: scope cut to what is still unbuilt (the "Built elsewhere" table lists where the rest went). Both clarifications answered by the user (Q1: A, Q2: A), recorded under Clarifications.
+- As in `003-main-shell`, the spec names project files (`theme.rs`), crates and other specs so dependencies are explicit; this is the project's convention.
+- Success criteria include the project's quality gates (fmt, clippy, test).
