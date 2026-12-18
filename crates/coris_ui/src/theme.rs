@@ -494,6 +494,9 @@ pub const COMMANDS_MENU_WIDTH: f32 = 440.;
 pub const SUBAGENTS_MENU_MAX_HEIGHT: f32 = 420.;
 pub const COMMANDS_MENU_MAX_HEIGHT: f32 = 340.;
 pub const COMPOSER_MENU_GAP: f32 = 10.;
+/// The composer's agent menu and its rows (`012`).
+pub const AGENT_MENU_WIDTH: f32 = 260.;
+pub const AGENT_MENU_ROW_HEIGHT: f32 = 32.;
 pub const COMPOSER_MENU_ROW_HEIGHT: f32 = 30.;
 pub const COMPOSER_MENU_FOOTER_HEIGHT: f32 = 28.;
 pub const KEYCAP_HEIGHT: f32 = 18.;

@@ -980,6 +980,11 @@ fn chat_view(
     let item_shell = shell.clone();
     let item_mono = mono.clone();
     let font = agents.read(cx).chat_font_size;
+    let agent_rows = if menu == Some(composer::ComposerMenu::Agent) {
+        crate::new_session::agent_cards(agents.read(cx))
+    } else {
+        Vec::new()
+    };
     let body = list(list_state.clone(), move |ix, _, cx| {
         // The row after the entries is the status line, right under them.
         let footer = weak_agents.upgrade().and_then(|agents| {
@@ -1468,7 +1473,7 @@ fn chat_view(
                     (menu, &subagents, context, mcp),
                     (pick, &scroll),
                     (mention.as_ref(), &gone),
-                    (side, font),
+                    (side, font, agent_rows),
                     cx,
                 ))
                 .child(composer_cap(&agents, &info.id, &composer))

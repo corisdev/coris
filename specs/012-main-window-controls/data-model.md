@@ -90,5 +90,7 @@ overlapping.
 
 - **`ComposerMenu::Agent`**: a new variant. Its rows come from `new_session::agent_cards` (`id`,
   `name`, `found`, `chat`, `terminal`). The sub-label reads "chat + terminal", "chat" or "terminal".
-- **Moving a draft**: `{ text, attachments, token_kinds }` moves from the session's `SessionView`
-  into the new `NewSession`; the old composer is cleared.
+- **Moving a draft**: the text, its skill tokens and the attachments move from the session's
+  `SessionView` into the New session draft (`NewSession::take_draft`), after any text already
+  typed there; the old composer is cleared. The draft has no mentions, so a mention moves as its
+  "@label" text and `token_kinds` are dropped.

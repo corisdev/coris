@@ -15,7 +15,9 @@ use coris_agent::{
 use coris_git::{GitRepository, Repository as _, is_valid_branch_name};
 use coris_settings::{RunIn, SessionSettings};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Input, InputContent, InputEvent, InputState, Textarea, TextareaState,
+};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -304,6 +306,51 @@ impl NewSession {
             self.attachments
                 .push(coris_agent::check_file(self.next_attachment, path));
         }
+    }
+
+    /// Takes a session composer's draft, moved here by picking another
+    /// agent (`012` FR-011): its text after any already typed, its skills,
+    /// its attachments. A mention becomes its "@label" text, as the draft
+    /// has no mentions.
+    pub fn take_draft(
+        &mut self,
+        moved: &InputContent,
+        attachments: Vec<coris_agent::Attachment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mine = self.task.read(cx).content();
+        let gap = if mine.text().is_empty() || mine.text().ends_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        let offset = mine.text().len() + gap.len();
+        let mut content = InputContent::new(format!("{}{gap}{}", mine.text(), moved.text()));
+        let skills = moved
+            .tokens()
+            .iter()
+            .filter(|s| s.token().id().starts_with("skill:"));
+        let spans =
+            mine.tokens().iter().map(|s| (s.range(), s.token())).chain(
+                skills.map(|s| (s.range().start + offset..s.range().end + offset, s.token())),
+            );
+        for (range, token) in spans {
+            if let Ok(next) = content.clone().with_token(range, token.clone()) {
+                content = next;
+            }
+        }
+        let end = content.text().len();
+        self.task.update(cx, |t, cx| {
+            t.set_value(content, window, cx);
+            t.set_selected_range(end..end, cx);
+        });
+        for mut attachment in attachments {
+            self.next_attachment += 1;
+            attachment.id = self.next_attachment;
+            self.attachments.push(attachment);
+        }
+        cx.notify();
     }
 
     /// Attach: pick files, as the session composer's "+" does (`048` US4).
@@ -755,7 +802,7 @@ impl NewSession {
                                 shell
                                     .agents
                                     .update(cx, |agents, _| agents.rebuild_registry());
-                                agent_cards(shell, cx)
+                                agent_cards(shell.agents.read(cx))
                             });
                             this.cards = cards;
                             if this.agent.is_none() {
@@ -774,10 +821,8 @@ impl NewSession {
 }
 
 /// The agent cards, from the registry.
-pub fn agent_cards(shell: &Shell, cx: &App) -> Vec<AgentCard> {
-    shell
-        .agents
-        .read(cx)
+pub fn agent_cards(agents: &crate::agent_sessions::AgentSessions) -> Vec<AgentCard> {
+    agents
         .registry()
         .entries()
         .iter()
@@ -1163,7 +1208,7 @@ impl NewSession {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.open = None;
                             if let Some(shell) = this.shell.upgrade() {
-                                shell.update(cx, |s, cx| s.open_settings(cx));
+                                shell.update(cx, |s, cx| s.open_agent_settings(cx));
                             }
                         }))
                         .test_support(),

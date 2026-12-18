@@ -87,6 +87,13 @@ impl Shell {
         self.select_center(CenterTab::Settings, cx);
     }
 
+    /// "Add Agent…" in the agent menus: Settings at Agents (`012` US4).
+    pub(crate) fn open_agent_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+        self.settings_section = SettingsSection::Agents;
+        cx.notify();
+    }
+
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_tab = false;
         if self.center == CenterTab::Settings {
