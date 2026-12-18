@@ -5,6 +5,38 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.12] - 2026-12-18
+
+### Features
+
+- **agent:** Mcp servers in settings, trusted and passed to agents (051) ([`6a32c7b`](https://github.com/corisdev/coris/commit/6a32c7bd891b521797cd1c5c7f7cf7569844ab03))
+- **agent:** Mcp servers in a session, sign in from /mcp (052) ([`09d5e26`](https://github.com/corisdev/coris/commit/09d5e267ae4985fcd18f5402d3fb89bba4b6cf67))
+- **lsp:** Language servers per folder, switched in user settings (019) ([`4f774cb`](https://github.com/corisdev/coris/commit/4f774cb5171f7624de89a12804361641d33263cb))
+- **lsp:** Offer to install language servers for a file (053) ([`dcae9ed`](https://github.com/corisdev/coris/commit/dcae9edbd10ed27af90ec4179a72fb0be7fdb9e3))
+
+### Bug fixes
+
+- **ui:** Fold what a subagent returned with its block (049) ([`bcddaee`](https://github.com/corisdev/coris/commit/bcddaeeff41f4c030c963453a057a60f66fa9a00))
+- **agent:** Reopen notice says the cache is warm when it is (040) ([`681e0c0`](https://github.com/corisdev/coris/commit/681e0c00e9a73bcbbe1c9152c7d6f01196ee6539))
+- **ui:** Pointer cursor on every clickable button ([`945fb82`](https://github.com/corisdev/coris/commit/945fb82eb8d1b6fcd0166618904ace23500dfbfb))
+
+### Performance
+
+- **ui:** Turn spinners in the scene instead of redrawing (049) ([`a51a7a8`](https://github.com/corisdev/coris/commit/a51a7a8c0422183c7df0e217cfcfc54ecaffc7ab))
+
+### Specifications
+
+- **spec:** Mcp servers, with their secrets in the keychain (051) ([`3940247`](https://github.com/corisdev/coris/commit/3940247cf43a540b83e688d8aff60e738363d537))
+- **spec:** Plan and tasks for mcp servers (051) ([`c6898cb`](https://github.com/corisdev/coris/commit/c6898cb6033f5f4ccfdfcf960202f430bb625441))
+- **spec:** Mcp servers in a session, sign-in from /mcp (052) ([`bf3df75`](https://github.com/corisdev/coris/commit/bf3df7503c7069d6d5c1ae74c8a2c6f9b7e0c8d3))
+- **spec:** Plan and tasks for language servers (019) ([`f336f27`](https://github.com/corisdev/coris/commit/f336f27a58bd0679cd118653e01554240d809101))
+- **spec:** Offer to install a language server for a file (053) ([`120bfcb`](https://github.com/corisdev/coris/commit/120bfcbd299a39f799feb2e8bc4395ccbc844bef))
+- **spec:** Start a folder's servers at once, install on offer (019) ([`6a9fa08`](https://github.com/corisdev/coris/commit/6a9fa082ae50690ee498d11a76b265174e09201e))
+- **spec:** Plan and tasks for the install offer (053) ([`b54349a`](https://github.com/corisdev/coris/commit/b54349a21c2dc69c1d532bfbd24b318d9d035fa1))
+
+### Documentation
+
+- **agent:** Tell how to put the agent cli on the login path (027) ([`1b72db2`](https://github.com/corisdev/coris/commit/1b72db28b819e491b720df60f7c9ca5513981e3a))
 ## [0.1.0-alpha.11] - 2026-12-16
 
 ### Features
