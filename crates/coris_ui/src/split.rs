@@ -246,7 +246,7 @@ impl Shell {
             .terminals
             .tabs
             .iter()
-            .find(|t| t.session.is_some() && t.session == other)
+            .find(|t| !t.bound && t.session.is_some() && t.session == other)
             .map(|t| t.pane.clone());
         let composer = other
             .as_ref()
@@ -404,7 +404,7 @@ impl Shell {
                     .terminals
                     .tabs
                     .iter()
-                    .find(|t| t.session.as_ref() == Some(&info.id));
+                    .find(|t| !t.bound && t.session.as_ref() == Some(&info.id));
                 match tab {
                     _ if elsewhere => note(side, "Shown in the other pane."),
                     Some(tab) => div()

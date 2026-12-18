@@ -3059,3 +3059,136 @@ fn a_failed_mcp_server_notice_is_an_event_and_not_conversation_text() {
     );
     assert_eq!(h.agent_text(&id).concat(), "ok");
 }
+
+fn connected(h: &Harness, id: &SessionId) -> Vec<bool> {
+    h.seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                session,
+                event: SessionEvent::Connected(c),
+            } if session == id => Some(*c),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_hand_off_forgets_the_session_and_closes_it_when_offered() {
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt("*", vec![Step::say("", &["ok"])])
+        .caps(false, false, false, true, false);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    h.process.hand_off(&id);
+    h.until("disconnected", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Connected(false),
+                ..
+            }
+        )
+    });
+    assert!(
+        !h.seen.iter().any(|e| matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Ended { .. },
+                ..
+            }
+        )),
+        "a hand-off does not end the session"
+    );
+    // The driver no longer has it: a prompt goes nowhere.
+    let prompts = log
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("session/prompt"))
+        .count();
+    h.process.prompt(&id, "two".into());
+    h.process.list_sessions(tmp.path().to_path_buf());
+    h.until("listed", |e| matches!(e, AgentEvent::Listed { .. }));
+    assert_eq!(
+        log.calls()
+            .iter()
+            .filter(|c| c.starts_with("session/prompt"))
+            .count(),
+        prompts
+    );
+    assert!(log.calls().iter().any(|c| c.starts_with("session/close:")));
+}
+
+#[test]
+fn a_hand_off_sends_no_close_when_the_agent_does_not_offer_it() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    h.process.hand_off(&id);
+    h.until("disconnected", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Connected(false),
+                ..
+            }
+        )
+    });
+    assert_eq!(connected(&h, &id).last(), Some(&false));
+    h.process.list_sessions(tmp.path().to_path_buf());
+    h.until("listed", |e| matches!(e, AgentEvent::Listed { .. }));
+    assert!(!log.calls().iter().any(|c| c.starts_with("session/close:")));
+}
+
+fn reloaded(users: usize) -> (Harness, SessionId) {
+    let replay = vec![
+        Step::user_say("u1", &["one"]),
+        Step::say("", &["first"]),
+        Step::user_say("u2", &["two"]),
+        Step::say("", &["second"]),
+    ];
+    let mut h = Harness::new(Script::new().supports_load(true, replay));
+    h.ready();
+    let id = SessionId::new();
+    h.process.reload(
+        id.clone(),
+        dir().path().to_path_buf(),
+        "fake-old".into(),
+        1,
+        users,
+    );
+    h.until_state(&id, SessionState::Idle);
+    (h, id)
+}
+
+#[test]
+fn a_reload_adds_only_the_turns_after_the_copy() {
+    let (h, id) = reloaded(1);
+    let entries = h.entries(&id);
+    assert!(
+        matches!(&entries[0], Entry::User { message, .. } if message.text == "two"),
+        "{entries:?}"
+    );
+    assert_eq!(h.agent_text(&id), ["second"]);
+    assert_eq!(entries.len(), 2);
+}
+
+#[test]
+fn a_reload_with_nothing_new_adds_nothing() {
+    let (h, id) = reloaded(2);
+    assert!(h.entries(&id).is_empty(), "{:?}", h.entries(&id));
+}
+
+#[test]
+fn a_reload_of_a_shorter_history_says_the_context_was_lost() {
+    let (h, id) = reloaded(3);
+    assert_eq!(h.entries(&id), [Entry::Notice(Notice::ContextLost)]);
+}

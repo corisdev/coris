@@ -25,8 +25,11 @@ use crate::theme::{self, color, size};
 use crate::widgets::{dot, icon};
 
 /// Why the composer does not take a message, if it does not.
-pub fn disabled_reason(state: &SessionState) -> Option<&'static str> {
-    match state {
+pub fn disabled_reason(info: &SessionInfo) -> Option<&'static str> {
+    if info.in_terminal {
+        return Some(crate::agent_sessions::CONTINUING_IN_TERMINAL);
+    }
+    match &info.state {
         SessionState::Starting => Some("Starting\u{2026}"),
         SessionState::Failed { .. } => Some("The session failed: retry it from its row"),
         _ => None,
@@ -759,7 +762,7 @@ pub fn render(
     let commands_open = menu == Some(ComposerMenu::Commands);
     let mention_open = menu == Some(ComposerMenu::Mention) && mention.is_some();
     let live = info.state.is_live_turn();
-    let reason = disabled_reason(&info.state);
+    let reason = disabled_reason(info);
     let hint = match &info.state {
         SessionState::Done => Some("Send a message to continue"),
         _ => reason,
@@ -1145,11 +1148,24 @@ pub fn render(
                         .children(hint.map(|hint| {
                             div()
                                 .id("composer-hint")
+                                .aria_label(hint)
                                 .text_size(size(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(hint)
                                 .test_support()
                         }))
+                        .when(info.in_terminal, |row| {
+                            row.child(
+                                control()
+                                    .id("composer-show-terminal")
+                                    .cursor_pointer()
+                                    .child("Show Terminal")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.show_terminal(window, cx)
+                                    }))
+                                    .test_support(),
+                            )
+                        })
                         .children(mode_control.filter(|_| !side))
                         .children(cache_clock.filter(|_| !side))
                         .children(ring.filter(|_| !side))

@@ -35,8 +35,7 @@ The `resume` list is optional. Without it, the Terminal tab of a chat session op
    offers it, else a local forget.
 4. The CLI starts as a bound tab with the "Same session as Chat, shown as the raw CLI" legend.
 5. The process exits (any code, signal, or chip closed). Coris sets `in_terminal = false` and
-   reconnects with `ReloadFromAgent`. The chat now shows the agent's own record, including the
-   CLI's turns.
+   reloads the session (R3): the chat keeps its copy and appends the turns the CLI made.
 
 ## Fallbacks (decided by `coris_agent::cli_launch`)
 

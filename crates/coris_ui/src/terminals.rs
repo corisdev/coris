@@ -81,8 +81,13 @@ pub struct TerminalTab {
     pub label: SharedString,
     /// A program other than the shell is running.
     pub busy: bool,
-    /// The terminal session this tab runs, if any (`011` R2).
+    /// The terminal session this tab runs, if any (`011` R2), or the chat
+    /// session whose CLI it is (`bound`).
     pub session: Option<coris_agent::SessionId>,
+    /// A chat session's own CLI, opened from its Terminal tab (`012` US1).
+    pub bound: bool,
+    /// What the right of the bar says while this tab is active.
+    pub note: Option<SharedString>,
 }
 
 pub struct TerminalList {
@@ -94,6 +99,9 @@ pub struct TerminalList {
     pub bar_scroll: ScrollHandle,
     poll: Option<Task<()>>,
     pub factory: Factory,
+    /// Why the selected session's CLI did not start (`012` US1): its folder
+    /// is gone, or a turn runs. Cleared when a terminal opens.
+    pub notice: Option<SharedString>,
 }
 
 impl TerminalList {
@@ -109,6 +117,7 @@ impl TerminalList {
             bar_scroll: ScrollHandle::new(),
             poll: None,
             factory,
+            notice: None,
         }
     }
 
@@ -144,6 +153,9 @@ pub fn start_folder(roots: &[PathBuf], active_file: Option<&Path>) -> Option<Pat
 impl Shell {
     pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.select_center(CenterTab::Terminal, cx);
+        if self.open_session_cli(window, cx) {
+            return;
+        }
         if self.terminals.tabs.is_empty() && !self.terminals.started_once {
             self.new_terminal(window, cx);
         } else if let Some(tab) = self.terminals.active_tab() {
@@ -172,7 +184,17 @@ impl Shell {
             .settings
             .resolve(roots.first().map(PathBuf::as_path))
             .terminal;
-        let command = spawn_command(&settings, &roots, active_file.as_deref());
+        let mut command = spawn_command(&settings, &roots, active_file.as_deref());
+        // In the selected session's directory (`012` US1).
+        let session_dir = self
+            .agents
+            .read(cx)
+            .selected()
+            .map(|s| s.info.workdir.dir().to_path_buf())
+            .filter(|dir| dir.is_dir());
+        if session_dir.is_some() {
+            command.cwd = session_dir;
+        }
         self.open_terminal_with(command, window, cx);
     }
 
@@ -265,7 +287,10 @@ impl Shell {
             label: label.into(),
             busy: false,
             session: None,
+            bound: false,
+            note: None,
         });
+        self.terminals.notice = None;
         self.terminals.active = Some(id);
         self.terminals
             .bar_scroll
@@ -324,7 +349,13 @@ impl Shell {
         let Some(index) = self.terminals.index(id) else {
             return;
         };
-        self.terminals.tabs.remove(index);
+        let tab = self.terminals.tabs.remove(index);
+        // Closing a session's CLI gives the session back to the chat.
+        if tab.bound
+            && let Some(session) = tab.session
+        {
+            self.agents.update(cx, |a, cx| a.release_cli(&session, cx));
+        }
         self.tasks.runs.terminal_closed(id.0);
         if self.terminals.active == Some(id) {
             let next = index
@@ -386,7 +417,12 @@ impl Shell {
 }
 
 /// The Terminal tab: the bar, then the active terminal or the empty state.
-pub fn render(list: &TerminalList, cx: &mut Context<Shell>) -> impl IntoElement {
+/// `reopen` labels the button that opens the selected session's CLI again.
+pub fn render(
+    list: &TerminalList,
+    reopen: Option<SharedString>,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
     let mono = Fonts::mono(cx);
 
     let mut chips = div()
@@ -445,6 +481,33 @@ pub fn render(list: &TerminalList, cx: &mut Context<Shell>) -> impl IntoElement 
         .text_size(size(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(chips)
+        .child(div().flex_1())
+        .children(
+            list.active_tab()
+                .and_then(|t| t.note.clone())
+                .or_else(|| list.notice.clone())
+                .map(|note| {
+                    div()
+                        .id("terminal-legend")
+                        .flex_shrink_0()
+                        .aria_label(note.clone())
+                        .child(note)
+                        .test_support()
+                }),
+        )
+        .children(reopen.map(|label| {
+            chip()
+                .id("terminal-reopen")
+                .aria_label(label.clone())
+                .flex_shrink_0()
+                .cursor_pointer()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(label)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.show_terminal(window, cx)),
+                )
+                .test_support()
+        }))
         .child(
             div()
                 .id("terminal-new")
@@ -508,7 +571,7 @@ pub fn render(list: &TerminalList, cx: &mut Context<Shell>) -> impl IntoElement 
 
 /// What a new terminal runs: the user's setting is read here, per terminal,
 /// so a change applies to the terminals opened after it and no other.
-fn spawn_command(
+pub(crate) fn spawn_command(
     settings: &coris_settings::TerminalSettings,
     roots: &[PathBuf],
     active_file: Option<&Path>,

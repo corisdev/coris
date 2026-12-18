@@ -58,45 +58,37 @@ writer itself; the lock is Coris's job. A load costs no model tokens.
 
 ## R3. Showing the CLI's turns in the chat (FR-004)
 
-**Decision**: After a hand-off, the reconnect calls `session/load` with the replay shown, and the
-replayed entries replace the local copy of the conversation. The review store stays as it was, and
-edits the CLI made are not added to it.
+**Decision** (revised during implementation): The local copy is kept, and only what the CLI added
+is appended. After a hand-off, `AgentProcess::reload(session, dir, agent_session_id, turn, users)`
+does the following, where `users` is the number of user messages in Coris's copy:
 
-New driver option `ReloadFromAgent`:
+1. It loads the session with `session/load`.
+2. It gathers the replay unseen.
+3. When the load ends, it emits only the entries from the `users + 1`-th user message on, as the
+   start of the new driver copy. The UI's mirror has already rebased onto the local entries.
 
-- `open` with `replaying = true` and `show_replay = true`.
-- The local entries are dropped, and the UI mirror rebases to the empty conversation.
+Cases:
 
-If the agent lacks `load_session`, or the load fails, the existing `ContextLost` / `CannotResume`
-notices apply unchanged.
+- The replay has fewer user messages than `users`: the agent lost history. Nothing is appended and
+  `ContextLost` is shown.
+- A failed load: the existing `ContextLost` path applies.
+- An agent without `load_session` resumes without a replay, so the CLI's turns are not shown.
 
-**What the replacement keeps and loses**: Entries only Coris records are kept, carried over by turn
-from the local copy into the replayed conversation:
+**Rationale**:
 
-- permission outcomes and their reasons;
-- notices;
-- quotes and attachments as sent.
-
-Tool call output and diffs come back as the agent replays them, and may be shorter than the live
-copy. Turn numbers follow the order of user messages in both copies. If the replay has fewer user
-turns than the local copy, which means the agent lost history, Coris keeps the local copy, appends
-nothing, and shows `ContextLost`. In both cases the review store is untouched, and its turns keep
-pointing to the same user messages. A driver test checks this (T007).
-
-**Rationale**: Today's reconnect shows the local copy and drops replayed updates (027 R7), so the
-CLI's turns would be lost.
-
+- Keeping the local copy loses nothing Coris recorded: permission outcomes, notices, quotes,
+  attachments, and the review store's turns.
+- Turn boundaries are user messages in both copies, so the cut does not depend on how the agent
+  groups chunks.
 - The Claude adapter's `loadSession` re-reads the transcript from disk even when the session is
-  still in its memory (`readResumedSession` then `replaySessionHistory`), so it returns the CLI's
-  turns.
-- Replacing the whole copy is simpler and safer than merging. Turn numbers are given by order, so
-  the review store's earlier turns keep their numbers.
+  still in its memory, so it returns the CLI's turns.
 
 **Alternatives considered**:
 
-- Appending only the entries after the local count. Rejected as fragile: the replay may group
-  chunks differently from the live stream.
-- Reading the CLI's JSONL directly. Rejected: it is an agent-private format.
+- Replacing the whole local copy with the replay (the first version of this decision). Rejected:
+  it loses Coris-only entries.
+- Appending by entry count. Rejected: entry grouping differs between replay and live streaming.
+- Reading the CLI's JSONL. Rejected: it is an agent-private format.
 
 ## R4. Where the session's CLI lives among terminals
 

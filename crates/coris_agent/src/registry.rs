@@ -295,6 +295,7 @@ pub fn install_command(recipe: &InstallRecipe, agents_dir: &Path, id: &str) -> C
             "--no-audit".into(),
             "--no-fund".into(),
         ],
+        resume: None,
     }
 }
 

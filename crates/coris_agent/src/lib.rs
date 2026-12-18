@@ -77,14 +77,28 @@ pub struct Command {
     pub program: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// CLI only: the arguments that open one of the agent's own sessions,
+    /// after `args`, with [`SESSION_PLACEHOLDER`] standing for its id
+    /// (`012` R1). Valid only when exactly one item holds the placeholder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Vec<String>>,
 }
+
+/// Stands for the agent's session id in [`Command::resume`].
+pub const SESSION_PLACEHOLDER: &str = "{session}";
 
 impl Command {
     pub fn new(program: &str, args: &[&str]) -> Self {
         Self {
             program: program.to_owned(),
             args: args.iter().map(|&a| a.to_owned()).collect(),
+            resume: None,
         }
+    }
+
+    fn with_resume(mut self, resume: &[&str]) -> Self {
+        self.resume = Some(resume.iter().map(|&a| a.to_owned()).collect());
+        self
     }
 }
 
@@ -125,12 +139,12 @@ pub const CODEX_ACP_VERSION: &str = "2.14.1";
 
 /// Agents available without any configuration.
 pub fn builtin_agents() -> Vec<AgentDefinition> {
-    let builtin = |id: &str, name: &str, package: &str, version: &str, bin: &str, cli: &str| {
+    let builtin = |id: &str, name: &str, package: &str, version: &str, bin: &str, cli: Command| {
         AgentDefinition {
             id: id.into(),
             name: name.into(),
             acp: Some(Command::new(bin, &[])),
-            cli: Some(Command::new(cli, &[])),
+            cli: Some(cli),
             env: BTreeMap::new(),
             install: Some(InstallRecipe {
                 npm_package: package.into(),
@@ -146,7 +160,7 @@ pub fn builtin_agents() -> Vec<AgentDefinition> {
             "@agentclientprotocol/claude-agent-acp",
             CLAUDE_AGENT_ACP_VERSION,
             "claude-agent-acp",
-            "claude",
+            Command::new("claude", &[]).with_resume(&["--resume", SESSION_PLACEHOLDER]),
         ),
         builtin(
             "codex",
@@ -154,9 +168,97 @@ pub fn builtin_agents() -> Vec<AgentDefinition> {
             "@agentclientprotocol/codex-acp",
             CODEX_ACP_VERSION,
             "codex-acp",
-            "codex",
+            Command::new("codex", &[]).with_resume(&["resume", SESSION_PLACEHOLDER]),
         ),
     ]
+}
+
+impl AgentDefinition {
+    /// The CLI command that opens the agent's session `agent_session_id`
+    /// (`012` R1): `program`, `args`, then `resume` with the id in place of
+    /// [`SESSION_PLACEHOLDER`]. None without a CLI, without a valid
+    /// `resume`, or for an empty id.
+    pub fn resume_command(&self, agent_session_id: &str) -> Option<Command> {
+        let cli = self.cli.as_ref()?;
+        let resume = cli.resume.as_ref()?;
+        let holders = resume
+            .iter()
+            .filter(|a| a.contains(SESSION_PLACEHOLDER))
+            .count();
+        if holders != 1 || agent_session_id.is_empty() {
+            return None;
+        }
+        let mut args = cli.args.clone();
+        args.extend(
+            resume
+                .iter()
+                .map(|a| a.replace(SESSION_PLACEHOLDER, agent_session_id)),
+        );
+        Some(Command {
+            program: cli.program.clone(),
+            args,
+            resume: None,
+        })
+    }
+}
+
+/// What the Terminal tab of a session starts (`012` US1, data-model.md
+/// "CLI launch"). Decided here so views only render it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliLaunch {
+    /// A terminal session: its CLI is the session itself (`027` US6).
+    Unchanged,
+    /// The session's directory no longer exists.
+    Gone,
+    /// A turn is running; the CLI starts when it ends.
+    Wait,
+    /// The CLI on the chat's own conversation; the chat is handed off.
+    Resume(Command),
+    /// The CLI on a new conversation: the agent has none saved yet.
+    Fresh(Command),
+    /// No CLI, or one that cannot open a session: a plain shell.
+    Shell,
+}
+
+impl CliLaunch {
+    /// The text on the right of the terminal bar.
+    pub fn bar_text(&self, agent_name: &str) -> Option<String> {
+        match self {
+            CliLaunch::Unchanged => None,
+            CliLaunch::Gone => Some("The session's folder is gone".into()),
+            CliLaunch::Wait => Some("Waiting for the chat's turn to end".into()),
+            CliLaunch::Resume(_) => Some("Same session as Chat, shown as the raw CLI".into()),
+            CliLaunch::Fresh(_) => Some("New conversation, not the chat's".into()),
+            CliLaunch::Shell => Some(format!("{agent_name}'s CLI cannot open this session")),
+        }
+    }
+}
+
+/// Decides what the Terminal tab of `info` starts with `def`'s CLI.
+pub fn cli_launch(info: &SessionInfo, def: &AgentDefinition, dir_exists: bool) -> CliLaunch {
+    if info.run_mode == RunMode::Terminal {
+        return CliLaunch::Unchanged;
+    }
+    if !dir_exists {
+        return CliLaunch::Gone;
+    }
+    let Some(cli) = def.cli.as_ref() else {
+        return CliLaunch::Shell;
+    };
+    if def.resume_command("id").is_none() {
+        return CliLaunch::Shell;
+    }
+    match info.agent_session_id.as_deref().filter(|id| !id.is_empty()) {
+        None => CliLaunch::Fresh(Command {
+            program: cli.program.clone(),
+            args: cli.args.clone(),
+            resume: None,
+        }),
+        Some(_) if info.state.is_live_turn() => CliLaunch::Wait,
+        Some(id) => def
+            .resume_command(id)
+            .map_or(CliLaunch::Shell, CliLaunch::Resume),
+    }
 }
 
 /// How long a built-in agent keeps its prompt cache after a request, in
@@ -537,6 +639,10 @@ pub struct SessionInfo {
     pub connected: bool,
     /// The agent's own session id, for `session/load` (R7).
     pub agent_session_id: Option<String>,
+    /// Handed to the agent's CLI in the Terminal tab (`012` US1): the chat
+    /// sends nothing until the CLI exits. Never saved.
+    #[serde(skip)]
+    pub in_terminal: bool,
     pub changes: ChangeTally,
     #[serde(default)]
     pub modes: SessionModes,
@@ -945,6 +1051,99 @@ mod tests {
         assert_eq!(n(&Idle, &Running), None);
     }
 
+    fn builtin(id: &str) -> AgentDefinition {
+        builtin_agents().into_iter().find(|d| d.id == id).unwrap()
+    }
+
+    #[test]
+    fn built_in_clis_resume_the_agents_session() {
+        let claude = builtin("claude-code").resume_command("abc").unwrap();
+        assert_eq!(claude.program, "claude");
+        assert_eq!(claude.args, ["--resume", "abc"]);
+        assert_eq!(claude.resume, None);
+        let codex = builtin("codex").resume_command("t-1").unwrap();
+        assert_eq!(
+            (codex.program.as_str(), codex.args),
+            ("codex", vec!["resume".to_owned(), "t-1".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_resume_command_needs_a_cli_one_placeholder_and_an_id() {
+        let mut def = builtin("claude-code");
+        def.cli = Some(Command::new("mine", &["--x"]).with_resume(&["--session={session}"]));
+        assert_eq!(
+            def.resume_command("id").unwrap().args,
+            ["--x", "--session=id"]
+        );
+        assert_eq!(def.resume_command(""), None);
+        def.cli = Some(Command::new("mine", &[]));
+        assert_eq!(def.resume_command("id"), None);
+        def.cli = Some(Command::new("mine", &[]).with_resume(&["--resume"]));
+        assert_eq!(def.resume_command("id"), None);
+        def.cli = Some(Command::new("mine", &[]).with_resume(&["{session}", "{session}"]));
+        assert_eq!(def.resume_command("id"), None);
+        def.cli = None;
+        assert_eq!(def.resume_command("id"), None);
+    }
+
+    #[test]
+    fn the_terminal_tab_launch_follows_the_session_and_the_agent() {
+        let claude = builtin("claude-code");
+        let mut info = SessionInfo {
+            agent_session_id: Some("abc".into()),
+            state: SessionState::Idle,
+            ..crate::saved::tests::info()
+        };
+        let resume = Command::new("claude", &["--resume", "abc"]);
+        assert_eq!(cli_launch(&info, &claude, true), CliLaunch::Resume(resume));
+        assert_eq!(cli_launch(&info, &claude, false), CliLaunch::Gone);
+        info.state = SessionState::Running;
+        assert_eq!(cli_launch(&info, &claude, true), CliLaunch::Wait);
+        info.state = SessionState::NeedsApproval;
+        assert_eq!(cli_launch(&info, &claude, true), CliLaunch::Wait);
+        info.state = SessionState::Done;
+        info.agent_session_id = None;
+        assert_eq!(
+            cli_launch(&info, &claude, true),
+            CliLaunch::Fresh(Command::new("claude", &[]))
+        );
+        let mut no_resume = claude.clone();
+        no_resume.cli = Some(Command::new("claude", &[]));
+        info.agent_session_id = Some("abc".into());
+        assert_eq!(cli_launch(&info, &no_resume, true), CliLaunch::Shell);
+        no_resume.cli = None;
+        assert_eq!(cli_launch(&info, &no_resume, true), CliLaunch::Shell);
+        info.run_mode = RunMode::Terminal;
+        assert_eq!(cli_launch(&info, &claude, false), CliLaunch::Unchanged);
+    }
+
+    #[test]
+    fn launch_texts_name_the_agent() {
+        assert_eq!(CliLaunch::Unchanged.bar_text("Codex"), None);
+        assert_eq!(
+            CliLaunch::Shell.bar_text("Codex").unwrap(),
+            "Codex's CLI cannot open this session"
+        );
+        assert_eq!(
+            CliLaunch::Resume(Command::new("c", &[]))
+                .bar_text("Codex")
+                .unwrap(),
+            "Same session as Chat, shown as the raw CLI"
+        );
+    }
+
+    #[test]
+    fn a_session_in_the_terminal_is_not_saved_as_such() {
+        let info = SessionInfo {
+            in_terminal: true,
+            ..crate::saved::tests::info()
+        };
+        let back: SessionInfo =
+            serde_json::from_str(&serde_json::to_string(&info).unwrap()).unwrap();
+        assert!(!back.in_terminal);
+    }
+
     #[test]
     fn a_draft_lists_the_commands_of_the_newest_session_of_its_agent_and_folder() {
         let with = |agent: &str, folder: &str, created_at: u64, names: &[&str]| SessionInfo {
@@ -994,6 +1193,7 @@ mod tests {
             state: SessionState::Idle,
             connected: false,
             agent_session_id: None,
+            in_terminal: false,
             changes: ChangeTally::default(),
             modes: Default::default(),
             config: vec![],
@@ -1130,6 +1330,7 @@ mod tests {
             state,
             connected: false,
             agent_session_id: None,
+            in_terminal: false,
             changes: ChangeTally::default(),
             modes: Default::default(),
             config: vec![],
