@@ -5,6 +5,11 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.17] - 2026-12-21
+
+### Bug fixes
+
+- **release:** Run the install checks where they can pass (056) ([`9e0dcd8`](https://github.com/corisdev/coris/commit/9e0dcd8acd88f2a0cc3fd95d603dcf5e7d348adb))
 ## [0.1.0-alpha.16] - 2026-12-21
 
 ### Features
