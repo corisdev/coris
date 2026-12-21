@@ -2534,9 +2534,23 @@ mod tests {
             "no card"
         );
         log.finish_sign_in("linear");
-        wait_until(cx, "the toast", |cx| {
-            live(cx, &o, &id, |m| m.toast.is_some())
-        });
+        // Seen once on CI and never here: on a timeout, say where it stood.
+        let start = std::time::Instant::now();
+        while !live(cx, &o, &id, |m| m.toast.is_some()) {
+            cx.run_until_parked();
+            if start.elapsed() > std::time::Duration::from_secs(10) {
+                let state = live(cx, &o, &id, |m| {
+                    let servers: Vec<_> = m.servers.iter().map(|s| (&s.name, &s.status)).collect();
+                    format!(
+                        "signing {:?}, announce {:?}, reading {}, read_waits {}, failed {}, \
+                         queue {:?}, servers {servers:?}",
+                        m.signing, m.announce, m.reading, m.read_waits, m.failed, m.queue
+                    )
+                });
+                panic!("no toast: {state}; agent calls {:?}", log.calls());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(
             live(cx, &o, &id, |m| m.toast.clone()).as_deref(),
             Some("Signed in to linear \u{b7} 2 tools ready")
