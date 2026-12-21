@@ -55,8 +55,8 @@ pub enum FilesEvent {
     Reveal(PathBuf),
     /// "Open in Integrated Terminal": a terminal starting in this folder.
     Terminal(PathBuf),
-    /// "Find in Folder…" on a folder's root row.
-    FindInFolder(ProjectId),
+    /// "Find in Folder…" on a folder: `rel` inside the folder `project`.
+    FindInFolder { project: ProjectId, rel: PathBuf },
     /// "Delete" on an entry, to confirm: `rel` inside the folder at `root`.
     Delete { root: PathBuf, rel: PathBuf },
     /// An entry was renamed from one absolute path to another.
@@ -942,7 +942,7 @@ impl FilesPanel {
             ];
         }
         let first = if view.abs(rel).is_dir() {
-            vec![NewFile, NewFolder, Reveal, Terminal]
+            vec![NewFile, NewFolder, Reveal, Terminal, FindInFolder]
         } else {
             vec![OpenToSide, Reveal, Terminal]
         };
@@ -1015,7 +1015,7 @@ impl FilesPanel {
                 };
                 cx.emit(FilesEvent::Terminal(dir));
             }
-            MenuItem::FindInFolder => cx.emit(FilesEvent::FindInFolder(id)),
+            MenuItem::FindInFolder => cx.emit(FilesEvent::FindInFolder { project: id, rel }),
             MenuItem::Delete => cx.emit(FilesEvent::Delete { root, rel }),
             MenuItem::AddFolder => cx.emit(FilesEvent::AddFolder),
             MenuItem::RemoveFolder => cx.emit(FilesEvent::RemoveFolder(id)),
@@ -1750,6 +1750,7 @@ pub(crate) mod tests {
                 "new-folder",
                 "reveal",
                 "terminal",
+                "find-in-folder",
                 "copy-path",
                 "copy-relative-path",
                 "rename",
@@ -1876,10 +1877,93 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn find_in_folder_shows_the_search_tab(cx: &mut TestAppContext) {
-        let o = open_proj(cx, sample_project);
-        right_click(cx, o.window, "files-root-proj");
+        let o = open_proj(cx, |proj| {
+            sample_project(proj);
+            write(proj, "src/main.rs", "fn needle() {}\n");
+            write(proj, "src/routes/orders.rs", "needle\n");
+        });
+        let search = cx.update(|cx| o.shell.read(cx).search.clone());
+        let include = |cx: &mut TestAppContext| {
+            cx.update(|cx| search.read(cx).include.read(cx).value().to_string())
+        };
+        click(cx, o.window, "files-row-proj-src");
+        right_click(cx, o.window, "files-row-proj-src/routes");
         click(cx, o.window, "files-menu-find-in-folder");
         cx.update(|cx| assert_eq!(o.shell.read(cx).right, crate::RightTab::Search));
+        assert_eq!(include(cx), "./src/routes");
+        assert!(
+            present(cx, o.window, "search-include"),
+            "the details are shown"
+        );
+        let query = cx.update(|cx| search.read(cx).input.clone());
+        with(cx, o.window, |window, cx| {
+            assert!(gpui_kit::Focusable::focus_handle(query.read(cx), cx).is_focused(window));
+        });
+        query_for(cx, &o, "needle");
+        assert!(present(
+            cx,
+            o.window,
+            "search-file-proj-src/routes/orders.rs"
+        ));
+        assert!(!present(cx, o.window, "search-file-proj-src/main.rs"));
+        // The root of a one-folder workspace: the whole folder.
+        click(cx, o.window, "right-tab-Files");
+        right_click(cx, o.window, "files-root-proj");
+        click(cx, o.window, "files-menu-find-in-folder");
+        assert_eq!(include(cx), "");
+        assert!(present(cx, o.window, "search-file-proj-src/main.rs"));
+    }
+
+    fn query_for(cx: &mut TestAppContext, o: &Opened, text: &str) {
+        let search = cx.update(|cx| o.shell.read(cx).search.clone());
+        let text = text.to_string();
+        cx.update_window(o.window.into(), |_, window, cx| {
+            search.update(cx, |search, cx| search.set_query(&text, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn find_in_folder_names_the_folder_when_there_are_two(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        write(&one, "src/x.txt", "needle\n");
+        write(&two, "src/y.txt", "needle\n");
+        let mut workspace = coris_workspace::Workspace::single(one);
+        workspace.add_folder(two).unwrap();
+        let boot = crate::startup::Boot::for_test(workspace, &dir.path().join("user"));
+        let (window, shell) =
+            crate::tests::open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
+        let search = cx.update(|cx| shell.read(cx).search.clone());
+        let include = |cx: &mut TestAppContext| {
+            cx.update(|cx| search.read(cx).include.read(cx).value().to_string())
+        };
+        right_click(cx, window, "files-row-two-src");
+        click(cx, window, "files-menu-find-in-folder");
+        assert_eq!(include(cx), "./two/src");
+        click(cx, window, "right-tab-Files");
+        right_click(cx, window, "files-root-two");
+        click(cx, window, "files-menu-find-in-folder");
+        assert_eq!(include(cx), "./two");
+        // What was there is replaced.
+        click(cx, window, "right-tab-Files");
+        right_click(cx, window, "files-root-one");
+        click(cx, window, "files-menu-find-in-folder");
+        assert_eq!(include(cx), "./one");
+        let text = "needle".to_string();
+        cx.update_window(window.into(), |_, window, cx| {
+            search.update(cx, |search, cx| search.set_query(&text, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(present(cx, window, "search-file-one-src/x.txt"));
+        assert!(!present(cx, window, "search-folder-two"));
+        // A file row has no Find in Folder.
+        click(cx, window, "right-tab-Files");
+        click(cx, window, "files-row-one-src");
+        right_click(cx, window, "files-row-one-src/x.txt");
+        assert!(!present(cx, window, "files-menu-find-in-folder"));
     }
 
     #[gpui_kit::test]

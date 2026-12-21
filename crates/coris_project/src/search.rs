@@ -3,12 +3,15 @@
 //! A [`Query`] compiles to a [`Matcher`]; [`search_folder`] walks one folder
 //! in parallel and reports one [`FileResult`] per file with matches. The walk
 //! reads files and nothing else: it runs no program, writes nothing and never
-//! enters `.git`.
+//! enters `.git`. A [`PathFilter`] holds the "files to include" and "files to
+//! exclude" fields (`specs/055-find-in-folder`).
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{WalkBuilder, WalkState};
 use regex::{Regex, RegexBuilder};
 
@@ -106,10 +109,12 @@ pub struct FileResult {
     pub matches: Vec<LineMatch>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SearchOptions {
     pub hide_ignored: bool,
     pub limit: usize,
+    /// Which paths of the folder are searched; everything by default.
+    pub filter: FolderFilter,
 }
 
 impl Default for SearchOptions {
@@ -117,8 +122,377 @@ impl Default for SearchOptions {
         Self {
             hide_ignored: true,
             limit: LIMIT,
+            filter: FolderFilter::default(),
         }
     }
+}
+
+/// Characters a glob reads specially; "Find in Folder…" escapes them.
+const GLOB_CHARS: &str = "*?[]{},\\";
+/// A seed longer than this many characters is not used.
+const MAX_SEED: usize = 1000;
+
+/// One comma-separated item of "files to include" or "files to exclude".
+#[derive(Debug, Clone)]
+struct Pattern {
+    /// Set for `./<FolderName>/…` in a workspace with more than one folder.
+    folder: Option<String>,
+    /// The gitignore line; empty for the whole folder.
+    line: String,
+    /// Came from `./`.
+    anchored: bool,
+    /// The literal segments before the first glob character (anchored only).
+    prefix: PathBuf,
+}
+
+/// The include and exclude fields of the Search tab, parsed.
+#[derive(Debug, Clone, Default)]
+pub struct PathFilter {
+    include: Vec<Pattern>,
+    exclude: Vec<Pattern>,
+}
+
+/// Splits a field on commas outside `{…}`, keeping `\`-escaped characters.
+fn split(field: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let (mut depth, mut start, mut escaped) = (0usize, 0, false);
+    for (i, c) in field.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                items.push(&field[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&field[start..]);
+    items
+        .into_iter()
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        out.push(if c == '\\' {
+            chars.next().unwrap_or(c)
+        } else {
+            c
+        });
+    }
+    out
+}
+
+/// VS Code's meaning of one item, as a gitignore line (research R2).
+fn pattern(item: &str, folders: &[&str]) -> Pattern {
+    let item = item.strip_suffix('/').unwrap_or(item);
+    let Some(rest) = item.strip_prefix("./") else {
+        let line = if item.contains('/') && !item.starts_with("**/") && !item.starts_with('/') {
+            format!("**/{item}")
+        } else {
+            item.to_owned()
+        };
+        return Pattern {
+            folder: None,
+            line,
+            anchored: false,
+            prefix: PathBuf::new(),
+        };
+    };
+    let (first, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let name = unescape(first);
+    let (folder, rest) = if folders.contains(&name.as_str()) {
+        (Some(name), tail)
+    } else {
+        (None, rest)
+    };
+    let prefix = rest
+        .split('/')
+        .take_while(|seg| !seg.is_empty() && !seg.contains(|c| GLOB_CHARS.contains(c)))
+        .collect();
+    Pattern {
+        folder,
+        line: if rest.is_empty() {
+            String::new()
+        } else {
+            format!("/{rest}")
+        },
+        anchored: true,
+        prefix,
+    }
+}
+
+/// Paths are relative to the folder; an unclosed `[` is an error, unlike git.
+fn builder() -> GitignoreBuilder {
+    let mut builder = GitignoreBuilder::new("");
+    builder.allow_unclosed_class(false);
+    builder
+}
+
+/// A matcher for these lines, or None when there are none.
+fn gitignore<'a>(lines: impl Iterator<Item = &'a str>) -> Option<Gitignore> {
+    let mut builder = builder();
+    let mut any = false;
+    for line in lines {
+        // Checked in `PathFilter::parse`.
+        any |= builder.add_line(None, line).is_ok();
+    }
+    any.then(|| builder.build().ok()).flatten()
+}
+
+impl PathFilter {
+    /// `folders`: the workspace's folder names when it has more than one,
+    /// else empty. Err: a message for the summary line.
+    pub fn parse(include: &str, exclude: &str, folders: &[&str]) -> Result<PathFilter, String> {
+        let mut parsed = [Vec::new(), Vec::new()];
+        for (out, (field, label)) in parsed
+            .iter_mut()
+            .zip([(include, "files to include"), (exclude, "files to exclude")])
+        {
+            for item in split(field) {
+                let p = pattern(item, folders);
+                if !p.line.is_empty()
+                    && let Err(e) = builder().add_line(None, &p.line)
+                {
+                    let why = match e {
+                        ignore::Error::Glob { err, .. } => err,
+                        e => e.to_string(),
+                    };
+                    return Err(format!("{label}: `{item}`: {why}"));
+                }
+                out.push(p);
+            }
+        }
+        let [include, exclude] = parsed;
+        Ok(PathFilter { include, exclude })
+    }
+
+    /// The filter for one folder; None = this folder is not searched.
+    pub fn folder(&self, name: &str) -> Option<FolderFilter> {
+        let mine = |p: &&Pattern| p.folder.as_deref().is_none_or(|f| f == name);
+        let include: Vec<&Pattern> = self.include.iter().filter(mine).collect();
+        let exclude: Vec<&Pattern> = self.exclude.iter().filter(mine).collect();
+        if (!self.include.is_empty() && include.is_empty())
+            || exclude.iter().any(|p| p.line.is_empty())
+        {
+            return None;
+        }
+        let whole = include.iter().any(|p| p.line.is_empty());
+        let (include, prefixes) = if whole || include.is_empty() {
+            (None, None)
+        } else {
+            let prefixes = include
+                .iter()
+                .all(|p| p.anchored)
+                .then(|| include.iter().map(|p| p.prefix.clone()).collect());
+            (gitignore(include.iter().map(|p| p.line.as_str())), prefixes)
+        };
+        Some(FolderFilter {
+            include,
+            exclude: gitignore(exclude.iter().map(|p| p.line.as_str())),
+            prefixes,
+            only: None,
+        })
+    }
+}
+
+/// What one folder's walk searches.
+#[derive(Debug, Clone, Default)]
+pub struct FolderFilter {
+    /// None = every file.
+    include: Option<Gitignore>,
+    exclude: Option<Gitignore>,
+    /// Set when every include pattern is anchored: only these subtrees.
+    prefixes: Option<Vec<PathBuf>>,
+    /// The open files, relative to the folder.
+    only: Option<HashSet<PathBuf>>,
+}
+
+impl FolderFilter {
+    /// Limits the search to these files, relative to the folder.
+    pub fn only(self, files: HashSet<PathBuf>) -> FolderFilter {
+        FolderFilter {
+            only: Some(files),
+            ..self
+        }
+    }
+
+    /// Whether the walk enters the directory `rel_dir`.
+    pub fn walks(&self, rel_dir: &Path) -> bool {
+        if self
+            .exclude
+            .as_ref()
+            .is_some_and(|g| g.matched_path_or_any_parents(rel_dir, true).is_ignore())
+        {
+            return false;
+        }
+        if let Some(prefixes) = &self.prefixes
+            && !prefixes
+                .iter()
+                .any(|p| p.starts_with(rel_dir) || rel_dir.starts_with(p))
+        {
+            return false;
+        }
+        self.only
+            .as_ref()
+            .is_none_or(|files| files.iter().any(|f| f.starts_with(rel_dir)))
+    }
+
+    /// Whether the file `rel_file` is searched.
+    pub fn searches(&self, rel_file: &Path) -> bool {
+        let hit = |g: &Gitignore| g.matched_path_or_any_parents(rel_file, false).is_ignore();
+        !self.exclude.as_ref().is_some_and(hit)
+            && self.include.as_ref().is_none_or(hit)
+            && self.only.as_ref().is_none_or(|f| f.contains(rel_file))
+    }
+}
+
+fn escape_glob(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if GLOB_CHARS.contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A row of the result tree (View as Tree, `010` US4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeNode {
+    /// A directory: its path in the folder (the deepest of a compressed
+    /// chain), the text shown (`a/b` for a chain) and its depth, 0 directly
+    /// under the folder.
+    Dir {
+        rel: PathBuf,
+        label: String,
+        depth: usize,
+    },
+    /// A file: its index in the paths given, and its depth.
+    File { index: usize, depth: usize },
+}
+
+#[derive(Default)]
+struct DirNode {
+    dirs: std::collections::BTreeMap<String, DirNode>,
+    files: Vec<(String, usize)>,
+}
+
+/// The result files as a tree, in the order of its rows: each directory's
+/// directories before its files, both by name; a directory holding only
+/// one directory shares its row with it, as VS Code's compressed folders.
+pub fn result_tree(paths: &[&Path]) -> Vec<TreeNode> {
+    let mut root = DirNode::default();
+    for (index, path) in paths.iter().enumerate() {
+        let names: Vec<String> = path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let Some((file, dirs)) = names.split_last() else {
+            continue;
+        };
+        let mut node = &mut root;
+        for dir in dirs {
+            node = node.dirs.entry(dir.clone()).or_default();
+        }
+        node.files.push((file.clone(), index));
+    }
+    let mut out = Vec::new();
+    emit(&root, Path::new(""), 0, &mut out);
+    out
+}
+
+fn emit(node: &DirNode, at: &Path, depth: usize, out: &mut Vec<TreeNode>) {
+    for (name, child) in &node.dirs {
+        let (mut label, mut rel, mut dir) = (name.clone(), at.join(name), child);
+        while dir.files.is_empty()
+            && dir.dirs.len() == 1
+            && let Some((next, inner)) = dir.dirs.iter().next()
+        {
+            label = format!("{label}/{next}");
+            rel.push(next);
+            dir = inner;
+        }
+        out.push(TreeNode::Dir {
+            rel: rel.clone(),
+            label,
+            depth,
+        });
+        emit(dir, &rel, depth + 1, out);
+    }
+    let mut files: Vec<&(String, usize)> = node.files.iter().collect();
+    files.sort();
+    for (_, index) in files {
+        out.push(TreeNode::File {
+            index: *index,
+            depth,
+        });
+    }
+}
+
+/// "Find in Folder…": the "files to include" text for `rel` in a folder.
+/// `folder` is Some(name) only in a workspace with more than one folder.
+pub fn folder_include(folder: Option<&str>, rel: &Path) -> String {
+    let parts: Vec<String> = folder
+        .map(escape_glob)
+        .into_iter()
+        .chain(
+            rel.components()
+                .map(|c| escape_glob(&c.as_os_str().to_string_lossy())),
+        )
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("./{}", parts.join("/"))
+    }
+}
+
+/// The word around `offset`: letters, digits and `_`.
+fn word_at(text: &str, offset: usize) -> Range<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let offset = offset.min(text.len());
+    let start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_word(*c))
+        .last()
+        .map_or(offset, |(i, _)| i);
+    let end = text[offset..]
+        .char_indices()
+        .find(|(_, c)| !is_word(*c))
+        .map_or(text.len(), |(i, _)| offset + i);
+    start..end
+}
+
+/// The query Find in Workspace starts with, from an editor's text and
+/// selection (byte range); None = keep the field as it is.
+pub fn seed(text: &str, selection: Range<usize>, regex: bool) -> Option<String> {
+    let range = if selection.is_empty() {
+        if !text.is_char_boundary(selection.start.min(text.len())) {
+            return None;
+        }
+        word_at(text, selection.start)
+    } else {
+        selection
+    };
+    let s = text.get(range)?;
+    if s.is_empty() || s.contains('\n') || s.chars().count() > MAX_SEED {
+        return None;
+    }
+    Some(if regex {
+        regex::escape(s)
+    } else {
+        s.to_owned()
+    })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -231,6 +605,7 @@ pub fn search_folder(
 ) -> Outcome {
     let truncated = AtomicBool::new(false);
     let hide = options.hide_ignored;
+    let (filter, base) = (options.filter.clone(), root.to_path_buf());
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .follow_links(false)
@@ -240,7 +615,16 @@ pub fn search_folder(
         .git_exclude(hide)
         .git_global(hide)
         .require_git(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
+        .filter_entry(move |entry| {
+            if entry.file_name() == ".git" {
+                return false;
+            }
+            if entry.depth() == 0 || !entry.file_type().is_some_and(|t| t.is_dir()) {
+                return true;
+            }
+            let rel = entry.path().strip_prefix(&base).unwrap_or(entry.path());
+            filter.walks(rel)
+        })
         .build_parallel();
     walker.run(|| {
         Box::new(|entry| {
@@ -251,6 +635,10 @@ pub fn search_folder(
                 return WalkState::Continue;
             };
             if !entry.file_type().is_some_and(|t| t.is_file()) {
+                return WalkState::Continue;
+            }
+            let rel = entry.path().strip_prefix(root).unwrap_or(entry.path());
+            if !options.filter.searches(rel) {
                 return WalkState::Continue;
             }
             let Some(mut matches) = search_file(entry.path(), matcher) else {
@@ -275,12 +663,10 @@ pub fn search_folder(
                 });
                 truncated.store(true, Ordering::Relaxed);
             }
-            let path = entry
-                .path()
-                .strip_prefix(root)
-                .unwrap_or(entry.path())
-                .to_path_buf();
-            found(FileResult { path, matches });
+            found(FileResult {
+                path: rel.to_path_buf(),
+                matches,
+            });
             if truncated.load(Ordering::Relaxed) {
                 WalkState::Quit
             } else {
@@ -491,6 +877,7 @@ mod tests {
         let options = SearchOptions {
             hide_ignored: true,
             limit: 8,
+            ..SearchOptions::default()
         };
         let count = AtomicUsize::new(0);
         let cancel = AtomicBool::new(false);
@@ -529,6 +916,220 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 
+    fn filter(include: &str, exclude: &str) -> FolderFilter {
+        PathFilter::parse(include, exclude, &[])
+            .unwrap()
+            .folder("proj")
+            .unwrap()
+    }
+
+    fn searched(f: &FolderFilter, rel: &str) -> bool {
+        f.searches(Path::new(rel))
+    }
+
+    #[test]
+    fn include_patterns_match_like_vs_code() {
+        let f = filter("*.rs", "");
+        assert!(searched(&f, "a/b/c.rs"));
+        assert!(!searched(&f, "c.toml"));
+        let f = filter("src", "");
+        assert!(searched(&f, "x/src/a.rs"));
+        assert!(searched(&f, "src/a.rs"));
+        assert!(!searched(&f, "x/srcs/a.rs"));
+        let f = filter("src/ui", "");
+        assert!(searched(&f, "x/src/ui/a.rs"));
+        assert!(!searched(&f, "x/ui/a.rs"));
+        let f = filter("./src", "");
+        assert!(!searched(&f, "x/src/a.rs"));
+        assert!(searched(&f, "src/a.rs"));
+        let f = filter("*.{rs,toml}", "");
+        assert!(searched(&f, "Cargo.toml"));
+        assert!(searched(&f, "a/b.rs"));
+        assert!(!searched(&f, "a.md"));
+        let f = filter("src/", "");
+        assert!(searched(&f, "src/a.rs"));
+        let f = filter("A.rs", "");
+        assert!(!searched(&f, "a.rs"));
+        let f = filter("**/gen/*.rs", "");
+        assert!(searched(&f, "a/gen/x.rs"));
+        let f = filter("src/**/*.rs", "");
+        assert!(searched(&f, "x/src/a/b/c.rs"));
+        assert!(!searched(&f, "x/src/a/b/c.md"));
+        let f = filter("*.r?", "");
+        assert!(searched(&f, "a.rs"));
+        let f = filter("[ab].rs", "");
+        assert!(searched(&f, "b.rs"));
+        assert!(!searched(&f, "c.rs"));
+    }
+
+    #[test]
+    fn exclude_wins_and_fields_split_on_commas() {
+        let f = filter("", "tests, *.lock");
+        assert!(!searched(&f, "crates/a/tests/t.rs"));
+        assert!(!searched(&f, "Cargo.lock"));
+        assert!(searched(&f, "src/a.rs"));
+        let f = filter("*.rs", "gen");
+        assert!(!searched(&f, "gen/a.rs"));
+        assert!(searched(&f, "src/a.rs"));
+        let f = filter(" *.rs ,, *.toml ,", "");
+        assert!(searched(&f, "a.rs") && searched(&f, "a.toml"));
+        assert!(!searched(&f, "a.md"));
+        let f = filter(" , ,", " ,");
+        assert!(searched(&f, "anything.md"));
+        let f = filter(r"a\,b", "");
+        assert!(searched(&f, "x/a,b"));
+        assert!(!searched(&f, "a"));
+        let f = filter(r"\*.rs", "");
+        assert!(searched(&f, "*.rs"));
+        assert!(!searched(&f, "a.rs"));
+    }
+
+    #[test]
+    fn an_invalid_pattern_names_its_field() {
+        let e = PathFilter::parse("src/[a", "", &[]).unwrap_err();
+        assert!(e.starts_with("files to include: `src/[a`: "), "{e}");
+        let e = PathFilter::parse("", "*.{rs", &[]).unwrap_err();
+        assert!(e.starts_with("files to exclude: `*.{rs`: "), "{e}");
+    }
+
+    #[test]
+    fn a_folder_name_aims_a_pattern_at_one_folder() {
+        let names = ["app", "lib"];
+        let only_app = PathFilter::parse("./app", "", &names).unwrap();
+        assert!(only_app.folder("lib").is_none());
+        let app = only_app.folder("app").unwrap();
+        assert!(searched(&app, "any/file.rs"));
+        let sub = PathFilter::parse("./app/src/ui", "", &names).unwrap();
+        assert!(sub.folder("lib").is_none());
+        let app = sub.folder("app").unwrap();
+        assert!(searched(&app, "src/ui/a.rs"));
+        assert!(!searched(&app, "src/a.rs"));
+        let both = PathFilter::parse("./src", "", &names).unwrap();
+        assert!(searched(&both.folder("app").unwrap(), "src/a.rs"));
+        assert!(searched(&both.folder("lib").unwrap(), "src/a.rs"));
+        let not_lib = PathFilter::parse("", "./lib", &names).unwrap();
+        assert!(not_lib.folder("lib").is_none());
+        assert!(not_lib.folder("app").is_some());
+    }
+
+    #[test]
+    fn anchored_includes_limit_the_walk() {
+        let f = filter("./src/ui", "");
+        assert!(f.walks(Path::new("src")));
+        assert!(f.walks(Path::new("src/ui")));
+        assert!(f.walks(Path::new("src/ui/w")));
+        assert!(!f.walks(Path::new("docs")));
+        assert!(!f.walks(Path::new("src/other")));
+        let f = filter("./src/ui, *.md", "");
+        assert!(f.walks(Path::new("docs")));
+        let f = filter("", "target");
+        assert!(!f.walks(Path::new("target")));
+        assert!(!f.walks(Path::new("a/target")));
+        assert!(f.walks(Path::new("src")));
+        let open: HashSet<PathBuf> = [PathBuf::from("src/a.rs")].into();
+        let f = filter("", "").only(open);
+        assert!(f.walks(Path::new("src")));
+        assert!(!f.walks(Path::new("docs")));
+        assert!(searched(&f, "src/a.rs"));
+        assert!(!searched(&f, "src/b.rs"));
+    }
+
+    #[test]
+    fn the_walk_skips_what_the_filter_leaves_out() {
+        let d = tempdir().unwrap();
+        put(d.path(), ".gitignore", b"*.log\n");
+        put(d.path(), "src/ui/a.rs", b"refund\n");
+        put(d.path(), "src/ui/x.log", b"refund\n");
+        put(d.path(), "src/b.rs", b"refund\n");
+        put(d.path(), "target/c.rs", b"refund\n");
+        put(d.path(), "gen/d.rs", b"refund\n");
+        let with = |include: &str, exclude: &str| SearchOptions {
+            filter: filter(include, exclude),
+            ..SearchOptions::default()
+        };
+        let (files, _) = run(d.path(), &q("refund"), with("./src/ui", ""));
+        assert_eq!(paths(&files), vec!["src/ui/a.rs"]);
+        let (files, _) = run(d.path(), &q("refund"), with("*.rs", "target, gen"));
+        assert_eq!(paths(&files), vec!["src/b.rs", "src/ui/a.rs"]);
+        let (files, _) = run(d.path(), &q("refund"), with("./src", "ui"));
+        assert_eq!(paths(&files), vec!["src/b.rs"]);
+    }
+
+    #[test]
+    fn find_in_folder_text_escapes_glob_characters() {
+        assert_eq!(folder_include(None, Path::new("src/ui")), "./src/ui");
+        assert_eq!(
+            folder_include(Some("app"), Path::new("src/ui")),
+            "./app/src/ui"
+        );
+        assert_eq!(folder_include(Some("app"), Path::new("")), "./app");
+        assert_eq!(folder_include(None, Path::new("")), "");
+        assert_eq!(folder_include(None, Path::new("a,b/[x]")), r"./a\,b/\[x\]");
+        // What it writes finds that folder and nothing else.
+        let text = folder_include(None, Path::new("a,b/[x]"));
+        let f = filter(&text, "");
+        assert!(searched(&f, "a,b/[x]/f.rs"));
+        assert!(!searched(&f, "a,b/x/f.rs"));
+        let names = ["my{app}", "lib"];
+        let text = folder_include(Some("my{app}"), Path::new("src"));
+        let parsed = PathFilter::parse(&text, "", &names).unwrap();
+        assert!(parsed.folder("lib").is_none());
+        assert!(searched(&parsed.folder("my{app}").unwrap(), "src/a.rs"));
+    }
+
+    #[test]
+    fn the_result_tree_lists_directories_first_and_compresses_chains() {
+        let paths = [
+            "z.rs",
+            "src/ui/b.rs",
+            "src/ui/a.rs",
+            "docs/c.md",
+            "crates/x/src/lib.rs",
+            "src/main.rs",
+        ];
+        let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+        let dir = |rel: &str, label: &str, depth| TreeNode::Dir {
+            rel: PathBuf::from(rel),
+            label: label.into(),
+            depth,
+        };
+        let file = |index, depth| TreeNode::File { index, depth };
+        assert_eq!(
+            result_tree(&paths),
+            vec![
+                dir("crates/x/src", "crates/x/src", 0),
+                file(4, 1),
+                dir("docs", "docs", 0),
+                file(3, 1),
+                dir("src", "src", 0),
+                dir("src/ui", "ui", 1),
+                file(2, 2),
+                file(1, 2),
+                file(5, 1),
+                file(0, 0),
+            ]
+        );
+        assert_eq!(
+            result_tree(&[Path::new("a/b/c.rs")]),
+            vec![dir("a/b", "a/b", 0), file(0, 1)]
+        );
+        assert!(result_tree(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_seed_is_the_selection_or_the_word_at_the_cursor() {
+        let text = "let parse_args = 1";
+        assert_eq!(seed(text, 4..14, false).as_deref(), Some("parse_args"));
+        assert_eq!(seed(text, 6..6, false).as_deref(), Some("parse_args"));
+        assert_eq!(seed(text, 14..14, false).as_deref(), Some("parse_args"));
+        assert_eq!(seed("a.b", 0..3, true).as_deref(), Some(r"a\.b"));
+        assert_eq!(seed("a\nb", 0..3, false), None);
+        assert_eq!(seed("a  b", 2..2, false), None);
+        let long = "x".repeat(MAX_SEED + 1);
+        assert_eq!(seed(&long, 0..long.len(), false), None);
+        assert_eq!(seed("é", 1..1, false), None);
+    }
+
     #[test]
     #[ignore = "timing; run with --release -- --ignored"]
     fn first_results_within_a_second_on_100_000_files() {
@@ -562,5 +1163,47 @@ mod tests {
         eprintln!("first {first:?}, all {:?}", start.elapsed());
         assert!(!outcome.truncated);
         assert!(first.as_millis() < 1000, "first result after {first:?}");
+    }
+
+    #[test]
+    #[ignore = "timing; run with --release -- --ignored"]
+    fn an_exclude_and_find_in_folder_keep_the_search_fast() {
+        let d = tempdir().unwrap();
+        for i in 0..100_000 {
+            let dir = d.path().join(format!("d{}", i / 1000));
+            if i % 1000 == 0 {
+                fs::create_dir_all(&dir).unwrap();
+            }
+            fs::write(dir.join(format!("f{i}.rs")), "fn refund() {}\n").unwrap();
+        }
+        for i in 0..5_000 {
+            put(d.path(), &format!("target/t{i}.rs"), b"fn refund() {}\n");
+        }
+        let m = q("refund").matcher().unwrap();
+        let time = |include: &str, exclude: &str| {
+            let options = SearchOptions {
+                filter: filter(include, exclude),
+                limit: usize::MAX,
+                ..SearchOptions::default()
+            };
+            let first = Mutex::new(None);
+            let start = std::time::Instant::now();
+            search_folder(
+                d.path(),
+                &m,
+                &options,
+                &AtomicBool::new(false),
+                &AtomicUsize::new(0),
+                &|_| {
+                    first.lock().unwrap().get_or_insert_with(|| start.elapsed());
+                },
+            );
+            (first.into_inner().unwrap().unwrap(), start.elapsed())
+        };
+        let (first, whole) = time("", "target");
+        let (_, narrowed) = time("./d5", "");
+        eprintln!("exclude: first {first:?}, all {whole:?}; ./d5: all {narrowed:?}");
+        assert!(first.as_millis() < 1000, "first result after {first:?}");
+        assert!(narrowed < whole, "{narrowed:?} vs {whole:?}");
     }
 }
