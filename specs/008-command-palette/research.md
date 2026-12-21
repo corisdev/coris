@@ -279,15 +279,15 @@ Planned on 2026-12-13 for User Stories 4 to 6 and FR-010 to FR-015. R1 to R11 de
   | `palette::OpenCommands` | `cmd-shift-p` | `ctrl-shift-p` | Commands mode on `>` |
   | `palette::OpenRecent` (new) | `ctrl-r` | `ctrl-r` | Recent mode (design: ⌃R on macOS) |
   | `palette::GoToSymbolInEditor` (new) | `cmd-shift-o` | `ctrl-shift-o` | Files mode on `@` |
-  | `palette::GoBack` (new) | `ctrl--` | `alt-left` | — |
-  | `palette::GoForward` (new) | `ctrl-shift--` | `alt-right` | — |
+  | `palette::GoBack` (new) | `ctrl--` | `ctrl-alt--` | — |
+  | `palette::GoForward` (new) | `ctrl-shift--` | `ctrl-_` (Ctrl Shift -) | — |
   | `palette::TogglePalette` | none | none | Kept for the box click and for user keymaps that name it; unbound by default (FR-010) |
 
   - **While open.** Each opening key switches the open quick pick to its mode, as Ctrl Shift P does now (R8).
   - **Closing.** Escape or a click outside closes. The design has no backdrop, so a transparent full-window layer catches the click (US4.2).
-  - **Back and Forward on macOS.** They use VS Code's macOS keys (⌃- and ⌃⇧-) instead of ⌥← and ⌥→. On macOS, ⌥← and ⌥→ move by word in the editor, the composer and every input; binding them with no context would take that away. The button tooltips and the mode rows show the real binding (R7), so the UI stays truthful. This is a deviation from the design's label and from `017` FR-008a for macOS, which should be updated to match.
+  - **Back and Forward on macOS.** They use VS Code's macOS keys (⌃- and ⌃⇧-) instead of ⌥← and ⌥→. On macOS, ⌥← and ⌥→ move by word in the editor, the composer and every input; binding them with no context would take that away. The button tooltips and the mode rows show the real binding (R7), so the UI stays truthful. This is a deviation from the design's label. On Linux they are VS Code's Linux keys too, Ctrl Alt - and Ctrl Shift - (changed from the design's Alt ← / Alt → by the user, 2026-12-21); GPUI on Linux reports Ctrl Shift - as `ctrl-_`, so that is the binding.
   - **Terminal.**
-    - On Linux, `ctrl-r`, `ctrl-shift-o`, `alt-left` and `alt-right` join `KEYS_FOR_PROGRAMS`. `ctrl-k` leaves the list, because nothing binds it any more.
+    - On Linux, `ctrl-r`, `ctrl-shift-o`, `ctrl-alt--` and `ctrl-_` (readline's undo) join `KEYS_FOR_PROGRAMS`. `ctrl-k` leaves the list, because nothing binds it any more.
     - On macOS, `ctrl-r` is a plain Ctrl key that shells use (reverse search). It gets the same `NoAction` in the `Terminal` context, through a short macOS list beside `KEYS_FOR_PROGRAMS`.
   - **Keymap page** (`keymap_view.rs`):
     - The entries gain Open recent, Go to symbol in editor, Go back and Go forward.

@@ -262,4 +262,4 @@ reached through "Preferences: Open Settings" as today.
 | `agent::NewSession` | ⌘N | Ctrl N |
 | `agent::RejectAgentHunk` (moved) | ⌘⌥N | Ctrl Alt N |
 | `menu::CloseWindow` | ⇧⌘W | Ctrl Shift W |
-| `menu::Quit` | ⌘Q | — |
+| `menu::Quit` | ⌘Q | Ctrl Q (as in VS Code, decided by the user 2026-12-21); a focused terminal keeps it on Linux |

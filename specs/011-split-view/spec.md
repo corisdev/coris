@@ -161,7 +161,7 @@ To be filled in during implementation.
 | Tab bar | — | "+" is hidden in the split | The design shows only "Close split" and "Show sidebar" there |
 | Dragging to an edge | A tab | The Chat tab, the Terminal tab when it runs a session, and session rows carry a session; a plain shell is not draggable | A pane shows a session (research R8) |
 | Split and the other tabs | — | The split belongs to the Chat tab; Terminal, files, diffs and Git Graph show across the column, and Chat brings the panes back | The design shows the split under Chat only; files and Git Graph in panes are out of scope (research R3) |
-| Key | Ctrl \ | Ctrl \ on macOS and Linux; a focused terminal keeps it on both (SIGQUIT) | Same rule as the other Ctrl chords (`020` R13) |
+| Key | Ctrl \ | ⌘\ on macOS, Ctrl \ on Linux (as in VS Code, decided by the user 2026-12-21); a focused terminal keeps it on both (SIGQUIT on Linux) | Same rule as the other Ctrl chords (`020` R13) |
 | Pane chat | Conversation and composer | The chat's title row and chips (agent, folder, usage) are left out; the pane header shows the title, agent, folder and branch | As the design |
 | Same terminal in both panes | — | The focused pane shows the terminal, the other reads "Shown in the other pane." | A terminal view draws in one place |
 | Editor groups: which tabs move (US4, FR-012) | Any tab | Files, diffs and Git Graph move between groups; Chat, Terminal, Interactive Rebase and Settings stay in the main group | Chat and Terminal already split by session (User Story 1) and carry a session when dragged; a second place for them would show one session twice |
