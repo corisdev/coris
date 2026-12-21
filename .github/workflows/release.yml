@@ -125,8 +125,10 @@ jobs:
             exit 1
           fi
       # install.sh puts this zip in /Applications on the runner (056 FR-011).
+      # The runner is Apple silicon, so the script picks the aarch64 build;
+      # the x86_64 job cannot run it.
       - name: Check the install script (macOS)
-        if: runner.os == 'macOS'
+        if: matrix.target == 'aarch64-apple-darwin'
         run: |
           check=$(mktemp -d)
           cp dist/coris-"$VERSION"-macos-*.zip "$check/"
