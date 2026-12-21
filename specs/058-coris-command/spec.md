@@ -147,7 +147,7 @@ A developer sets `git config --global core.editor "coris --wait"`; `git commit` 
 
 ### User Story 7 - Inside Coris's own terminals (Priority: P3)
 
-In a Coris terminal, and in the shell an agent uses, `coris README.md` opens the file in the window the command runs in, with nothing installed.
+In a Coris terminal, and in the shell an agent uses, `coris README.md` opens the file in the window the command runs in, with nothing installed (except where the shell's own login files replace `PATH`, FR-017).
 
 **Why this priority**: a convenience on top of the command; the window it acts on is the only new behavior.
 
@@ -168,7 +168,9 @@ In a Coris terminal, and in the shell an agent uses, `coris README.md` opens the
 - Coris does not answer within 10 seconds: the command says so and exits with a failure. It never starts a second Coris on the same data.
 - A different version is running (the app was replaced on disk and not restarted): the command still opens the path in it, or says that Coris must be restarted.
 - Another user of the computer runs their own Coris: the command reaches only the Coris of the user who runs it.
-- No graphical session (SSH, a console): the command says that Coris needs a desktop and exits with a failure. Opening a remote folder is out of scope.
+- No graphical session (SSH, a console) and Coris is not running: the command says that Coris needs a desktop and exits with a failure. Opening a remote folder is out of scope.
+- Linux with Wayland: the desktop decides whether a window may come to the front when another program asks. Where it refuses, the window is marked as wanting attention and the path still opens (research R7).
+- `--wait` without a file: an error, since there is no tab to wait for.
 - A path with spaces or non-UTF-8 bytes, a link to a folder, or a relative path: resolved against the terminal's folder; a link and its target are the same folder for "already open".
 - A file whose name ends in `:42` exists: that file opens; the line suffix is read only when no file has the whole name.
 - The line is beyond the end of the file: the cursor goes to the last line.
@@ -217,7 +219,7 @@ In a Coris terminal, and in the shell an agent uses, `coris README.md` opens the
 **Waiting and Coris's terminals**
 
 - **FR-016**: While a command waits on a tab, the tab MUST show the bar of card 8, and lose it when the command ends or is interrupted. A waiting command MUST NOT keep Coris from quitting.
-- **FR-017**: Terminals and agents started by Coris MUST find that same Coris's `coris` before any other on `PATH`, and the command run there MUST act on the window it belongs to.
+- **FR-017**: In terminals and agents started by Coris, `coris` MUST be on `PATH` with nothing installed, except where the shell's own login files replace `PATH`. Whichever copy's `coris` the shell finds there, that same Coris MUST answer, and the command MUST act on the window it belongs to.
 - **FR-018**: `docs/ARCHITECTURE.md` MUST describe how the command reaches the running Coris, and the README MUST show `coris .` and how to install the command on macOS.
 
 ### Key Entities
@@ -242,7 +244,7 @@ In a Coris terminal, and in the shell an agent uses, `coris README.md` opens the
 ### Measurable Outcomes
 
 - **SC-001**: A user who knows VS Code's `code` installs the command from a new `Coris.app` and opens a folder with it in under 1 minute, without reading documentation.
-- **SC-002**: With Coris running, the folder's window is in front within 1 second of pressing Enter in the terminal, in 95 of 100 runs.
+- **SC-002**: With Coris running, the folder's window is in front within 1 second of pressing Enter in the terminal, in 95 of 100 runs, on macOS and on Linux with X11.
 - **SC-003**: In 100 runs of two commands at the same moment with Coris closed, exactly one Coris runs and both folders are open every time.
 - **SC-004**: `git commit` and `git rebase -i` started in an outside terminal are completed through Coris on macOS and Linux, with no step besides setting git's editor.
 - **SC-005**: No install, replace or uninstall changes a file other than the one link, in every state of FR-014.
@@ -251,6 +253,8 @@ In a Coris terminal, and in the shell an agent uses, `coris README.md` opens the
 
 - The macOS link goes in `/usr/local/bin`, as VS Code's does, because `~/.local/bin` is not on the default `PATH` of macOS. The install script keeps `~/.local/bin` (`056`), which needs no password.
 - "Last active window" is the window that had the focus last, also when another program is in front.
-- Whether the command is a program of its own or the app's program is left to the plan. `056` assumes the link points at the app's program; the plan updates `056` if that changes.
+- The command is the app's own program (research R1), so `056`'s assumption that the link points at it holds.
+- A debug build keeps its data in a folder of its own, so that it can run beside an installed Coris (research R3).
+- A Coris from before this spec does not know the command: until it is closed once after the update, "at most one Coris" cannot be kept.
 - A new window is the default for a folder, with no setting to change it.
 - Windows, `coris://` links and folders on another computer are out of scope.
