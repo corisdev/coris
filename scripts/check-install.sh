@@ -30,6 +30,10 @@ else
   dnf install -y -q libxcb libxkbcommon libxkbcommon-x11 zlib shadow-utils util-linux >/dev/null
 fi
 useradd -m tester
+# The host folder may be readable by its owner only.
+mkdir /dist
+cp /mnt/dist/* /dist/
+chmod -R a+rX /dist
 touch /tmp/stamp
 sleep 1
 as_tester() { su tester -c "cd ~ && env $1 sh /install.sh"; }
@@ -69,6 +73,6 @@ for image in ubuntu:24.04 fedora:43; do
   docker run --rm --platform linux/amd64 \
     -e IMAGE="$image" -e VERSION="$version" -e ASSET="$asset" \
     -v "$root/assets/site/install.sh:/install.sh:ro" \
-    -v "$dist:/dist:ro" \
+    -v "$dist:/mnt/dist:ro" \
     "$image" sh -c "$inner"
 done
