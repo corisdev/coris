@@ -57,6 +57,20 @@ pub struct FileReview {
     pub source: ChangeSource,
 }
 
+/// One turn's change of one file, as the Timeline view lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEdit {
+    pub turn: u32,
+    /// `None`: the turn created the file.
+    pub before: Option<String>,
+    /// `None`: the turn deleted it.
+    pub after: Option<String>,
+    pub added: usize,
+    pub removed: usize,
+    /// Every hunk was rejected.
+    pub rejected: bool,
+}
+
 /// A pending hunk as the editor marks it: the zero-based rows of the
 /// agent's text it covers (one row where it only removed lines).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,6 +314,30 @@ impl ReviewStore {
             .collect();
         out.sort_by_key(|h| (h.rows.start, h.turn));
         out
+    }
+
+    /// The turns that changed `path`, oldest first: each turn's first
+    /// `before` and last `after`, its added and removed lines, and whether
+    /// the user rejected all of it (`034` Timeline).
+    pub fn file_edits(&self, path: &Path) -> Vec<FileEdit> {
+        self.turns
+            .iter()
+            .filter_map(|t| {
+                let change = t.files.get(path)?;
+                let diff = diff_texts(path, change.before.as_deref(), change.after.as_deref());
+                let lines = diff.hunks.iter().flat_map(|h| &h.lines);
+                let count = |kind| lines.clone().filter(|l| l.kind == kind).count();
+                Some(FileEdit {
+                    turn: t.turn,
+                    before: change.before.clone(),
+                    after: change.after.clone(),
+                    added: count(LineKind::Added),
+                    removed: count(LineKind::Removed),
+                    rejected: !change.hunks.is_empty()
+                        && change.hunks.iter().all(|s| *s == HunkState::Rejected),
+                })
+            })
+            .collect()
     }
 
     /// What the agent changed and the user did not reject.
@@ -551,6 +589,58 @@ mod tests {
             after,
             ChangeSource::FsWrite,
         );
+    }
+
+    #[test]
+    fn file_edits_give_one_edit_per_turn_with_counts_and_rejection() {
+        let mut store = ReviewStore::default();
+        record(&mut store, 1, Some("a\nb\n"), Some("a\nB\nc\n"));
+        record(&mut store, 1, Some("a\nB\nc\n"), Some("a\nB\nc\nd\n"));
+        record(&mut store, 2, Some("a\nB\nc\nd\n"), Some("x\nB\nc\nd\n"));
+        store.record(
+            3,
+            Path::new("b.rs"),
+            None,
+            Some("new\n"),
+            ChangeSource::FsWrite,
+        );
+        let edits = store.file_edits(Path::new("a.rs"));
+        let got: Vec<_> = edits
+            .iter()
+            .map(|e| {
+                (
+                    e.turn,
+                    e.before.as_deref(),
+                    e.after.as_deref(),
+                    e.added,
+                    e.removed,
+                    e.rejected,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, Some("a\nb\n"), Some("a\nB\nc\nd\n"), 3, 1, false),
+                (2, Some("a\nB\nc\nd\n"), Some("x\nB\nc\nd\n"), 1, 1, false),
+            ]
+        );
+        let created = store.file_edits(Path::new("b.rs"));
+        assert_eq!((created[0].before.as_deref(), created[0].added), (None, 1));
+
+        store
+            .reject(2, Path::new("a.rs"), None, Some("x\nB\nc\nd\n"))
+            .unwrap();
+        assert!(store.file_edits(Path::new("a.rs"))[1].rejected);
+    }
+
+    #[test]
+    fn a_partly_rejected_edit_is_not_marked_rejected() {
+        let after = three_hunks();
+        let mut s = store(Some(&before()), Some(&after));
+        s.reject(1, Path::new("/w/f"), Some(0), Some(&after))
+            .unwrap();
+        assert!(!s.file_edits(Path::new("/w/f"))[0].rejected);
     }
 
     #[test]

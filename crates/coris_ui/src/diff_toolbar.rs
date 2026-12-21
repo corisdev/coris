@@ -506,10 +506,11 @@ impl Shell {
         let path = match &tab.key {
             DiffKey::File { path, .. }
             | DiffKey::CommitFile { path, .. }
-            | DiffKey::Compare { path, .. } => path.clone(),
+            | DiffKey::Compare { path, .. }
+            | DiffKey::Texts { path, .. } => path.clone(),
             _ => tab.data.diffs.get(file)?.path.clone(),
         };
-        Some((tab.repo.clone(), tab.key.root().to_path_buf(), path))
+        Some((tab.repo.clone()?, tab.key.root().to_path_buf(), path))
     }
 
     fn diff_add_to_chat(&mut self, id: DiffId, window: &mut Window, cx: &mut Context<Self>) {

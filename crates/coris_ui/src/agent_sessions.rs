@@ -1927,6 +1927,21 @@ impl AgentSessions {
     }
 
     /// Scrolls the chat to a sub-agent's block (`049` US5).
+    /// Scrolls the session's chat to the end of `turn`, where its changes
+    /// are summed up (`034` Open Session).
+    pub fn reveal_turn(&mut self, id: &SessionId, turn: u32, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut(id)
+            && let Some(at) = s
+                .conversation
+                .entries()
+                .iter()
+                .position(|e| matches!(e, Entry::TurnSummary { turn: t } if *t == turn))
+        {
+            s.list.scroll_to_reveal_item(at);
+            cx.notify();
+        }
+    }
+
     pub fn reveal_subagent(&mut self, id: &SessionId, child: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.session_mut(id)
             && let Some(at) = s

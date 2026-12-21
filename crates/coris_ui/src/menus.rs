@@ -602,6 +602,11 @@ impl Shell {
                 cx.listener(|this, _: &ShowTasks, _, cx| this.show_right(RightTab::Tasks, cx)),
             )
             .on_action(
+                cx.listener(|this, _: &ShowTimeline, _, cx| {
+                    this.show_right(RightTab::Timeline, cx)
+                }),
+            )
+            .on_action(
                 cx.listener(|this, folder: &NewSessionInFolder, window, cx| {
                     let root = this
                         .workspace

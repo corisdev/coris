@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission>|toasts|banners]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission>|toasts|banners|timeline[=file]]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -119,6 +119,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         "search" => RightTab::Search,
         "changes" => RightTab::Changes,
         "tasks" => RightTab::Tasks,
+        "timeline" => RightTab::Timeline,
         _ => RightTab::Files,
     };
     let mut cx = VisualTestAppContext::with_asset_source(
@@ -211,7 +212,19 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         cx.advance_clock(std::time::Duration::from_millis(100));
     }
     cx.update(|cx| shell.update(cx, |shell, cx| shell.select_right(right, cx)));
-    if !query.is_empty() {
+    // `timeline=<file>`: the history of that file of the folder (`034`).
+    if view == "timeline" && !query.is_empty() {
+        let file = folder.join(query);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_file(file, window, cx))
+        })
+        .expect("the window is open");
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.select_right(right, cx)));
+        for _ in 0..20 {
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+    } else if !query.is_empty() {
         let search = cx.update(|cx| shell.read(cx).search.clone());
         cx.update_window(window.into(), |_, window, cx| {
             search.update(cx, |search, cx| search.set_query(query, window, cx))

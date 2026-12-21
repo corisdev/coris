@@ -6,8 +6,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use coris_agent::QuotaPool;
+use coris_workspace::local_history::{Limits, LocalHistory};
 use coris_workspace::updates::{ApplyMode, UpdateState};
 use coris_workspace::{OpenWindow, StateStore, Workspace, WorkspaceKey, user_data_dir};
 use gpui_kit::component::WindowExt as _;
@@ -30,6 +32,8 @@ use crate::update_model::UpdateModel;
 /// The state database every window uses, opened once (research R4).
 pub(crate) struct AppState {
     pub state: Rc<StateStore>,
+    /// The saves kept as local history (`034`), used off the UI thread.
+    pub local_history: Arc<Mutex<LocalHistory>>,
     /// Where Coris installs agent adapters (`027` R12).
     pub agents_dir: PathBuf,
     /// Things that went wrong while starting, for the first window's banner.
@@ -50,8 +54,13 @@ impl AppState {
                 StateStore::in_memory()
             }
         };
+        let history = LocalHistory::open(&user_data_dir(), Limits::default()).unwrap_or_else(|e| {
+            notices.push(format!("Local history won't be kept: {e}"));
+            LocalHistory::in_memory(Limits::default())
+        });
         Self {
             state: Rc::new(state),
+            local_history: Arc::new(Mutex::new(history)),
             agents_dir: user_data_dir().join("agents"),
             notices: RefCell::new(notices),
         }

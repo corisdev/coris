@@ -212,7 +212,8 @@ impl Shell {
             CenterTab::Diff(id) => match &self.diffs.read(cx).tab(id)?.key {
                 DiffKey::File { root, path, .. }
                 | DiffKey::CommitFile { root, path, .. }
-                | DiffKey::Compare { root, path, .. } => Some(root.join(path)),
+                | DiffKey::Compare { root, path, .. }
+                | DiffKey::Texts { root, path, .. } => Some(root.join(path)),
                 DiffKey::Group { .. } | DiffKey::Commit { .. } => None,
             },
             _ => None,

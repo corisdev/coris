@@ -71,6 +71,8 @@ mod tasks_panel;
 mod terminal_view;
 mod terminals;
 mod theme;
+mod timeline_panel;
+mod timelining;
 mod title_bar;
 mod title_menu;
 mod toast;
@@ -143,6 +145,7 @@ pub enum RightTab {
     Changes,
     Search,
     Tasks,
+    Timeline,
 }
 
 gpui_kit::actions!(shell, [ToggleSessionsSidebar, ToggleRightSidebar]);
@@ -402,6 +405,8 @@ pub struct Shell {
     terminals: terminals::TerminalList,
     /// The Tasks view (`033`).
     pub(crate) tasks: tasks_panel::Tasks,
+    /// The Timeline view (`034`).
+    pub(crate) timeline: timeline_panel::TimelineView,
     /// The tab bars' scroll, one per group.
     tab_scrolls: [ScrollHandle; coris_workspace::groups::MAX_GROUPS],
     /// The editor groups of the center column (`011` US4).
@@ -524,8 +529,11 @@ impl Shell {
             )
         });
         Self::init_agents(&agents, window, cx);
-        cx.observe(&agents, |this, _, cx| this.agent_lines_follow(cx))
-            .detach();
+        cx.observe(&agents, |this, _, cx| {
+            this.agent_lines_follow(cx);
+            this.timeline_edits(cx);
+        })
+        .detach();
         let watcher = boot.watch.then(|| Self::watch(window, cx)).flatten();
         let files =
             cx.new(|cx| FilesPanel::new(&boot.workspace, &boot.settings, watcher.clone(), cx));
@@ -597,6 +605,9 @@ impl Shell {
                     this.blame_edited(*id, cx)
                 }
                 EditorsEvent::Saved(id) => this.lsp_saved(*id, cx),
+                EditorsEvent::UserSaved { path, text } => {
+                    this.timeline_saved(path, text.clone(), cx)
+                }
                 EditorsEvent::Notice(message) => {
                     crate::toast::show(crate::toast::Toast::note(message.clone()), window, cx)
                 }
@@ -641,6 +652,7 @@ impl Shell {
             picker: None,
             terminals: terminals::TerminalList::new(),
             tasks: tasks_panel::Tasks::new(cx),
+            timeline: timeline_panel::TimelineView::new(boot.local_history.clone()),
             tab_scrolls: Default::default(),
             groups: Default::default(),
             group_drag: false,
@@ -743,6 +755,9 @@ impl Shell {
                 this.blame_active(true, cx);
                 this.rebase_status_changed(event.0, cx);
                 this.merges_status_changed(event.0, cx);
+                if let Some(root) = this.git.read(cx).repos.get(event.0).map(|b| b.root.clone()) {
+                    this.timeline_repo_changed(&root, cx);
+                }
                 // A refresh or a fetch may have merged a session's branch.
                 this.sweep_merged_worktrees(cx);
             },
@@ -917,6 +932,7 @@ impl Shell {
             self.git
                 .update(cx, |git, cx| git.on_dir_changed(dir, window, cx));
             self.tasks_dir_changed(dir, cx);
+            self.timeline_dir_changed(dir, cx);
             self.lsp_dir_changed(dir, cx);
         }
         if let FsEvent::Error(_) = &event {
@@ -967,6 +983,7 @@ impl Shell {
         }
         self.record_place(cx);
         self.blame_active(false, cx);
+        self.timeline_follow(cx);
         cx.notify();
     }
 
@@ -1308,6 +1325,7 @@ impl Render for Shell {
                 this.child(lsp_menu::backdrop(cx))
             })
             .children(tasks_panel::render_menu(self, cx))
+            .children(timeline_panel::render_menu(self, cx))
             .children(self.tab_menu.map(|(tab, at)| {
                 let pinned = matches!(tab, CenterTab::File(id)
                     if self.editors.read(cx).doc(id).is_some_and(|d| d.pinned));
@@ -1527,6 +1545,7 @@ pub(crate) mod tests {
             if !cx.has_global::<windows::AppState>() {
                 cx.set_global(windows::AppState {
                     state: boot.state.clone(),
+                    local_history: boot.local_history.clone(),
                     agents_dir: boot.agents_dir.clone(),
                     notices: Default::default(),
                 });
@@ -1710,15 +1729,15 @@ pub(crate) mod tests {
             window.click("right-tab-Files", cx);
             assert!(window.try_find("files-view").is_some());
 
-            // Tasks and Timeline follow Source Control; Timeline does
-            // nothing yet (`003` US5 scenario 5), Tasks is `033`'s view.
+            // Tasks (`033`) and Timeline (`034`) follow Source Control.
             let xs: Vec<_> = ["right-tab-Changes", "right-tab-Tasks", "right-tab-Timeline"]
                 .into_iter()
                 .map(|id| window.find(id).bounds().origin.x)
                 .collect();
             assert!(xs.is_sorted(), "{xs:?}");
             window.click("right-tab-Timeline", cx);
-            assert!(window.try_find("files-view").is_some());
+            assert!(window.try_find("timeline-view").is_some());
+            assert!(window.try_find("files-view").is_none());
             window.click("right-tab-Tasks", cx);
             assert!(window.try_find("tasks-view").is_some());
             assert!(window.try_find("files-view").is_none());

@@ -1,5 +1,5 @@
 //! Right sidebar in the VS Code layout (`Main.dc.html` @ `fc62caf`): the
-//! active view (Explorer, Search, Source Control or Tasks), which draws its own
+//! active view (Explorer, Search, Source Control, Tasks or Timeline), which draws its own
 //! title row, and the icon bar at the bottom that switches between them.
 
 use gpui_kit::component::tooltip::Tooltip;
@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::{RightTab, Shell, tasks_panel};
+use crate::{RightTab, Shell, tasks_panel, timeline_panel};
 
 pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
     let (tab, width) = (shell.right, shell.right_width);
@@ -22,6 +22,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         RightTab::Changes => shell.git.clone().into_any_element(),
         RightTab::Search => shell.search.clone().into_any_element(),
         RightTab::Tasks => tasks_panel::render(shell, cx),
+        RightTab::Timeline => timeline_panel::render(shell, cx),
     };
     div()
         .id("right-sidebar")
@@ -79,32 +80,16 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                     0,
                     cx,
                 ))
-                // Its view comes with `034-timeline`.
-                .child(unbuilt_button(
-                    "right-tab-Timeline",
+                .child(view_button(
+                    RightTab::Timeline,
+                    tab,
                     "Timeline",
                     Codicon::History,
+                    0,
+                    cx,
                 ))
                 .test_support(),
         )
-        .test_support()
-}
-
-/// An icon of the bar whose view is not built yet: dimmed, and a click does
-/// nothing.
-fn unbuilt_button(id: &'static str, label: &'static str, icon: Codicon) -> impl IntoElement {
-    let tip = format!("{label} (not available yet)");
-    div()
-        .id(id)
-        .w(size(theme::SIDEBAR_ICON_BUTTON_WIDTH))
-        .h(size(theme::SIDEBAR_ICON_BAR_HEIGHT - 1.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .role(Role::Tab)
-        .aria_label(label)
-        .child(codicon(icon, theme::SIDEBAR_ICON_SIZE, theme::SUBTLE))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .test_support()
 }
 

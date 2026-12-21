@@ -87,6 +87,16 @@ pub enum DiffKey {
         base: String,
         other: String,
     },
+    /// Two versions of a file from the Timeline view (`034`), read before
+    /// the tab opens; `None` is an absent side. `root` is the folder the
+    /// file is shown under.
+    Texts {
+        root: PathBuf,
+        path: PathBuf,
+        title: String,
+        old: Option<String>,
+        new: Option<String>,
+    },
 }
 
 impl DiffKey {
@@ -96,16 +106,18 @@ impl DiffKey {
             | DiffKey::Group { root, .. }
             | DiffKey::Commit { root, .. }
             | DiffKey::CommitFile { root, .. }
-            | DiffKey::Compare { root, .. } => root,
+            | DiffKey::Compare { root, .. }
+            | DiffKey::Texts { root, .. } => root,
         }
     }
 
     pub fn side(&self) -> DiffSide {
         match self {
             DiffKey::File { side, .. } | DiffKey::Group { side, .. } => *side,
-            DiffKey::Commit { .. } | DiffKey::CommitFile { .. } | DiffKey::Compare { .. } => {
-                DiffSide::Commit
-            }
+            DiffKey::Commit { .. }
+            | DiffKey::CommitFile { .. }
+            | DiffKey::Compare { .. }
+            | DiffKey::Texts { .. } => DiffSide::Commit,
         }
     }
 
@@ -113,7 +125,10 @@ impl DiffKey {
     fn grouped(&self) -> bool {
         !matches!(
             self,
-            DiffKey::File { .. } | DiffKey::CommitFile { .. } | DiffKey::Compare { .. }
+            DiffKey::File { .. }
+                | DiffKey::CommitFile { .. }
+                | DiffKey::Compare { .. }
+                | DiffKey::Texts { .. }
         )
     }
 }
@@ -259,7 +274,8 @@ impl DiffData {
 pub struct DiffTab {
     pub id: DiffId,
     pub key: DiffKey,
-    pub(crate) repo: Arc<dyn Repository>,
+    /// `None` for a tab whose texts came with its key.
+    pub(crate) repo: Option<Arc<dyn Repository>>,
     pub data: Arc<DiffData>,
     pub busy: bool,
     pub error: Option<String>,
@@ -314,6 +330,7 @@ impl DiffTab {
                     .map_or_else(|| path_id(path), |n| n.to_string_lossy().into_owned());
                 format!("{name} (Base \u{2194} {})", side_name(*side))
             }
+            DiffKey::Texts { title, .. } => title.clone(),
         }
     }
 }
@@ -362,6 +379,20 @@ impl Diffs {
         &mut self,
         key: DiffKey,
         repo: Arc<dyn Repository>,
+        cx: &mut Context<Self>,
+    ) -> DiffId {
+        self.open_with(key, Some(repo), cx)
+    }
+
+    /// Opens a [`DiffKey::Texts`] tab, which reads no repository.
+    pub fn open_texts(&mut self, key: DiffKey, cx: &mut Context<Self>) -> DiffId {
+        self.open_with(key, None, cx)
+    }
+
+    fn open_with(
+        &mut self,
+        key: DiffKey,
+        repo: Option<Arc<dyn Repository>>,
         cx: &mut Context<Self>,
     ) -> DiffId {
         let id = match self.tabs.iter().find(|t| t.key == key) {
@@ -533,7 +564,7 @@ impl Diffs {
         let (repo, key) = (tab.repo.clone(), tab.key.clone());
         let ignore_whitespace = self.ignore_whitespace;
         let task = cx.background_executor().spawn(async move {
-            read_diffs(&*repo, &key).map(|(diffs, more)| match ignore_whitespace {
+            read_diffs(repo.as_deref(), &key).map(|(diffs, more)| match ignore_whitespace {
                 true => (
                     diffs.iter().map(FileDiff::ignoring_whitespace).collect(),
                     more,
@@ -627,11 +658,19 @@ impl Diffs {
 }
 
 /// The diffs of a tab: one file, or every file of the group in status order.
-fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<(Vec<FileDiff>, usize), GitError> {
+fn read_diffs(
+    repo: Option<&dyn Repository>,
+    key: &DiffKey,
+) -> Result<(Vec<FileDiff>, usize), GitError> {
+    let repo = || repo.ok_or(GitError::Unsupported);
     match key {
-        DiffKey::File { path, side, .. } => Ok((vec![repo.diff(path, *side)?], 0)),
+        DiffKey::Texts { path, old, new, .. } => Ok((
+            vec![coris_git::diff_texts(path, old.as_deref(), new.as_deref())],
+            0,
+        )),
+        DiffKey::File { path, side, .. } => Ok((vec![repo()?.diff(path, *side)?], 0)),
         DiffKey::Commit { id, .. } => {
-            let read = repo.commit_diffs(id)?;
+            let read = repo()?.commit_diffs(id)?;
             let more = read.total_files.saturating_sub(read.files.len());
             Ok((read.files, more))
         }
@@ -642,7 +681,7 @@ fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<(Vec<FileDiff>, us
             0,
         )),
         DiffKey::CommitFile { id, path, .. } => {
-            let mut files = repo.commit_diffs(id)?.files;
+            let mut files = repo()?.commit_diffs(id)?.files;
             files.retain(|f| f.path == *path);
             Ok((files, 0))
         }
@@ -652,9 +691,9 @@ fn read_diffs(repo: &dyn Repository, key: &DiffKey) -> Result<(Vec<FileDiff>, us
                 DiffSide::Staged | DiffSide::Commit | DiffSide::Proposed => Group::Staged,
             };
             let mut out = Vec::new();
-            for change in repo.status()?.changes {
+            for change in repo()?.status()?.changes {
                 if coris_git::group(&change) == wanted {
-                    out.push(repo.diff(&change.path, *side)?);
+                    out.push(repo()?.diff(&change.path, *side)?);
                 }
             }
             Ok((out, 0))
@@ -1028,7 +1067,9 @@ impl Shell {
         let mono = Fonts::mono(cx);
         let title = match &key {
             DiffKey::File { path, .. } => path_id(path),
-            DiffKey::CommitFile { path, .. } | DiffKey::Compare { path, .. } => path_id(path),
+            DiffKey::CommitFile { path, .. }
+            | DiffKey::Compare { path, .. }
+            | DiffKey::Texts { path, .. } => path_id(path),
             DiffKey::Group { .. } | DiffKey::Commit { .. } => label,
         };
         let compared = match &key {
@@ -1036,6 +1077,7 @@ impl Shell {
                 format!("{} compared with its parent", short(id))
             }
             DiffKey::Compare { side, .. } => format!("Base compared with {}", side_name(*side)),
+            DiffKey::Texts { title, .. } => title.clone(),
             _ => match side {
                 DiffSide::Unstaged => "Index compared with working tree".to_owned(),
                 _ => "HEAD compared with index".to_owned(),
