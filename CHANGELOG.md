@@ -5,6 +5,15 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.16] - 2026-12-21
+
+### Features
+
+- **release:** [**breaking**] Install with install.sh, drop appimage deb and rpm (056) ([`4156eed`](https://github.com/corisdev/coris/commit/4156eeda5bc515a9a49b2289434728de5f172390))
+
+### Specifications
+
+- **spec:** Specify the install script and linux self-update (056) ([`45c12a7`](https://github.com/corisdev/coris/commit/45c12a789d8e71d9ec43cea82552db65d503dd63))
 ## [0.1.0-alpha.15] - 2026-12-21
 
 ### Bug fixes
