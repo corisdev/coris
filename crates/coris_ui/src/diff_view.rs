@@ -2179,6 +2179,32 @@ mod tests {
         assert!(present(cx, o.window, "diff-view"));
     }
 
+    /// `057` FR-003: a diff tab has the file tab's menu, without Pin.
+    #[gpui_kit::test]
+    fn a_diff_tab_has_the_tab_menu(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        let menu = |cx: &mut TestAppContext, tab: &str, item: &str| {
+            let tab = tab.to_owned();
+            with(cx, o.window, move |w, cx| w.right_click(tab, cx));
+            cx.run_until_parked();
+            assert!(present(cx, o.window, "tab-menu"));
+            assert!(!present(cx, o.window, "tab-menu-pin"));
+            click(cx, o.window, item);
+            assert!(!present(cx, o.window, "tab-menu"));
+        };
+        click(cx, o.window, "file-proj-changes-list.txt");
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-new.txt");
+        menu(cx, "center-tab-diff-1", "tab-menu-copy-relative-path");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some("new.txt"));
+        menu(cx, "center-tab-diff-1", "tab-menu-close-others");
+        assert!(!present(cx, o.window, "center-tab-diff-0"));
+        assert!(present(cx, o.window, "center-tab-diff-1"));
+        menu(cx, "center-tab-diff-1", "tab-menu-close");
+        assert!(cx.update(|cx| o.shell.read(cx).diffs.read(cx).tabs().is_empty()));
+    }
+
     #[gpui_kit::test]
     fn open_file_on_a_change_opens_the_file_in_the_editor(cx: &mut TestAppContext) {
         let o = open_review(cx);

@@ -373,13 +373,33 @@ impl NewSession {
         .detach();
     }
 
-    /// The pasted attachments, each with its size and a remove mark.
+    /// The pasted attachments with a remove mark: images as thumbnails, files
+    /// as chips with their size.
     fn attachment_chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.attachments.is_empty() {
             return None;
         }
         let chips = self.attachments.iter().enumerate().map(|(ix, a)| {
             let id = a.id;
+            let remove = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.attachments.retain(|a| a.id != id);
+                cx.notify();
+            });
+            if let Some(thumb) = crate::widgets::thumbnail(
+                ElementId::Name(format!("draft-attachment-thumb-{ix}").into()),
+                a,
+            ) {
+                return thumb
+                    .child(
+                        crate::widgets::thumbnail_remove(ElementId::Name(
+                            format!("draft-attachment-remove-{ix}").into(),
+                        ))
+                        .on_click(remove)
+                        .test_support(),
+                    )
+                    .test_support()
+                    .into_any_element();
+            }
             crate::widgets::chip()
                 .id(ElementId::Name(format!("draft-attachment-{ix}").into()))
                 .aria_label(format!("{} {}", a.name, crate::composer::size_text(a.size)))
@@ -402,13 +422,11 @@ impl NewSession {
                             theme::ICON_SIZE_SMALL,
                             theme::MUTED,
                         ))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.attachments.retain(|a| a.id != id);
-                            cx.notify();
-                        }))
+                        .on_click(remove)
                         .test_support(),
                 )
                 .test_support()
+                .into_any_element()
         });
         Some(
             div()

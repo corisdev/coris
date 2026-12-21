@@ -41,7 +41,7 @@ pub use rebase::{
     Group as RebaseGroup, PlannedCommit, RebaseAction, RebaseOutcome, RebasePlan, RebaseProgress,
     RebaseTodo, StopReason, StoppedCommit, TodoEntry, TodoProblem,
 };
-pub use remote::mask_url;
+pub use remote::{mask_url, remote_file_url};
 pub use repo::GitRepository;
 pub use rules::{commit_action, group, rows, status_letter};
 pub use tree::{TreeEntry, layout as tree_layout};

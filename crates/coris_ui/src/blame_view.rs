@@ -17,7 +17,7 @@ use gpui_kit::component::input::EditorState;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, Font, Hsla,
     InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels, Point,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    ShapedLine, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TestSupportExt as _, TextAlign, TextRun, Window, anchored, canvas, deferred, div, fill, font,
     point, px, size as gsize,
 };
@@ -42,6 +42,8 @@ const EDIT_DELAY: Duration = Duration::from_millis(400);
 /// The card stays this long after the pointer leaves the gutter, so it can be
 /// reached.
 const CARD_GRACE: Duration = Duration::from_millis(250);
+/// The pointer rests this long on the inline blame before its card opens.
+const INLINE_REST: Duration = Duration::from_millis(300);
 
 /// Blame state the shell keeps.
 #[derive(Default)]
@@ -55,6 +57,11 @@ pub struct BlameState {
     pub card: Option<Card>,
     card_hovered: bool,
     leave: Option<Task<()>>,
+    /// The inline blame of this file and line may open its card: the pointer
+    /// was off it since the last press and since the caret came to the line.
+    armed: Option<(DocId, usize)>,
+    /// Opens the inline blame's card once the pointer rested on it.
+    rest: Option<Task<()>>,
     /// Repaints the gutter as the active editor scrolls.
     observed: Option<(DocId, Subscription)>,
 }
@@ -103,6 +110,21 @@ fn hsla(token: u32) -> Hsla {
     color(token).into()
 }
 
+/// `text` shaped in the monospace font or the interface font.
+fn shape(text: SharedString, mono: bool, token: u32, window: &Window, cx: &App) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: ui_font(mono, cx),
+        color: hsla(token),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, px(TEXT_SIZE), &[run], None)
+}
+
 /// Paints `text` at `origin` on one row of `height`, in the monospace font
 /// or the interface font.
 fn paint_text(
@@ -118,17 +140,7 @@ fn paint_text(
     if text.is_empty() {
         return;
     }
-    let run = TextRun {
-        len: text.len(),
-        font: ui_font(mono, cx),
-        color: hsla(token),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window
-        .text_system()
-        .shape_line(text, px(TEXT_SIZE), &[run], None);
+    let line = shape(text, mono, token, window, cx);
     let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
 }
 
@@ -270,6 +282,40 @@ pub(crate) fn painted_rows(
     .size_full()
 }
 
+/// The blame of the caret's line: the line, its text shaped, and the bounds
+/// it is painted at, after the code.
+fn inline_text(
+    state: &Entity<EditorState>,
+    blame: &Blame,
+    window: &Window,
+    cx: &App,
+) -> Option<(usize, ShapedLine, Bounds<Pixels>)> {
+    let (line, end, height) = {
+        let s = state.read(cx);
+        let line = s.cursor_position().line as usize;
+        let end = s.text().line_end_offset(line);
+        (
+            line,
+            s.range_to_bounds(&(end..end))?,
+            s.line_height().unwrap_or(px(21.)),
+        )
+    };
+    let text = match blame.commit(line) {
+        Some(c) => format!(
+            "{}, {} \u{b7} {}",
+            c.author,
+            age_ago(c.time, now()),
+            c.summary
+        ),
+        None if blame.is_uncommitted(line) => "Not committed yet".into(),
+        None => return None,
+    };
+    let shaped = shape(text.into(), false, theme::SUBTLE, window, cx);
+    let at = point(end.right() + px(INLINE_GAP), end.top());
+    let bounds = Bounds::new(at, gsize(shaped.width, height));
+    Some((line, shaped, bounds))
+}
+
 /// The blame of the caret's line, after its code in subtle text.
 pub fn inline(state: &Entity<EditorState>, blame: Option<Arc<Blame>>) -> AnyElement {
     let state = state.clone();
@@ -279,31 +325,10 @@ pub fn inline(state: &Entity<EditorState>, blame: Option<Arc<Blame>>) -> AnyElem
             let Some(blame) = &blame else {
                 return;
             };
-            let (line, end, height) = {
-                let s = state.read(cx);
-                let line = s.cursor_position().line as usize;
-                let end = s.text().line_end_offset(line);
-                (
-                    line,
-                    s.range_to_bounds(&(end..end)),
-                    s.line_height().unwrap_or(px(21.)),
-                )
-            };
-            let Some(end) = end else {
-                return;
-            };
-            let text = match blame.commit(line) {
-                Some(c) => format!(
-                    "{}, {} \u{b7} {}",
-                    c.author,
-                    age_ago(c.time, now()),
-                    c.summary
-                ),
-                None if blame.is_uncommitted(line) => "Not committed yet".into(),
-                None => return,
-            };
-            let at = point(end.right() + px(INLINE_GAP), end.top());
-            paint_text(text, false, theme::SUBTLE, at, height, window, cx);
+            if let Some((_, shaped, bounds)) = inline_text(&state, blame, window, cx) {
+                let height = bounds.size.height;
+                let _ = shaped.paint(bounds.origin, height, TextAlign::Left, None, window, cx);
+            }
         },
     )
     .absolute()
@@ -555,34 +580,63 @@ impl Shell {
         cx.notify();
     }
 
-    /// A pointer move over the code: on the caret line past its end, where
-    /// the inline blame is, it opens the card; elsewhere a card goes.
+    /// A pointer move over the code. Resting on the inline blame text itself
+    /// opens the card, once the pointer was off that text since the last
+    /// press and since the caret came to the line; elsewhere a card goes.
     pub(crate) fn blame_hover_code(
         &mut self,
         doc: DocId,
         state: &Entity<EditorState>,
-        position: Point<Pixels>,
+        event: &MouseMoveEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let spot = {
-            let s = state.read(cx);
-            let line = s.cursor_position().line as usize;
-            let end = s.text().line_end_offset(line);
-            s.range_to_bounds(&(end..end))
-                .zip(s.row_bounds(line))
-                .map(|(end, row)| (line, end.right() + px(INLINE_GAP), row))
-        };
-        match spot {
-            Some((line, start, row))
-                if position.x >= start && row.top() <= position.y && position.y < row.bottom() =>
-            {
-                self.blame_hover(doc, Some((line, row)), position.x, cx)
+        // A drag, a selection say, opens nothing.
+        if event.pressed_button.is_some() {
+            return;
+        }
+        let spot = self
+            .blame
+            .docs
+            .get(&doc)
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|blame| inline_text(state, blame, window, cx))
+            .map(|(line, _, bounds)| (line, bounds));
+        match spot.filter(|(_, b)| b.contains(&event.position)) {
+            Some((line, bounds)) if self.blame.armed == Some((doc, line)) => {
+                if self.blame.card.is_some() {
+                    self.blame_hover(doc, Some((line, bounds)), event.position.x, cx);
+                } else if self.blame.rest.is_none() {
+                    let x = event.position.x;
+                    self.blame.rest = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(INLINE_REST).await;
+                        this.update(cx, |this, cx| {
+                            this.blame.rest = None;
+                            this.blame_hover(doc, Some((line, bounds)), x, cx);
+                        })
+                        .ok();
+                    }));
+                }
+                return;
             }
-            _ if self.blame.card.is_some() && self.blame.leave.is_none() => {
-                self.blame_leave(window, cx)
+            Some(_) => {}
+            None => {
+                self.blame.rest = None;
+                self.blame.armed = spot.map(|(line, _)| (doc, line));
             }
-            _ => {}
+        }
+        if self.blame.card.is_some() && self.blame.leave.is_none() {
+            self.blame_leave(window, cx);
+        }
+    }
+
+    /// A press in the code: the card goes, and the inline blame waits for the
+    /// pointer to leave it before it opens again.
+    pub(crate) fn blame_press(&mut self, cx: &mut Context<Self>) {
+        self.blame.armed = None;
+        self.blame.rest = None;
+        if self.blame.card.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -631,6 +685,52 @@ impl Shell {
             })
             .ok();
         }));
+    }
+
+    /// Copy Remote URL + Line (`057` FR-007): the web page of open file
+    /// `doc` on its repository's default remote, at the HEAD commit, with
+    /// the selected lines, or the cursor's. A toast says what went wrong.
+    pub(crate) fn copy_remote_url(
+        &mut self,
+        doc: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lines = self.editors.read(cx).selected_lines(doc, cx);
+        let Some((_, repo, rel)) = self.blame_repo(doc, cx) else {
+            let text = "The file is not in a git repository";
+            crate::toast::show(crate::toast::Toast::error(text), window, cx);
+            return;
+        };
+        let read = cx.background_executor().spawn(async move {
+            let remotes = repo.remotes().map_err(|e| e.to_string())?;
+            let remote = remotes
+                .iter()
+                .find(|r| r.default)
+                .or(remotes.first())
+                .ok_or("The repository has no remote")?;
+            let head = repo
+                .head_commit()
+                .map_err(|e| e.to_string())?
+                .ok_or("The repository has no commit yet")?;
+            coris_git::remote_file_url(&remote.fetch_url, &head.0, &rel, lines)
+                .ok_or_else(|| format!("{} is not a web address", remote.name))
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let result = read.await;
+            cx.update(|window, cx| {
+                let toast = match result {
+                    Ok(url) => {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url));
+                        crate::toast::Toast::note("Copied the remote URL")
+                    }
+                    Err(error) => crate::toast::Toast::error(error),
+                };
+                crate::toast::show(toast, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The repository block holding open file `doc`, and the file's path in
@@ -700,7 +800,8 @@ mod tests {
 
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, InputEvent as _, Modifiers, MouseMoveEvent, TestAppContext, point, px,
+        AppContext as _, Bounds, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, Pixels, Point, TestAppContext, point, px,
     };
 
     use super::clip;
@@ -737,6 +838,58 @@ mod tests {
                 .get(&DocId(1))
                 .map(|r| r.as_ref().map(drop).map_err(Clone::clone))
         })
+    }
+
+    /// `057` FR-007: the tab menu copies the file's page on its remote at
+    /// HEAD, with the selected lines.
+    #[gpui_kit::test]
+    fn copy_remote_url_links_the_selected_lines(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            repo(proj);
+            git(
+                proj,
+                &["remote", "add", "origin", "git@github.com:acme/api.git"],
+            );
+        });
+        click(cx, o.window, "files-row-proj-a.rs");
+        wait_until(cx, "the repository", |cx| {
+            cx.update(|cx| o.shell.read(cx).blame_repo(DocId(1), cx).is_some())
+        });
+        let head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(o.dir.path().join("proj"))
+            .output()
+            .unwrap();
+        let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
+        let copy = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, cx| w.right_click("center-tab-file-1", cx));
+            cx.run_until_parked();
+            click(cx, o.window, "tab-menu-copy-remote-url");
+            wait_until(cx, "the copy", |cx| {
+                cx.read_from_clipboard()
+                    .and_then(|c| c.text())
+                    .is_some_and(|t| t.starts_with("https://"))
+            });
+            cx.read_from_clipboard().and_then(|c| c.text()).unwrap()
+        };
+        let base = format!("https://github.com/acme/api/blob/{head}/a.rs");
+        assert_eq!(copy(cx), format!("{base}#L1"));
+
+        // Both lines selected, the second through its end.
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            let state = shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(DocId(1))
+                .unwrap()
+                .state
+                .clone();
+            state.update(cx, |s, cx| s.select_all(w, cx));
+        });
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
+        assert_eq!(copy(cx), format!("{base}#L1-L2"));
     }
 
     #[gpui_kit::test]
@@ -814,40 +967,126 @@ mod tests {
         assert!(!present(cx, o.window, "blame-gutter"));
     }
 
-    #[gpui_kit::test]
-    fn the_inline_blame_opens_the_card_without_the_gutter(cx: &mut TestAppContext) {
-        let o = open_proj(cx, repo);
-        click(cx, o.window, "files-row-proj-a.rs");
-        wait_until(cx, "the blame", |cx| blamed(cx, &o) == Some(Ok(())));
+    /// The bounds the inline blame of the caret's line is painted at, and
+    /// a point in the code left of it on its row.
+    fn inline_spot(cx: &mut TestAppContext, o: &Opened) -> (Bounds<Pixels>, Point<Pixels>) {
         let shell = o.shell.clone();
         with(cx, o.window, move |w, cx| {
-            w.render_frame(cx);
-            let state = shell
-                .read(cx)
-                .editors
-                .read(cx)
-                .doc(DocId(1))
-                .unwrap()
-                .state
-                .clone();
-            let (end, row) = {
-                let s = state.read(cx);
-                (
-                    s.range_to_bounds(&(9..9)).unwrap(),
-                    s.row_bounds(0).unwrap(),
-                )
-            };
-            let at = point(end.right() + px(40.), row.top() + px(2.));
+            let shell = shell.read(cx);
+            let state = shell.editors.read(cx).doc(DocId(1)).unwrap().state.clone();
+            let blame = shell.blame.docs[&DocId(1)].clone().unwrap();
+            let (_, _, bounds) = super::inline_text(&state, &blame, w, cx).unwrap();
+            let code = point(bounds.left() - px(40.), bounds.top() + px(2.));
+            (bounds, code)
+        })
+    }
+
+    fn move_to(cx: &mut TestAppContext, o: &Opened, position: Point<Pixels>) {
+        with(cx, o.window, move |w, cx| {
             let event = MouseMoveEvent {
-                position: at,
+                position,
                 pressed_button: None,
                 modifiers: Modifiers::default(),
             };
             w.dispatch_event(event.to_platform_input(), cx);
         });
         cx.run_until_parked();
+    }
+
+    /// Lets the pointer rest where it is.
+    fn rest(cx: &mut TestAppContext) {
+        cx.executor().advance_clock(super::INLINE_REST * 2);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_inline_blame_opens_the_card_without_the_gutter(cx: &mut TestAppContext) {
+        let o = open_proj(cx, repo);
+        click(cx, o.window, "files-row-proj-a.rs");
+        wait_until(cx, "the blame", |cx| blamed(cx, &o) == Some(Ok(())));
+        let (bounds, code) = inline_spot(cx, &o);
+        move_to(cx, &o, code);
+        move_to(cx, &o, bounds.center());
+        assert!(!present(cx, o.window, "blame-card"), "only once it rests");
+        rest(cx);
         assert!(!present(cx, o.window, "blame-gutter"));
         assert!(present(cx, o.window, "blame-card"));
+    }
+
+    #[gpui_kit::test]
+    fn only_the_inline_blame_text_opens_the_card(cx: &mut TestAppContext) {
+        let o = open_proj(cx, repo);
+        click(cx, o.window, "files-row-proj-a.rs");
+        wait_until(cx, "the blame", |cx| blamed(cx, &o) == Some(Ok(())));
+        let (bounds, code) = inline_spot(cx, &o);
+        move_to(cx, &o, code);
+        // Past its end on the same row.
+        move_to(cx, &o, point(bounds.right() + px(8.), bounds.center().y));
+        rest(cx);
+        assert!(!present(cx, o.window, "blame-card"));
+        // Between the code and the text.
+        move_to(cx, &o, point(bounds.left() - px(8.), bounds.center().y));
+        rest(cx);
+        assert!(!present(cx, o.window, "blame-card"));
+    }
+
+    #[gpui_kit::test]
+    fn a_click_opens_the_card_only_once_the_pointer_left_and_came_back(cx: &mut TestAppContext) {
+        let o = open_proj(cx, repo);
+        click(cx, o.window, "files-row-proj-a.rs");
+        wait_until(cx, "the blame", |cx| blamed(cx, &o) == Some(Ok(())));
+        let (bounds, code) = inline_spot(cx, &o);
+        move_to(cx, &o, code);
+
+        // A click past the end of the second line puts the caret there, and
+        // its inline blame under the pointer.
+        let row = bounds.size.height;
+        let at = point(bounds.left() + px(4.), bounds.center().y + row);
+        click_at(cx, &o, at);
+        let (bounds, code) = inline_spot(cx, &o);
+        assert!(bounds.contains(&at), "{bounds:?} holds {at:?}");
+        move_to(cx, &o, bounds.center());
+        rest(cx);
+        assert!(!present(cx, o.window, "blame-card"), "not after a click");
+
+        // Off the text and back on it, it opens.
+        move_to(cx, &o, code);
+        move_to(cx, &o, bounds.center());
+        rest(cx);
+        assert!(present(cx, o.window, "blame-card"));
+
+        // A click on the text, the caret staying on its line, closes it; it
+        // stays closed until the pointer left the text.
+        click_at(cx, &o, bounds.center());
+        assert!(!present(cx, o.window, "blame-card"));
+        move_to(cx, &o, bounds.center() + point(px(2.), px(0.)));
+        rest(cx);
+        assert!(!present(cx, o.window, "blame-card"), "not after a click");
+        move_to(cx, &o, code);
+        move_to(cx, &o, bounds.center());
+        rest(cx);
+        assert!(present(cx, o.window, "blame-card"));
+    }
+
+    fn click_at(cx: &mut TestAppContext, o: &Opened, position: Point<Pixels>) {
+        with(cx, o.window, move |w, cx| {
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            w.dispatch_event(down.to_platform_input(), cx);
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            };
+            w.dispatch_event(up.to_platform_input(), cx);
+        });
+        cx.run_until_parked();
     }
 
     #[gpui_kit::test]

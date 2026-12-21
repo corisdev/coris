@@ -82,6 +82,93 @@ pub fn mask_url(url: &str) -> String {
     )
 }
 
+/// The web page of file `rel` at `commit` on the host the remote
+/// `fetch_url` points to, with lines `first..=last` (1-based) marked
+/// (`057` FR-007). GitHub's form is the default; GitLab, Bitbucket and
+/// Gitea (Codeberg, Forgejo) have their own. `None` when the remote is not
+/// on a web host: a local path or a `file://` URL.
+pub fn remote_file_url(
+    fetch_url: &str,
+    commit: &str,
+    rel: &std::path::Path,
+    (first, last): (usize, usize),
+) -> Option<String> {
+    let url = fetch_url.trim();
+    if url.starts_with("file://")
+        || url.starts_with('/')
+        || url.starts_with('.')
+        || std::path::Path::new(url).is_absolute()
+    {
+        return None;
+    }
+    let clean = crate::refs::clean_url(url);
+    let (authority, repo) = clean.split_once('/')?;
+    // An SSH port is not the web server's.
+    let host = match url.split_once("://") {
+        Some(("http" | "https", _)) => authority,
+        _ => authority.split(':').next().unwrap_or(authority),
+    };
+    if !host.contains('.') || repo.is_empty() {
+        return None;
+    }
+    let scheme = if url.starts_with("http://") {
+        "http"
+    } else {
+        "https"
+    };
+    let base = format!("{scheme}://{host}/{repo}");
+    let path = rel
+        .components()
+        .map(|c| encode_segment(&c.as_os_str().to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join("/");
+    let lower = host.to_ascii_lowercase();
+    let one = first == last;
+    Some(if lower.contains("gitlab") {
+        let lines = if one {
+            format!("L{first}")
+        } else {
+            format!("L{first}-{last}")
+        };
+        format!("{base}/-/blob/{commit}/{path}#{lines}")
+    } else if lower == "bitbucket.org" {
+        let lines = if one {
+            format!("{first}")
+        } else {
+            format!("{first}:{last}")
+        };
+        format!("{base}/src/{commit}/{path}#lines-{lines}")
+    } else if lower == "codeberg.org" || lower.contains("gitea") || lower.contains("forgejo") {
+        let lines = if one {
+            format!("L{first}")
+        } else {
+            format!("L{first}-L{last}")
+        };
+        format!("{base}/src/commit/{commit}/{path}#{lines}")
+    } else {
+        let lines = if one {
+            format!("L{first}")
+        } else {
+            format!("L{first}-L{last}")
+        };
+        format!("{base}/blob/{commit}/{path}#{lines}")
+    })
+}
+
+/// One path segment of a URL, percent-encoded but for the unreserved
+/// characters.
+fn encode_segment(segment: &str) -> String {
+    let mut out = String::new();
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +186,40 @@ mod tests {
         assert_eq!(mask_url("git@example.com:x.git"), "git@example.com:x.git");
         assert_eq!(mask_url("https://h/a:b@c"), "https://h/a:b@c");
         assert_eq!(mask_url("ssh://u:p@h"), "ssh://u:•••@h");
+    }
+
+    #[test]
+    fn remote_file_urls_follow_each_host() {
+        use std::path::Path;
+        let rel = Path::new("src").join("my file.rs");
+        let url = |remote: &str, lines| super::remote_file_url(remote, "abc123", &rel, lines);
+        assert_eq!(
+            url("git@github.com:acme/api.git", (3, 3)).as_deref(),
+            Some("https://github.com/acme/api/blob/abc123/src/my%20file.rs#L3")
+        );
+        assert_eq!(
+            url("https://user:token@github.com/acme/api", (3, 7)).as_deref(),
+            Some("https://github.com/acme/api/blob/abc123/src/my%20file.rs#L3-L7")
+        );
+        assert_eq!(
+            url("ssh://git@gitlab.com:2222/group/sub/api.git", (3, 7)).as_deref(),
+            Some("https://gitlab.com/group/sub/api/-/blob/abc123/src/my%20file.rs#L3-7")
+        );
+        assert_eq!(
+            url("git@bitbucket.org:acme/api.git", (3, 7)).as_deref(),
+            Some("https://bitbucket.org/acme/api/src/abc123/src/my%20file.rs#lines-3:7")
+        );
+        assert_eq!(
+            url("https://codeberg.org/acme/api.git", (5, 5)).as_deref(),
+            Some("https://codeberg.org/acme/api/src/commit/abc123/src/my%20file.rs#L5")
+        );
+        assert_eq!(
+            url("http://git.example.com:8080/acme/api", (1, 1)).as_deref(),
+            Some("http://git.example.com:8080/acme/api/blob/abc123/src/my%20file.rs#L1")
+        );
+        assert_eq!(url("/srv/git/api.git", (1, 1)), None);
+        assert_eq!(url("file:///srv/git/api.git", (1, 1)), None);
+        assert_eq!(url("../api", (1, 1)), None);
     }
 
     #[test]

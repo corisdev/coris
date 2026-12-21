@@ -18,8 +18,8 @@ use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Change, Command, CommandLookup, Conversation, Entry,
     ListedSession, OutgoingMessage, PermissionKind, PermissionOptionKind, PermissionState,
     ProcessEvent, QueueKind, Registry, RequestId, ReviewStore, RunMode, SavedSession, SendState,
-    SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir, Spawn, builtin_agents,
-    now_millis,
+    SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir, Spawn, SubagentState,
+    builtin_agents, now_millis,
 };
 use coris_settings::AgentSettings;
 use futures::StreamExt as _;
@@ -188,6 +188,9 @@ pub struct SessionView {
     pub folded: BTreeSet<usize>,
     /// The Quote and Copy menu over a selection, when open.
     pub selection_menu: Option<SelectionMenu>,
+    /// Where the last left press in the transcript was: where a dragged
+    /// selection starts (`057` FR-006).
+    pub selection_press: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     /// Files and images attached to the draft.
     pub attachments: Vec<coris_agent::Attachment>,
     next_attachment: u32,
@@ -220,7 +223,8 @@ pub struct SessionView {
 #[derive(Clone)]
 pub struct SelectionMenu {
     pub text: String,
-    /// Where the click was.
+    /// The toolbar's bottom left corner: just above the selection's first
+    /// line (`057` FR-006).
     pub at: gpui_kit::Point<gpui_kit::Pixels>,
     /// A selection in an agent reply can be quoted; one in a message cannot.
     pub quotable: bool,
@@ -259,6 +263,7 @@ impl SessionView {
             copied: None,
             folded: BTreeSet::new(),
             selection_menu: None,
+            selection_press: None,
             attachments: Vec::new(),
             next_attachment: 0,
             renaming: None,
@@ -340,6 +345,21 @@ impl SessionView {
             Entry::Permission(_) => true,
             _ => false,
         });
+        // A folded or opened block goes back to its default when its
+        // sub-agent starts or ends (`049`).
+        let live = |c: &Conversation, id: &str| {
+            c.tool_call(id)
+                .and_then(|t| c.subagent_state(t))
+                .is_some_and(SubagentState::is_live)
+        };
+        let was_live: Vec<(String, bool)> = if subagents {
+            self.subagents_toggled
+                .iter()
+                .map(|id| (id.clone(), live(&self.conversation, id)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for (change, entry) in changes {
             if let Entry::Permission(request) = &entry
                 && request.state == PermissionState::Pending
@@ -367,6 +387,11 @@ impl SessionView {
             self.list.remeasure_items(i.saturating_sub(1)..i + 1);
         }
         if subagents {
+            for (id, was) in was_live {
+                if live(&self.conversation, &id) != was {
+                    self.subagents_toggled.remove(&id);
+                }
+            }
             self.remeasure_subagents();
         }
         if after > before {
@@ -1493,6 +1518,13 @@ impl AgentSessions {
         if let Some(session) = self.session_mut(id) {
             session.selection_menu = Some(menu);
             cx.notify();
+        }
+    }
+
+    /// Remembers a left press in the transcript; nothing redraws.
+    pub fn press_selection(&mut self, id: &SessionId, at: gpui_kit::Point<gpui_kit::Pixels>) {
+        if let Some(session) = self.session_mut(id) {
+            session.selection_press = Some(at);
         }
     }
 
@@ -8488,6 +8520,64 @@ pub(crate) mod window_tests {
         wait_idle(cx, &o, &id);
     }
 
+    /// A sub-agent whose call ends with no last report folds, even one the
+    /// user folded while it ran; the chevron opens it (`049` US1).
+    #[gpui_kit::test]
+    fn a_sub_agent_folds_when_its_call_ends(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt(
+            "go",
+            vec![
+                Step::child("c1", "Find every caller", "Explore", running()),
+                Step::child("c2", "List the tests", "Explore", running()),
+                Step::ask_command("t1", "ls").then_on(
+                    Some(PermissionOptionKind::AllowOnce),
+                    vec![
+                        Step::update("c1", Some(ToolStatus::Completed), Some(&["7 callers"])),
+                        Step::update("c2", Some(ToolStatus::Completed), Some(&["3 files"])),
+                        Step::WaitCancel,
+                    ],
+                ),
+            ],
+        );
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "go");
+        wait_until(cx, "the request", |cx| {
+            state(cx, &o, &id) == SessionState::NeedsApproval
+        });
+        let first = subagent_ix(cx, &o, &id, "c1");
+        let second = subagent_ix(cx, &o, &id, "c2");
+        let steps = |ix: usize| format!("subagent-steps-{ix}");
+        assert!(present(cx, o.window, &steps(first)));
+        assert!(present(cx, o.window, &steps(second)));
+        // The user folds the second while it runs.
+        click(cx, o.window, &format!("subagent-toggle-{second}"));
+        assert!(!present(cx, o.window, &steps(second)));
+
+        let ask = index_of(cx, &o, &id, |e| matches!(e, Entry::Permission(_)));
+        click(cx, o.window, &format!("permission-{ask}-0"));
+        let ended = |cx: &mut TestAppContext| {
+            entries(cx, &o, &id)
+                .iter()
+                .filter(|e| matches!(e, Entry::Tool(t) if t.subagent.is_some() && t.status == ToolStatus::Completed))
+                .count()
+                == 2
+        };
+        wait_until(cx, "the sub-agents' ends", ended);
+        for ix in [first, second] {
+            assert!(!present(cx, o.window, &steps(ix)));
+            assert!(!present(cx, o.window, &format!("subagent-stop-{ix}")));
+            assert!(present(cx, o.window, &format!("subagent-returned-{ix}")));
+        }
+        click(cx, o.window, &format!("subagent-toggle-{first}"));
+        assert!(present(cx, o.window, &steps(first)));
+        click(cx, o.window, &format!("subagent-toggle-{first}"));
+        assert!(!present(cx, o.window, &steps(first)));
+        click(cx, o.window, "composer-send");
+        wait_idle(cx, &o, &id);
+    }
+
     /// A sub-agent's request is inside its block and answered there; the
     /// session needs approval (`049` US3).
     #[gpui_kit::test]
@@ -8645,7 +8735,11 @@ pub(crate) mod window_tests {
         let file = o.dir.path().join("proj").join("notes.txt");
         attach(cx, &o, &id, vec![file]);
         attach_png(cx, &o, &id);
-        assert!(present(cx, o.window, "attachment-0") && present(cx, o.window, "attachment-1"));
+        // The file is a chip, the image a thumbnail.
+        assert!(
+            present(cx, o.window, "attachment-0") && present(cx, o.window, "attachment-thumb-1")
+        );
+        assert!(!present(cx, o.window, "attachment-1"));
         send_composer(cx, &o, &id, "look");
         turn_done(cx, &o, &id);
         let calls = log.calls();
@@ -8663,6 +8757,34 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "attachment-0"));
         let user = index_of(cx, &o, &id, |e| matches!(e, Entry::User { .. }));
         assert!(present(cx, o.window, &format!("sent-attachment-{user}-0")));
+        assert!(present(
+            cx,
+            o.window,
+            &format!("sent-attachment-thumb-{user}-1")
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn a_pasted_image_shows_as_a_thumbnail_until_removed(cx: &mut TestAppContext) {
+        use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+        let o = open_with(cx, slow().caps(true, true, false, false, false), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem {
+                entries: vec![ClipboardEntry::Image(Image::from_bytes(
+                    ImageFormat::Png,
+                    vec![0x89, b'P', b'N', b'G'],
+                ))],
+            })
+        });
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.press("secondary-v", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "attachment-thumb-0"));
+        assert!(!present(cx, o.window, "attachment-0"), "not a chip");
+        click(cx, o.window, "attachment-remove-0");
+        assert!(!present(cx, o.window, "attachment-thumb-0"));
     }
 
     /// An image pasted into the new session's draft attaches to it and goes
@@ -8691,12 +8813,12 @@ pub(crate) mod window_tests {
         });
         with(cx, o.window, |w, cx| w.press("secondary-v", cx));
         cx.run_until_parked();
-        assert!(present(cx, o.window, "draft-attachment-0"));
+        assert!(present(cx, o.window, "draft-attachment-thumb-0"));
         click(cx, o.window, "draft-attachment-remove-0");
-        assert!(!present(cx, o.window, "draft-attachment-0"));
+        assert!(!present(cx, o.window, "draft-attachment-thumb-0"));
         with(cx, o.window, |w, cx| w.press("secondary-v", cx));
         cx.run_until_parked();
-        assert!(present(cx, o.window, "draft-attachment-0"));
+        assert!(present(cx, o.window, "draft-attachment-thumb-0"));
 
         type_task(cx, o.window, "what is this");
         send_draft(cx, &o);

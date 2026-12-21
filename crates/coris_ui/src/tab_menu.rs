@@ -1,7 +1,8 @@
-//! The menu a right-click on a file tab opens (`018` User Story 7): close
-//! items, the path items, Reveal in Explorer and the editor group items
-//! (`011` US4) and Pin (FR-019).
+//! The menu a right-click on a file or diff tab opens (`018` User Story 7,
+//! `057` FR-003): close items, the path items, Reveal in Explorer and the
+//! editor group items (`011` US4) and Pin (FR-019).
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use coris_workspace::groups::Side;
@@ -12,6 +13,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, anchored, deferred, div, px,
 };
 
+use crate::diff_view::{DiffId, DiffKey};
 use crate::editor::DocId;
 use crate::graph_view::menu_item;
 use crate::theme::{self, color, size};
@@ -26,6 +28,8 @@ pub(crate) enum Item {
     CloseAll,
     CopyPath,
     CopyRelativePath,
+    /// The file's page on its git remote, at the selected lines (`057`).
+    CopyRemoteUrl,
     Reveal,
     /// Pin, or Unpin on a pinned tab.
     Pin,
@@ -34,6 +38,9 @@ pub(crate) enum Item {
     SplitDown,
     MoveToOtherGroup,
 }
+
+/// The label of Copy Remote URL, in the tab menu and the editor's menu.
+pub(crate) const COPY_REMOTE_URL: &str = "Copy Remote URL + Line";
 
 /// The items in the design's order, by group.
 const ITEMS: [&[Item]; 4] = [
@@ -44,7 +51,12 @@ const ITEMS: [&[Item]; 4] = [
         Item::CloseSaved,
         Item::CloseAll,
     ],
-    &[Item::CopyPath, Item::CopyRelativePath, Item::Reveal],
+    &[
+        Item::CopyPath,
+        Item::CopyRelativePath,
+        Item::CopyRemoteUrl,
+        Item::Reveal,
+    ],
     &[Item::Pin],
     &[
         Item::SplitRight,
@@ -66,6 +78,7 @@ impl Item {
             Item::CloseAll => "Close All",
             Item::CopyPath => "Copy Path",
             Item::CopyRelativePath => "Copy Relative Path",
+            Item::CopyRemoteUrl => COPY_REMOTE_URL,
             Item::Reveal => "Reveal in Explorer",
             Item::SplitRight => "Split Right",
             Item::SplitLeft => "Split Left",
@@ -83,6 +96,7 @@ impl Item {
             Item::CloseAll => "tab-menu-close-all",
             Item::CopyPath => "tab-menu-copy-path",
             Item::CopyRelativePath => "tab-menu-copy-relative-path",
+            Item::CopyRemoteUrl => "tab-menu-copy-remote-url",
             Item::Reveal => "tab-menu-reveal",
             Item::Pin => "tab-menu-pin",
             Item::SplitRight => "tab-menu-split-right",
@@ -94,11 +108,13 @@ impl Item {
 }
 
 /// The menu over the window, at the pointer, with a backdrop that closes it.
-/// `pinned` is whether the tab it was opened on is pinned.
+/// `pinned` is whether the tab it was opened on is pinned. A diff tab has no
+/// Pin, and no path items when it shows a group of changes.
 pub(crate) fn render(
-    id: DocId,
+    tab: CenterTab,
     at: Point<Pixels>,
     pinned: bool,
+    has_path: bool,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let mut list = div()
@@ -115,7 +131,12 @@ pub(crate) fn render(
         .occlude()
         .text_size(size(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND));
-    for (n, group) in ITEMS.iter().enumerate() {
+    let groups = ITEMS.iter().filter(|group| match group[0] {
+        Item::CopyPath => has_path,
+        Item::Pin => matches!(tab, CenterTab::File(_)),
+        _ => true,
+    });
+    for (n, group) in groups.enumerate() {
         if n > 0 {
             list = list.child(
                 div()
@@ -124,7 +145,11 @@ pub(crate) fn render(
                     .bg(color(theme::BORDER_STRONG)),
             );
         }
-        for &item in group.iter() {
+        // A diff tab's page on the remote is not the diffed text's.
+        let shown = group
+            .iter()
+            .filter(|i| **i != Item::CopyRemoteUrl || matches!(tab, CenterTab::File(_)));
+        for &item in shown {
             let keys = match item {
                 Item::Close => binding_label(crate::editing::CLOSE_KEY),
                 Item::SplitRight => binding_label(crate::split::SPLIT_KEY),
@@ -142,7 +167,7 @@ pub(crate) fn render(
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.tab_menu = None;
-                        this.run_tab_item(id, item, window, cx);
+                        this.run_tab_item(tab, item, window, cx);
                         cx.notify();
                     }))
                     .test_support(),
@@ -169,9 +194,29 @@ pub(crate) fn render(
 }
 
 impl Shell {
-    pub(crate) fn open_tab_menu(&mut self, id: DocId, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.tab_menu = Some((id, at));
+    pub(crate) fn open_tab_menu(
+        &mut self,
+        tab: CenterTab,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_menu = Some((tab, at));
         cx.notify();
+    }
+
+    /// The file a tab shows: a file tab's path, or the file a diff tab
+    /// compares; none for a diff of a group of changes.
+    pub(crate) fn tab_path(&self, tab: CenterTab, cx: &gpui_kit::App) -> Option<PathBuf> {
+        match tab {
+            CenterTab::File(id) => self.editors.read(cx).doc(id).map(|d| d.path.clone()),
+            CenterTab::Diff(id) => match &self.diffs.read(cx).tab(id)?.key {
+                DiffKey::File { root, path, .. }
+                | DiffKey::CommitFile { root, path, .. }
+                | DiffKey::Compare { root, path, .. } => Some(root.join(path)),
+                DiffKey::Group { .. } | DiffKey::Commit { .. } => None,
+            },
+            _ => None,
+        }
     }
 
     fn close_tab_menu(&mut self, cx: &mut Context<Self>) {
@@ -181,69 +226,74 @@ impl Shell {
 
     pub(crate) fn run_tab_item(
         &mut self,
-        id: DocId,
+        tab: CenterTab,
         item: Item,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (docs, pinned, path) = {
-            let editors = self.editors.read(cx);
-            // The close items act on the tabs of the menu's group.
-            let group = self.groups.owner(&CenterTab::File(id));
-            let docs: Vec<(DocId, bool)> = editors
-                .docs()
-                .iter()
-                .map(|d| (d.id, d.pinned))
-                .filter(|(d, _)| self.group_owns(group, CenterTab::File(*d)))
-                .collect();
-            let doc = editors.doc(id);
-            (
-                docs,
-                doc.is_some_and(|d| d.pinned),
-                doc.map(|d| d.path.clone()),
-            )
-        };
-        let Some(path) = path else {
-            return;
-        };
-        let at = docs.iter().position(|(d, _)| *d == id).unwrap_or(0);
+        // The close items act on the tabs of the menu's group, in the bar's
+        // order: files, then diffs.
+        let group = self.groups.owner(&tab);
+        let mut tabs: Vec<(CenterTab, bool)> = self
+            .editors
+            .read(cx)
+            .docs()
+            .iter()
+            .map(|d| (CenterTab::File(d.id), d.pinned))
+            .collect();
+        tabs.extend(
+            self.diff_tabs(cx)
+                .into_iter()
+                .map(|t| (CenterTab::Diff(t.id), false)),
+        );
+        tabs.retain(|(t, _)| self.group_owns(group, *t));
+        let pinned = tabs.iter().any(|(t, p)| *t == tab && *p);
+        let path = self.tab_path(tab, cx);
+        let at = tabs.iter().position(|(t, _)| *t == tab).unwrap_or(0);
         // Close Others, Close to the Right and Close All spare pinned tabs.
-        let unpinned = |docs: &[(DocId, bool)]| -> Vec<DocId> {
-            docs.iter()
-                .filter(|(d, pinned)| !pinned && *d != id)
-                .map(|(d, _)| *d)
+        let unpinned = |tabs: &[(CenterTab, bool)]| -> Vec<CenterTab> {
+            tabs.iter()
+                .filter(|(t, pinned)| !pinned && *t != tab)
+                .map(|(t, _)| *t)
                 .collect()
         };
-        let closing: Vec<DocId> = match item {
-            Item::Close => vec![id],
-            Item::CloseOthers => unpinned(&docs),
-            Item::CloseRight => unpinned(&docs[at + 1..]),
+        let closing: Vec<CenterTab> = match item {
+            Item::Close => vec![tab],
+            Item::CloseOthers => unpinned(&tabs),
+            Item::CloseRight => unpinned(&tabs[(at + 1).min(tabs.len())..]),
             Item::CloseAll => {
-                let mut all = unpinned(&docs);
+                let mut all = unpinned(&tabs);
                 if !pinned {
-                    all.push(id);
+                    all.push(tab);
                 }
                 all
             }
             Item::Pin => {
-                self.editors
-                    .update(cx, |editors, cx| editors.set_pinned(id, !pinned, cx));
+                if let CenterTab::File(id) = tab {
+                    self.editors
+                        .update(cx, |editors, cx| editors.set_pinned(id, !pinned, cx));
+                }
                 return;
             }
             Item::CloseSaved => {
+                // A diff holds nothing unsaved (`021`).
                 let editors = self.editors.read(cx);
-                docs.into_iter()
-                    .map(|(d, _)| d)
-                    .filter(|d| !editors.is_modified(*d))
+                tabs.into_iter()
+                    .map(|(t, _)| t)
+                    .filter(|t| !matches!(t, CenterTab::File(d) if editors.is_modified(*d)))
                     .collect()
             }
             Item::CopyPath => {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                if let Some(path) = path {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                }
                 return;
             }
             Item::CopyRelativePath => {
-                let rel = self.workspace.relative_path(&path).unwrap_or(&path);
-                cx.write_to_clipboard(ClipboardItem::new_string(rel.display().to_string()));
+                if let Some(path) = path {
+                    let rel = self.workspace.relative_path(&path).unwrap_or(&path);
+                    cx.write_to_clipboard(ClipboardItem::new_string(rel.display().to_string()));
+                }
                 return;
             }
             Item::SplitRight | Item::SplitLeft | Item::SplitDown => {
@@ -252,27 +302,47 @@ impl Shell {
                     Item::SplitDown => Side::Down,
                     _ => Side::Right,
                 };
-                self.split_tab(CenterTab::File(id), side, window, cx);
+                self.split_tab(tab, side, window, cx);
                 return;
             }
             Item::MoveToOtherGroup => {
-                self.move_tab_to_other_group(CenterTab::File(id), window, cx);
+                self.move_tab_to_other_group(tab, window, cx);
+                return;
+            }
+            Item::CopyRemoteUrl => {
+                if let CenterTab::File(id) = tab {
+                    self.copy_remote_url(id, window, cx);
+                }
                 return;
             }
             Item::Reveal => {
-                if self.files.update(cx, |files, cx| files.reveal(&path, cx)) {
+                if let Some(path) = path
+                    && self.files.update(cx, |files, cx| files.reveal(&path, cx))
+                {
                     self.right_hidden = false;
                     self.select_right(RightTab::Files, cx);
                 }
                 return;
             }
         };
-        // When the active file closes and the tab the menu was opened on
+        // When the active tab closes and the tab the menu was opened on
         // stays, that tab is shown next.
-        let active_closes = matches!(self.center, CenterTab::File(d) if closing.contains(&d));
-        let keep = (active_closes && !closing.contains(&id)).then_some(id);
+        let keep = (closing.contains(&self.center) && !closing.contains(&tab)).then_some(tab);
+        let docs: Vec<DocId> = closing
+            .iter()
+            .filter_map(|t| match t {
+                CenterTab::File(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        let diffs: Vec<DiffId> = closing
+            .iter()
+            .filter_map(|t| match t {
+                CenterTab::Diff(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
         // Close All and Close Saved take the group's merge tabs too (`032`).
-        let group = self.groups.owner(&CenterTab::File(id));
         let merges: Vec<_> = self
             .merge_tabs(cx)
             .into_iter()
@@ -285,13 +355,18 @@ impl Shell {
             .map(|m| m.id)
             .collect();
         self.resolve_unsaved(
-            closing.clone(),
+            docs.clone(),
             Rc::new(move |this, window, cx| {
-                for doc in &closing {
+                for doc in &docs {
                     this.close_doc(*doc, cx);
                 }
-                if let Some(id) = keep {
-                    this.select_doc(id, window, cx);
+                for diff in &diffs {
+                    this.close_diff(*diff, cx);
+                }
+                match keep {
+                    Some(CenterTab::File(id)) => this.select_doc(id, window, cx),
+                    Some(tab) => this.select_center(tab, cx),
+                    None => {}
                 }
                 this.request_close_merges(merges.clone(), window, cx);
             }),

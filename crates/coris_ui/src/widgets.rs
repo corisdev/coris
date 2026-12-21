@@ -1,8 +1,12 @@
 //! Small pieces shared by the regions: chips, dots, icons, headings, fonts.
 
+use std::cell::RefCell;
+use std::sync::{Arc, Weak};
+
 use gpui_kit::{
-    App, Div, FontWeight, Global, IntoElement, ParentElement as _, SharedString, Styled as _, Svg,
-    div, svg,
+    App, Div, ElementId, FontWeight, Global, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Svg, div, img, svg,
 };
 
 use crate::theme::{self, color, size};
@@ -55,6 +59,85 @@ pub fn chip() -> Div {
         .text_size(size(theme::TEXT_XS))
         .text_color(color(theme::FOREGROUND))
         .whitespace_nowrap()
+}
+
+/// A drawn image and the pasted bytes it was made from.
+type Thumbnail = (Weak<[u8]>, Arc<Image>);
+
+thread_local! {
+    /// Pasted images by their bytes, so a frame does not copy and hash them
+    /// again. An entry goes when the last attachment holding its bytes does.
+    static THUMBNAILS: RefCell<Vec<Thumbnail>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An attached image as a 64 × 48 tile (`ChatDetails.dc.html`, card 4);
+/// `None` when its bytes are gone or GPUI cannot draw its type, and the
+/// caller shows a chip instead.
+pub fn thumbnail(
+    id: impl Into<ElementId>,
+    attachment: &coris_agent::Attachment,
+) -> Option<Stateful<Div>> {
+    let coris_agent::AttachmentSource::Image {
+        mime,
+        bytes: Some(bytes),
+    } = &attachment.source
+    else {
+        return None;
+    };
+    let format = ImageFormat::from_mime_type(mime)?;
+    let image = THUMBNAILS.with_borrow_mut(|cache| {
+        cache.retain(|(held, _)| held.strong_count() > 0);
+        if let Some((_, image)) = cache
+            .iter()
+            .find(|(held, _)| std::ptr::addr_eq(held.as_ptr(), Arc::as_ptr(bytes)))
+        {
+            return image.clone();
+        }
+        let image = Arc::new(Image::from_bytes(format, bytes.to_vec()));
+        cache.push((Arc::downgrade(bytes), image.clone()));
+        image
+    });
+    Some(
+        div()
+            .id(id)
+            .relative()
+            .flex_shrink_0()
+            .w(size(theme::THUMBNAIL_WIDTH))
+            .h(size(theme::THUMBNAIL_HEIGHT))
+            .rounded(size(theme::THUMBNAIL_RADIUS))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .aria_label(attachment.name.clone())
+            .child(
+                img(image)
+                    .size_full()
+                    .rounded(size(theme::THUMBNAIL_RADIUS))
+                    .object_fit(ObjectFit::Cover),
+            ),
+    )
+}
+
+/// The round "×" on a thumbnail's top right corner; the caller adds the click.
+pub fn thumbnail_remove(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top(-size(theme::THUMBNAIL_REMOVE_OFFSET))
+        .right(-size(theme::THUMBNAIL_REMOVE_OFFSET))
+        .size(size(theme::THUMBNAIL_REMOVE_SIZE))
+        .rounded_full()
+        .bg(color(theme::BORDER_STRONG))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .aria_label("Remove attachment")
+        .child(icon(
+            gpui_kit::assets::IconName::X,
+            theme::THUMBNAIL_REMOVE_ICON,
+            theme::FOREGROUND,
+        ))
 }
 
 /// A key cap of the quick pick (`.kbd`): one key of a binding.
@@ -192,15 +275,15 @@ pub fn markdown_table() -> (
     (table, head, cell)
 }
 
-/// Markdown inline code, in the chat and in a file preview (`050`): mono at
-/// 0.9em in `FOREGROUND_BRIGHT` on `ELEVATED`, radius 3.
+/// Markdown inline code, in the chat and in a file preview (`050`, `057`
+/// FR-005): mono at 0.9em in `SUCCESS` on `SELECTED`, radius 3.
 pub fn markdown_inline_code(mono: gpui_kit::SharedString) -> gpui_kit::StyleRefinement {
     use gpui_kit::{StyleRefinement, Styled as _, rems};
     StyleRefinement::default()
         .font_family(mono)
         .text_size(rems(0.9))
-        .text_color(color(theme::FOREGROUND_BRIGHT))
-        .bg(color(theme::ELEVATED))
+        .text_color(color(theme::SUCCESS))
+        .bg(color(theme::SELECTED))
         .rounded(size(3.))
         .px(size(4.))
         .py(size(1.))
