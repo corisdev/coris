@@ -976,8 +976,6 @@ mod tests {
         assert_eq!(keys, [key1, key2]);
     }
 
-    // The key is bound on macOS only (contracts/menus.md).
-    #[cfg(target_os = "macos")]
     #[gpui_kit::test]
     fn the_quit_key_asks_from_the_chat_and_always_names_what_runs(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -989,7 +987,7 @@ mod tests {
         // The focused composer is left behind by switching sessions.
         crate::agent_sessions::window_tests::focus_composer(cx, &o, &two);
         crate::git_panel::tests::click(cx, o.window, &format!("session-{}", one.0));
-        with(cx, o.window, |w, cx| w.press("cmd-q", cx));
+        with(cx, o.window, |w, cx| w.press(crate::menus::QUIT_KEY, cx));
         cx.run_until_parked();
         assert!(present(cx, o.window, "dialog-confirm"));
         // Something runs: no box to stop asking.
@@ -1006,7 +1004,7 @@ mod tests {
                 )
                 .unwrap();
         });
-        with(cx, o.window, |w, cx| w.press("cmd-q", cx));
+        with(cx, o.window, |w, cx| w.press(crate::menus::QUIT_KEY, cx));
         cx.run_until_parked();
         assert!(present(cx, o.window, "dialog-confirm"));
         crate::git_panel::tests::click(cx, o.window, "dialog-cancel");

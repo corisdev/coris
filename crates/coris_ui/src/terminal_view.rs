@@ -47,14 +47,22 @@ const COPY_KEY: &str = "ctrl-shift-c";
 #[cfg(not(target_os = "macos"))]
 const PASTE_KEY: &str = "ctrl-shift-v";
 
+/// Scroll by page and to the ends, as in VS Code: PageUp, PageDown, ⌘Home
+/// and ⌘End on macOS, with Shift on Linux.
+#[cfg(target_os = "macos")]
+pub(crate) const SCROLL_KEYS: [&str; 4] = ["pageup", "pagedown", "cmd-home", "cmd-end"];
+#[cfg(not(target_os = "macos"))]
+pub(crate) const SCROLL_KEYS: [&str; 4] =
+    ["shift-pageup", "shift-pagedown", "shift-home", "shift-end"];
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(COPY_KEY, Copy, Some(CONTEXT)),
         KeyBinding::new(PASTE_KEY, Paste, Some(CONTEXT)),
-        KeyBinding::new("shift-pageup", ScrollPageUp, Some(CONTEXT)),
-        KeyBinding::new("shift-pagedown", ScrollPageDown, Some(CONTEXT)),
-        KeyBinding::new("shift-home", ScrollToTop, Some(CONTEXT)),
-        KeyBinding::new("shift-end", ScrollToBottom, Some(CONTEXT)),
+        KeyBinding::new(SCROLL_KEYS[0], ScrollPageUp, Some(CONTEXT)),
+        KeyBinding::new(SCROLL_KEYS[1], ScrollPageDown, Some(CONTEXT)),
+        KeyBinding::new(SCROLL_KEYS[2], ScrollToTop, Some(CONTEXT)),
+        KeyBinding::new(SCROLL_KEYS[3], ScrollToBottom, Some(CONTEXT)),
     ]);
 }
 
@@ -225,7 +233,21 @@ impl TerminalPane {
         }
     }
 
+    /// A full-screen program (`less`, `vim`) has no history to scroll: the
+    /// scroll keys reach it instead, as VS Code does outside the normal
+    /// buffer.
+    fn in_alt_screen(&self, cx: &mut Context<Self>) -> bool {
+        let alt = self.terminal.modes().alt_screen;
+        if alt {
+            cx.propagate();
+        }
+        alt
+    }
+
     fn scroll_by(&mut self, page: i32, cx: &mut Context<Self>) {
+        if self.in_alt_screen(cx) {
+            return;
+        }
         self.terminal
             .scroll(page * i32::from(self.terminal.size().rows));
         cx.notify();
@@ -454,10 +476,16 @@ impl Render for TerminalPane {
             .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| this.scroll_by(1, cx)))
             .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.scroll_by(-1, cx)))
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| {
+                if this.in_alt_screen(cx) {
+                    return;
+                }
                 this.terminal.scroll_to_top();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| {
+                if this.in_alt_screen(cx) {
+                    return;
+                }
                 this.terminal.scroll_to_bottom();
                 cx.notify();
             }))

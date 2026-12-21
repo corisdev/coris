@@ -76,19 +76,19 @@ pub const SYMBOL_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-shift-o"
 };
 
-/// Alt ← on Linux. On macOS ⌥← moves by word in every text field, so Go
-/// Back is ⌃- as in VS Code (research R18).
+/// As in VS Code: ⌃- on macOS, Ctrl Alt - on Linux (research R18).
 pub const BACK_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl--"
 } else {
-    "alt-left"
+    "ctrl-alt--"
 };
 
-/// Alt → on Linux, ⌃⇧- on macOS.
+/// As in VS Code: ⌃⇧- on macOS, Ctrl Shift - on Linux, where GPUI reports
+/// that chord as `ctrl-_`.
 pub const FORWARD_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-shift--"
 } else {
-    "alt-right"
+    "ctrl-_"
 };
 
 /// With no key context, so the keys work from the editor and the composer.
@@ -2521,7 +2521,7 @@ impl Shell {
         }
     }
 
-    /// Alt ← and the Back button.
+    /// [`BACK_KEY`] and the Back button.
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nav_sync(cx);
         let mut history = std::mem::take(&mut self.nav);
@@ -2530,7 +2530,7 @@ impl Shell {
         self.show_place(place, window, cx);
     }
 
-    /// Alt → and the Forward button.
+    /// [`FORWARD_KEY`] and the Forward button.
     pub(crate) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nav_sync(cx);
         let mut history = std::mem::take(&mut self.nav);

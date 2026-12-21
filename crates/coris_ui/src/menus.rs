@@ -148,13 +148,17 @@ pub struct OpenSettingsPage {
     pub index: usize,
 }
 
-/// ⇧⌘W / Ctrl Shift W, and ⌘Q on macOS (contracts/menus.md).
+/// ⇧⌘W / Ctrl Shift W, and ⌘Q / Ctrl Q (contracts/menus.md).
 pub(crate) const CLOSE_WINDOW_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-shift-w"
 } else {
     "ctrl-shift-w"
 };
-pub(crate) const QUIT_KEY: &str = "cmd-q";
+pub(crate) const QUIT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-q"
+} else {
+    "ctrl-q"
+};
 /// File › New Window (`036`).
 pub(crate) const NEW_WINDOW_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-shift-n"
@@ -206,10 +210,8 @@ pub(crate) fn init(cx: &mut App) {
             gpui_kit::base::input::ShowHover,
             Some("Input"),
         ),
+        KeyBinding::new(QUIT_KEY, Quit, None),
     ]);
-    if cfg!(target_os = "macos") {
-        cx.bind_keys([KeyBinding::new(QUIT_KEY, Quit, None)]);
-    }
 }
 
 fn release_notes_url() -> String {
