@@ -17,7 +17,8 @@ All types are in `coris_workspace::command` unless said otherwise.
 - `Target`: `Folder(path)`, `WorkspaceFile(path)` or
   `File { path, line: Option<u32>, column: Option<u32> }`, both counted from 1.
 - `Origin`: `{ process: u32, window: u64, agent: bool }`. Used only if `process`
-  is the Coris that receives it.
+  is the Coris that receives it. `agent` is true only for a command run by an
+  agent: terminals and a newly started app never inherit it (research R10).
 - More than one `WorkspaceFile`, or one with folders: a usage error.
 
 ## `WindowInfo` (given by the UI, last active first)
@@ -35,7 +36,7 @@ the window the step before it opened.
 
 | Request | Steps |
 |---|---|
-| nothing | front of the last active window; a welcome window when none |
+| nothing | front of the last active window; a welcome window when none (macOS with no window open; a Coris that is starting has opened its windows already, research R2) |
 | a folder or workspace file shown by a window | `Front` of it, whatever `-n` or `-r` says |
 | … not shown, `Auto` | `OpenIn` when the last active window is on the welcome screen, else `OpenNew` |
 | … not shown, `New` | `OpenNew` |
@@ -76,7 +77,10 @@ Neither holds data.
 
 ## In memory (`coris_ui`)
 
-- `Waiting` (global): connection → open tabs, and the name on the bar. An entry
+- `Waiting` (global): connection → open tabs, and the name on the bar. A tab is
+  `{ window, File(DocId) | Diff(DiffId) }`; closing its window closes it. An entry
   ends when its last tab closes (answer `done`), when the command goes away
   (bars removed) or when Coris quits (answer `done`).
 - `Windows`: gains the order of activation, and whether a quit is being asked.
+  The latter is set when the quit flow starts and cleared on every way out that
+  does not quit (research R5); the held requests are handled then.
