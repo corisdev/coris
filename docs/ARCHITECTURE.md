@@ -54,7 +54,7 @@ added by the milestone that first uses it.
 | Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout and trusted folders | in use |
 | UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
 | Text buffer | the `gpui-component` editor's own rope | M2 |
-| LSP | `lsp-types` 0.97 (the version `gpui-component` uses), only inside `coris_lsp` and the editor hooks of `coris_ui` (the component's own types); own stdio client on threads, no async runtime. `flate2` 1, only inside `coris_lsp::install`: the `.gz` release assets of rust-analyzer and taplo, downloaded with the `curl` CLI and checked against their SHA-256 before they are unpacked (`019`). `tar` 0.4, only inside `coris_lsp::install::node`: the pinned Node.js `.tar.gz` that npm servers run on when the machine has none, unpacked after its SHA-256 check, refusing entries outside the staging folder (`053`) | in use |
+| LSP | `lsp-types` 0.97 (the version `gpui-component` uses), only inside `coris_lsp` and the editor hooks of `coris_ui` (the component's own types); own stdio client on threads, no async runtime. `flate2` 1, only inside `coris_lsp::install`: the `.gz` release assets of rust-analyzer and taplo, downloaded with the `curl` CLI and checked against their SHA-256 before they are unpacked (`019`). `tar` 0.4, only inside `coris_lsp::install::node`: the pinned Node.js `.tar.gz` that npm servers run on when the machine has none, unpacked after its SHA-256 check, refusing entries outside the staging folder (`053`). Both also in `coris_workspace::updates::apply`, for the Linux update tarball, after its signature and SHA-256 checks (`056`) | in use |
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push, clone | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
@@ -594,13 +594,15 @@ Specs `045` and `047`. The deciding and verifying live in
 (the Update button), banner and Settings › General render its
 `UpdateState`.
 
-- **Install kind.** `InstallKind::current()` decides once per start whether
-  this install may replace itself: a macOS `.app` in a writable folder
-  (`MacApp`) or an AppImage named by `APPIMAGE` in a writable folder
-  (`AppImage`). Everything else is `Announce` and only shows "Coris X is
-  available · Release notes": a `managed-by-package-manager` file beside the
-  binary, a binary under `/usr`, a tarball, a read-only or translocated
-  location, a source build (which also never checks on its own).
+- **Install kind.** `InstallKind::current()` decides once per start, from
+  the running executable with links resolved, whether this install may
+  replace itself: a macOS `.app` in a writable folder (`MacApp`) or a Linux
+  `coris.app` folder (`<folder>/bin/coris`, the tarball's layout) whose
+  parent is writable (`LinuxApp`, spec `056`). Everything else is `Announce`
+  and only shows "Coris X is available · Release notes": a
+  `managed-by-package-manager` file beside the binary (for a distribution's
+  own package), a binary under `/usr`, a read-only or translocated location,
+  a source build (which also never checks on its own).
 - **Flow.** The model reads GitHub's release list with `curl` (10 s after
   start, then every 6 hours, while "Check for updates automatically" is on;
   any time on "Check now"), picks the newest release of the channel and
@@ -639,53 +641,37 @@ Specs `045` and `047`. The deciding and verifying live in
   next to the warning one: "Coris X is ready to install · Restart to update",
   "Coris X is available · Release notes", and "Update to X failed" (warning).
 
-### Linux packages
+### Linux install
 
-Spec `046`. The Linux release assets are the tarball, the AppImage
-(`scripts/package-appimage.sh`), and a `.deb` and `.rpm`
-(`scripts/package-linux.sh`), all from one binary built on the pinned
-`ubuntu-24.04` runner, so they need glibc 2.39 at most (Ubuntu 24.04+,
+Spec `056`, after Zed's install script. The only Linux release asset is
+`coris-<v>-linux-x86_64.tar.gz`, one `coris.app/` folder (`bin/coris`, the
+launcher entry, the icon, the license), built from one binary on the pinned
+`ubuntu-24.04` runner, so it needs glibc 2.39 at most (Ubuntu 24.04+,
 Debian 13+, Fedora 40+); `ubuntu-latest` would raise that floor with each
 runner image.
 
-- **Packages.** nfpm (a pinned release, checked by SHA-256 like
-  `appimagetool`; no Rust dependency) builds both formats from
-  `assets/linux/nfpm.yaml`: `/usr/bin/coris`, the launcher entry, the icon and
-  the license, with `assets/linux/postinst.sh` refreshing the desktop and icon
-  caches. Dependencies are the libraries the binary links (deb by package
-  name, rpm by soname) plus the Vulkan loader and Wayland client it opens at
-  run time. A package install is under `/usr`, so it is an announce-only
-  install kind; it ships no `managed-by-package-manager` marker.
-- **Checks.** `package-linux.sh` refuses a binary that links a library the
-  packages do not declare, or that asks for a glibc above 2.39.
-  `scripts/check-linux-packages.sh` installs each package without its
-  recommendations in clean `ubuntu:24.04`, `debian:trixie` and `fedora:43`
-  containers, runs `coris --version`, checks the files and the pre-release
-  version order, and removes it; the release job fails before any release is
-  created if a step fails. `scripts/verify-release.sh` requires both files.
-- **Repository** (spec `054`). An apt and a dnf repository on GitHub Pages
-  (`https://corisdev.github.io/coris/`), channels `stable` (the 3 newest final
-  releases) and `preview` (the 3 newest releases). After a release is
-  published, `release.yml` starts `package-repository.yml` on `main`:
-  `scripts/build-package-repository.sh` takes the published releases whose
-  `.deb` and `.rpm` match their minisign-signed `SHA256SUMS.txt` and whose
-  `.rpm` is signed with the package key, builds `apt/` (one pool,
-  `dists/<channel>` signed `InRelease`/`Release.gpg`, by-hash indexes, with
-  `apt-ftparchive`) and `rpm/<channel>/` (`createrepo_c`, signed
-  `repomd.xml.asc`), `scripts/check-package-repository.sh` installs from it in
-  clean containers, and the site is deployed as a whole (no `gh-pages`
-  branch), then its live indexes are checked. One OpenPGP key
-  (`assets/linux/coris-archive-keyring.asc`, secret `PACKAGE_SIGNING_KEY`,
-  checked by `scripts/package-key.sh`) signs the indexes and, through nfpm,
-  the `.rpm`; the tools come from the runner's archive.
-- **Source.** Each package carries the key and a source template of its
-  channel (`assets/linux/coris.sources`, `coris.repo`); `postinst.sh` adds
-  it once to `/etc/apt/sources.list.d/` or `/etc/yum.repos.d/` and records
-  that in `/var/lib/coris/repository-added`, so upgrades never re-add a
-  removed source or switch a changed channel; `postremove.sh` deletes both on
-  purge (deb) or removal (rpm). An install with the source names its update
-  command in the Updates hint (`UpdateCommand`, `coris_workspace::updates`);
-  Coris runs nothing.
+- **Script.** `assets/site/install.sh` (POSIX `sh`) is served by GitHub Pages
+  at `https://corisdev.github.io/coris/install.sh`. It finds the newest
+  release of `CORIS_CHANNEL` (`stable`, `preview`) with GitHub's API, checks
+  the asset against `SHA256SUMS.txt` and the unpacked `--version`, then
+  replaces `~/.local/coris.app` (Linux; with `~/.local/bin/coris` and a
+  launcher entry whose `Exec=`/`Icon=` are full paths) or
+  `/Applications/Coris.app` (macOS) through `<target>.previous`, the name the
+  updater's helper uses. No root, no shell file edited. `CORIS_BUNDLE` points
+  it at a local archive, for the release checks.
+- **Updates.** A `LinuxApp` update unpacks the tarball with `tar`/`flate2`
+  next to the folder, checks the single `coris.app` and `bin/coris
+  --version`, and the helper swaps the whole folder (see Updates).
+- **Checks.** `scripts/check-install.sh` runs the script on the build's
+  tarball as a normal user in clean `ubuntu:24.04` and `fedora:43`
+  containers (the folder, the link, the entry, `coris --version`, a second
+  run, a refused channel, a tampered file, nothing written outside the home);
+  each macOS build job runs it on its zip. Either failing stops the release
+  before the draft. CI runs `shellcheck` on both scripts.
+- **Site.** `.github/workflows/pages.yml`, started by the release workflow on
+  `main` after publishing, deploys `assets/site/` and checks that the live
+  script is the committed one. The AppImage, `.deb`, `.rpm` and the apt/dnf
+  repository of specs `046` and `054` are gone.
 
 ## Milestones
 

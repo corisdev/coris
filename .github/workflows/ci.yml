@@ -27,6 +27,15 @@ jobs:
           fetch-depth: 0
       - run: scripts/check-commits.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
 
+  # The install script runs on users' machines under plain sh (056).
+  scripts:
+    name: install script
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck --shell=sh assets/site/install.sh
+      - run: shellcheck scripts/check-install.sh
+
   check:
     strategy:
       fail-fast: false

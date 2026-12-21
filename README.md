@@ -28,15 +28,74 @@ the [Releases](https://github.com/corisdev/coris/releases) page (see
 
 **[Download Coris](https://github.com/corisdev/coris/releases)**
 
+One command installs or updates Coris on Linux x86_64 and macOS:
+
+```sh
+curl -fsSL https://corisdev.github.io/coris/install.sh | sh
+```
+
+Until 0.1.0 is out only pre-releases exist, so choose the Preview channel:
+
+```sh
+curl -fsSL https://corisdev.github.io/coris/install.sh | CORIS_CHANNEL=preview sh
+```
+
+The script downloads the newest release from GitHub, checks it against the
+release's `SHA256SUMS.txt` and changes nothing if it does not match. It
+needs `curl` or `wget`, asks for no password and edits no shell file; if
+`~/.local/bin` is not on your `PATH` it prints the line to add.
+[Read it first](assets/site/install.sh) if you like.
+
+### Linux
+
+Coris runs on Ubuntu 24.04 and later, Debian 13 and later, Fedora 40 and
+later, and other x86_64 distributions with glibc 2.39 or newer and the
+`libxcb`, `libxkbcommon`, `libxkbcommon-x11` and Vulkan libraries (installed
+on any desktop).
+
+The script writes only in your home folder:
+
+- `~/.local/coris.app`, the program, replaced as a whole by each update;
+- `~/.local/bin/coris`, a link to it;
+- `~/.local/share/applications/dev.coris.Coris.desktop`, the launcher entry
+  with the Coris logo.
+
+To remove Coris:
+
+```sh
+rm -rf ~/.local/coris.app ~/.local/bin/coris ~/.local/share/applications/dev.coris.Coris.desktop
+```
+
+> [!NOTE]
+> **Coming from an AppImage, `.deb` or `.rpm`.** Releases after
+> 0.1.0-alpha.15 no longer ship them, and the apt/dnf repository is gone, so
+> those installs stop finding new versions. Remove the old install, then run
+> the command above:
+>
+> ```sh
+> # .deb and the apt source
+> sudo apt remove coris && sudo rm -f /etc/apt/sources.list.d/coris.sources
+> # .rpm and the dnf source
+> sudo dnf remove coris && sudo rm -f /etc/yum.repos.d/coris.repo
+> ```
+>
+> An AppImage is just the file: delete it.
+
 ### macOS
 
-Download `coris-<version>-macos-<arch>.zip` (`aarch64` for Apple silicon,
+The script puts `Coris.app` for your Mac (Apple silicon or Intel) in
+`/Applications` and links `~/.local/bin/coris` to it. A download by the
+script is not quarantined, so macOS opens it without the "Open Anyway"
+step. To remove it: `rm -rf /Applications/Coris.app ~/.local/bin/coris`.
+
+Or download `coris-<version>-macos-<arch>.zip` (`aarch64` for Apple silicon,
 `x86_64` for Intel), unzip it and move `Coris.app` to `/Applications`.
 
 > [!IMPORTANT]
 > **The app is not notarized.** It is signed with Coris's own certificate,
-> not an Apple Developer ID, so macOS blocks the first launch with a message
-> that it cannot check the app for malicious software.
+> not an Apple Developer ID, so macOS blocks the first launch of a
+> downloaded zip with a message that it cannot check the app for malicious
+> software.
 
 To open it the first time, try to open `Coris.app` once, then go to
 **System Settings → Privacy & Security**, click **Open Anyway** and confirm.
@@ -55,72 +114,6 @@ and permissions you had given; later updates keep them. If macOS refuses to
 let Coris replace itself, allow Coris in **System Settings → Privacy &
 Security → App Management** and restart it.
 
-### Linux
-
-Coris runs on Ubuntu 24.04 and later, Debian 13 and later, Fedora 40 and
-later, and other x86_64 distributions with glibc 2.39 or newer.
-
-On Debian, Ubuntu or Fedora, install the package. It adds Coris to the
-application menu with its logo, puts `coris` on your `PATH` and pulls in the
-libraries it needs:
-
-```sh
-# Debian, Ubuntu
-sudo apt install ./coris-<version>-linux-x86_64.deb
-# Fedora
-sudo dnf install ./coris-<version>-linux-x86_64.rpm
-```
-
-The package also adds the Coris package repository, so later versions come
-with your system's updates (`sudo apt upgrade`, `sudo dnf upgrade` or the
-Software app). A pre-release package follows the Preview channel, a final
-release the Stable one. To stop these updates, delete
-`/etc/apt/sources.list.d/coris.sources` or `/etc/yum.repos.d/coris.repo`; an
-upgrade does not bring it back. If you copied the launcher files of the
-tarball into `~/.local` before, remove them so the menu shows the package's
-entry.
-
-To add the repository without downloading a file first (Preview shown; use
-`stable` once 0.1.0 is out):
-
-```sh
-# Debian, Ubuntu
-curl -fsSL https://corisdev.github.io/coris/coris-archive-keyring.asc \
-  | sudo tee /usr/share/keyrings/coris-archive-keyring.asc >/dev/null
-printf 'Types: deb\nURIs: https://corisdev.github.io/coris/apt\nSuites: preview\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/coris-archive-keyring.asc\n' \
-  | sudo tee /etc/apt/sources.list.d/coris.sources >/dev/null
-sudo apt update && sudo apt install coris
-
-# Fedora
-sudo curl -fsSLo /etc/pki/rpm-gpg/RPM-GPG-KEY-coris https://corisdev.github.io/coris/coris-archive-keyring.asc
-sudo curl -fsSLo /etc/yum.repos.d/coris.repo https://corisdev.github.io/coris/rpm/coris-preview.repo
-sudo dnf install coris
-```
-
-The repository is signed with the key in
-[`assets/linux/coris-archive-keyring.asc`](assets/linux/coris-archive-keyring.asc).
-
-Or download `coris-<version>-linux-x86_64.AppImage`, make it executable and
-run it; it updates itself and does not need `libfuse2`:
-
-```sh
-chmod +x coris-<version>-linux-x86_64.AppImage
-./coris-<version>-linux-x86_64.AppImage
-```
-
-On another distribution, download `coris-<version>-linux-x86_64.tar.gz`,
-unpack it and run `./coris`. The tarball does not update itself: Coris tells
-you when a new version is out.
-
-To list Coris in the launcher with its name and logo, copy three files from
-the unpacked folder (`~/.local/bin` must be on your `PATH`):
-
-```sh
-install -Dm755 coris ~/.local/bin/coris
-install -Dm644 dev.coris.Coris.desktop ~/.local/share/applications/dev.coris.Coris.desktop
-install -Dm644 dev.coris.Coris.svg ~/.local/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg
-```
-
 ### From source
 
 A build on your own machine is not quarantined; see [Build](#build). It never
@@ -134,6 +127,10 @@ downloads it in the background and checks its signature before offering it.
 quit. Turn this off with **Settings → General → Install updates
 automatically**; **Check now** still works. Versions up to 0.1.0-alpha.6
 have no updater: install one with it by hand once.
+
+A Linux install by the script and a macOS app in a folder Coris can write to
+update themselves; any other copy (a folder Coris cannot write to, a build
+from source, a distribution's package) only tells you a new version is out.
 
 ## Build
 

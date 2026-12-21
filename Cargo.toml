@@ -74,10 +74,12 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-libgi
 # Same version as gpui-component's.
 lsp-types = "0.97"
 # Decompresses downloaded language servers (`.gz`), only inside
-# `coris_lsp::install` (already in the lock file through gpui).
+# `coris_lsp::install` (already in the lock file through gpui), and the Linux
+# update tarball in `coris_workspace::updates::apply` (`056`).
 flate2 = "1"
 # Unpacks the Node.js runtime Coris downloads for npm language servers
-# (`053`), only inside `coris_lsp::install::node`.
+# (`053`), only inside `coris_lsp::install::node`, and the Linux update
+# tarball in `coris_workspace::updates::apply` (`056`).
 tar = "0.4"
 
 # Settings files: JSON with comments, read and edited key by key.

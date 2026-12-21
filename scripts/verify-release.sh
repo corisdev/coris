@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks a release's assets as the app will (045 contracts/release-assets.md):
+# Checks a release's assets as the app will (045, 056 contracts/release-assets.md):
 # every expected name is there, SHA256SUMS.txt is signed with the key in
 # assets/update/coris.pub, the signed comment names this version, and every
 # file matches its line. Exits non-zero naming the step that failed.
@@ -33,10 +33,7 @@ cd "$dir"
 for name in \
   "coris-$version-macos-aarch64.zip" \
   "coris-$version-macos-x86_64.zip" \
-  "coris-$version-linux-x86_64.AppImage" \
   "coris-$version-linux-x86_64.tar.gz" \
-  "coris-$version-linux-x86_64.deb" \
-  "coris-$version-linux-x86_64.rpm" \
   SHA256SUMS.txt \
   SHA256SUMS.txt.minisig; do
   [ -f "$name" ] || fail "names: $name is missing"
@@ -50,8 +47,7 @@ comment=$(sed -n 's/^trusted comment: //p' SHA256SUMS.txt.minisig)
   || fail "comment: the signed comment is '$comment', not 'coris v$version'"
 
 for name in "coris-$version-macos-aarch64.zip" "coris-$version-macos-x86_64.zip" \
-  "coris-$version-linux-x86_64.AppImage" "coris-$version-linux-x86_64.deb" \
-  "coris-$version-linux-x86_64.rpm"; do
+  "coris-$version-linux-x86_64.tar.gz"; do
   grep -q "^[0-9a-f]\{64\}  $name\$" SHA256SUMS.txt || fail "list: SHA256SUMS.txt has no line for $name"
 done
 

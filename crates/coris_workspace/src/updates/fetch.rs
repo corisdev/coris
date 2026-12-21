@@ -127,7 +127,7 @@ pub struct ReadyInfo {
     pub version: String,
     pub asset: String,
     pub sha256: String,
-    /// `mac-app` or `appimage`, of the install that downloaded it.
+    /// `mac-app` or `linux-app`, of the install that downloaded it.
     pub kind: String,
     /// The path that install replaces.
     pub target: PathBuf,
@@ -328,7 +328,7 @@ mod tests {
         Offer {
             version: "1.1.0".into(),
             page_url: "https://example.test/v1.1.0".into(),
-            asset: Some(served(dir, "coris.AppImage", b"app")),
+            asset: Some(served(dir, "coris.tar.gz", b"app")),
             sums: Some(served(dir, SUMS, b"sums")),
             signature: Some(served(dir, SIGNATURE, b"sig")),
         }
@@ -342,10 +342,10 @@ mod tests {
         assert_eq!(std::fs::read(&files.asset).unwrap(), b"app");
         let info = ReadyInfo {
             version: "1.1.0".into(),
-            asset: "coris.AppImage".into(),
+            asset: "coris.tar.gz".into(),
             sha256: "00".into(),
-            kind: "appimage".into(),
-            target: PathBuf::from("/a/Coris.AppImage"),
+            kind: "linux-app".into(),
+            target: PathBuf::from("/a/coris.app"),
             page_url: "https://example.test/v1.1.0".into(),
         };
         update.make_ready(&files, &info).unwrap();
@@ -354,14 +354,20 @@ mod tests {
         assert_eq!(read, info);
         assert_eq!(std::fs::read(&kept.asset).unwrap(), b"app");
         assert_eq!(std::fs::read(&kept.signature).unwrap(), b"sig");
-        let mine = InstallKind::AppImage {
-            path: PathBuf::from("/a/Coris.AppImage"),
+        let mine = InstallKind::LinuxApp {
+            folder: PathBuf::from("/a/coris.app"),
         };
-        let other = InstallKind::AppImage {
-            path: PathBuf::from("/b/Coris.AppImage"),
+        let other = InstallKind::LinuxApp {
+            folder: PathBuf::from("/b/coris.app"),
         };
         assert!(info.belongs_to(&mine));
         assert!(!info.belongs_to(&other));
+        // Kept by an AppImage of an earlier version (`056` data-model).
+        let earlier = ReadyInfo {
+            kind: "appimage".into(),
+            ..info.clone()
+        };
+        assert!(!earlier.belongs_to(&mine));
         update.remove_ready();
         assert_eq!(update.read_ready(), None);
     }

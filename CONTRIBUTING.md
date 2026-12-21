@@ -82,26 +82,14 @@ macOS (Apple silicon and Intel) and Linux archives, and publishes a GitHub
 Release whose notes come from the changelog. Tags with a `-` suffix are marked
 as pre-releases.
 
-After publishing, the release workflow starts
-`.github/workflows/package-repository.yml` on `main`, which rebuilds the apt
-and dnf repository on GitHub Pages from the published releases (spec `054`).
-It can be run by hand (Actions › Package repository › Run workflow) to
-rebuild the site; a run builds the whole site, so a re-run is safe.
+Before the draft is created, the build jobs install their own archive with
+`assets/site/install.sh`: `scripts/check-install.sh` runs it on the Linux
+tarball as a normal user in clean `ubuntu:24.04` and `fedora:43` containers,
+and each macOS job runs it on its zip (spec `056`). A failure stops the
+release.
 
-The Linux packages and the repository are signed with one OpenPGP key. Set it
-up once, on a trusted machine:
-
-```sh
-gpg --batch --passphrase '' --quick-gen-key 'Coris Packages' rsa4096 sign never
-gpg --armor --export <fingerprint> > assets/linux/coris-archive-keyring.asc   # commit this
-gpg --armor --export-secret-keys <fingerprint>   # paste as the secret PACKAGE_SIGNING_KEY
-```
-
-then keep the private key offline and turn on Pages with the source
-"GitHub Actions" (Settings › Pages). Without the secret, or while the public
-key file reads `UNSET`, the Linux build fails before any release is created.
-
-To replace the key: add the new public key to
-`assets/linux/coris-archive-keyring.asc` (the file may hold several) and
-release, so installs receive both keys; switch `PACKAGE_SIGNING_KEY` to the
-new key in a later release; then remove the old public key.
+After publishing, the release workflow starts `.github/workflows/pages.yml`
+on `main`, which deploys `assets/site/` (the install script and its front
+page) to GitHub Pages, so `https://corisdev.github.io/coris/install.sh` only
+changes with a release. It can be run by hand (Actions › Pages › Run
+workflow). Pages must use the source "GitHub Actions" (Settings › Pages).

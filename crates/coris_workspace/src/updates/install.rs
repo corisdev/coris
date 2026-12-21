@@ -1,6 +1,7 @@
-//! How Coris was installed, from the running executable and the environment
-//! alone (`045` FR-001, research R5): only a macOS app or an AppImage in a
-//! folder Coris can write to replaces itself; everything else is told.
+//! How Coris was installed, from the running executable alone (`045` FR-001,
+//! research R5; `056` research R7): only a macOS app or a Linux `coris.app`
+//! folder (the tarball's layout) in a folder Coris can write to replaces
+//! itself; everything else is told.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -9,9 +10,8 @@ use std::path::{Component, Path, PathBuf};
 pub enum AnnounceReason {
     /// A `managed-by-package-manager` file beside the executable.
     PackageManaged,
-    /// A Linux executable under `/usr` (a `.deb` or `.rpm`).
-    SystemPackage,
-    /// A tarball folder, a read-only or translocated location, a source build.
+    /// A read-only or translocated location, a binary under `/usr`, a
+    /// source build.
     Other,
 }
 
@@ -21,9 +21,10 @@ pub enum InstallKind {
     MacApp {
         bundle: PathBuf,
     },
-    /// `<path>` is the file named by `APPIMAGE`; its folder is writable.
-    AppImage {
-        path: PathBuf,
+    /// `<folder>` is the `coris.app` folder whose `bin/coris` runs; its
+    /// parent is writable.
+    LinuxApp {
+        folder: PathBuf,
     },
     Announce(AnnounceReason),
 }
@@ -49,10 +50,8 @@ impl Os {
 /// What [`classify`] looks at.
 #[derive(Debug, Clone)]
 pub struct InstallProbe {
-    /// The running executable.
+    /// The running executable, links resolved.
     pub exe: PathBuf,
-    /// `APPIMAGE`, when set to an existing file.
-    pub appimage: Option<PathBuf>,
     pub os: Os,
     /// Built without optimisations (`cfg!(debug_assertions)`).
     pub debug_build: bool,
@@ -60,48 +59,6 @@ pub struct InstallProbe {
 
 /// The name of the marker a package puts beside the executable.
 pub const PACKAGE_MARKER: &str = "managed-by-package-manager";
-
-/// The Coris repository sources a package adds (`054` contracts).
-const APT_SOURCE: &str = "/etc/apt/sources.list.d/coris.sources";
-const DNF_SOURCE: &str = "/etc/yum.repos.d/coris.repo";
-
-/// How a system package install gets a new version: the package manager,
-/// from the Coris repository (`054` research R9). Coris only names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateCommand {
-    Apt,
-    Dnf,
-}
-
-impl UpdateCommand {
-    /// The command, as the Updates hint shows it.
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Apt => "sudo apt upgrade",
-            Self::Dnf => "sudo dnf upgrade",
-        }
-    }
-
-    /// The command for `kind`: only a system package whose system has the
-    /// Coris source; apt's first. `exists` answers for the source files.
-    pub fn of(kind: &InstallKind, exists: impl Fn(&Path) -> bool) -> Option<Self> {
-        if *kind != InstallKind::Announce(AnnounceReason::SystemPackage) {
-            return None;
-        }
-        if exists(Path::new(APT_SOURCE)) {
-            Some(Self::Apt)
-        } else if exists(Path::new(DNF_SOURCE)) {
-            Some(Self::Dnf)
-        } else {
-            None
-        }
-    }
-
-    /// [`Self::of`] on this system.
-    pub fn current(kind: &InstallKind) -> Option<Self> {
-        Self::of(kind, Path::exists)
-    }
-}
 
 /// Classifies `probe`. `exists` answers for the marker file and `writable`
 /// for the folder a swap would write to; both are parameters so tests need
@@ -120,19 +77,16 @@ pub fn classify(
         return InstallKind::Announce(AnnounceReason::PackageManaged);
     }
     if probe.os == Os::Linux
-        && let Some(path) = &probe.appimage
-        && path.parent().is_some_and(&writable)
+        && let Some(folder) = linux_app_of(&probe.exe)
+        && folder.parent().is_some_and(&writable)
     {
-        return InstallKind::AppImage { path: path.clone() };
+        return InstallKind::LinuxApp { folder };
     }
     if probe.os == Os::MacOs
         && let Some(bundle) = bundle_of(&probe.exe)
         && bundle.parent().is_some_and(&writable)
     {
         return InstallKind::MacApp { bundle };
-    }
-    if probe.os == Os::Linux && probe.exe.starts_with("/usr") {
-        return InstallKind::Announce(AnnounceReason::SystemPackage);
     }
     InstallKind::Announce(AnnounceReason::Other)
 }
@@ -166,9 +120,18 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
     is_bundle.then(|| bundle.to_path_buf())
 }
 
+/// `<X>/coris.app` for an executable at `<X>/coris.app/bin/coris`.
+fn linux_app_of(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    let folder = bin.parent()?;
+    let is_app = exe.file_name()? == "coris"
+        && bin.file_name()? == "bin"
+        && folder.file_name()? == "coris.app";
+    is_app.then(|| folder.to_path_buf())
+}
+
 impl InstallKind {
-    /// The probe of the running process: its executable, `APPIMAGE`, and a
-    /// write test in the folder a swap would write to.
+    /// The probe of the running process: its executable and a write test in the folder a swap would write to.
     pub fn current() -> Self {
         classify(&InstallProbe::current(), Path::exists, can_write)
     }
@@ -182,16 +145,16 @@ impl InstallKind {
     pub fn target(&self) -> Option<&Path> {
         match self {
             Self::MacApp { bundle } => Some(bundle),
-            Self::AppImage { path } => Some(path),
+            Self::LinuxApp { folder } => Some(folder),
             Self::Announce(_) => None,
         }
     }
 
-    /// `mac-app` or `appimage`, as `ready.json` and `pending.json` write it.
+    /// `mac-app` or `linux-app`, as `ready.json` and `pending.json` write it.
     pub fn name(&self) -> Option<&'static str> {
         match self {
             Self::MacApp { .. } => Some("mac-app"),
-            Self::AppImage { .. } => Some("appimage"),
+            Self::LinuxApp { .. } => Some("linux-app"),
             Self::Announce(_) => None,
         }
     }
@@ -201,7 +164,7 @@ impl InstallKind {
         let arch = std::env::consts::ARCH;
         match self {
             Self::MacApp { .. } => Some(format!("coris-{version}-macos-{arch}.zip")),
-            Self::AppImage { .. } => Some(format!("coris-{version}-linux-{arch}.AppImage")),
+            Self::LinuxApp { .. } => Some(format!("coris-{version}-linux-{arch}.tar.gz")),
             Self::Announce(_) => None,
         }
     }
@@ -209,11 +172,10 @@ impl InstallKind {
 
 impl InstallProbe {
     pub fn current() -> Self {
+        let exe = std::env::current_exe().unwrap_or_default();
         Self {
-            exe: std::env::current_exe().unwrap_or_default(),
-            appimage: std::env::var_os("APPIMAGE")
-                .map(PathBuf::from)
-                .filter(|path| path.is_file()),
+            // Started through `~/.local/bin/coris`, a link (`056` R7).
+            exe: std::fs::canonicalize(&exe).unwrap_or(exe),
             os: Os::current(),
             debug_build: cfg!(debug_assertions),
         }
@@ -232,10 +194,9 @@ fn can_write(dir: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn probe(exe: &str, appimage: Option<&str>, os: Os) -> InstallProbe {
+    fn probe(exe: &str, os: Os) -> InstallProbe {
         InstallProbe {
             exe: PathBuf::from(exe),
-            appimage: appimage.map(PathBuf::from),
             os,
             debug_build: false,
         }
@@ -247,11 +208,7 @@ mod tests {
 
     #[test]
     fn install_kind_by_path_and_environment() {
-        let app = probe(
-            "/Applications/Coris.app/Contents/MacOS/coris",
-            None,
-            Os::MacOs,
-        );
+        let app = probe("/Applications/Coris.app/Contents/MacOS/coris", Os::MacOs);
         assert_eq!(
             kind(&app, false, true),
             InstallKind::MacApp {
@@ -259,62 +216,50 @@ mod tests {
             }
         );
         // From the disk image, or translocated: not writable.
-        let dmg = probe(
-            "/Volumes/Coris/Coris.app/Contents/MacOS/coris",
-            None,
-            Os::MacOs,
-        );
+        let dmg = probe("/Volumes/Coris/Coris.app/Contents/MacOS/coris", Os::MacOs);
         assert_eq!(
             kind(&dmg, false, false),
             InstallKind::Announce(AnnounceReason::Other)
         );
-        let image = probe(
-            "/tmp/.mount_corisAb/usr/bin/coris",
-            Some("/home/u/Applications/Coris.AppImage"),
-            Os::Linux,
-        );
+        let linux = probe("/home/u/.local/coris.app/bin/coris", Os::Linux);
         assert_eq!(
-            kind(&image, false, true),
-            InstallKind::AppImage {
-                path: PathBuf::from("/home/u/Applications/Coris.AppImage")
+            kind(&linux, false, true),
+            InstallKind::LinuxApp {
+                folder: PathBuf::from("/home/u/.local/coris.app")
             }
         );
         assert_eq!(
-            kind(&image, false, false),
+            kind(&linux, false, false),
             InstallKind::Announce(AnnounceReason::Other)
         );
-        let deb = probe("/usr/bin/coris", None, Os::Linux);
-        assert_eq!(
-            kind(&deb, false, true),
-            InstallKind::Announce(AnnounceReason::SystemPackage)
-        );
-        let tarball = probe("/home/u/coris-0.1.0/coris", None, Os::Linux);
-        assert_eq!(
-            kind(&tarball, false, true),
-            InstallKind::Announce(AnnounceReason::Other)
-        );
+        for other in [
+            "/usr/bin/coris",
+            "/home/u/coris-0.1.0/coris",
+            "/home/u/coris/bin/coris",
+            "/home/u/coris.app/coris",
+        ] {
+            assert_eq!(
+                kind(&probe(other, Os::Linux), false, true),
+                InstallKind::Announce(AnnounceReason::Other),
+                "{other}"
+            );
+        }
         // The marker wins over everything but a source build.
         assert_eq!(
             kind(&app, true, true),
             InstallKind::Announce(AnnounceReason::PackageManaged)
         );
         assert_eq!(
-            kind(&image, true, true),
+            kind(&linux, true, true),
             InstallKind::Announce(AnnounceReason::PackageManaged)
         );
-        // A bundle-like path on Linux, or APPIMAGE on macOS, is not one.
-        let odd = probe(
-            "/opt/Coris.app/Contents/MacOS/coris",
-            Some("/x.AppImage"),
-            Os::Linux,
-        );
+        // A bundle path on Linux, or a coris.app folder on macOS, is not one.
+        let odd = probe("/opt/Coris.app/Contents/MacOS/coris", Os::Linux);
         assert_eq!(
             kind(&odd, false, true),
-            InstallKind::AppImage {
-                path: PathBuf::from("/x.AppImage")
-            }
+            InstallKind::Announce(AnnounceReason::Other)
         );
-        let odd = probe("/opt/coris/coris", Some("/x.AppImage"), Os::MacOs);
+        let odd = probe("/Users/u/.local/coris.app/bin/coris", Os::MacOs);
         assert_eq!(
             kind(&odd, false, true),
             InstallKind::Announce(AnnounceReason::Other)
@@ -330,7 +275,7 @@ mod tests {
         ] {
             assert!(is_source_build(Path::new(exe), false), "{exe}");
             assert_eq!(
-                kind(&probe(exe, None, Os::MacOs), false, true),
+                kind(&probe(exe, Os::MacOs), false, true),
                 InstallKind::Announce(AnnounceReason::Other)
             );
         }
@@ -357,12 +302,15 @@ mod tests {
             app.asset_name("1.1.0").unwrap(),
             format!("coris-1.1.0-macos-{arch}.zip")
         );
-        let image = InstallKind::AppImage {
-            path: PathBuf::from("/a/Coris.AppImage"),
+        let linux = InstallKind::LinuxApp {
+            folder: PathBuf::from("/home/u/.local/coris.app"),
         };
+        assert!(linux.self_updates());
+        assert_eq!(linux.target(), Some(Path::new("/home/u/.local/coris.app")));
+        assert_eq!(linux.name(), Some("linux-app"));
         assert_eq!(
-            image.asset_name("1.1.0").unwrap(),
-            format!("coris-1.1.0-linux-{arch}.AppImage")
+            linux.asset_name("1.1.0").unwrap(),
+            format!("coris-1.1.0-linux-{arch}.tar.gz")
         );
         let told = InstallKind::Announce(AnnounceReason::Other);
         assert!(!told.self_updates());
@@ -370,36 +318,6 @@ mod tests {
             (told.target(), told.name(), told.asset_name("1.1.0")),
             (None, None, None)
         );
-    }
-
-    #[test]
-    fn a_system_package_names_the_command_of_its_source() {
-        let package = InstallKind::Announce(AnnounceReason::SystemPackage);
-        let with = |paths: &'static [&'static str]| {
-            move |p: &Path| paths.iter().any(|q| p == Path::new(q))
-        };
-        let apt = with(&[APT_SOURCE]);
-        let dnf = with(&[DNF_SOURCE]);
-        let both = with(&[APT_SOURCE, DNF_SOURCE]);
-        let none = with(&[]);
-        assert_eq!(UpdateCommand::of(&package, none), None);
-        assert_eq!(UpdateCommand::of(&package, apt), Some(UpdateCommand::Apt));
-        assert_eq!(UpdateCommand::of(&package, dnf), Some(UpdateCommand::Dnf));
-        assert_eq!(UpdateCommand::of(&package, both), Some(UpdateCommand::Apt));
-        for other in [
-            InstallKind::Announce(AnnounceReason::PackageManaged),
-            InstallKind::Announce(AnnounceReason::Other),
-            InstallKind::AppImage {
-                path: PathBuf::from("/a/Coris.AppImage"),
-            },
-            InstallKind::MacApp {
-                bundle: PathBuf::from("/Applications/Coris.app"),
-            },
-        ] {
-            assert_eq!(UpdateCommand::of(&other, both), None, "{other:?}");
-        }
-        assert_eq!(UpdateCommand::Apt.text(), "sudo apt upgrade");
-        assert_eq!(UpdateCommand::Dnf.text(), "sudo dnf upgrade");
     }
 
     #[test]
