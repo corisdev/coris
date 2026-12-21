@@ -64,8 +64,8 @@ This replaces the Part A rows above where they conflict: Ctrl K, the backdrop, h
 | `palette::OpenCommands` | `cmd-shift-p` | `ctrl-shift-p` | none | Opens on `>`, or switches to it. |
 | `palette::OpenRecent` | `ctrl-r` | `ctrl-r` | none | Opens Recent mode, or switches to it. `NoAction` in `Terminal` on both platforms. |
 | `palette::GoToSymbolInEditor` | `cmd-shift-o` | `ctrl-shift-o` | none | Opens on `@`. On Linux, `NoAction` in `Terminal`. |
-| `palette::GoBack` | `ctrl--` | `alt-left` | none | Goes to the previous live place (R17). On Linux, `NoAction` in `Terminal`. |
-| `palette::GoForward` | `ctrl-shift--` | `alt-right` | none | Goes to the next live place. On Linux, `NoAction` in `Terminal`. |
+| `palette::GoBack` | `ctrl--` | `ctrl-alt--` | none | Goes to the previous live place (R17). On Linux, `NoAction` in `Terminal`. |
+| `palette::GoForward` | `ctrl-shift--` | `ctrl-_` | none | Goes to the next live place. GPUI on Linux reports Ctrl Shift - as `ctrl-_`. On Linux, `NoAction` in `Terminal`. |
 | `palette::TogglePalette` | — | — | none | Unbound by default; the box click runs it. |
 
 `ctrl-k` / `cmd-k` is no longer bound. On Linux, `ctrl-k` leaves `KEYS_FOR_PROGRAMS`.

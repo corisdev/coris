@@ -58,7 +58,7 @@ Take the main window shot and a shot with the quick pick open in each mode (add 
 2. **Ctrl K** (⌘K) does nothing. **Ctrl P** (⌘P) opens the quick pick under the title bar, with no dimming. It shows seven mode rows with key caps, then the recent sessions and files, the first tagged "recently opened".
 3. **Filtering.** Type part of a file name. The mode rows go away and the best match is first, shown as "<folder> · <path>". Enter opens it.
 4. **Back and Forward.** Open a second file the same way, and then a session.
-   - Alt ← (⌃- on macOS) goes back to the second file, then to the first. Forward is no longer dimmed.
+   - Ctrl Alt - (⌃- on macOS) goes back to the second file, then to the first. Forward is no longer dimmed.
    - Alt → (⌃⇧- on macOS) goes forward again.
 5. **Commands.** Press **Ctrl Shift P**: the input holds `>`, and the command you ran last is first, tagged "recently used". Type "split" and run "View: Split Right".
    - Open Commands again and choose "View: Split Right" a second time. A warning says it is not available, and the quick pick stays open.
@@ -73,6 +73,6 @@ Take the main window shot and a shot with the quick pick open in each mode (add 
    - Ctrl+Enter (⌘↩) on another row opens it in a new window.
    - Enter on a third row, with an unsaved editor tab open, first asks about the unsaved tab, then replaces the workspace in this window.
 8. **The terminal.**
-   - On Linux, in a focused terminal running `bash`, Ctrl R starts bash's reverse search and Alt ← reaches the shell; neither moves the window.
+   - On Linux, in a focused terminal running `bash`, Ctrl R starts bash's reverse search and Ctrl Shift - reaches the shell (readline's undo); neither moves the window.
    - On macOS, ⌃R reaches the shell.
 9. **Closing.** A click anywhere outside the quick pick closes it, and focus returns where it was.

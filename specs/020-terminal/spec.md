@@ -114,7 +114,7 @@ The developer scrolls back through long output and copies parts of it.
 
 **Acceptance Scenarios**:
 
-1. **Given** output longer than the screen, **When** the user scrolls with the wheel or trackpad or presses Shift Page Up/Down, **Then** earlier lines show, up to 10,000 lines back.
+1. **Given** output longer than the screen, **When** the user scrolls with the wheel or trackpad or presses Page Up/Down (⌘Home/⌘End to the ends) on macOS or Shift Page Up/Down (Shift Home/End) on Linux, as in VS Code, **Then** earlier lines show, up to 10,000 lines back. In a full-screen program (alternate screen) those keys reach the program instead.
 2. **Given** the user has scrolled back, **When** new output arrives, **Then** the view stays where it is; when the user types, it jumps back to the bottom.
 3. **Given** a full-screen program that asks for mouse events, **When** the user scrolls or clicks, **Then** the events go to the program; with Shift held, they select text instead.
 4. **Given** the user drags across text, **When** they release, **Then** the text is selected and highlighted; a double click selects a word and a triple click a line.
