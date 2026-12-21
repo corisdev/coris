@@ -1,0 +1,76 @@
+name: Package repository
+
+# Builds the apt and dnf repository of the Linux packages from the published
+# releases, installs from it in clean containers, and deploys it to GitHub
+# Pages (054 research R1, R2). The release workflow starts it on main after
+# publishing a release; it can also be run by hand. Each run builds the whole
+# site from the release list, so a re-run gives the same site.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-repository
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c gnupg minisign rpm
+      - name: Build the site
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/build-package-repository.sh site
+      # Nothing is deployed unless every channel installs (FR-005).
+      - name: Install from the site
+        run: scripts/check-package-repository.sh site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      # The live site serves indexes signed with the committed key (R7).
+      - name: Check the live site
+        env:
+          URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          gpg --dearmor < assets/linux/coris-archive-keyring.asc > "$RUNNER_TEMP/coris.gpg"
+          cd "$RUNNER_TEMP"
+          for _ in 1 2 3 4 5 6; do
+            ok=yes
+            for channel in stable preview; do
+              if curl -fsSLo InRelease "${URL%/}/apt/dists/$channel/InRelease"; then
+                gpgv --keyring ./coris.gpg InRelease || ok=no
+                curl -fsSLo repomd.xml "${URL%/}/rpm/$channel/repodata/repomd.xml" || ok=no
+                curl -fsSLo repomd.xml.asc "${URL%/}/rpm/$channel/repodata/repomd.xml.asc" || ok=no
+                gpgv --keyring ./coris.gpg repomd.xml.asc repomd.xml || ok=no
+              elif [ "$channel" = preview ]; then
+                ok=no
+              fi
+            done
+            [ "$ok" = no ] || exit 0
+            sleep 30
+          done
+          echo "::error::The live site does not serve indexes signed with the package key"
+          exit 1

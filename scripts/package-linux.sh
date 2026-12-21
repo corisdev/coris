@@ -5,6 +5,10 @@
 # Before packaging it refuses a binary that links a library the packages do
 # not declare, or that needs a newer glibc than they declare (046 R2, FR-012).
 # nfpm is a pinned release checked by SHA-256.
+# The packages carry the repository key and the source of their channel, and
+# the .rpm is signed: PACKAGE_SIGNING_KEY must hold the key of
+# assets/linux/coris-archive-keyring.asc (054 research R4, R6;
+# scripts/package-key.sh, which also reads PACKAGE_KEYRING).
 set -euo pipefail
 
 target=${1:?target}
@@ -42,6 +46,12 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+export GNUPGHOME="$work/gnupg"
+mkdir -m 700 "$GNUPGHOME"
+fpr=$("$root/scripts/package-key.sh")
+export CORIS_SIGNING_KEY_FILE="$work/signing-key.asc"
+(umask 077; gpg --batch --armor --export-secret-keys "$fpr" > "$CORIS_SIGNING_KEY_FILE")
 curl -fsSL --proto '=https' -o "$work/nfpm.tar.gz" "$nfpm_url"
 (
   cd "$work"
@@ -53,8 +63,18 @@ curl -fsSL --proto '=https' -o "$work/nfpm.tar.gz" "$nfpm_url"
 stage="$work/stage"
 mkdir "$stage"
 cp "$bin" "$stage/coris"
-cp "$root/assets/linux/dev.coris.Coris.desktop" "$root/assets/linux/postinst.sh" "$root/LICENSE" "$stage/"
+cp "$root/assets/linux/dev.coris.Coris.desktop" "$root/assets/linux/postinst.sh" \
+  "$root/assets/linux/postremove.sh" "$root/LICENSE" "$stage/"
 cp "$root/assets/brand/coris-app-icon.svg" "$stage/dev.coris.Coris.svg"
+cp "${PACKAGE_KEYRING:-$root/assets/linux/coris-archive-keyring.asc}" "$stage/coris-archive-keyring.asc"
+# A pre-release package joins Preview, a final one Stable.
+case "$version" in
+  *-*) channel=preview ;;
+  *) channel=stable ;;
+esac
+for source in coris.sources coris.repo; do
+  sed "s/@CHANNEL@/$channel/g" "$root/assets/linux/$source" > "$stage/$source"
+done
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)

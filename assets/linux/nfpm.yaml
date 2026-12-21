@@ -1,8 +1,10 @@
 # The .deb and .rpm of Coris (046), built by scripts/package-linux.sh with
 # nfpm. Sources are named as the script stages them in nfpm's working folder
-# (coris, the launcher entry, the icon, LICENSE, postinst.sh); CORIS_VERSION
-# comes from the script. Dependencies are what the binary links (checked by
-# the script) and what it opens at run time (kept by hand); see 046 R2.
+# (coris, the launcher entry, the icon, LICENSE, postinst.sh, postremove.sh,
+# the repository key and the channel's source); CORIS_VERSION and
+# CORIS_SIGNING_KEY_FILE come from the script. Dependencies are what the binary
+# links (checked by the script) and what it opens at run time (kept by hand);
+# see 046 R2. The source is a template that postinst.sh adds once (054 R6).
 name: coris
 arch: amd64
 platform: linux
@@ -44,13 +46,35 @@ contents:
     packager: rpm
     file_info:
       mode: 0644
+  - src: coris.sources
+    dst: /usr/share/coris/coris.sources
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: coris-archive-keyring.asc
+    dst: /usr/share/keyrings/coris-archive-keyring.asc
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: coris.repo
+    dst: /usr/share/coris/coris.repo
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: coris-archive-keyring.asc
+    dst: /etc/pki/rpm-gpg/RPM-GPG-KEY-coris
+    packager: rpm
+    file_info:
+      mode: 0644
 
 scripts:
   postinstall: postinst.sh
-  postremove: postinst.sh
+  postremove: postremove.sh
 
 rpm:
   group: Development/Tools
+  signature:
+    key_file: ${CORIS_SIGNING_KEY_FILE}
 
 overrides:
   deb:

@@ -663,6 +663,29 @@ runner image.
   containers, runs `coris --version`, checks the files and the pre-release
   version order, and removes it; the release job fails before any release is
   created if a step fails. `scripts/verify-release.sh` requires both files.
+- **Repository** (spec `054`). An apt and a dnf repository on GitHub Pages
+  (`https://corisdev.github.io/coris/`), channels `stable` (the 3 newest final
+  releases) and `preview` (the 3 newest releases). After a release is
+  published, `release.yml` starts `package-repository.yml` on `main`:
+  `scripts/build-package-repository.sh` takes the published releases whose
+  `.deb` and `.rpm` match their minisign-signed `SHA256SUMS.txt` and whose
+  `.rpm` is signed with the package key, builds `apt/` (one pool,
+  `dists/<channel>` signed `InRelease`/`Release.gpg`, by-hash indexes, with
+  `apt-ftparchive`) and `rpm/<channel>/` (`createrepo_c`, signed
+  `repomd.xml.asc`), `scripts/check-package-repository.sh` installs from it in
+  clean containers, and the site is deployed as a whole (no `gh-pages`
+  branch), then its live indexes are checked. One OpenPGP key
+  (`assets/linux/coris-archive-keyring.asc`, secret `PACKAGE_SIGNING_KEY`,
+  checked by `scripts/package-key.sh`) signs the indexes and, through nfpm,
+  the `.rpm`; the tools come from the runner's archive.
+- **Source.** Each package carries the key and a source template of its
+  channel (`assets/linux/coris.sources`, `coris.repo`); `postinst.sh` adds
+  it once to `/etc/apt/sources.list.d/` or `/etc/yum.repos.d/` and records
+  that in `/var/lib/coris/repository-added`, so upgrades never re-add a
+  removed source or switch a changed channel; `postremove.sh` deletes both on
+  purge (deb) or removal (rpm). An install with the source names its update
+  command in the Updates hint (`UpdateCommand`, `coris_workspace::updates`);
+  Coris runs nothing.
 
 ## Milestones
 
