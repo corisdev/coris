@@ -11,6 +11,7 @@ use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc;
@@ -167,6 +168,8 @@ pub(crate) struct Pipes {
 pub(crate) struct AgentChild {
     child: Child,
     stderr: Arc<Mutex<VecDeque<String>>>,
+    /// Ends when stderr closes, after its last line is kept.
+    stderr_reader: JoinHandle<()>,
 }
 
 impl AgentChild {
@@ -181,6 +184,16 @@ impl AgentChild {
 
     pub fn stderr_hint(&self) -> Option<String> {
         stderr_hint(&self.stderr_lines())
+    }
+
+    /// Waits up to `limit` for stderr to close, so the lines a process wrote
+    /// just before it exited are kept. A child of the process that still
+    /// holds stderr open only costs the wait.
+    pub fn wait_for_stderr(&self, limit: Duration) {
+        let start = Instant::now();
+        while !self.stderr_reader.is_finished() && start.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     pub fn try_wait(&mut self) -> Option<ExitStatus> {
@@ -282,7 +295,7 @@ pub(crate) fn spawn(spawn: &Spawn, traffic: &TrafficLog) -> std::io::Result<(Age
 
     let ring = Arc::new(Mutex::new(VecDeque::new()));
     let (lines, log) = (ring.clone(), traffic.clone());
-    thread(format!("coris-acp-{name}-err"), move || {
+    let stderr_reader = thread(format!("coris-acp-{name}-err"), move || {
         read_lines(stderr, |line| {
             log.push("!", &line);
             let mut lines = lines.lock().expect("stderr lock");
@@ -298,16 +311,17 @@ pub(crate) fn spawn(spawn: &Spawn, traffic: &TrafficLog) -> std::io::Result<(Age
         AgentChild {
             child,
             stderr: ring,
+            stderr_reader,
         },
         Pipes { outgoing, incoming },
     ))
 }
 
-fn thread(name: String, f: impl FnOnce() + Send + 'static) {
+fn thread(name: String, f: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
     std::thread::Builder::new()
         .name(name)
         .spawn(f)
-        .expect("spawn a pipe thread");
+        .expect("spawn a pipe thread")
 }
 
 /// Reads `reader` line by line, decoding invalid UTF-8 lossily, until EOF or

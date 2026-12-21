@@ -1127,6 +1127,9 @@ impl Driver {
             return (error, None);
         };
         let status = child.wait_for(Duration::from_millis(250));
+        if status.is_some() {
+            child.wait_for_stderr(Duration::from_millis(250));
+        }
         let hint = child.stderr_hint();
         match status {
             Some(status) => (format!("the agent exited ({status})"), hint),
