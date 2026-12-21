@@ -5,6 +5,15 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.15] - 2026-12-21
+
+### Bug fixes
+
+- **ui:** Show the sign-in toast when the init comes after the read (052) ([`b6ea198`](https://github.com/corisdev/coris/commit/b6ea198639e42d4e5168fdde6d57e4d1b48b2ea6))
+
+### Tests
+
+- **ui:** Let the cache clock read a full hour right after a turn (027) ([`c04aa62`](https://github.com/corisdev/coris/commit/c04aa62df4b793918ab83f445a15d376ef16df42))
 ## [0.1.0-alpha.14] - 2026-12-21
 
 ### Features
