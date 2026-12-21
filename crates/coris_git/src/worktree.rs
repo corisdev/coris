@@ -29,7 +29,7 @@ pub(crate) fn default_branch(repo: &git2::Repository) -> Result<Option<String>, 
         .and_then(|h| h.shorthand().ok().map(str::to_owned)))
 }
 
-/// The main working tree first, then every linked worktree.
+/// The main working tree first, then every linked worktree by name.
 pub(crate) fn list(repo: &git2::Repository) -> Result<Vec<WorktreeInfo>, GitError> {
     let mut out = Vec::new();
     if let Some(workdir) = repo.workdir() {
@@ -44,13 +44,11 @@ pub(crate) fn list(repo: &git2::Repository) -> Result<Vec<WorktreeInfo>, GitErro
             out.push(info(&main_repo, main, false));
         }
     }
-    for name in repo
-        .worktrees()
-        .map_err(git_error)?
-        .iter()
-        .flatten()
-        .flatten()
-    {
+    // git keeps them in directory order, which differs between machines.
+    let names = repo.worktrees().map_err(git_error)?;
+    let mut names: Vec<&str> = names.iter().flatten().flatten().collect();
+    names.sort_unstable();
+    for name in names {
         let Ok(worktree) = repo.find_worktree(name) else {
             continue;
         };

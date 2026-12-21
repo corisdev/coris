@@ -47,6 +47,24 @@ fn add_creates_a_branch_from_the_base_in_a_new_directory() {
 }
 
 #[test]
+fn linked_worktrees_are_listed_by_name() {
+    let fx = repo_with_commit();
+    let base = fx.head();
+    for name in ["zeta", "alpha", "mid"] {
+        let path = fx.dir.path().join(name);
+        fx.repo.add_worktree(&path, name, &base).unwrap();
+    }
+    let branches: Vec<_> = fx
+        .repo
+        .worktrees()
+        .unwrap()
+        .into_iter()
+        .map(|w| w.branch.unwrap_or_default())
+        .collect();
+    assert_eq!(branches, ["main", "alpha", "mid", "zeta"]);
+}
+
+#[test]
 fn an_existing_or_invalid_branch_is_refused_before_git_runs() {
     let fx = repo_with_commit();
     fx.git(&["branch", "taken"]);
