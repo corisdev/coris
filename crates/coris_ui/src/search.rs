@@ -1,10 +1,12 @@
-//! The Search tab (`specs/010-search`): a field, options, a folder scope and
-//! the results of `coris_project::search`, grouped by folder and file.
+//! The Search tab (`specs/010-search`): a field, options, the include and
+//! exclude patterns (`specs/055-find-in-folder`) and the results of
+//! `coris_project::search`, grouped by folder and file.
 //!
 //! The search runs on the background executor 200 ms after the last key and
 //! streams one file at a time into the list. Each run has a generation;
 //! results of an older run are dropped, and its walk is told to stop.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -12,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use coris_project::search::{
-    FileResult, LIMIT, LineMatch, Matcher, Query, SearchOptions, search_folder,
+    FileResult, FolderFilter, LIMIT, LineMatch, Matcher, PathFilter, Query, SearchOptions,
+    TreeNode, result_tree, search_folder,
 };
 use coris_workspace::ProjectId;
 use futures::FutureExt as _;
@@ -20,15 +23,16 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
     Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Role, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    Task, TestSupportExt as _, Window, div, uniform_list,
+    Task, TestSupportExt as _, WeakEntity, Window, div, uniform_list,
 };
 
+use crate::editor::Editors;
 use crate::icons::{self, Codicon, codicon};
+use crate::sidebar;
 use crate::theme::{self, color, size};
-use crate::{sidebar, workspace_menu};
 
 /// How long typing must pause before the search runs.
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -73,9 +77,27 @@ struct FolderRows {
     collapsed: bool,
 }
 
+/// View as List or View as Tree (`010` US4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum View {
+    #[default]
+    List,
+    Tree,
+}
+
+/// A directory row of the tree: its folder, path and text, and its hits.
+struct DirRow {
+    fi: usize,
+    rel: PathBuf,
+    label: String,
+    count: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Folder(usize),
+    /// An index into `SearchPanel::dirs`.
+    Dir(usize),
     File(usize, usize),
     Match(usize, usize, usize),
 }
@@ -85,16 +107,28 @@ type At = (usize, usize, usize);
 
 pub struct SearchPanel {
     pub(crate) input: Entity<InputState>,
+    /// "files to include" and "files to exclude".
+    pub(crate) include: Entity<InputState>,
+    exclude: Entity<InputState>,
     match_case: bool,
     whole_word: bool,
     regex: bool,
-    scope: Option<ProjectId>,
-    menu_open: bool,
+    /// "Search only in Open Editors".
+    open_only: bool,
+    /// "Use Exclude Settings and Ignore Files".
+    use_ignore: bool,
+    /// The open files, for "Search only in Open Editors".
+    editors: Option<WeakEntity<Editors>>,
     replace_open: bool,
     details_open: bool,
     folders: Vec<SearchFolder>,
     results: Vec<FolderRows>,
-    rows: Vec<Row>,
+    view: View,
+    /// Folded directories of the tree: folder index and path.
+    folded: HashSet<(usize, PathBuf)>,
+    dirs: Vec<DirRow>,
+    /// The rows on screen, each with its depth.
+    rows: Vec<(Row, usize)>,
     total: usize,
     truncated: bool,
     skipped_ignored: bool,
@@ -109,7 +143,7 @@ pub struct SearchPanel {
     running: Option<Task<()>>,
     debounce: Option<Task<()>>,
     selected: Option<At>,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SearchEvent> for SearchPanel {}
@@ -124,27 +158,40 @@ impl Drop for SearchPanel {
 impl SearchPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let subscription =
-            cx.subscribe_in(
-                &input,
-                window,
-                |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::Change => this.schedule(cx),
-                    InputEvent::PressEnter { .. } => this.run(cx),
-                    _ => {}
-                },
-            );
+        let include = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. *.rs, src/**"));
+        let exclude = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. target, *.lock"));
+        // Each field searches 200 ms after the last key, or at once on Enter.
+        let subscriptions = [&input, &include, &exclude]
+            .into_iter()
+            .map(|field| {
+                cx.subscribe_in(
+                    field,
+                    window,
+                    |this, _, event: &InputEvent, _, cx| match event {
+                        InputEvent::Change => this.schedule(cx),
+                        InputEvent::PressEnter { .. } => this.run(cx),
+                        _ => {}
+                    },
+                )
+            })
+            .collect();
         Self {
             input,
+            include,
+            exclude,
             match_case: false,
             whole_word: false,
             regex: false,
-            scope: None,
-            menu_open: false,
+            open_only: false,
+            use_ignore: true,
+            editors: None,
             replace_open: true,
             details_open: true,
             folders: Vec::new(),
             results: Vec::new(),
+            view: View::List,
+            folded: HashSet::new(),
+            dirs: Vec::new(),
             rows: Vec::new(),
             total: 0,
             truncated: false,
@@ -158,23 +205,35 @@ impl SearchPanel {
             running: None,
             debounce: None,
             selected: None,
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         }
     }
 
-    /// The folders of the workspace that can be searched. A scope on a
-    /// folder that left falls back to all folders; a change re-runs.
+    /// The open files "Search only in Open Editors" reads.
+    pub(crate) fn set_editors(&mut self, editors: WeakEntity<Editors>) {
+        self.editors = Some(editors);
+    }
+
+    /// The folders of the workspace that can be searched; a change re-runs.
     pub fn set_folders(&mut self, folders: Vec<SearchFolder>, cx: &mut Context<Self>) {
         if folders == self.folders {
             return;
         }
         self.folders = folders;
-        if self
-            .scope
-            .is_some_and(|id| !self.folders.iter().any(|f| f.id == id))
-        {
-            self.scope = None;
-        }
+        self.run(cx);
+    }
+
+    /// Whether "Use Regular Expression" is on.
+    pub(crate) fn regex(&self) -> bool {
+        self.regex
+    }
+
+    /// "Find in Folder…": `text` in "files to include", the details shown.
+    pub(crate) fn set_include(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.include
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.details_open = true;
         self.run(cx);
     }
 
@@ -214,6 +273,7 @@ impl SearchPanel {
         self.debounce = None;
         self.generation += 1;
         self.results.clear();
+        self.folded.clear();
         self.rows.clear();
         self.total = 0;
         self.truncated = false;
@@ -236,16 +296,54 @@ impl SearchPanel {
                 return;
             }
         };
-        let folders: Vec<SearchFolder> = self
+        let names: Vec<&str> = if self.folders.len() > 1 {
+            self.folders.iter().map(|f| f.name.as_str()).collect()
+        } else {
+            Vec::new()
+        };
+        let filter = PathFilter::parse(
+            &self.include.read(cx).value(),
+            &self.exclude.read(cx).value(),
+            &names,
+        );
+        let filter = match filter {
+            Ok(filter) => filter,
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let open: Vec<PathBuf> = match self.editors.as_ref().and_then(|e| e.upgrade()) {
+            Some(editors) if self.open_only => editors
+                .read(cx)
+                .docs()
+                .iter()
+                .map(|d| d.path.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let use_ignore = self.use_ignore;
+        let folders: Vec<(SearchFolder, FolderFilter)> = self
             .folders
             .iter()
-            .filter(|f| self.scope.is_none_or(|id| id == f.id))
-            .cloned()
+            .filter_map(|f| {
+                let mut only = filter.folder(&f.name)?;
+                if self.open_only {
+                    let files: HashSet<PathBuf> = open
+                        .iter()
+                        .filter_map(|p| p.strip_prefix(&f.root).ok())
+                        .map(Path::to_path_buf)
+                        .collect();
+                    only = only.only(files);
+                }
+                Some((f.clone(), only))
+            })
             .collect();
-        self.skipped_ignored = folders.iter().any(|f| f.hide_ignored);
+        self.skipped_ignored = use_ignore && folders.iter().any(|(f, _)| f.hide_ignored);
         self.results = folders
             .iter()
-            .map(|f| FolderRows {
+            .map(|(f, _)| FolderRows {
                 name: f.name.clone(),
                 root: f.root.clone(),
                 files: Vec::new(),
@@ -264,10 +362,11 @@ impl SearchPanel {
         let walk = cx.background_spawn(async move {
             let count = AtomicUsize::new(0);
             let mut truncated = false;
-            for (ix, folder) in folders.iter().enumerate() {
+            for (ix, (folder, filter)) in folders.into_iter().enumerate() {
                 let options = SearchOptions {
-                    hide_ignored: folder.hide_ignored,
+                    hide_ignored: use_ignore && folder.hide_ignored,
                     limit: LIMIT,
+                    filter,
                 };
                 let push = |result: FileResult| {
                     if let Ok(mut found) = sink.lock() {
@@ -347,22 +446,92 @@ impl SearchPanel {
 
     fn rebuild(&mut self) {
         self.rows.clear();
+        self.dirs.clear();
         for (fi, folder) in self.results.iter().enumerate() {
             if folder.files.is_empty() {
                 continue;
             }
-            self.rows.push(Row::Folder(fi));
+            self.rows.push((Row::Folder(fi), 0));
             if folder.collapsed {
                 continue;
             }
-            for (i, file) in folder.files.iter().enumerate() {
-                self.rows.push(Row::File(fi, i));
+            let file_rows = |rows: &mut Vec<(Row, usize)>, i: usize, depth: usize| {
+                let file: &FileRow = &folder.files[i];
+                rows.push((Row::File(fi, i), depth));
                 if !file.collapsed {
-                    for m in 0..file.matches.len() {
-                        self.rows.push(Row::Match(fi, i, m));
+                    rows.extend((0..file.matches.len()).map(|m| (Row::Match(fi, i, m), depth + 1)));
+                }
+            };
+            if self.view == View::List {
+                for i in 0..folder.files.len() {
+                    file_rows(&mut self.rows, i, 1);
+                }
+                continue;
+            }
+            // Under a folded directory, rows deeper than it are hidden.
+            let mut folded_at = None;
+            for node in tree_of(folder) {
+                let depth = match &node {
+                    TreeNode::Dir { depth, .. } | TreeNode::File { depth, .. } => *depth,
+                };
+                if folded_at.is_some_and(|at| depth > at) {
+                    continue;
+                }
+                folded_at = None;
+                match node {
+                    TreeNode::Dir { rel, label, depth } => {
+                        let count = folder
+                            .files
+                            .iter()
+                            .filter(|f| f.rel.starts_with(&rel))
+                            .map(hits)
+                            .sum();
+                        if self.folded.contains(&(fi, rel.clone())) {
+                            folded_at = Some(depth);
+                        }
+                        self.rows.push((Row::Dir(self.dirs.len()), depth + 1));
+                        self.dirs.push(DirRow {
+                            fi,
+                            rel,
+                            label,
+                            count,
+                        });
                     }
+                    TreeNode::File { index, depth } => file_rows(&mut self.rows, index, depth + 1),
                 }
             }
+        }
+    }
+
+    /// Whether any row that Collapse All folds is open (`010` FR-015).
+    fn any_open(&self) -> bool {
+        let shown = self.results.iter().filter(|f| !f.files.is_empty());
+        let many = shown.clone().count() > 1;
+        shown.enumerate().any(|(fi, folder)| {
+            (many && !folder.collapsed)
+                || folder.files.iter().any(|f| !f.collapsed)
+                || (self.view == View::Tree
+                    && tree_of(folder).iter().any(|n| {
+                        matches!(n, TreeNode::Dir { rel, .. }
+                            if !self.folded.contains(&(fi, rel.clone())))
+                    }))
+        })
+    }
+
+    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        self.rebuild();
+        cx.notify();
+    }
+
+    fn toggle_dir(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(dir) = self.dirs.get(ix) {
+            let at = (dir.fi, dir.rel.clone());
+            if !self.folded.remove(&at) {
+                self.folded.insert(at);
+            }
+            self.rebuild();
+            cx.notify();
         }
     }
 
@@ -379,9 +548,13 @@ impl SearchPanel {
         self.run(cx);
     }
 
-    pub(crate) fn set_scope(&mut self, scope: Option<ProjectId>, cx: &mut Context<Self>) {
-        self.menu_open = false;
-        self.scope = scope;
+    fn toggle_open_only(&mut self, cx: &mut Context<Self>) {
+        self.open_only = !self.open_only;
+        self.run(cx);
+    }
+
+    fn toggle_use_ignore(&mut self, cx: &mut Context<Self>) {
+        self.use_ignore = !self.use_ignore;
         self.run(cx);
     }
 
@@ -393,11 +566,49 @@ impl SearchPanel {
         }
     }
 
-    /// Folds every file to its row.
+    /// Folds one level per click, as VS Code's `collapseDeepestExpandedLevel`
+    /// (`010` US4-4): the files while a match line shows, then (Tree) the
+    /// top-level rows with all under them, then everything. With one folder
+    /// its row stays open: VS Code draws no such row.
     fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        for file in self.results.iter_mut().flat_map(|f| f.files.iter_mut()) {
-            file.collapsed = true;
+        let many = self.results.iter().filter(|f| !f.files.is_empty()).count() > 1;
+        let tree = self.view == View::Tree;
+        let files_level = (many || tree)
+            && self
+                .rows
+                .iter()
+                .any(|(row, _)| matches!(row, Row::Match(..)));
+        // A row under a top-level row shows: depth 0 is the folder row.
+        let first_level = tree && self.rows.iter().any(|(_, depth)| *depth >= 2);
+        for (fi, folder) in self.results.iter_mut().enumerate() {
+            for file in &mut folder.files {
+                file.collapsed = true;
+            }
+            if files_level {
+                continue;
+            }
+            for node in tree_of(folder) {
+                if let TreeNode::Dir { rel, .. } = node {
+                    self.folded.insert((fi, rel));
+                }
+            }
+            if !first_level {
+                folder.collapsed = many;
+            }
         }
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// Opens every row.
+    fn expand_all(&mut self, cx: &mut Context<Self>) {
+        for folder in &mut self.results {
+            folder.collapsed = false;
+            for file in &mut folder.files {
+                file.collapsed = false;
+            }
+        }
+        self.folded.clear();
         self.rebuild();
         cx.notify();
     }
@@ -424,6 +635,7 @@ impl SearchPanel {
         self.debounce = None;
         self.generation += 1;
         self.results.clear();
+        self.folded.clear();
         self.selected = None;
         self.error = None;
         self.truncated = false;
@@ -499,14 +711,22 @@ impl SearchPanel {
         cx.notify();
     }
 
-    /// Every match line in list order.
+    /// Every match line in the order of the rows, folded or not.
     fn all_matches(&self) -> Vec<At> {
         let mut out = Vec::new();
         for (fi, folder) in self.results.iter().enumerate() {
-            for (i, file) in folder.files.iter().enumerate() {
-                for m in 0..file.matches.len() {
-                    out.push((fi, i, m));
-                }
+            let files: Vec<usize> = match self.view {
+                View::List => (0..folder.files.len()).collect(),
+                View::Tree => tree_of(folder)
+                    .into_iter()
+                    .filter_map(|n| match n {
+                        TreeNode::File { index, .. } => Some(index),
+                        TreeNode::Dir { .. } => None,
+                    })
+                    .collect(),
+            };
+            for i in files {
+                out.extend((0..folder.files[i].matches.len()).map(|m| (fi, i, m)));
             }
         }
         out
@@ -525,13 +745,15 @@ impl SearchPanel {
             Some(at) => (at + all.len() - 1) % all.len(),
         };
         let at = all[next];
-        // Show it: a collapsed file opens.
+        // Show it: the rows above it open.
         if let Some(folder) = self.results.get_mut(at.0)
             && let Some(file) = folder.files.get_mut(at.1)
-            && (folder.collapsed || file.collapsed)
         {
             folder.collapsed = false;
             file.collapsed = false;
+            let rel = file.rel.clone();
+            self.folded
+                .retain(|(fi, dir)| *fi != at.0 || !rel.starts_with(dir));
             self.rebuild();
         }
         self.open(at, cx);
@@ -567,6 +789,12 @@ impl SearchPanel {
         }
         Some((text, false))
     }
+}
+
+/// The tree rows of a folder's files (View as Tree).
+fn tree_of(folder: &FolderRows) -> Vec<TreeNode> {
+    let paths: Vec<&Path> = folder.files.iter().map(|f| f.rel.as_path()).collect();
+    result_tree(&paths)
 }
 
 /// 10000 → "10,000".
@@ -714,7 +942,8 @@ fn hits(file: &FileRow) -> usize {
 
 impl SearchPanel {
     fn render_row(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        match self.rows[at] {
+        let (row, depth) = self.rows[at];
+        match row {
             Row::Folder(fi) => {
                 let folder = &self.results[fi];
                 let open = !folder.collapsed;
@@ -740,6 +969,36 @@ impl SearchPanel {
                     .test_support()
                     .into_any_element()
             }
+            Row::Dir(ix) => {
+                let dir = &self.dirs[ix];
+                let folder = &self.results[dir.fi];
+                let open = !self.folded.contains(&(dir.fi, dir.rel.clone()));
+                let name = dir
+                    .rel
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                sidebar::tree_row(depth)
+                    .id(id(format!("search-dir-{}-{}", folder.name, key(&dir.rel))))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(theme::ELEVATED)))
+                    .aria_expanded(open)
+                    .child(sidebar::twisty(Some(open)))
+                    .child(icons::material(icons::folder_icon(&name, open)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                            .child(dir.label.clone()),
+                    )
+                    .child(sidebar::badge(dir.count.to_string()))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_dir(ix, cx)),
+                    )
+                    .test_support()
+                    .into_any_element()
+            }
             Row::File(fi, i) => {
                 let folder = &self.results[fi];
                 let file = &folder.files[i];
@@ -748,8 +1007,12 @@ impl SearchPanel {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let dir = file.rel.parent().map(key).unwrap_or_default();
-                sidebar::tree_row(1)
+                // In the tree the directory rows say where the file is.
+                let dir = match self.view {
+                    View::List => file.rel.parent().map(key).unwrap_or_default(),
+                    View::Tree => String::new(),
+                };
+                sidebar::tree_row(depth)
                     .id(id(format!(
                         "search-file-{}-{}",
                         folder.name,
@@ -787,13 +1050,14 @@ impl SearchPanel {
                 let line = &file.matches[m];
                 let selected = self.selected == Some((fi, i, m));
                 let (text, ranges) = trimmed(&line.text, &line.ranges);
-                sidebar::tree_row(2)
+                let inset = theme::SEARCH_LINE_INSET + theme::TREE_INDENT * (depth - 2) as f32;
+                sidebar::tree_row(depth)
                     .id(id(format!(
                         "search-match-{}-{}-{m}",
                         folder.name,
                         key(&file.rel)
                     )))
-                    .pl(size(theme::SEARCH_LINE_INSET))
+                    .pl(size(inset))
                     .pr(size(theme::SPACE_4))
                     .cursor_pointer()
                     .text_color(color(theme::FOREGROUND))
@@ -852,17 +1116,29 @@ impl SearchPanel {
                 NOT_YET,
             )
             .into_any_element(),
-            sidebar::disabled_action(
-                "search-view-list",
-                "View as List",
-                Codicon::ListFlat,
-                NOT_YET,
-            )
+            match self.view {
+                View::List => {
+                    sidebar::action("search-view-tree", "View as Tree", Codicon::ListTree).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.set_view(View::Tree, cx)),
+                    )
+                }
+                View::Tree => {
+                    sidebar::action("search-view-list", "View as List", Codicon::ListFlat).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.set_view(View::List, cx)),
+                    )
+                }
+            }
+            .test_support()
             .into_any_element(),
-            sidebar::action("search-collapse", "Collapse All", Codicon::CollapseAll)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.collapse_all(cx)))
-                .test_support()
-                .into_any_element(),
+            if self.rows.is_empty() || self.any_open() {
+                sidebar::action("search-collapse", "Collapse All", Codicon::CollapseAll)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.collapse_all(cx)))
+            } else {
+                sidebar::action("search-expand", "Expand All", Codicon::ExpandAll)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.expand_all(cx)))
+            }
+            .test_support()
+            .into_any_element(),
         ]
     }
 
@@ -997,18 +1273,33 @@ impl SearchPanel {
         }
     }
 
-    /// The include and exclude fields, and the folder scope.
-    fn render_details(&self, cx: &mut Context<Self>) -> Div {
-        let scope_label = self
-            .scope
-            .and_then(|id| self.folders.iter().find(|f| f.id == id))
-            .map_or("All folders".to_string(), |f| f.name.clone());
+    /// The include and exclude fields with their toggles.
+    fn render_details(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let label = |text: &'static str| {
             div()
                 .h(size(theme::SEARCH_LABEL_HEIGHT))
                 .flex()
                 .items_center()
                 .child(text)
+        };
+        let input = |name: &'static str, state: &Entity<InputState>, cx: &App| {
+            let focused = state.read(cx).focus_handle(cx).is_focused(window);
+            field(theme::SEARCH_DETAIL_INPUT_HEIGHT)
+                .when(focused, |this| this.border_color(color(theme::PRIMARY)))
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(
+                    div()
+                        .id(name)
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            Input::new(state)
+                                .appearance(false)
+                                .px_0()
+                                .text_size(size(theme::TEXT_BASE)),
+                        )
+                        .test_support(),
+                )
         };
         div()
             .flex()
@@ -1019,121 +1310,32 @@ impl SearchPanel {
             .pr(size(theme::SPACE_10))
             .text_size(size(theme::TEXT_XS))
             .text_color(color(theme::FOREGROUND))
+            .child(label("files to include"))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(label("files to include"))
-                    .child(div().flex_1())
-                    .when(self.folders.len() > 1, |this| {
-                        this.child(
-                            div()
-                                .id("search-scope")
-                                .h(size(theme::SEARCH_LABEL_HEIGHT))
-                                .flex()
-                                .items_center()
-                                .gap(size(theme::SPACE_2))
-                                .cursor_pointer()
-                                .text_color(color(theme::MUTED))
-                                .hover(|style| style.text_color(color(theme::FOREGROUND_BRIGHT)))
-                                .role(Role::Button)
-                                .aria_label(format!("Search in: {scope_label}"))
-                                .aria_expanded(self.menu_open)
-                                .child(scope_label)
-                                .child(codicon(Codicon::ChevronDown, theme::TEXT_XS, theme::MUTED))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.menu_open = !this.menu_open;
-                                    cx.notify();
-                                }))
-                                .test_support(),
-                        )
-                    }),
-            )
-            .child(
-                inert_field(
-                    "search-include",
-                    theme::SEARCH_DETAIL_INPUT_HEIGHT,
-                    "e.g. *.rs, src/**",
-                )
-                .child(inert_toggle(
-                    "search-open-editors",
-                    "Search only in Open Editors",
-                    Codicon::Book,
-                    false,
-                ))
-                .test_support(),
+                input("search-include", &self.include, cx).child(
+                    toggle(
+                        "search-open-editors",
+                        "Search only in Open Editors",
+                        Codicon::Book,
+                        self.open_only,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_open_only(cx)))
+                    .test_support(),
+                ),
             )
             .child(label("files to exclude").mt(size(3.)))
             .child(
-                inert_field(
-                    "search-exclude",
-                    theme::SEARCH_DETAIL_INPUT_HEIGHT,
-                    "e.g. target, *.lock",
-                )
-                .child(inert_toggle(
-                    "search-use-ignore",
-                    "Use Exclude Settings and Ignore Files",
-                    Codicon::Exclude,
-                    true,
-                ))
-                .test_support(),
+                input("search-exclude", &self.exclude, cx).child(
+                    toggle(
+                        "search-use-ignore",
+                        "Use Exclude Settings and Ignore Files",
+                        Codicon::Exclude,
+                        self.use_ignore,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_use_ignore(cx)))
+                    .test_support(),
+                ),
             )
-    }
-
-    /// Where the scope menu opens: under the "files to include" line.
-    fn menu_top(&self) -> f32 {
-        theme::SIDEBAR_TITLE_HEIGHT
-            + theme::SPACE_2
-            + self.fields_height()
-            + theme::SEARCH_DETAILS_HEIGHT
-            + theme::SEARCH_LABEL_HEIGHT
-            + theme::SPACE_2
-    }
-
-    fn render_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut menu = div()
-            .id("search-scope-menu")
-            .absolute()
-            .top(size(self.menu_top()))
-            .right(size(theme::SPACE_10))
-            .w(size(theme::MENU_WIDTH))
-            .py(size(theme::MENU_PADDING))
-            .flex()
-            .flex_col()
-            .bg(color(theme::ELEVATED))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .rounded(size(theme::RADIUS_CARD))
-            .shadow_lg()
-            .text_size(size(theme::TEXT_BASE))
-            .child(workspace_menu::item(
-                "search-scope-all",
-                "All folders",
-                true,
-                cx.listener(|this, _: &ClickEvent, _, cx| this.set_scope(None, cx)),
-            ));
-        for folder in &self.folders {
-            let fid = folder.id;
-            menu = menu.child(workspace_menu::item(
-                &format!("search-scope-{}", folder.name),
-                &folder.name,
-                true,
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.set_scope(Some(fid), cx)),
-            ));
-        }
-        div()
-            .id("search-scope-backdrop")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.menu_open = false;
-                cx.notify();
-            }))
-            .child(menu.test_support())
-            .test_support()
-            .into_any_element()
     }
 }
 
@@ -1201,17 +1403,13 @@ impl Render for SearchPanel {
                     .tooltip(|window, cx| Tooltip::new("Toggle Search Details").build(window, cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.details_open = !this.details_open;
-                        if !this.details_open {
-                            this.menu_open = false;
-                        }
                         cx.notify();
                     }))
                     .test_support(),
             );
         let actions = self.title_actions(cx);
         let fields = self.render_fields(window, cx);
-        let details = self.details_open.then(|| self.render_details(cx));
-        let menu = (self.menu_open && self.details_open).then(|| self.render_menu(cx));
+        let details = self.details_open.then(|| self.render_details(window, cx));
         div()
             .id("search-view")
             .relative()
@@ -1235,7 +1433,6 @@ impl Render for SearchPanel {
                 .flex_1()
                 .min_h_0(),
             )
-            .children(menu)
             .test_support()
     }
 }
@@ -1244,6 +1441,7 @@ impl Render for SearchPanel {
 mod tests {
     use coris_workspace::Workspace;
     use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, WindowHandle};
 
     use super::*;
@@ -1277,6 +1475,16 @@ mod tests {
         text: &str,
     ) {
         let input = cx.update(|cx| panel.read(cx).input.clone());
+        fill(cx, window, &input, text);
+    }
+
+    /// Types `text` over a field's text and waits out the pause.
+    fn fill(
+        cx: &mut TestAppContext,
+        window: WindowHandle<Root>,
+        input: &Entity<InputState>,
+        text: &str,
+    ) {
         let text = text.to_string();
         cx.update_window(window.into(), |_, window, cx| {
             input.update(cx, |input, cx| {
@@ -1397,29 +1605,128 @@ mod tests {
         assert!(!present(cx, o.window, "search-folder-proj"));
     }
 
-    #[gpui_kit::test]
-    fn the_scope_limits_the_search_to_one_folder(cx: &mut TestAppContext) {
+    /// Two folders, `one` and `two`, each with a file holding "needle".
+    fn two_folders(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Shell>) {
         let dir = tempfile::tempdir().unwrap();
         let (one, two) = (dir.path().join("one"), dir.path().join("two"));
         write(&one, "x.txt", "needle\n");
         write(&two, "y.txt", "needle\n");
+        write(&two, "src/z.txt", "needle\n");
         let mut workspace = Workspace::single(one);
         workspace.add_folder(two).unwrap();
         let boot = Boot::for_test(workspace, &dir.path().join("user"));
-        let (window, shell) =
-            crate::tests::open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
+        // The folders outlive the test's window.
+        std::mem::forget(dir);
+        crate::tests::open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot)
+    }
+
+    fn include(cx: &mut TestAppContext, p: &Entity<SearchPanel>) -> Entity<InputState> {
+        cx.update(|cx| p.read(cx).include.clone())
+    }
+
+    fn exclude(cx: &mut TestAppContext, p: &Entity<SearchPanel>) -> Entity<InputState> {
+        cx.update(|cx| p.read(cx).exclude.clone())
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_name_in_files_to_include_limits_the_search_to_it(cx: &mut TestAppContext) {
+        let (window, shell) = two_folders(cx);
         let p = panel(cx, window, &shell);
         search_for(cx, window, &p, "needle");
         assert!(present(cx, window, "search-folder-one"));
         assert!(present(cx, window, "search-folder-two"));
-        click(cx, window, "search-scope");
-        click(cx, window, "search-scope-two");
+        assert!(!present(cx, window, "search-scope"), "no scope menu (055)");
+        let inc = include(cx, &p);
+        fill(cx, window, &inc, "./two");
         assert!(!present(cx, window, "search-folder-one"));
         assert!(present(cx, window, "search-file-two-y.txt"));
-        assert!(label(cx, window, "search-summary").starts_with("1 result in 1 file"));
-        click(cx, window, "search-scope");
-        click(cx, window, "search-scope-all");
+        assert!(label(cx, window, "search-summary").starts_with("2 results in 2 files"));
+        fill(cx, window, &inc, "");
         assert!(present(cx, window, "search-folder-one"));
+        assert!(present(cx, window, "search-folder-two"));
+    }
+
+    #[gpui_kit::test]
+    fn include_and_exclude_patterns_filter_the_files(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            sample(proj);
+            write(proj, "notes.md", "foo\n");
+        });
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "foo");
+        assert!(present(cx, o.window, "search-file-proj-notes.md"));
+        let (inc, exc) = (include(cx, &p), exclude(cx, &p));
+        fill(cx, o.window, &inc, "*.rs");
+        assert!(!present(cx, o.window, "search-file-proj-notes.md"));
+        assert!(present(cx, o.window, "search-file-proj-a.rs"));
+        assert!(present(cx, o.window, "search-file-proj-src/b.rs"));
+        // Exclude wins over include.
+        fill(cx, o.window, &exc, "src");
+        assert!(present(cx, o.window, "search-file-proj-a.rs"));
+        assert!(!present(cx, o.window, "search-file-proj-src/b.rs"));
+        // The filter applies with the details hidden.
+        click(cx, o.window, "search-details");
+        assert!(!present(cx, o.window, "search-include"));
+        search_for(cx, o.window, &p, "foo");
+        assert!(!present(cx, o.window, "search-file-proj-src/b.rs"));
+        click(cx, o.window, "search-details");
+        // An invalid pattern says why and lists nothing.
+        fill(cx, o.window, &inc, "src/[a");
+        let error = summary(cx, &o);
+        assert!(error.starts_with("files to include: `src/[a`"), "{error}");
+        assert!(!present(cx, o.window, "search-folder-proj"));
+    }
+
+    #[gpui_kit::test]
+    fn a_field_runs_at_once_on_enter(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "foo");
+        let exc = exclude(cx, &p);
+        cx.update_window(o.window.into(), |_, window, cx| {
+            exc.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.insert("src".to_string(), window, cx);
+            })
+        })
+        .unwrap();
+        cx.simulate_keystrokes(o.window.into(), "enter");
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+        assert!(!present(cx, o.window, "search-file-proj-src/b.rs"));
+    }
+
+    #[gpui_kit::test]
+    fn the_ignore_toggle_searches_ignored_files_when_off(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "foo");
+        assert!(!present(cx, o.window, "search-file-proj-target/c.rs"));
+        assert!(cx.update(|cx| p.read(cx).use_ignore), "on by default");
+        click(cx, o.window, "search-use-ignore");
+        assert!(present(cx, o.window, "search-file-proj-target/c.rs"));
+        assert_eq!(summary(cx, &o), "5 results in 3 files");
+        assert!(!cx.update(|cx| p.read(cx).use_ignore));
+        click(cx, o.window, "search-use-ignore");
+        assert!(!present(cx, o.window, "search-file-proj-target/c.rs"));
+    }
+
+    #[gpui_kit::test]
+    fn open_editors_only_searches_the_open_files(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "nothing like this");
+        click(cx, o.window, "search-open-editors");
+        search_for(cx, o.window, &p, "foo");
+        assert_eq!(summary(cx, &o), "No results", "no file is open");
+        click(cx, o.window, "search-open-editors");
+        // Opening a match opens its file.
+        click(cx, o.window, "search-match-proj-a.rs-0");
+        click(cx, o.window, "search-open-editors");
+        assert!(present(cx, o.window, "search-file-proj-a.rs"));
+        assert!(!present(cx, o.window, "search-file-proj-src/b.rs"));
+        click(cx, o.window, "search-open-editors");
+        assert!(present(cx, o.window, "search-file-proj-src/b.rs"));
     }
 
     #[test]
@@ -1462,6 +1769,141 @@ mod tests {
         assert!(present(cx, o.window, "search-include"));
         click(cx, o.window, "search-details");
         assert!(!present(cx, o.window, "search-include"));
+    }
+
+    fn nested(proj: &Path) {
+        write(proj, "src/ui/a.rs", "needle\n");
+        write(proj, "src/ui/b.rs", "needle\nneedle\n");
+        write(proj, "docs/c.md", "needle\n");
+        write(proj, "top.rs", "needle\n");
+    }
+
+    #[gpui_kit::test]
+    fn view_as_tree_shows_directory_rows_and_view_as_list_goes_back(cx: &mut TestAppContext) {
+        let o = open_proj(cx, nested);
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "needle");
+        // List, the default: files with their directory, no directory rows.
+        assert!(present(cx, o.window, "search-view-tree"));
+        assert!(present(cx, o.window, "search-file-proj-src/ui/a.rs"));
+        assert!(!present(cx, o.window, "search-dir-proj-docs"));
+
+        click(cx, o.window, "search-view-tree");
+        assert!(present(cx, o.window, "search-view-list"));
+        assert!(present(cx, o.window, "search-dir-proj-docs"));
+        // `src` holds only `ui`: one row for both.
+        assert!(present(cx, o.window, "search-dir-proj-src/ui"));
+        assert!(!present(cx, o.window, "search-dir-proj-src"));
+        assert!(present(cx, o.window, "search-file-proj-src/ui/a.rs"));
+        // Rows on screen: directories first, then files, each by name.
+        let y = |cx: &mut TestAppContext, id: &str| {
+            let id = id.to_owned();
+            with(cx, o.window, |w, _| w.find(id).bounds().origin.y)
+        };
+        assert!(y(cx, "search-dir-proj-docs") < y(cx, "search-dir-proj-src/ui"));
+        assert!(y(cx, "search-file-proj-src/ui/b.rs") < y(cx, "search-file-proj-top.rs"));
+
+        // A directory row folds what is under it.
+        click(cx, o.window, "search-dir-proj-src/ui");
+        assert!(!present(cx, o.window, "search-file-proj-src/ui/a.rs"));
+        assert!(present(cx, o.window, "search-file-proj-top.rs"));
+        click(cx, o.window, "search-dir-proj-src/ui");
+        assert!(present(cx, o.window, "search-file-proj-src/ui/a.rs"));
+
+        click(cx, o.window, "search-view-list");
+        assert!(!present(cx, o.window, "search-dir-proj-docs"));
+        assert!(present(cx, o.window, "search-file-proj-src/ui/a.rs"));
+    }
+
+    #[gpui_kit::test]
+    fn collapse_all_folds_one_level_per_click_in_the_tree(cx: &mut TestAppContext) {
+        let o = open_proj(cx, nested);
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "needle");
+        click(cx, o.window, "search-view-tree");
+        // First click: the files fold, the directories stay open.
+        click(cx, o.window, "search-collapse");
+        assert!(present(cx, o.window, "search-file-proj-docs/c.md"));
+        assert!(!present(cx, o.window, "search-match-proj-docs/c.md-0"));
+        assert!(!present(cx, o.window, "search-match-proj-top.rs-0"));
+        assert!(present(cx, o.window, "search-collapse"));
+        // Second click, one folder: the top level folds and that is all.
+        click(cx, o.window, "search-collapse");
+        assert!(present(cx, o.window, "search-folder-proj"));
+        assert!(present(cx, o.window, "search-dir-proj-docs"));
+        assert!(!present(cx, o.window, "search-file-proj-docs/c.md"));
+        assert!(present(cx, o.window, "search-file-proj-top.rs"));
+        assert!(!present(cx, o.window, "search-collapse"));
+        click(cx, o.window, "search-expand");
+        assert!(present(cx, o.window, "search-match-proj-docs/c.md-0"));
+        assert!(present(cx, o.window, "search-match-proj-src/ui/b.rs-1"));
+        assert!(present(cx, o.window, "search-collapse"));
+
+        // F4 follows the rows of the tree and opens what holds the match.
+        click(cx, o.window, "search-collapse");
+        click(cx, o.window, "search-collapse");
+        act(cx, &o, Box::new(crate::searching::NextMatch));
+        assert!(present(cx, o.window, "search-match-proj-docs/c.md-0"));
+        act(cx, &o, Box::new(crate::searching::NextMatch));
+        assert!(present(cx, o.window, "search-match-proj-src/ui/a.rs-0"));
+        assert!(present(cx, o.window, "search-collapse"));
+        // A new search opens every row.
+        click(cx, o.window, "search-collapse");
+        search_for(cx, o.window, &p, "needle");
+        assert!(present(cx, o.window, "search-match-proj-top.rs-0"));
+    }
+
+    #[gpui_kit::test]
+    fn collapse_all_takes_three_clicks_in_a_tree_of_two_folders(cx: &mut TestAppContext) {
+        let (window, shell) = two_folders(cx);
+        let p = panel(cx, window, &shell);
+        search_for(cx, window, &p, "needle");
+        click(cx, window, "search-view-tree");
+        click(cx, window, "search-collapse");
+        assert!(present(cx, window, "search-dir-two-src"));
+        assert!(present(cx, window, "search-file-two-src/z.txt"));
+        assert!(!present(cx, window, "search-match-two-src/z.txt-0"));
+        click(cx, window, "search-collapse");
+        assert!(present(cx, window, "search-dir-two-src"));
+        assert!(!present(cx, window, "search-file-two-src/z.txt"));
+        assert!(present(cx, window, "search-file-one-x.txt"));
+        assert!(present(cx, window, "search-collapse"));
+        click(cx, window, "search-collapse");
+        assert!(present(cx, window, "search-folder-one"));
+        assert!(!present(cx, window, "search-file-one-x.txt"));
+        assert!(!present(cx, window, "search-dir-two-src"));
+        assert!(present(cx, window, "search-expand"));
+    }
+
+    #[gpui_kit::test]
+    fn collapse_all_in_a_list_of_two_folders_folds_files_then_folders(cx: &mut TestAppContext) {
+        let (window, shell) = two_folders(cx);
+        let p = panel(cx, window, &shell);
+        search_for(cx, window, &p, "needle");
+        click(cx, window, "search-collapse");
+        assert!(present(cx, window, "search-file-one-x.txt"));
+        assert!(!present(cx, window, "search-match-one-x.txt-0"));
+        click(cx, window, "search-collapse");
+        assert!(present(cx, window, "search-folder-one"));
+        assert!(!present(cx, window, "search-file-one-x.txt"));
+        assert!(present(cx, window, "search-expand"));
+        click(cx, window, "search-folder-two");
+        assert!(present(cx, window, "search-file-two-y.txt"));
+        assert!(
+            !present(cx, window, "search-match-two-y.txt-0"),
+            "files stay folded"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn collapse_all_in_a_list_of_one_folder_folds_at_once(cx: &mut TestAppContext) {
+        let o = open_proj(cx, nested);
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "needle");
+        click(cx, o.window, "search-collapse");
+        assert!(present(cx, o.window, "search-file-proj-top.rs"));
+        assert!(!present(cx, o.window, "search-match-proj-top.rs-0"));
+        assert!(present(cx, o.window, "search-expand"));
     }
 
     #[gpui_kit::test]
@@ -1536,6 +1978,75 @@ mod tests {
             input.read(cx).focus_handle(cx).is_focused(window)
         });
         assert!(focused);
+    }
+
+    /// Opens `a.rs` ("let foo = 1;" / "foo();"), focuses its editor and
+    /// puts the cursor at `column` of `line`, or selects all of it.
+    fn edit_a(cx: &mut TestAppContext, o: &Opened, line: u32, column: u32, all: bool) {
+        let path = o.proj().join("a.rs");
+        cx.update_window(o.window.into(), |_, window, cx| {
+            o.shell
+                .update(cx, |shell, cx| shell.open_file(path, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let state = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let id = shell.active_doc().expect("a.rs is open");
+            shell.editors.read(cx).doc(id).unwrap().state.clone()
+        });
+        cx.update_window(o.window.into(), |_, window, cx| {
+            state.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.set_cursor_position(
+                    gpui_kit::component::input::Position::new(line, column),
+                    window,
+                    cx,
+                );
+                if all {
+                    s.select_all(window, cx);
+                }
+            })
+        })
+        .unwrap();
+    }
+
+    fn query(cx: &mut TestAppContext, o: &Opened) -> String {
+        cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .search
+                .read(cx)
+                .input
+                .read(cx)
+                .value()
+                .to_string()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn find_in_workspace_seeds_the_word_at_the_cursor_or_the_selection(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        edit_a(cx, &o, 0, 5, false);
+        act(cx, &o, Box::new(crate::searching::FindInWorkspace));
+        assert_eq!(query(cx, &o), "foo");
+        assert!(summary(cx, &o).starts_with("4 results"), "it searched");
+        // A selection on one line, escaped while regex is on.
+        click(cx, o.window, "search-regex");
+        edit_a(cx, &o, 1, 0, false);
+        cx.simulate_keystrokes(o.window.into(), "shift-end");
+        act(cx, &o, Box::new(crate::searching::FindInWorkspace));
+        assert_eq!(query(cx, &o), r"foo\(\);");
+        // A selection over two lines: the field keeps its text.
+        edit_a(cx, &o, 0, 0, true);
+        act(cx, &o, Box::new(crate::searching::FindInWorkspace));
+        assert_eq!(query(cx, &o), r"foo\(\);");
+        // Focus outside a file editor: no seed.
+        edit_a(cx, &o, 0, 5, false);
+        click(cx, o.window, "right-tab-Files");
+        click(cx, o.window, "files-row-proj-src");
+        act(cx, &o, Box::new(crate::searching::FindInWorkspace));
+        assert_eq!(query(cx, &o), r"foo\(\);");
     }
 
     #[gpui_kit::test]

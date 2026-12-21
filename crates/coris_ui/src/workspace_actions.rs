@@ -12,6 +12,7 @@ use coris_workspace::{
 use gpui_kit::{Context, PathPromptOptions, SharedString, Window};
 
 use crate::dialog;
+use crate::git_panel::unique_names;
 use crate::startup::{self, open_path};
 use crate::{CenterTab, RightTab, Shell};
 
@@ -555,15 +556,32 @@ impl Shell {
         .detach();
     }
 
-    /// Find in Folder…: the Search tab, scoped to the folder.
+    /// Find in Folder…: the Search tab, "files to include" naming the
+    /// folder `rel` of the workspace folder `id` (`055` US1).
     pub(crate) fn find_in_folder(
         &mut self,
         id: ProjectId,
+        rel: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let projects = &self.workspace.projects;
+        let names = unique_names(projects.iter().map(|p| p.name.as_str()));
+        let Some(name) = projects
+            .iter()
+            .zip(&names)
+            .find(|(p, _)| p.id == id)
+            .map(|(_, n)| n)
+        else {
+            return;
+        };
+        // The same names, and the same rule for more than one folder, as
+        // the search's (`sync_search`).
+        let many = projects.iter().filter(|p| p.available).count() > 1;
+        let folder = many.then_some(name.as_str());
+        let text = coris_project::search::folder_include(folder, rel);
         self.search
-            .update(cx, |search, cx| search.set_scope(Some(id), cx));
+            .update(cx, |search, cx| search.set_include(&text, window, cx));
         self.select_right(RightTab::Search, cx);
         self.focus_search(window, cx);
     }

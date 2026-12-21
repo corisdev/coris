@@ -1,9 +1,10 @@
 //! What the shell does with the Search tab (`specs/010-search`): feed it the
 //! folders, open a match in the editor, and the keys that reach it.
 
+use coris_project::search::seed;
 #[cfg(target_os = "macos")]
 use gpui_kit::component::input::Replace;
-use gpui_kit::{App, Context, KeyBinding, Window, actions};
+use gpui_kit::{App, Context, Focusable as _, KeyBinding, Window, actions};
 
 use crate::editing::CONTEXT;
 use crate::git_panel::unique_names;
@@ -91,6 +92,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The selection or the word at the cursor of a focused file (`055`).
+        let seed = self.active_doc().and_then(|id| {
+            let state = self.editors.read(cx).doc(id)?.state.read(cx);
+            if !state.focus_handle(cx).is_focused(window) {
+                return None;
+            }
+            let regex = self.search.read(cx).regex();
+            seed(&state.value(), state.selected_range(), regex)
+        });
+        if let Some(text) = seed {
+            self.search
+                .update(cx, |search, cx| search.set_query(&text, window, cx));
+        }
         // A hidden sidebar comes back to show it.
         self.show_right(RightTab::Search, cx);
         self.focus_search(window, cx);

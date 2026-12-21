@@ -534,7 +534,9 @@ impl Shell {
                 FilesEvent::OpenToSide(path) => this.open_to_side(path.clone(), window, cx),
                 FilesEvent::Reveal(path) => this.reveal_in_os(path.clone(), window, cx),
                 FilesEvent::Terminal(dir) => this.new_terminal_in(dir.clone(), window, cx),
-                FilesEvent::FindInFolder(id) => this.find_in_folder(*id, window, cx),
+                FilesEvent::FindInFolder { project, rel } => {
+                    this.find_in_folder(*project, rel, window, cx)
+                }
                 FilesEvent::Delete { root, rel } => {
                     this.request_delete_entry(root.clone(), rel.clone(), window, cx)
                 }
@@ -571,6 +573,7 @@ impl Shell {
         )
         .detach();
         let editors = cx.new(|_| Editors::new());
+        search.update(cx, |search, _| search.set_editors(editors.downgrade()));
         cx.subscribe_in(
             &editors,
             window,

@@ -8,7 +8,7 @@ interface still uses the Lucide icons that come with `gpui-kit`.
 - Source: [microsoft/vscode-codicons](https://github.com/microsoft/vscode-codicons), `src/icons/*.svg`
   on `main`, fetched 2026-12-12; the four `layout-sidebar-*` icons from the npm package
   `@vscode/codicons` 0.0.46, `src/icons/`. `history` and `run-all` fetched 2026-12-14;
-  `worktree` fetched 2026-12-16.
+  `worktree` fetched 2026-12-16; `expand-all` fetched 2026-12-21.
 - License: CC BY 4.0, in `codicons/LICENSE`.
 - Only the icons named in the `codicons!` table of `crates/coris_ui/src/icons/mod.rs` are kept. To add
   one, copy its SVG from the source into this folder and add a variant to that table. The SVGs draw
