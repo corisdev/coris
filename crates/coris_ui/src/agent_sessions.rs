@@ -9913,9 +9913,14 @@ pub(crate) mod window_tests {
 
         send(cx, &o, &id, "hello");
         wait_idle(cx, &o, &id);
-        assert_eq!(
-            label_text(cx, &o, "cache-clock"),
-            "Prompt cache: warm for about 59 min"
+        // Minutes left round down: within the turn's own millisecond a
+        // whole hour is left.
+        let clock = label_text(cx, &o, "cache-clock");
+        assert!(
+            [59, 60]
+                .map(|m| format!("Prompt cache: warm for about {m} min"))
+                .contains(&clock),
+            "{clock}"
         );
         let calls = log.calls().len();
         let agents_entity = agents(cx, &o);
