@@ -20,11 +20,15 @@ use crate::{CenterTab, Shell, chat, editing, sessions};
 
 actions!(split, [SplitRight]);
 
-/// `017-settings-keymap`: Ctrl \ on every platform (research R5).
-pub const SPLIT_KEY: &str = "ctrl-\\";
+/// ⌘\ / Ctrl \, as in VS Code.
+pub const SPLIT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-\\"
+} else {
+    "ctrl-\\"
+};
 
-/// A focused terminal keeps the key for its program (SIGQUIT), on macOS as
-/// on Linux (`020` R13).
+/// A focused terminal keeps the key: on Linux for its program (SIGQUIT,
+/// `020` R13).
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SPLIT_KEY, SplitRight, Some(editing::CONTEXT)),

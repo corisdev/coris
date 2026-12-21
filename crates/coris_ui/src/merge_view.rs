@@ -46,14 +46,18 @@ gpui_kit::actions!(merge, [UndoMerge, RedoMerge]);
 const CONTEXT: &str = "MergeEditor";
 
 pub fn init(cx: &mut App) {
+    // As in VS Code: Redo is Ctrl Y on Linux, Ctrl Shift Z too.
     #[cfg(target_os = "macos")]
-    let (undo, redo) = ("cmd-z", "cmd-shift-z");
+    let (undo, redo, other_redo) = ("cmd-z", "cmd-shift-z", None);
     #[cfg(not(target_os = "macos"))]
-    let (undo, redo) = ("ctrl-z", "ctrl-shift-z");
+    let (undo, redo, other_redo) = ("ctrl-z", "ctrl-y", Some("ctrl-shift-z"));
     cx.bind_keys([
         KeyBinding::new(undo, UndoMerge, Some(CONTEXT)),
         KeyBinding::new(redo, RedoMerge, Some(CONTEXT)),
     ]);
+    if let Some(other) = other_redo {
+        cx.bind_keys([KeyBinding::new(other, RedoMerge, Some(CONTEXT))]);
+    }
 }
 
 /// A merge tab's id, unique in the window.

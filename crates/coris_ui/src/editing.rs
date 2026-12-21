@@ -39,7 +39,7 @@ pub(crate) const CLOSE_KEY: &str = "ctrl-w";
 #[cfg(target_os = "macos")]
 const PREVIEW_KEY: &str = "cmd-shift-v";
 #[cfg(not(target_os = "macos"))]
-const PREVIEW_KEY: &str = "ctrl-k v";
+const PREVIEW_KEY: &str = "ctrl-shift-v";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([

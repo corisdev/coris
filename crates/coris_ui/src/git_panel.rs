@@ -51,9 +51,16 @@ actions!(git_panel, [Commit]);
 
 const CONTEXT: &str = "GitPanel";
 
-/// Binds Ctrl+Enter in a commit field to [`Commit`].
+/// ⌘Enter / Ctrl Enter in a commit field, as in VS Code.
+pub(crate) const COMMIT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
+};
+
+/// Binds [`COMMIT_KEY`] in a commit field to [`Commit`].
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("ctrl-enter", Commit, Some(CONTEXT))]);
+    cx.bind_keys([KeyBinding::new(COMMIT_KEY, Commit, Some(CONTEXT))]);
 }
 
 /// A repository's index in the workspace's folders.
@@ -3151,7 +3158,7 @@ pub(crate) mod tests {
         with(cx, window, |window, cx| {
             draft_x.update(cx, |draft, cx| draft.focus(window, cx));
         });
-        with(cx, window, |window, cx| window.press("ctrl-enter", cx));
+        with(cx, window, |window, cx| window.press(COMMIT_KEY, cx));
         cx.run_until_parked();
         assert!(!present(cx, window, "group-x-staged"));
         assert!(present(cx, window, "group-y-staged"));
@@ -3225,7 +3232,7 @@ pub(crate) mod tests {
         with(cx, window, |window, cx| {
             draft_y.update(cx, |draft, cx| draft.focus(window, cx));
         });
-        with(cx, window, |window, cx| window.press("ctrl-enter", cx));
+        with(cx, window, |window, cx| window.press(COMMIT_KEY, cx));
         cx.run_until_parked();
         assert!(!present(cx, window, "group-y-staged"));
         assert_eq!(cx.update(|cx| draft_y.read(cx).value()), "");

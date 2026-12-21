@@ -43,11 +43,13 @@ pub const KEYS_FOR_PROGRAMS: &[&str] = &[
     "ctrl-shift-o",
     "ctrl-t",
     "ctrl-r",
-    "alt-left",
-    "alt-right",
+    "ctrl-alt--",
+    // Ctrl Shift - (Go Forward): readline's undo.
+    "ctrl-_",
     "ctrl-b",
     "ctrl-alt-b",
     "ctrl-n",
+    "ctrl-q",
 ];
 
 pub fn init(cx: &mut App) {
@@ -782,6 +784,43 @@ mod tests {
             cx.update(|cx| p2.read(cx).terminal.exit().is_some())
         });
         assert!(cx.update(|cx| p.read(cx).exit_line()).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn the_scroll_keys_scroll_the_history(cx: &mut TestAppContext) {
+        let o = start(cx);
+        use_program(cx, &o, "/bin/sh", &["-c", "seq 1 200; exec cat"]);
+        open_terminal(cx, o.window);
+        let p = pane(cx, &o);
+        wait_text(cx, &p, "200");
+        let [page_up, _, top, bottom] = crate::terminal_view::SCROLL_KEYS;
+        let scrolled =
+            |cx: &mut TestAppContext| cx.update(|cx| p.read(cx).terminal.scrolled_back());
+        cx.simulate_keystrokes(o.window.into(), page_up);
+        assert!(scrolled(cx));
+        cx.simulate_keystrokes(o.window.into(), bottom);
+        assert!(!scrolled(cx));
+        cx.simulate_keystrokes(o.window.into(), top);
+        assert!(scrolled(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_full_screen_program_gets_the_scroll_keys(cx: &mut TestAppContext) {
+        let o = start(cx);
+        use_program(
+            cx,
+            &o,
+            "/bin/sh",
+            &["-c", "printf '\\033[?1049h'; exec cat"],
+        );
+        open_terminal(cx, o.window);
+        let p = pane(cx, &o);
+        let p2 = p.clone();
+        wait_until(cx, "the alternate screen", move |cx| {
+            cx.update(|cx| p2.read(cx).terminal.modes().alt_screen)
+        });
+        cx.simulate_keystrokes(o.window.into(), crate::terminal_view::SCROLL_KEYS[0]);
+        wait_text(cx, &p, "^[[5");
     }
 
     #[gpui_kit::test]

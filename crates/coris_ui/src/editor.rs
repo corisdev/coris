@@ -2056,7 +2056,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     const PREVIEW_TEST_KEY: &str = "cmd-shift-v";
     #[cfg(not(target_os = "macos"))]
-    const PREVIEW_TEST_KEY: &str = "ctrl-k v";
+    const PREVIEW_TEST_KEY: &str = "ctrl-shift-v";
 
     #[gpui_kit::test]
     fn alt_z_toggles_word_wrap_in_the_user_settings_and_every_buffer(cx: &mut TestAppContext) {
