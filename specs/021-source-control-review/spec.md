@@ -163,7 +163,7 @@ Before reviewing an agent's work, or before committing their own, the developer 
 
 ## Assumptions
 
-- The diff tab is a center tab like the editor's file tabs (`018-editor`), with its own label ("models.rs (Working Tree)", "models.rs (Index)", as in VS Code) and the same close behavior; it holds no unsaved state, so closing it never asks.
+- The diff tab is a center tab like the editor's file tabs (`018-editor`), with its own label ("models.rs (Working Tree)", "models.rs (Index)", as in VS Code) and the same close behavior and tab context menu (`018` User Story 7, `057` FR-003); it holds no unsaved state, so closing it never asks.
 - Diffs show 3 lines of context around each change, git's default.
 - The branch picker is a popup with a filter field, drawn like the command palette of `008-command-palette` and anchored under the title bar; there is no design for it yet, and it goes into the Deviations table.
 - "Create new branch…" asks for the name in the same popup's field; the new branch's name is not changed or prefixed by Coris.

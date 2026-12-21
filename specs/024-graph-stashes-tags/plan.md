@@ -128,7 +128,6 @@ docs/ARCHITECTURE.md                   # commit graph: stashes and tags; source 
 | Apply and Pop | Labels end in "…" | They run at once; only Drop asks | Same as Checkout… in `005`; the spec asks a confirmation for Drop only. |
 | Stash placement | `stash@{0}` at the top | Right above its base | It is the top when the stash was made on HEAD; otherwise it stays next to its base (research R2). |
 | Commit and stash menus | The full id (`menuHash`) heads the menu | No id line; the menu starts with its first entry | Asked by the user (2026-12-12), and the commit menu was fixed in `afbc994`; the id is in the details row and in Copy … Hash. |
-| Branches hint | "Tick the branches to draw. “Show All” draws…" | Starts at "“Show All” draws…" | The filter picks one branch (`005`); there are no ticks. |
 | Remotes | Removed with the Repositories section | Remote branches in the Branches list; remote management not shown until `026-settings-git` | FR-003 moves it to Settings → Git. |
 
 ## Complexity Tracking
