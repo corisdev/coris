@@ -59,6 +59,9 @@ pub enum EditorsEvent {
     Edited(DocId),
     /// A buffer was written to disk.
     Saved(DocId),
+    /// The user's save or auto save wrote this text; an agent's write
+    /// through a buffer is not one (`034` local history).
+    UserSaved { path: PathBuf, text: String },
     /// A message for the user: a save or read that failed.
     Notice(String),
 }
@@ -968,12 +971,27 @@ impl Editors {
         if !doc.modified || doc.save_failed {
             return;
         }
-        if let Err(message) = self.save(id, cx) {
-            if let Some(doc) = self.doc_mut(id) {
-                doc.save_failed = true;
+        match self.save(id, cx) {
+            Ok(()) => self.emit_user_saved(id, cx),
+            Err(message) => {
+                if let Some(doc) = self.doc_mut(id) {
+                    doc.save_failed = true;
+                }
+                cx.emit(EditorsEvent::Notice(message));
             }
-            cx.emit(EditorsEvent::Notice(message));
         }
+    }
+
+    /// Tells the shell what a save by the user wrote.
+    fn emit_user_saved(&self, id: DocId, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id).filter(|d| !is_raster(d)) else {
+            return;
+        };
+        let text = doc.state.read(cx).value().to_string();
+        cx.emit(EditorsEvent::UserSaved {
+            path: doc.path.clone(),
+            text,
+        });
     }
 
     /// Saves every changed buffer (the window lost focus).
@@ -1022,7 +1040,10 @@ impl Editors {
     /// Saves for the user: a failure becomes a message.
     pub fn save_reporting(&mut self, id: DocId, cx: &mut Context<Self>) -> bool {
         match self.save(id, cx) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.emit_user_saved(id, cx);
+                true
+            }
             Err(message) => {
                 cx.emit(EditorsEvent::Notice(message));
                 false

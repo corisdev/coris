@@ -751,6 +751,19 @@ impl Conversation {
         &self.entries
     }
 
+    /// When `turn` ended, in Unix milliseconds: the `TurnEnd` after its
+    /// `TurnSummary`. `None` while it runs or when it changed no file.
+    pub fn turn_ended_at(&self, turn: u32) -> Option<i64> {
+        let summary = self
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::TurnSummary { turn: t } if *t == turn))?;
+        self.entries[summary..].iter().find_map(|e| match e {
+            Entry::TurnEnd { at, .. } => Some(*at as i64),
+            _ => None,
+        })
+    }
+
     /// The text of a message the user sent, `back` messages from the newest
     /// (0 is the latest), for recalling it into the composer with Up.
     /// Messages with no text are skipped.
@@ -1644,6 +1657,22 @@ mod tests {
             text: text.into(),
             message_id: id.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn turn_ended_at_is_the_end_after_the_turns_summary() {
+        let end = |at| Entry::TurnEnd {
+            at,
+            record: TurnRecord::default(),
+        };
+        let c = Conversation::from_entries(vec![
+            Entry::TurnSummary { turn: 1 },
+            end(1_000),
+            Entry::TurnSummary { turn: 2 },
+        ]);
+        assert_eq!(c.turn_ended_at(1), Some(1_000));
+        assert_eq!(c.turn_ended_at(2), None, "still running");
+        assert_eq!(c.turn_ended_at(3), None);
     }
 
     #[test]

@@ -4,11 +4,11 @@
 
 **Created**: 2026-12-13
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: A Timeline view in the right sidebar, after Tasks: the history of the active file, newest first, merged from three sources: Git commits that touched it, edits agents made to it, and the user's own saves kept as local history. Each entry can be compared with the one before it or with the current file, restored, or followed to its commit or session. Depends on `003-main-shell` (the right sidebar's icon bar), `018-editor` (the active file, saves, restoring into a buffer), `021-source-control-review` (the diff view), `027-agent-sessions` (agent edits and their pre-edit text) and `coris_git` reads.
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
+**Design reference**: `corisdev/coris-design` @ `7c0beff` (the Timeline panel is unchanged since `dae88b2`; later commits touch only the composer and chat). Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/Timeline.dc.html` (`Main` opened on the Timeline view with `orders.rs` active: header, file line, entries, "Load more", footer line, the Timeline icon in the right sidebar's bottom bar); `screens/MenuBar.dc.html` (View › Timeline)
 
@@ -75,8 +75,8 @@ The developer sees where an agent changed the file, alongside commits, and can o
 2. **Given** several edits to the file within one turn, **When** listed, **Then** they form one entry, the file as it was before the turn's first edit and after its last.
 3. **Given** a click on an agent edit, **When** it opens, **Then** the diff view shows the text before and after that edit.
 4. **Given** Open Session, **When** chosen, **Then** the session is selected in the sessions sidebar and its chat shown at the turn of the edit.
-5. **Given** an agent edit that was later rejected in review, **When** listed, **Then** it is still listed, with "rejected" after the line counts.
-6. **Given** a session that is deleted, **When** the view renders, **Then** its edits [NEEDS CLARIFICATION: disappear with the session, or are kept in local history beyond the session's life? Proposed: they disappear; `027` keeps the pre-edit text only with the saved session].
+5. **Given** an agent edit that was later rejected in review, **When** listed, **Then** it is still listed, with "rejected" after the line counts; an edit rejected only in part shows its counts alone.
+6. **Given** a session that is deleted, **When** the view renders, **Then** its edits disappear with it: `027` keeps the pre-edit text only with the saved session.
 
 ---
 
@@ -92,7 +92,7 @@ Every save the user makes in Coris is kept, so a version between commits can be 
 
 1. **Given** a save from the editor (by the user or auto save) that changes the file's content, **When** it is written, **Then** the saved text is recorded and an entry shows a hollow dot, "File Saved", muted "local history" and its relative time.
 2. **Given** a save that writes the same content as the last recorded one, **When** it is written, **Then** no entry is added.
-3. **Given** local history, **When** it is stored, **Then** it is kept in Coris's user data directory, never inside the folder, [NEEDS CLARIFICATION: kept how long, and how much? Proposed: the last 50 saves per file and at most 30 days, files over 1 MiB not recorded, total capped at 256 MiB with the oldest dropped first].
+3. **Given** local history, **When** it is stored, **Then** it is kept in Coris's user data directory, never inside the folder: the last 50 saves per file and at most 30 days, files over 1 MiB not recorded, total capped at 256 MiB with the oldest dropped first.
 4. **Given** a change made outside Coris or by an agent, **When** it happens, **Then** it is not a local-history entry (an agent's edit is one of Story 3).
 
 ---
@@ -118,6 +118,8 @@ Every save the user makes in Coris is kept, so a version between commits can be 
 - Restore Contents on an entry while the agent is in a turn writing the same file: the buffer is changed like any user edit; `027`'s review rules apply.
 - A file in a nested repository or a submodule: history comes from the repository that holds the file.
 - A file deleted on disk while its tab is open: the history stays listed; Compare with File compares with the buffer.
+- With "restore sessions" off, saved sessions are not loaded, so their agent edits are not listed.
+- A commit made in a repository the Changes view does not watch (a worktree session's) shows on Refresh or the next change in the file's folder.
 
 ## Requirements *(mandatory)*
 
@@ -127,13 +129,13 @@ Every save the user makes in Coris is kept, so a version between commits can be 
 - **FR-002**: Git history MUST be read through `git2` (no `git` process, no hooks or filters run; constitution III), following renames, 50 entries at a time with "Load more"; reading MUST NOT block the window.
 - **FR-003**: Agent edits MUST come from the changes `027` records per session and turn, merged per file and turn; Coris MUST NOT ask an agent for anything to build the timeline.
 - **FR-004**: Local history MUST record the content of each save from the Coris editor that changes the file, MUST be stored only in Coris's user data directory, and MUST NOT contain anything but the file's path, time and content.
-- **FR-005**: A click MUST compare the entry with the entry before it among the shown (filtered) entries; Compare with File MUST compare it with the current buffer, or the file on disk when it is not open.
+- **FR-005**: A click MUST compare the entry with the entry before it among the shown (filtered) entries, except an agent edit, which compares its own before and after (US3.3); Compare with File MUST compare it with the current buffer, or the file on disk when it is not open.
 - **FR-006**: Restore Contents MUST change only the editor buffer, as one undoable edit; it MUST NOT write to disk or touch Git.
 - **FR-007**: Context menu items that do not apply MUST be disabled, not hidden.
 - **FR-008**: Pin, Refresh and the three filters MUST behave as User Story 5; the filter MUST be saved per workspace.
 - **FR-009**: File contents from the timeline MUST NOT be logged or sent anywhere (constitution IV).
 - **FR-010**: Merging and ordering entries, local history storage and its limits MUST live in core crates without GPUI, with tests (constitution I, II); `git2` types MUST NOT leave `coris_git` (constitution V).
-- **FR-011**: Sizes, colours and labels MUST come from `Timeline.dc.html` @ `b0b3d17`; where it has no value (empty states, "rejected"), existing right-sidebar styles MUST be reused.
+- **FR-011**: Sizes, colours and labels MUST come from `Timeline.dc.html` @ `7c0beff`; where it has no value (empty states, "rejected"), existing right-sidebar styles MUST be reused.
 
 ### Key Entities
 
@@ -154,6 +156,8 @@ Every save the user makes in Coris is kept, so a version between commits can be 
 |---|---|---|---|
 | Rejected agent edits | Not drawn | Listed with "rejected" | The edit happened; hiding it would make the history misleading |
 | Empty states | Not drawn | "Open a file to see its history", "No history for this file" | Needed for files without history |
+| Diff titles of saves and agent edits | Not drawn | "Saved <time>", "Before" / "<agent>", "Current" for the buffer | The commit form "(<short id>)" has no id to show for them |
+| Agent dot colour | Orange | Orange for every agent (`theme::AGENT`) | The sessions sidebar gives agents no colour of their own |
 
 ## Success Criteria *(mandatory)*
 

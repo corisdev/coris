@@ -3,9 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_settings::{SettingsStore, StartupOpen};
+use coris_workspace::local_history::LocalHistory;
 use coris_workspace::{RecentWorkspace, StateStore, Workspace, user_config_dir};
 
 use crate::windows::AppState;
@@ -15,6 +17,8 @@ pub struct Boot {
     pub settings: SettingsStore,
     /// Shared by every window (`036` research R4).
     pub state: Rc<StateStore>,
+    /// Local history, shared by every window (`034`).
+    pub local_history: Arc<Mutex<LocalHistory>>,
     /// Watch folders and settings files for changes.
     pub watch: bool,
     /// Things that went wrong while starting, for a banner.
@@ -86,6 +90,7 @@ impl Boot {
             workspace: Workspace::default(),
             settings,
             state: app.state.clone(),
+            local_history: app.local_history.clone(),
             // Tests do not watch the file system.
             watch: !cfg!(test),
             notices,
@@ -109,6 +114,7 @@ impl Boot {
             workspace: Workspace::default(),
             settings: SettingsStore::new(user_dir.join("settings.json")),
             state,
+            local_history: Arc::new(Mutex::new(LocalHistory::in_memory(Default::default()))),
             watch: false,
             notices: Vec::new(),
             agents_dir: user_dir.join("agents"),

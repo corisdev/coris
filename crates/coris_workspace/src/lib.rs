@@ -11,11 +11,13 @@
 
 mod file;
 pub mod groups;
+pub mod local_history;
 pub mod menu;
 pub mod nav;
 pub mod palette;
 mod paths;
 mod state;
+pub mod timeline;
 pub mod updates;
 
 use std::path::{Path, PathBuf};
@@ -193,6 +195,7 @@ pub enum LayoutTab {
     Changes,
     Search,
     Tasks,
+    Timeline,
 }
 
 /// A task kept on top of the Tasks view (`033`): its folder root, the file
@@ -252,6 +255,8 @@ pub struct Layout {
     pub collapsed_tasks: Vec<String>,
     /// Tasks pinned in the Tasks view, in the order they were pinned.
     pub pinned_tasks: Vec<PinnedTask>,
+    /// The sources the Timeline view shows (`034`).
+    pub timeline_filter: timeline::Filter,
     /// Dragged widths of the sessions and right sidebars (`003` US6).
     pub sessions_width: Option<f32>,
     pub right_width: Option<f32>,
@@ -580,6 +585,24 @@ mod tests {
 
         let old: Layout = serde_json::from_str(r#"{"right_tab":"changes"}"#).unwrap();
         assert!(old.collapsed_tasks.is_empty() && old.pinned_tasks.is_empty());
+    }
+
+    #[test]
+    fn the_timeline_view_and_its_filter_round_trip_and_old_layouts_show_all() {
+        let layout = Layout {
+            right_tab: LayoutTab::Timeline,
+            timeline_filter: timeline::Filter {
+                git: false,
+                ..timeline::Filter::default()
+            },
+            ..Layout::default()
+        };
+        let json = serde_json::to_string(&layout).unwrap();
+        assert!(json.contains("\"right_tab\":\"timeline\""));
+        assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), layout);
+
+        let old: Layout = serde_json::from_str(r#"{"right_tab":"tasks"}"#).unwrap();
+        assert_eq!(old.timeline_filter, timeline::Filter::default());
     }
 
     #[test]

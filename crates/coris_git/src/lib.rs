@@ -13,6 +13,7 @@ mod branch;
 mod clone;
 mod diff;
 mod graph;
+mod history;
 mod lanes;
 mod merge;
 mod rebase;
@@ -32,6 +33,7 @@ pub use branch::{is_valid_branch_name, is_valid_tag_name};
 pub use clone::{clone_repository, repo_name_from_url};
 pub use diff::{diff_texts, hunk_patch, patch_text};
 pub use graph::GraphWalker;
+pub use history::{FileCommit, FileLog, FileText};
 pub use lanes::{LaneRow, LaneState, STASH_COLOR};
 pub use merge::{
     Chunk, ChunkKind, Conflict, ConflictKind, Decision, Layout as MergeLayout, MergeDoc, MergeFile,
@@ -651,6 +653,18 @@ pub trait Repository: Send + Sync {
     /// changed `path`.
     fn last_change(&self, path: &Path, from: &CommitId) -> Result<Option<CommitId>, GitError> {
         let _ = (path, from);
+        Err(GitError::Unsupported)
+    }
+    /// The commits that changed `path` (relative to the root), newest
+    /// first, following renames (`034`). Runs no process, hook or filter.
+    fn file_log(&self, path: &Path) -> Result<FileLog, GitError> {
+        let _ = path;
+        Err(GitError::Unsupported)
+    }
+    /// The text of `path` as it is in commit `id`; `TooLarge` above
+    /// `max_bytes` (`034`).
+    fn file_at(&self, id: &CommitId, path: &Path, max_bytes: u64) -> Result<FileText, GitError> {
+        let _ = (id, path, max_bytes);
         Err(GitError::Unsupported)
     }
     /// The commit HEAD points at; `None` on an unborn branch (`041`).

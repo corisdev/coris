@@ -62,7 +62,9 @@ pub use registry::{
     AgentEntry, AgentSource, CommandLookup, Installed, Registry, RegistryError, ResolvedCommand,
     Via, install_command,
 };
-pub use review::{ChangeSource, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore};
+pub use review::{
+    ChangeSource, FileEdit, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore,
+};
 pub use saved::SavedSession;
 pub use transcript::{
     CacheClock, Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy,

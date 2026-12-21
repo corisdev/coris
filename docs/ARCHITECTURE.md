@@ -30,12 +30,12 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app; answers `--version` and runs the update helper (`--update-helper`, `045`) before any UI code. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`). | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
-| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`). | no |
+| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store, saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`). | no |
 
 ## Dependencies
 
@@ -81,7 +81,8 @@ the agents' quota. The `open_window` table keeps the windows to reopen at start-
 closes and on Quit. A window's size, position and state (`WindowPlacement`,
 `044-window-placement`) are kept in its workspace's layout, and the window
 closed last in the `last_window` table (schema 5). The `update_state` table (schema 6, `045`) keeps the skipped, dismissed and failed update versions and the time of the last check. The `task_cache` table (schema 7, `033`) keeps, per folder and build tool, the tasks that tool listed on Refresh and the build file's modification time; `coris_ui` opens a window
-there when a display still holds it. A window is one workspace: an ordered list of folders (projects), as in a
+there when a display still holds it. Local history (`034`) is a separate file, `local-history.sqlite3`, beside
+`state.sqlite3`, with its own connection used off the UI thread. A window is one workspace: an ordered list of folders (projects), as in a
 VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 
 ```json
@@ -585,6 +586,32 @@ folder already defines and runs it on the user's click.
 - The Terminal menu's task items open the quick pick on "Run Task: …",
   "Show Running Task: …" and "Stop Task: …" commands the shell adds for the
   listed tasks and the running runs.
+
+### Timeline
+
+Spec `034`. The Timeline view of the right sidebar shows the history of the
+active file (or the pinned one), newest first, from three sources merged in
+`coris_workspace::timeline` (equal times: commits, agent edits, saves).
+
+- **Git history reads, never runs.** `coris_git::Repository::file_log` walks
+  the commits from HEAD with `git2`, 50 at a time; a commit is listed when the
+  file differs from every parent's (a merge that kept one side is left out),
+  and a commit that adds the file by a rename continues with the old path.
+  `file_at` reads a blob raw. No `git` process, hook or filter runs; a test
+  with failing hooks and filters checks it. The repository is the one that
+  holds the file (`Repository::discover`), so worktrees, nested repositories
+  and submodules answer for their own files.
+- **Agent edits come from the review stores.** `ReviewStore::file_edits`
+  gives one edit per turn with its first before and last after; the time is
+  the turn's end. They live with their session and go when it is deleted.
+- **Local history.** The user's saves and auto saves (not an agent's write
+  through a buffer) are kept in `local-history.sqlite3`: path, time and text
+  only, at most 50 per file and 30 days, none over 1 MiB, 256 MiB in all,
+  the oldest dropped first.
+- A click compares an entry with the one before it in the shown list (an
+  agent edit, with its own before) in a `DiffKey::Texts` tab; Restore
+  Contents replaces the buffer as one undoable edit and writes nothing. The
+  filter is kept in the workspace layout.
 
 ### Updates
 

@@ -54,7 +54,9 @@ gpui_kit::assets::icon_assets!(
         CircleQuestionMark,
         Server,
         RotateCw,
-        Zap
+        Zap,
+        Pin,
+        Circle
     ]
 );
 

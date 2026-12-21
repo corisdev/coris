@@ -706,6 +706,21 @@ impl Repository for GitRepository {
         crate::blame::head_commit(&self.repo()?)
     }
 
+    fn file_log(&self, path: &Path) -> Result<crate::FileLog, GitError> {
+        inside(path)?;
+        crate::FileLog::new(&self.repo()?, &self.root, path)
+    }
+
+    fn file_at(
+        &self,
+        id: &CommitId,
+        path: &Path,
+        max_bytes: u64,
+    ) -> Result<crate::FileText, GitError> {
+        inside(path)?;
+        crate::history::file_at(&self.repo()?, id, path, max_bytes)
+    }
+
     fn first_parent(&self, id: &CommitId) -> Result<Option<CommitId>, GitError> {
         crate::blame::first_parent(&self.repo()?, id)
     }

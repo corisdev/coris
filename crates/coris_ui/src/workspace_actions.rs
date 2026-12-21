@@ -22,6 +22,7 @@ fn tab_to_layout(tab: RightTab) -> LayoutTab {
         RightTab::Changes => LayoutTab::Changes,
         RightTab::Search => LayoutTab::Search,
         RightTab::Tasks => LayoutTab::Tasks,
+        RightTab::Timeline => LayoutTab::Timeline,
     }
 }
 
@@ -31,6 +32,7 @@ fn tab_from_layout(tab: LayoutTab) -> RightTab {
         LayoutTab::Changes => RightTab::Changes,
         LayoutTab::Search => RightTab::Search,
         LayoutTab::Tasks => RightTab::Tasks,
+        LayoutTab::Timeline => RightTab::Timeline,
     }
 }
 
@@ -188,6 +190,7 @@ impl Shell {
         self.save_split(&mut layout, cx);
         layout.collapsed_sessions = self.collapsed_sessions.iter().cloned().collect();
         self.save_tasks(&mut layout);
+        layout.timeline_filter = self.timeline.model.filter();
         layout.blame = self.blame.gutter;
         layout.sessions_width = Some(self.sessions_width);
         layout.right_width = Some(self.right_width);
@@ -222,6 +225,7 @@ impl Shell {
         self.restore_split(&layout, cx);
         self.collapsed_sessions = layout.collapsed_sessions.iter().cloned().collect();
         self.restore_tasks(&layout);
+        self.timeline.model.set_filter(layout.timeline_filter);
         self.blame.gutter = layout.blame;
         self.sessions_width = coris_workspace::SESSIONS_PANEL.restore(layout.sessions_width);
         self.right_width = coris_workspace::RIGHT_PANEL.restore(layout.right_width);
