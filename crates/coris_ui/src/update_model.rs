@@ -53,6 +53,9 @@ pub(crate) struct UpdateModel {
     pub current: String,
     /// How Coris was installed; tests set it.
     pub kind: InstallKind,
+    /// The package manager command that updates a system package install
+    /// from the Coris repository (`054` R9); tests set it.
+    pub update_command: Option<updates::UpdateCommand>,
     pub source: ReleaseSource,
     pub downloader: Downloader,
     /// The release signing key; tests pass the fixtures' key.
@@ -81,10 +84,12 @@ impl UpdateModel {
     /// the automatic checks; it is off for a source build and in tests.
     pub fn install(store: Rc<StateStore>, dir: UpdateDir, automatic: bool, cx: &mut App) {
         let model = cx.new(|cx| {
+            let kind = InstallKind::current();
             let mut model = Self {
                 state: UpdateState::Idle,
                 current: CURRENT.to_owned(),
-                kind: InstallKind::current(),
+                update_command: updates::UpdateCommand::current(&kind),
+                kind,
                 source: Arc::new(updates::release_list),
                 downloader: Arc::new(|dir: &UpdateDir, offer: &Offer| dir.download(offer)),
                 key: updates::PUBLIC_KEY.to_owned(),
@@ -540,7 +545,12 @@ impl UpdateModel {
             UpdateState::Checking { manual: false } => format!("Coris {}", self.current),
             UpdateState::UpToDate => "Up to date".to_owned(),
             UpdateState::CheckFailed(reason) => format!("Could not check: {reason}"),
-            UpdateState::Available { offer, .. } => format!("Coris {} is available", offer.version),
+            UpdateState::Available { offer, .. } => match self.update_command {
+                Some(command) => {
+                    format!("Coris {} is available · {}", offer.version, command.text())
+                }
+                None => format!("Coris {} is available", offer.version),
+            },
             UpdateState::Downloading {
                 offer,
                 received,
@@ -1510,6 +1520,26 @@ pub(crate) mod tests {
             cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).hint()),
             "Coris 99.0.0 is available"
         );
+        // With the Coris repository the hint names the command; the banner
+        // stays the same and nothing is run (`054` User Story 5).
+        cx.update(|cx| {
+            UpdateModel::global(cx).unwrap().update(cx, |m, _| {
+                m.update_command = Some(updates::UpdateCommand::Apt)
+            })
+        });
+        assert_eq!(
+            cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).hint()),
+            "Coris 99.0.0 is available · sudo apt upgrade"
+        );
+        let text = cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .read(cx)
+                .banner()
+                .unwrap()
+                .text
+        });
+        assert_eq!(text, "Coris 99.0.0 is available");
     }
 
     #[gpui_kit::test]
