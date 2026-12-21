@@ -60,6 +60,14 @@ Branch `feat/010-search` from `feat/018-editor`. The Search tab is a placeholder
 - [X] T018 Update `docs/ARCHITECTURE.md` (M2: search done), the spec Status and Deviations
 - [X] T019 Run the gates and the SC-004 release test; record the timing in research.md
 
+## Phase 7: User Story 4 - View as Tree or List, Collapse All and Expand All (P3, added 2026-12-21)
+
+- [X] T020 [P] [US4] Core: `result_tree(paths) -> Vec<TreeNode>` in `crates/coris_project/src/search.rs` (directory rows before files, sorted by name, single-directory chains compressed, depth per node) with unit tests
+- [X] T021 [P] [US4] Vendor `expand-all.svg` from microsoft/vscode-codicons into `assets/icons/codicons/`, add `Codicon::ExpandAll` in `crates/coris_ui/src/icons/mod.rs`, note it in `assets/icons/README.md`
+- [X] T022 [US4] In `crates/coris_ui/src/search.rs`: a `view` (List default, Tree) and folded directories; `rebuild` emits directory rows and depths in Tree; directory rows render and fold; file rows drop the directory text in Tree; match lines indent under their file
+- [X] T023 [US4] In `crates/coris_ui/src/search.rs`: the title row's View as Tree / View as List button (no longer faded) and Collapse All / Expand All per FR-015; F4 follows the rows on screen and opens folded rows above the match
+- [X] T024 [US4] Window tests in `crates/coris_ui/src/search.rs` per SC-003 (US4 part); then the gates
+
 ## Dependencies
 
 T001 → T002 → T003 → T004 → US1 → US2 → US3 → Polish. T005 can run beside T002–T004.

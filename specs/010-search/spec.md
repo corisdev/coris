@@ -24,7 +24,8 @@ Not part of this feature:
 | Left out | Where it goes |
 |---|---|
 | "Send results to agent" | `coris_agent`, M6; the button is not drawn until then |
-| Replace, include and exclude patterns, history | Not planned |
+| Replace, history | Not planned |
+| Include and exclude patterns | `055-find-in-folder` |
 | File names | `008-command-palette` |
 | Find inside one file (Cmd/Ctrl F) | The editor's own find bar, already present in the widget |
 
@@ -38,6 +39,11 @@ Not part of this feature:
 - Q: How many matches are listed? → A: At most 10,000; the summary then reads "10,000+ results in M files" and the search stops.
 - Q: Files over 5 MiB? → A: Skipped like binary files, the limit the editor uses (`018-editor`).
 
+### Session 2026-12-21
+
+- Q: What do View as Tree and View as List show? → A: As in VS Code. List (the default, VS Code's `search.defaultViewMode`) is the view built so far: folder rows, file rows with their directory in `muted`, match lines. Tree replaces the directory text with directory rows, and a chain of directories that hold only one directory each is one row (`crates/coris_ui/src`), as VS Code's compressed folders. The title button shows the other view: "View as Tree" (`list-tree`) in List, "View as List" (`list-flat`) in Tree. The choice is kept for the session.
+- Q: What do Collapse All and Expand All fold? → A: As VS Code's `collapseDeepestExpandedLevel` (`searchActionsTopBar.ts`), one level per click. In Tree, or with more than one folder: if a match line shows, fold every file; else, in Tree, if a row below the top level shows, fold every top-level row and all under it; else fold everything. In List with one folder there is only the last step. The workspace folder row stays open when the workspace has one folder (VS Code draws no such row then). So Tree takes three clicks with several folders and two with one; List takes two and one. When nothing is left open the button becomes Expand All (`expand-all`), which opens every row.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Find text across folders (Priority: P1)
@@ -50,11 +56,11 @@ A developer types a word in the Search tab and sees every match in the workspace
 
 **Acceptance Scenarios**:
 
-1. **Given** the right sidebar, **When** the user selects Search in the icon bar, **Then** the button is marked active and the view shows a 35-high title row "Search" (Refresh, Clear Search Results, Open New Search Editor, View as List, Collapse All) and a search field 26 high on `sunken` with a `border-strong` outline (`primary` while focused) and a radius of 3, with focus in it.
+1. **Given** the right sidebar, **When** the user selects Search in the icon bar, **Then** the button is marked active and the view shows a 35-high title row "Search" (Refresh, Clear Search Results, Open New Search Editor, View as Tree or View as List, Collapse All or Expand All) and a search field 26 high on `sunken` with a `border-strong` outline (`primary` while focused) and a radius of 3, with focus in it.
 2. **Given** the field, **When** it renders, **Then** it holds the toggles Match Case, Match Whole Word and Use Regular Expression (20×20) on its right; a toggle that is on has the `#2d3b4d` fill and a `primary` outline. A Toggle Replace chevron (16 wide) sits left of the field and opens a Replace field (Preserve Case) with Replace All; a "…" button (Toggle Search Details) shows "files to include" (with Search only in Open Editors) and "files to exclude" (with Use Exclude Settings and Ignore Files) fields, 24 high, under 11 px labels.
 3. **Given** a query with results, **When** they render, **Then** a summary line in `muted` at 12 (inset 20) reads "N results in M files", followed by "· ignored files skipped" while "Hide ignored files" is on, then "- Open in editor - Send to agent" ("Send to agent" in `agent`).
 4. **Given** results, **When** they render, **Then** they form a tree of 22-high rows with indent guides: each folder a row with a chevron, its folder icon, its name in `foreground-bright` and a count badge; each file a row one level in with a chevron, its file icon, its name in `foreground-bright`, its directory in `muted` at 12 and a count badge; each match a line at 13 in the interface font, starting at 48, without its indent, the matched text on the match highlight in `foreground-bright`.
-5. **Given** a folder or file row, **When** the user clicks it, **Then** what is under it collapses or expands; Collapse All folds every file to its row, and Clear Search Results empties the field and the results.
+5. **Given** a folder or file row, **When** the user clicks it, **Then** what is under it collapses or expands (Collapse All and Expand All: User Story 4), and Clear Search Results empties the field and the results.
 6. **Given** a workspace with more than one folder, **When** the details are shown, **Then** the "files to include" line ends with the scope ("All folders ▾"); when the user picks one folder from its menu, only that folder is searched and the scope names it; "All folders" searches every folder of the workspace.
 7. **Given** a query, **When** the user toggles an option or changes the scope, **Then** the search runs again.
 8. **Given** no matches, **When** the search ends, **Then** the summary reads "No results" and the list is empty; an empty field shows neither.
@@ -97,6 +103,23 @@ The search reads real folders of any size without freezing the window and withou
 3. **Given** more than 10,000 matches, **When** the limit is reached, **Then** the search stops and the summary says "10,000+".
 4. **Given** "Find in workspace" (Cmd Shift F on macOS, Ctrl Shift F elsewhere), **When** the user presses it, **Then** the Search tab opens with focus in the field and its text selected.
 
+### User Story 4 - View as Tree or List, collapse and expand everything (Priority: P3)
+
+The developer switches the results between a flat list of files and a tree of directories, and folds or unfolds all of them at once, as in VS Code.
+
+**Why this priority**: Large result sets are easier to scan by directory, but the list already works.
+
+**Independent Test**: Search a word found in `src/ui/a.rs`, `src/ui/b.rs` and `docs/c.md`; click View as Tree: a `src/ui` row holds the two files and a `docs` row the third; click Collapse All: only `docs` and `src/ui` remain; the button now reads Expand All and opens everything again.
+
+**Acceptance Scenarios**:
+
+1. **Given** results in List, **When** the title row renders, **Then** it holds "View as Tree" (`list-tree`); in Tree it holds "View as List" (`list-flat`); both work and are not faded.
+2. **Given** results, **When** the user picks View as Tree, **Then** under each folder row come directory rows (folder icon, name in `foreground-bright`, count badge, indent guides), directories before files and each sorted by name; file rows show no directory text; a directory whose only child is one directory shares its row with it (`a/b`); match lines are indented one level under their file.
+3. **Given** Tree, **When** the user clicks a directory row, **Then** what is under it collapses or expands.
+4. **Given** every row open in Tree with two folders, **When** the user clicks Collapse All, **Then** the files fold (directories stay open); **When** they click again, **Then** the top-level rows of each folder fold with all under them; **When** they click a third time, **Then** the folder rows fold and the button becomes Expand All. With one folder the second click already folds everything; in List the step that folds directories is skipped, and with one folder List folds everything at once. **When** the user clicks Expand All, **Then** every row opens and the button becomes Collapse All.
+5. **Given** a folded row, **When** F4 or Shift F4 lands on a match under it, **Then** the rows above that match open; in Tree, F4 follows the order of the rows on screen.
+6. **Given** new results stream in or a new search starts, **When** they render, **Then** they use the chosen view; a new search opens every row.
+
 ### Edge Cases
 
 - A very long matching line is cut so the first match on it is visible, with "…" marking the cut.
@@ -113,7 +136,10 @@ The search reads real folders of any size without freezing the window and withou
 - **FR-001**: The Search view MUST show the title row, the fields, toggles, scope, summary and the result tree of User Story 1, with sizes and colors from `theme.rs`.
 - **FR-002**: The option toggles MUST toggle and re-run the search; Refresh MUST run it again; the scope MUST offer "All folders" and each available folder.
 - **FR-003**: Folder and file rows MUST collapse and expand what is under them.
-- **FR-013**: The Replace field, Preserve Case, Replace All, the include and exclude fields with their toggles, Open New Search Editor, View as List, "Open in editor", "Send to agent", and the Replace and Dismiss buttons of the selected match are drawn but have no effect yet: they are faded and say "not available yet" in their tooltips. Replacing and filtering by glob are later work.
+- **FR-014**: View as Tree and View as List MUST switch the result rows as in US4; List is the default and the choice is kept for the session.
+- **FR-015**: Collapse All MUST fold one level per click as in US4-4 and turn into Expand All once nothing foldable is open; Expand All opens every row; the button MUST show Expand All exactly when no foldable row is open.
+- **FR-016**: Building the directory rows of Tree (order and compressed chains) MUST live in `coris_project` and be tested without a window (constitution I and II).
+- **FR-013**: The Replace field, Preserve Case, Replace All, Open New Search Editor, "Open in editor", "Send to agent", and the Replace and Dismiss buttons of the selected match are drawn but have no effect yet: they are faded and say "not available yet" in their tooltips. Replacing is later work; the include and exclude fields with their toggles work since `055-find-in-folder`.
 - **FR-004**: The search MUST honor match case, whole word and regular expression; an invalid expression MUST show its error and run nothing.
 - **FR-005**: The search MUST skip binary files, files over 5 MiB, the `.git` directory and, while "Hide ignored files" is on, files matched by ignore rules; the summary says "ignored files skipped" only then.
 - **FR-006**: The search MUST run off the interface thread, stream results, stop at 10,000 matches and be cancelled by a new query or by closing the workspace.
@@ -136,7 +162,7 @@ The search reads real folders of any size without freezing the window and withou
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
 - **SC-002**: At 1440×900 the title row (35), the search field (26), the result rows (22), the path bar (28) and the sidebar (320) match `Main.dc.html` within 1 px.
-- **SC-003**: Window tests show typing a query, each option, the scope, collapsing, opening a match with its highlights and counter, F4, and an invalid regex.
+- **SC-003**: Window tests show typing a query, each option, the scope, collapsing, opening a match with its highlights and counter, F4, and an invalid regex; and (US4) both views, a compressed directory row, folding a directory, Collapse All and Expand All with the button's label, and F4 opening a folded row in Tree.
 - **SC-004**: In a folder of 100,000 small files the first results arrive within 1 second (release build), and a core test shows a search can be cancelled.
 - **SC-005**: Core tests show each option, ignore handling, binary and size skips, the 10,000 cap and long-line cutting.
 
@@ -151,9 +177,9 @@ The search reads real folders of any size without freezing the window and withou
 | Where | Design | Built | Why |
 |---|---|---|---|
 | Summary line | "Open in editor", "Send to agent" | Drawn faded, no effect | A search editor and `coris_agent` (M6) do not exist yet. |
-| Replace, include and exclude | Working fields | Drawn faded, take no text (FR-013) | The user chose to change the layout only; replacing and glob filters are later work. |
-| Use Exclude Settings and Ignore Files | On | On and faded | It shows that "Hide ignored files" applies; the toggle cannot be turned off yet. |
-| Folder scope | Not drawn | "All folders ▾" at the end of the "files to include" line, with more than one folder | Keeps the existing folder scope until "files to include" works; VS Code puts it in that field. |
+| Replace | Working field | Drawn faded, takes no text (FR-013) | The user chose to change the layout only; replacing is later work. Include and exclude work since `055`. |
+| Use Exclude Settings and Ignore Files | On | Works since `055` | Off searches ignored files too. |
+| Folder scope | Not drawn | Removed by `055` | `./<FolderName>` in "files to include" takes its place, as in VS Code. |
 | Match lines | Leading spaces kept | Leading spaces trimmed, hits moved to match | Same as VS Code; the text starts at the inset. |
 | Folder row icon | Circle | The root folder icon of the Material Icon Theme | The same icons as the Explorer roots. |
 | Open file tab | Status letter ("M") after the name | Shown | Resolved by `012-main-window-controls` (US3): the letter of the file's git status. |
