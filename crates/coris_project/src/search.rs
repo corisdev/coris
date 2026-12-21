@@ -35,21 +35,19 @@ pub struct Query {
 impl Query {
     /// The compiled query, or the reason the expression is not valid.
     pub fn matcher(&self) -> Result<Matcher, String> {
-        let body = if self.regex {
+        let pattern = if self.regex {
             self.text.clone()
         } else {
             regex::escape(&self.text)
-        };
-        let pattern = if self.whole_word {
-            format!(r"\b(?:{body})\b")
-        } else {
-            body
         };
         RegexBuilder::new(&pattern)
             .case_insensitive(!self.match_case)
             .size_limit(1 << 22)
             .build()
-            .map(|re| Matcher { re })
+            .map(|re| Matcher {
+                re,
+                whole_word: self.whole_word,
+            })
             .map_err(|e| match e {
                 regex::Error::Syntax(text) => text
                     .lines()
@@ -68,6 +66,24 @@ impl Query {
 #[derive(Debug, Clone)]
 pub struct Matcher {
     re: Regex,
+    /// Matches must stand as whole words (`is_whole_word`).
+    whole_word: bool,
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// VS Code's whole word: a side of the match is a word boundary unless the
+/// character outside it and the one inside it are both word characters, so
+/// a query that starts or ends with punctuation (`Code"`) still matches.
+fn is_whole_word(text: &str, range: &Range<usize>) -> bool {
+    let joined = |outside: Option<char>, inside: Option<char>| {
+        outside.is_some_and(is_word_char) && inside.is_some_and(is_word_char)
+    };
+    let hit = &text[range.clone()];
+    !joined(text[..range.start].chars().next_back(), hit.chars().next())
+        && !joined(text[range.end..].chars().next(), hit.chars().next_back())
 }
 
 /// One line with matches, as the result list shows it.
@@ -113,16 +129,20 @@ pub struct Outcome {
 
 impl Matcher {
     pub fn is_match(&self, text: &str) -> bool {
-        self.re.is_match(text)
+        self.hits(text).next().is_some()
     }
 
     /// Byte ranges of every non-empty match in `text`.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
+        self.hits(text).collect()
+    }
+
+    fn hits<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+        let whole_word = self.whole_word;
         self.re
             .find_iter(text)
             .map(|m| m.range())
-            .filter(|r| !r.is_empty())
-            .collect()
+            .filter(move |r| !r.is_empty() && (!whole_word || is_whole_word(text, r)))
     }
 
     /// The matching lines of `text`.
@@ -345,6 +365,28 @@ mod tests {
             ..q(r"refund\w+")
         };
         assert_eq!(re.matcher().unwrap().ranges(text), vec![14..22]);
+    }
+
+    #[test]
+    fn whole_word_allows_a_query_that_starts_or_ends_with_punctuation() {
+        let word = |text: &str| {
+            Query {
+                whole_word: true,
+                ..q(text)
+            }
+            .matcher()
+            .unwrap()
+        };
+        // VS Code: a side is a word boundary unless both the character
+        // outside the match and the one inside it are word characters.
+        assert_eq!(word("Code\"").ranges(r#""Claude Code", x"#), vec![8..13]);
+        assert_eq!(word("Code\"").ranges("Code\""), vec![0..5]);
+        assert_eq!(word("Code\"").ranges("XCode\""), Vec::<Range<usize>>::new());
+        assert_eq!(word("\"Code").ranges("(\"Code)"), vec![1..6]);
+        assert_eq!(word("\"Code").ranges("\"Coder"), Vec::<Range<usize>>::new());
+        assert_eq!(word(".rs").ranges("main.rs"), vec![4..7]);
+        assert!(word("Code\"").is_match("say Code\" now"));
+        assert!(!word("Code\"").is_match("XCode\""));
     }
 
     #[test]
