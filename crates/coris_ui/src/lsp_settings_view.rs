@@ -636,6 +636,9 @@ mod tests {
 
         click(cx, o.window, "lsp-page-restart-proj-fake");
         received(cx, &script, "initialize", 2);
+        // The row comes back once the restarted server runs.
+        wait_state(cx, &o, "running again", ServerState::is_running);
+        cx.run_until_parked();
 
         click(cx, o.window, "lsp-page-off-proj-fake");
         let user: serde_json::Value = serde_json::from_str(&user_text(&o)).unwrap();
