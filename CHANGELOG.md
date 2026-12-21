@@ -5,6 +5,42 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.13] - 2026-12-21
+
+### Features
+
+- **agent:** Open a chat session in its agent's cli (012) ([`a6c7069`](https://github.com/corisdev/coris/commit/a6c706961027c390328c6a8242a2ba7435862ed8))
+- **ui:** Mark the lines the agent added in the editor (012) ([`4cdc981`](https://github.com/corisdev/coris/commit/4cdc981411a7228a5260e383a0e801822a017b83))
+- **ui:** Show the git status letter on file tabs (012) ([`099d535`](https://github.com/corisdev/coris/commit/099d5356cba901a76705bff8a53053176720e18a))
+- **ui:** Pick the agent from the composer (012) ([`d66f10e`](https://github.com/corisdev/coris/commit/d66f10e1a9e3fc412b50606e86cfd9de094f5713))
+- **ui:** Name the update command of a package install (054) ([`0e04c2a`](https://github.com/corisdev/coris/commit/0e04c2a7737408dc3fc63aeca0e56b18aa9f03c1))
+
+### Bug fixes
+
+- **ui:** Offer the cli again by the spec's label and steady a test (012) ([`c848afc`](https://github.com/corisdev/coris/commit/c848afceb0e05f40f385a0a4d35ed71b53317e78))
+- **ui:** Match vs code's default keys on macos and linux ([`fe20783`](https://github.com/corisdev/coris/commit/fe2078356568274ed6c02b19ae45941ec00c462b))
+- **agent:** Keep the last stderr lines when the agent exits at start ([`f663e17`](https://github.com/corisdev/coris/commit/f663e17d19821c3321771e1623f651e0bdb82240))
+- **terminal:** Send shift paging keys to full-screen programs ([`ee678bd`](https://github.com/corisdev/coris/commit/ee678bdf8ad5d001be22e0d69443c346dd1f1541))
+- **git:** List linked worktrees by name ([`c6fab1c`](https://github.com/corisdev/coris/commit/c6fab1cef2255d021a7d02980bb949a0919b9a05))
+
+### Specifications
+
+- **spec:** Update and plan the main window controls (012) ([`d9a777f`](https://github.com/corisdev/coris/commit/d9a777f6f873ced316638dfeeacea4fa6f1da956))
+- **spec:** Record the main window controls as implemented (012) ([`7b0ee3e`](https://github.com/corisdev/coris/commit/7b0ee3e9a098b2aae56ac8fe55413c8b7873488c))
+- **spec:** Record the vs code default keys on macos and linux ([`881f5f4`](https://github.com/corisdev/coris/commit/881f5f428f60c6130e75406ee6e448a0b71ff397))
+- **spec:** Specify and plan the apt and dnf repository (054) ([`8865807`](https://github.com/corisdev/coris/commit/8865807cea1d90a8b0a8d89b1dc34b4578e4d7be))
+
+### Tests
+
+- **ui:** Expect the linux base keymap conflict of ctrl shift v ([`995b89f`](https://github.com/corisdev/coris/commit/995b89f7d007b15c56fa31a84fdc40fd5180e120))
+- **ui:** Count the base keymap conflicts in the filters footer ([`9e91c14`](https://github.com/corisdev/coris/commit/9e91c14b92edbcc4ade4184495605fc7058a83a9))
+- **ui:** Give the lsp speed budgets room in debug builds ([`59c57df`](https://github.com/corisdev/coris/commit/59c57df9adf8f0e7a42e2d8199b1035daafc5ac3))
+- **ui:** Show the sign-in state when the mcp toast times out ([`dd8183a`](https://github.com/corisdev/coris/commit/dd8183ae44110536bcbf2bd1efe3d110b52fd0ad))
+- **ui:** Wait for the restarted server before turning it off ([`4ccc43d`](https://github.com/corisdev/coris/commit/4ccc43d6262a644265e406f24bf11aae3b08852d))
+
+### CI
+
+- **release:** Publish an apt and dnf repository on github pages (054) ([`83f1819`](https://github.com/corisdev/coris/commit/83f181952b47814c225ba201ce257e986dd0a863))
 ## [0.1.0-alpha.12] - 2026-12-18
 
 ### Features
