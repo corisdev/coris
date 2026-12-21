@@ -6,6 +6,8 @@
 
 **Status**: Draft
 
+**Replaced in part**: the Linux AppImage install kind is replaced by the Linux `coris.app` folder of [`056-install-script`](../056-install-script/spec.md) (FR-008).
+
 **Input**: User description: Coris looks for a newer release when it opens, downloads it in the background, verifies it and applies it, either when the user restarts it or the next time Coris starts. Reference: the updater of `athasdev/athas` (signed manifest, AppImage replace, a marker file for package-managed installs, draft then publish).
 
 **Design reference**: `../coris-design` at `c1a87b0`. `screens/SettingsGeneral.dc.html`, Updates and privacy: the "Update channel" row with its hint "Coris 0.1.0 · checked 2 hours ago", Stable / Preview and "Check now", and the switch "Install updates automatically" with the hint "Applied the next time Coris starts" (On). `screens/Notifications.dc.html`, window banner: "Coris 0.2.0 is ready to install · Restart to update · ×" (one banner for the whole app, under the title bar, height 34). `screens/MenuBar.dc.html`: "Check for Updates…" in the Coris menu.

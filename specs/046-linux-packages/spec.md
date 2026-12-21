@@ -6,6 +6,8 @@
 
 **Status**: Draft
 
+**Replaced**: the `.deb`, `.rpm` and AppImage are no longer built; Linux installs with the script of [`056-install-script`](../056-install-script/spec.md).
+
 **Input**: User description: Linux .deb and .rpm packages. The release workflow builds coris-<v>-linux-x86_64 .deb and .rpm next to the tarball and AppImage, with nfpm (one config for both). The package installs the binary to /usr/bin/coris, the existing assets/linux/dev.coris.Coris.desktop to /usr/share/applications and the icon to /usr/share/icons/hicolor/scalable/apps, so Coris appears in the launcher with its name and logo. Runtime dependencies are declared (libxkbcommon, libxkbcommon-x11, vulkan loader, wayland client, fontconfig, openssl, alsa as the binary needs; Debian and Fedora names), xdg-desktop-portal recommended. A package install is announce-only for updates (045: binary under /usr, plus a managed-by-package-manager marker beside it), never self-replaced. The packages are covered by SHA256SUMS.txt and its signature and by the verify job. README Install section lists the .deb/.rpm with apt/dnf install commands. No apt/rpm repository in this spec (later). Reference: athasdev/athas ships deb/rpm via Tauri bundler with desktopTemplate packaging/linux/athas.desktop and depends/recommends lists.
 
 **Design reference**: none. No screen changes; the announce banner and the Updates row of `045` are reused as they are.
