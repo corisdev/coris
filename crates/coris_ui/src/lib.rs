@@ -246,7 +246,11 @@ fn apply_theme(cx: &mut App) {
         t.muted_foreground = color(theme::SUBTLE).into();
         t.border = color(theme::BORDER_STRONG).into();
         t.caret = color(theme::PRIMARY).into();
-        t.selection = color(theme::SELECTED).into();
+        // Selected text stands out on the background and on a message's
+        // `SELECTED` bubble (`057` FR-005).
+        t.selection = color(theme::PRIMARY)
+            .opacity(theme::TEXT_SELECTION_OPACITY)
+            .into();
         t.title_bar = color(theme::PANEL).into();
         t.title_bar_border = color(theme::BORDER).into();
         t.overlay = gpui_kit::hsla(0., 0., 0., theme::OVERLAY_OPACITY);
@@ -415,7 +419,7 @@ pub struct Shell {
     /// Git blame of the open files (`018` US8).
     pub(crate) blame: blame_view::BlameState,
     /// The file tab whose right-click menu is open, and where.
-    tab_menu: Option<(editor::DocId, gpui_kit::Point<gpui_kit::Pixels>)>,
+    tab_menu: Option<(CenterTab, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// The zoom menu of an image tab's status bar is open (`050` US2).
     zoom_menu: bool,
     /// Session groups folded in the sidebar, by `sessions::group_key`.
@@ -1052,6 +1056,11 @@ impl Render for Shell {
                             this.toggle_file_blame(window, cx)
                         }),
                     )
+                    .on_action(cx.listener(|this, _: &editing::CopyRemoteUrl, window, cx| {
+                        if let Some(doc) = this.active_doc() {
+                            this.copy_remote_url(doc, window, cx)
+                        }
+                    }))
                     .on_action(
                         cx.listener(|this, _: &palette::GoToSymbolInEditor, window, cx| {
                             this.open_palette_symbols(window, cx)
@@ -1299,9 +1308,11 @@ impl Render for Shell {
                 this.child(lsp_menu::backdrop(cx))
             })
             .children(tasks_panel::render_menu(self, cx))
-            .children(self.tab_menu.map(|(id, at)| {
-                let pinned = self.editors.read(cx).doc(id).is_some_and(|d| d.pinned);
-                tab_menu::render(id, at, pinned, cx)
+            .children(self.tab_menu.map(|(tab, at)| {
+                let pinned = matches!(tab, CenterTab::File(id)
+                    if self.editors.read(cx).doc(id).is_some_and(|d| d.pinned));
+                let has_path = self.tab_path(tab, cx).is_some();
+                tab_menu::render(tab, at, pinned, has_path, cx)
             }))
             .children(self.session_menu.clone().and_then(|(id, at)| {
                 let info = self.agents.read(cx).session(&id)?.info.clone();

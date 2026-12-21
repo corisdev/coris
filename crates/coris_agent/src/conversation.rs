@@ -1318,6 +1318,14 @@ impl Conversation {
             if status.is_finished() && call.ended_at.is_none() {
                 call.ended_at = Some(now);
             }
+            // A finished call ends a sub-agent still reported live: its
+            // status decides.
+            if status.is_finished()
+                && let Some(agent) = &mut call.subagent
+                && agent.state.is_some_and(SubagentState::is_live)
+            {
+                agent.state = None;
+            }
             call.status = status;
         }
         if let Some(locations) = fields.locations {
@@ -2281,6 +2289,24 @@ mod tests {
         let s1 = c.tool_call("s1").unwrap();
         assert_eq!(c.subagent_state(s1), Some(SubagentState::Stopped));
         assert!(!s1.subagent.as_ref().unwrap().cancel);
+    }
+
+    #[test]
+    fn a_finished_call_ends_a_child_reported_running() {
+        let mut c = Conversation::default();
+        c.apply(child("s1", Some(SubagentState::Running)));
+        c.apply(child("s2", Some(SubagentState::Running)));
+        for (id, status) in [("s1", ToolStatus::Completed), ("s2", ToolStatus::Failed)] {
+            c.apply(Update::ToolCallUpdate(ToolCallFields {
+                id: id.into(),
+                status: Some(status),
+                ..Default::default()
+            }));
+        }
+        let state = |c: &Conversation, id| c.subagent_state(c.tool_call(id).unwrap());
+        assert_eq!(state(&c, "s1"), Some(SubagentState::Done));
+        assert_eq!(state(&c, "s2"), Some(SubagentState::Failed));
+        assert!(c.running_subagents().is_empty());
     }
 
     #[test]

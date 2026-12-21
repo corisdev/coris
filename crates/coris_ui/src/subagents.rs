@@ -516,7 +516,10 @@ pub(crate) fn block(
         );
     let shown = agent.steps.len().min(theme::SUBAGENT_STEPS_SHOWN);
     let earlier = agent.steps.len() - shown;
-    let body = (agent.open || agent.request.is_some() || agent.error.is_some()).then(|| {
+    let body = (agent.open
+        || agent.request.is_some()
+        || (agent.state == SubagentState::Failed && agent.error.is_some()))
+    .then(|| {
         let (all_sid, all_id) = (sid.clone(), agent.id.clone());
         div()
             .id(eid("subagent-steps", ix))

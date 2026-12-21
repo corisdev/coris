@@ -26,7 +26,8 @@ use coris_git::{
     SwitchOutcome,
 };
 use gpui_kit::base::A11yDisabledExt as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -189,7 +190,7 @@ pub struct RepoBlock {
     pub refs: Vec<RefEntry>,
     pub expanded: bool,
     /// The commit message, created when the block first expands.
-    pub draft: Option<Entity<InputState>>,
+    pub draft: Option<Entity<TextareaState>>,
     /// A git call is running; the block's actions wait for it.
     pub busy: bool,
     /// What the running call is, for the buttons that show it.
@@ -1337,8 +1338,11 @@ impl GitPanel {
             .map(|s| s.head.label().to_owned())
             .unwrap_or_default();
         let draft = cx.new(|cx| {
-            InputState::new(window, cx)
+            // Multi-line: Enter breaks the line, so a drafted body keeps
+            // its lines; Ctrl+Enter commits.
+            TextareaState::new(window, cx)
                 .placeholder(format!("Message (Ctrl+Enter to commit on \"{branch}\")"))
+                .auto_grow(1, 8)
         });
         // Inputs that take Ctrl+Enter themselves report it as a secondary Enter.
         self.subscriptions.push(cx.subscribe_in(
@@ -2062,24 +2066,35 @@ impl GitPanel {
         };
         let mut field = div()
             .id(id(format!("commit-field-{name}")))
-            .h(size(theme::CONTROL_HEIGHT))
+            .min_h(size(theme::CONTROL_HEIGHT))
             .pl(size(theme::SPACE_8))
             .pr(size(theme::SPACE_6))
             .flex()
-            .items_center()
+            .items_start()
             .gap(size(theme::SPACE_6))
             .rounded(size(theme::RADIUS_CHIP))
             .border_1()
             .border_color(color(theme::BORDER_STRONG))
             .bg(color(theme::SUNKEN));
+        // Inside the 1 px border.
+        let row = size(theme::CONTROL_HEIGHT - 2.);
         if let Some(draft) = &block.draft {
+            // The first line sits in the middle of the 28 high field; more
+            // lines grow it downwards.
             field = field.child(
-                div().flex_1().min_w_0().child(
-                    Input::new(draft)
-                        .appearance(false)
-                        .px_0()
-                        .text_size(size(theme::TEXT_TAB)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(row)
+                    .flex()
+                    .items_center()
+                    .child(
+                        Textarea::new(draft)
+                            .appearance(false)
+                            .px_0()
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .text_size(size(theme::TEXT_TAB)),
+                    ),
             );
         }
         let staged = status.changes.iter().any(|c| c.staged);
@@ -2096,7 +2111,13 @@ impl GitPanel {
             ask.opacity(theme::DISABLED_OPACITY).cursor_default()
         };
         let field = field
-            .child(ask.test_support().a11y_disabled(!staged))
+            .child(
+                div()
+                    .h(row)
+                    .flex()
+                    .items_center()
+                    .child(ask.test_support().a11y_disabled(!staged)),
+            )
             .test_support();
         let button = div()
             .h(size(theme::FIELD_HEIGHT))
@@ -2827,7 +2848,11 @@ pub(crate) mod tests {
         })
     }
 
-    fn draft(cx: &mut TestAppContext, panel: &Entity<GitPanel>, ix: usize) -> Entity<InputState> {
+    fn draft(
+        cx: &mut TestAppContext,
+        panel: &Entity<GitPanel>,
+        ix: usize,
+    ) -> Entity<TextareaState> {
         cx.update(|cx| {
             panel.read(cx).repos[ix]
                 .draft
@@ -2839,7 +2864,7 @@ pub(crate) mod tests {
     fn type_message(
         cx: &mut TestAppContext,
         window: WindowHandle<Root>,
-        draft: &Entity<InputState>,
+        draft: &Entity<TextareaState>,
         text: &str,
     ) {
         let draft = draft.clone();
@@ -2935,6 +2960,23 @@ pub(crate) mod tests {
         assert!(present(cx, window, "file-api-changes-tests/refund.rs"));
         assert!(!present(cx, window, "file-api-staged-tests/refund.rs"));
         assert_eq!(cx.update(|cx| draft.read(cx).value()), "Refund orders");
+    }
+
+    /// `057` FR-002: the agent's message keeps its subject and body lines.
+    #[gpui_kit::test]
+    fn a_filled_message_keeps_its_lines(cx: &mut TestAppContext) {
+        let repo = Arc::new(SampleRepository::new(&sample::REPOS[0]));
+        let (window, panel) = open_repo(cx, "api", repo);
+        let root = cx.update(|cx| panel.read(cx).repos[0].root.clone());
+        let message = "feat: refund orders\n\n- add the refund call\n- test it";
+        let p = panel.clone();
+        with(cx, window, move |window, cx| {
+            p.update(cx, |panel, cx| {
+                panel.fill_message(&root, message, window, cx)
+            })
+        });
+        let draft = draft(cx, &panel, 0);
+        assert_eq!(cx.update(|cx| draft.read(cx).value()), message);
     }
 
     #[gpui_kit::test]

@@ -156,6 +156,10 @@ pub const MESSAGE_TOOL_RADIUS: f32 = 4.;
 pub const THUMBNAIL_WIDTH: f32 = 64.;
 pub const THUMBNAIL_HEIGHT: f32 = 48.;
 pub const THUMBNAIL_RADIUS: f32 = 6.;
+/// The round "×" on a thumbnail's corner, `top: -6px; right: -6px`.
+pub const THUMBNAIL_REMOVE_SIZE: f32 = 16.;
+pub const THUMBNAIL_REMOVE_OFFSET: f32 = 6.;
+pub const THUMBNAIL_REMOVE_ICON: f32 = 11.;
 /// The blue bar on the left of a quote.
 pub const QUOTE_BAR_WIDTH: f32 = 3.;
 /// A skill token in the composer (`#c678dd` on 15% of itself).
@@ -469,7 +473,11 @@ pub const BADGE_INFO: u32 = PRIMARY_TINT;
 
 /// The composer starts at 2 rows and grows with its text up to the whole
 /// rows that fit in this share of the chat's height, then scrolls inside.
-pub const SELECTION_MENU_WIDTH: f32 = 140.;
+/// Selected text: `PRIMARY` at this opacity (`057` FR-005).
+pub const TEXT_SELECTION_OPACITY: f32 = 0.3;
+
+/// A button of the toolbar over a chat selection (`057` FR-006).
+pub const SELECTION_BUTTON_HEIGHT: f32 = 24.;
 /// The session row's right-click menu (`037`).
 pub const SESSION_MENU_WIDTH: f32 = 200.;
 pub const TOOLBAR_BUTTON: f32 = 24.;

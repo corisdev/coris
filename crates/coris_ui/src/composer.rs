@@ -513,6 +513,24 @@ pub fn attachments(
                 reason = why;
             }
             let (id, att) = (info.id.clone(), a.id);
+            let remove = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.agents
+                    .update(cx, |a, cx| a.remove_attachment(&id, att, cx));
+            });
+            // An image the agent cannot take stays a warning chip.
+            if let Some(thumb) = (state == AttachmentState::Ok)
+                .then(|| crate::widgets::thumbnail(eid("attachment-thumb", ix), a))
+                .flatten()
+            {
+                return thumb
+                    .child(
+                        crate::widgets::thumbnail_remove(eid("attachment-remove", ix))
+                            .on_click(remove)
+                            .test_support(),
+                    )
+                    .test_support()
+                    .into_any_element();
+            }
             crate::widgets::chip()
                 .id(eid("attachment", ix))
                 .aria_label(format!("{} {}", a.name, size_text(a.size)))
@@ -529,13 +547,11 @@ pub fn attachments(
                         .aria_label("Remove attachment")
                         .cursor_pointer()
                         .child(icon(IconName::X, theme::ICON_SIZE_SMALL, theme::MUTED))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.agents
-                                .update(cx, |a, cx| a.remove_attachment(&id, att, cx));
-                        }))
+                        .on_click(remove)
                         .test_support(),
                 )
                 .test_support()
+                .into_any_element()
         })
         .collect();
     Some(

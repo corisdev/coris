@@ -410,7 +410,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                 shell.open_file(path, window, cx);
                 let id = shell.active_doc().expect("the file opened");
                 shell.open_tab_menu(
-                    id,
+                    crate::CenterTab::File(id),
                     gpui_kit::point(gpui_kit::px(420.), gpui_kit::px(80.)),
                     cx,
                 );

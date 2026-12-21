@@ -351,6 +351,29 @@ impl Editors {
             .map_or(0, |d| d.state.read(cx).cursor_position().line)
     }
 
+    /// One-based first and last line of the selection, or the cursor's
+    /// line twice. A selection ending at the start of a line leaves that
+    /// line out, as VS Code does.
+    pub fn selected_lines(&self, id: DocId, cx: &gpui_kit::App) -> (usize, usize) {
+        let Some(doc) = self.doc(id) else {
+            return (1, 1);
+        };
+        let state = doc.state.read(cx);
+        let range = state.selected_range();
+        if range.is_empty() {
+            let line = state.cursor_position().line as usize + 1;
+            return (line, line);
+        }
+        let text = state.value();
+        let line_at = |offset: usize| text[..offset.min(text.len())].matches('\n').count() + 1;
+        let first = line_at(range.start);
+        let mut last = line_at(range.end);
+        if last > first && text[..range.end.min(text.len())].ends_with('\n') {
+            last -= 1;
+        }
+        (first, last)
+    }
+
     /// The tab whose file is `path`, if open.
     pub fn find(&self, path: &Path) -> Option<DocId> {
         let key = canonical(path);
@@ -1545,15 +1568,12 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                             .flex()
                             .when(view.blame.blame.is_some(), |row| {
                                 let state = view.state.clone();
-                                row.on_mouse_move(cx.listener(
+                                row.capture_any_mouse_down(
+                                    cx.listener(|this, _, _, cx| this.blame_press(cx)),
+                                )
+                                .on_mouse_move(cx.listener(
                                     move |this, event: &gpui_kit::MouseMoveEvent, window, cx| {
-                                        this.blame_hover_code(
-                                            id,
-                                            &state,
-                                            event.position,
-                                            window,
-                                            cx,
-                                        )
+                                        this.blame_hover_code(id, &state, event, window, cx)
                                     },
                                 ))
                             })
@@ -1576,6 +1596,21 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                     .on_action(|_: &gpui_kit::base::input::Enter, _, _| {})
                                     .child(
                                         Editor::new(&view.state)
+                                            .context_menu({
+                                                let state = view.state.clone();
+                                                move |menu, _, cx| {
+                                                    let can =
+                                                        state.read(cx).context_menu_capabilities();
+                                                    gpui_kit::component::input::default_context_menu(
+                                                        menu, can,
+                                                    )
+                                                    .separator()
+                                                    .menu(
+                                                        crate::tab_menu::COPY_REMOTE_URL,
+                                                        Box::new(crate::editing::CopyRemoteUrl),
+                                                    )
+                                                }
+                                            })
                                             .readonly(view.read_only)
                                             .h(relative(1.))
                                             .text_size(size(view.font_size)),

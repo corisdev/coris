@@ -21,7 +21,8 @@ actions!(
         CloseTab,
         ToggleWordWrap,
         ToggleMarkdownPreview,
-        ToggleFileBlame
+        ToggleFileBlame,
+        CopyRemoteUrl
     ]
 );
 

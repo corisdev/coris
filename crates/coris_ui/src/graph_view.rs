@@ -108,6 +108,8 @@ struct ListRow {
     name: String,
     text: String,
     when: String,
+    /// The list stays open after the click (branch ticks).
+    keep_open: bool,
     pick: ListPick,
 }
 
@@ -173,8 +175,8 @@ fn list_spec(menu: GraphMenu) -> ListSpec {
         GraphMenu::Filter => ListSpec {
             title: "BRANCHES",
             placeholder: "Filter branches",
-            hint: "\u{201c}Show All\u{201d} draws every local branch, and remote ones while \
-                   \u{201c}Show Remote Branches\u{201d} is on.",
+            hint: "Tick the branches to draw. \u{201c}Show All\u{201d} draws every local \
+                   branch, and remote ones while \u{201c}Show Remote Branches\u{201d} is on.",
             width: theme::GRAPH_LIST_WIDTH,
         },
         GraphMenu::Stashes => ListSpec {
@@ -349,6 +351,14 @@ impl Graph {
         self.filter = filter;
         self.initial = initial;
         self.close_menu(cx);
+        self.reload(cx);
+    }
+
+    /// Draws `filter`'s branches, or every branch when empty, and keeps
+    /// the open list: a tick in the Branches list (`057` FR-001).
+    pub fn set_filter(&mut self, filter: Vec<String>, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.initial = None;
         self.reload(cx);
     }
 
@@ -2583,6 +2593,7 @@ impl Shell {
                         name: block.name.clone(),
                         text: head,
                         when: String::new(),
+                        keep_open: false,
                         pick: Rc::new(move |this, _, cx| this.graph_open_repo(ix, None, cx)),
                     });
                 }
@@ -2596,6 +2607,7 @@ impl Shell {
                     name: "Show All".into(),
                     text: String::new(),
                     when: String::new(),
+                    keep_open: false,
                     pick: Rc::new(|this, _, cx| this.graph_set_filter(Vec::new(), cx)),
                 });
                 for branch in &graph.branches {
@@ -2617,8 +2629,16 @@ impl Shell {
                         name: branch.name.clone(),
                         text: text.into(),
                         when: age(branch.time),
+                        keep_open: true,
                         pick: Rc::new(move |this, _, cx| {
-                            this.graph_set_filter(vec![pick.clone()], cx)
+                            this.graph.update(cx, |graph, cx| {
+                                let mut next = graph.filter.clone();
+                                match next.iter().position(|name| *name == pick) {
+                                    Some(ix) => drop(next.remove(ix)),
+                                    None => next.push(pick.clone()),
+                                }
+                                graph.set_filter(next, cx)
+                            })
                         }),
                     });
                 }
@@ -2645,6 +2665,7 @@ impl Shell {
                         name: entry.name.clone(),
                         text: entry.detail.message.clone().unwrap_or_default(),
                         when: age(entry.detail.time),
+                        keep_open: false,
                         pick: Rc::new(move |this, window, cx| {
                             if let Some(id) = target.clone() {
                                 this.graph_reveal(id, name.clone(), window, cx)
@@ -2665,6 +2686,7 @@ impl Shell {
                         name: entry.name.clone(),
                         text: entry.detail.message.clone().unwrap_or_default(),
                         when: age(entry.detail.time),
+                        keep_open: false,
                         pick: Rc::new(move |this, window, cx| {
                             if let Some(id) = target.clone() {
                                 this.graph_reveal(id, name.clone(), window, cx)
@@ -2699,9 +2721,12 @@ impl Shell {
         (shown, total)
     }
 
-    /// Closes the open list, then runs what its row picks.
+    /// Closes the open list unless the row keeps it open, then runs what
+    /// its row picks.
     fn graph_pick(&mut self, row: &ListRow, window: &mut Window, cx: &mut Context<Self>) {
-        self.graph.update(cx, |graph, cx| graph.close_menu(cx));
+        if !row.keep_open {
+            self.graph.update(cx, |graph, cx| graph.close_menu(cx));
+        }
         (row.pick)(self, window, cx);
     }
 
@@ -2823,9 +2848,8 @@ impl Shell {
                 name,
                 text,
                 when,
-                pick,
+                ..
             } = row.clone();
-            let _ = pick;
             body = body.child(
                 div()
                     .id(ElementId::Name(id.into()))
@@ -4315,8 +4339,33 @@ mod tests {
         click(cx, o.window, "graph-filter-topic");
         let summaries: Vec<String> = rows(cx, &o).into_iter().map(|r| r.0).collect();
         assert_eq!(summaries, ["topic work", "base"]);
-        click(cx, o.window, "graph-filter");
+        // A tick keeps the list open; a second branch adds its history.
+        assert!(
+            present(cx, o.window, "graph-filter-main"),
+            "the list stays open"
+        );
+        click(cx, o.window, "graph-filter-main");
+        assert_eq!(rows(cx, &o).len(), 3);
+        assert_eq!(
+            o.shell
+                .read_with(cx, |s, cx| s.graph.read(cx).filter.clone()),
+            ["topic", "main"]
+        );
+        // Unticking both leaves every branch drawn.
+        click(cx, o.window, "graph-filter-topic");
+        let summaries: Vec<String> = rows(cx, &o).into_iter().map(|r| r.0).collect();
+        assert_eq!(summaries, ["second", "base"]);
+        click(cx, o.window, "graph-filter-main");
+        assert!(
+            o.shell
+                .read_with(cx, |s, cx| s.graph.read(cx).filter.is_empty())
+        );
+        click(cx, o.window, "graph-filter-topic");
         click(cx, o.window, "graph-filter-all");
+        assert!(
+            !present(cx, o.window, "graph-filter-all"),
+            "Show All closes the list"
+        );
         assert_eq!(rows(cx, &o).len(), 3);
     }
 

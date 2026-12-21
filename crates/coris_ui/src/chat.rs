@@ -335,7 +335,7 @@ fn file_tab(
         .on_mouse_down(
             gpui_kit::MouseButton::Right,
             cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
-                this.open_tab_menu(id, event.position, cx)
+                this.open_tab_menu(CenterTab::File(id), event.position, cx)
             }),
         )
         // A middle click closes the tab, as in an editor (`037`).
@@ -446,6 +446,12 @@ fn diff_tab(
         .on_mouse_down(
             gpui_kit::MouseButton::Middle,
             cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| this.close_diff(id, cx)),
+        )
+        .on_mouse_down(
+            gpui_kit::MouseButton::Right,
+            cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                this.open_tab_menu(CenterTab::Diff(id), event.position, cx)
+            }),
         )
         .flex()
         .flex_shrink_0()
@@ -2237,13 +2243,14 @@ fn entry_element(
             div()
                 .id(eid("entry", ix))
                 .group(group)
+                .on_mouse_down(gpui_kit::MouseButton::Left, selection_press(sid, shell))
                 .on_mouse_down(
                     gpui_kit::MouseButton::Right,
-                    selection_menu_on(sid, false, shell),
+                    selection_menu_on(sid, false, line_height, shell),
                 )
                 .on_mouse_up(
                     gpui_kit::MouseButton::Left,
-                    selection_menu_on_release(sid, false, shell),
+                    selection_menu_on_release(sid, false, line_height, shell),
                 )
                 .flex()
                 .flex_col()
@@ -2273,11 +2280,17 @@ fn entry_element(
                                 .test_support()
                         }))
                         .children(message.attachments.iter().enumerate().map(|(a, att)| {
-                            chip()
-                                .id(eid(&format!("sent-attachment-{ix}"), a))
-                                .mb(size(theme::SPACE_6))
-                                .child(att.name.clone())
-                                .test_support()
+                            crate::widgets::thumbnail(
+                                eid(&format!("sent-attachment-thumb-{ix}"), a),
+                                att,
+                            )
+                            .unwrap_or_else(|| {
+                                chip()
+                                    .id(eid(&format!("sent-attachment-{ix}"), a))
+                                    .child(att.name.clone())
+                            })
+                            .mb(size(theme::SPACE_6))
+                            .test_support()
                         }))
                         .child(user_text(ix, &message.text, item.expanded, shell, sid))
                         .test_support(),
@@ -2325,13 +2338,14 @@ fn entry_element(
             div()
                 .id(eid("entry", ix))
                 .group(group)
+                .on_mouse_down(gpui_kit::MouseButton::Left, selection_press(sid, shell))
                 .on_mouse_down(
                     gpui_kit::MouseButton::Right,
-                    selection_menu_on(sid, true, shell),
+                    selection_menu_on(sid, true, line_height, shell),
                 )
                 .on_mouse_up(
                     gpui_kit::MouseButton::Left,
-                    selection_menu_on_release(sid, true, shell),
+                    selection_menu_on_release(sid, true, line_height, shell),
                 )
                 .text_size(size(font))
                 .line_height(size(line_height))
@@ -2626,38 +2640,97 @@ fn cost_text(hundredths: u64, currency: &str) -> String {
     }
 }
 
-/// Right-click on a selection: its menu opens where the click was.
-fn selection_menu_on(
+/// A left press in the transcript: where a selection dragged from it
+/// starts.
+fn selection_press(
     sid: &SessionId,
-    quotable: bool,
     shell: &WeakEntity<Shell>,
 ) -> impl Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App) + 'static {
     let (sid, shell) = (sid.clone(), shell.clone());
-    move |event, window, cx| open_selection_menu(&sid, quotable, &shell, event.position, window, cx)
+    move |event, _, cx| {
+        shell
+            .update(cx, |this, cx| {
+                this.agents
+                    .update(cx, |a, _| a.press_selection(&sid, event.position))
+            })
+            .ok();
+    }
 }
 
-/// Releasing the button after selecting text opens the same menu, without
-/// a right-click. Deferred: the selection settles on this release.
+/// Right-click on a selection: its toolbar opens over the clicked line.
+fn selection_menu_on(
+    sid: &SessionId,
+    quotable: bool,
+    line_height: f32,
+    shell: &WeakEntity<Shell>,
+) -> impl Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App) + 'static {
+    let (sid, shell) = (sid.clone(), shell.clone());
+    move |event, window, cx| {
+        let at = event.position;
+        open_selection_menu(&sid, quotable, &shell, (at, at), line_height, window, cx)
+    }
+}
+
+/// Releasing the button after selecting text opens the same toolbar,
+/// without a right-click. Deferred: the selection settles on this release.
 fn selection_menu_on_release(
     sid: &SessionId,
     quotable: bool,
+    line_height: f32,
     shell: &WeakEntity<Shell>,
 ) -> impl Fn(&gpui_kit::MouseUpEvent, &mut Window, &mut App) + 'static {
     let (sid, shell) = (sid.clone(), shell.clone());
     move |event, window, cx| {
-        let (sid, shell, at) = (sid.clone(), shell.clone(), event.position);
+        let (sid, shell, end) = (sid.clone(), shell.clone(), event.position);
         window.defer(cx, move |window, cx| {
-            open_selection_menu(&sid, quotable, &shell, at, window, cx)
+            let start = shell
+                .upgrade()
+                .and_then(|s| s.read(cx).agents.read(cx).session(&sid)?.selection_press)
+                .unwrap_or(end);
+            open_selection_menu(
+                &sid,
+                quotable,
+                &shell,
+                (start, end),
+                line_height,
+                window,
+                cx,
+            )
         });
     }
 }
 
-/// Opens the selection menu at `at` when text is selected.
+/// Where the selection toolbar's bottom left goes for a selection dragged
+/// from `start` to `end`: at the first line's left end, a gap above its
+/// top. The pointer is taken to be half a line under the line's top.
+fn selection_toolbar_at(
+    (start, end): (
+        gpui_kit::Point<gpui_kit::Pixels>,
+        gpui_kit::Point<gpui_kit::Pixels>,
+    ),
+    line_height: f32,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let half = gpui_kit::px(line_height / 2.);
+    let first = if (start.y - end.y).abs() < half {
+        gpui_kit::point(start.x.min(end.x), start.y.min(end.y))
+    } else if start.y < end.y {
+        start
+    } else {
+        end
+    };
+    gpui_kit::point(first.x, first.y - half - size(theme::SPACE_4))
+}
+
+/// Opens the selection toolbar over the selection when text is selected.
 fn open_selection_menu(
     sid: &SessionId,
     quotable: bool,
     shell: &WeakEntity<Shell>,
-    at: gpui_kit::Point<gpui_kit::Pixels>,
+    ends: (
+        gpui_kit::Point<gpui_kit::Pixels>,
+        gpui_kit::Point<gpui_kit::Pixels>,
+    ),
+    line_height: f32,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -2665,6 +2738,7 @@ fn open_selection_menu(
     if text.trim().is_empty() {
         return;
     }
+    let at = selection_toolbar_at(ends, line_height);
     shell
         .update(cx, |this, cx| {
             this.agents.update(cx, |a, cx| {
@@ -2678,7 +2752,23 @@ fn open_selection_menu(
         .ok();
 }
 
-/// The menu over a selection, with a backdrop that closes it.
+/// A button of the selection toolbar.
+fn selection_button(id: &'static str, label: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .h(size(theme::SELECTION_BUTTON_HEIGHT))
+        .px(size(theme::SPACE_8))
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .rounded(size(theme::RADIUS_CHIP))
+        .cursor_pointer()
+        .hover(|this| this.bg(color(theme::SELECTED)))
+        .child(label)
+}
+
+/// The toolbar over a selection, in one row just above its first line
+/// (`057` FR-006), with a backdrop that closes it.
 fn selection_overlay(
     sid: &SessionId,
     menu: crate::agent_sessions::SelectionMenu,
@@ -2691,10 +2781,11 @@ fn selection_overlay(
     let mut frame = div()
         .id("selection-menu")
         .occlude()
-        .w(size(theme::SELECTION_MENU_WIDTH))
-        .py(size(theme::MENU_PADDING))
+        .p(size(theme::SPACE_2))
         .flex()
-        .flex_col()
+        .flex_row()
+        .items_center()
+        .gap(size(theme::SPACE_2))
         .bg(color(theme::ELEVATED))
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
@@ -2705,40 +2796,32 @@ fn selection_overlay(
     if menu.quotable && side_offered {
         let (sid, text) = (sid.clone(), menu.text.clone());
         frame = frame.child(
-            crate::graph_view::menu_item(
-                "selection-side-chat".into(),
-                "Ask in a Side Chat".into(),
-                false,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.agents
-                    .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
-                this.open_side_chat(&sid, Some(text.clone()), window, cx);
-            }))
-            .test_support(),
+            selection_button("selection-side-chat", "Ask in a Side Chat")
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.agents
+                        .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
+                    this.open_side_chat(&sid, Some(text.clone()), window, cx);
+                }))
+                .test_support(),
         );
     }
     // In a side chat, Quote goes to the session's draft (`029` US2.3).
     if menu.quotable && side {
         let (sid, text) = (sid.clone(), menu.text.clone());
         frame = frame.child(
-            crate::graph_view::menu_item(
-                "selection-insert".into(),
-                "Insert as quote".into(),
-                false,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.agents
-                    .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
-                this.insert_side_text(&sid, text.clone(), window, cx);
-            }))
-            .test_support(),
+            selection_button("selection-insert", "Insert as quote")
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.agents
+                        .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
+                    this.insert_side_text(&sid, text.clone(), window, cx);
+                }))
+                .test_support(),
         );
     }
     if menu.quotable && !side {
         let (sid, text) = (sid.clone(), menu.text.clone());
         frame = frame.child(
-            crate::graph_view::menu_item("selection-quote".into(), "Quote".into(), false)
+            selection_button("selection-quote", "Quote")
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.agents
                         .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
@@ -2748,7 +2831,7 @@ fn selection_overlay(
         );
     }
     frame = frame.child(
-        crate::graph_view::menu_item("selection-copy".into(), "Copy".into(), false)
+        selection_button("selection-copy", "Copy")
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
                 this.agents
@@ -2781,7 +2864,7 @@ fn selection_overlay(
         .child(deferred(
             gpui_kit::anchored()
                 .position(menu.at)
-                .anchor(gpui_kit::Anchor::TopLeft)
+                .anchor(gpui_kit::Anchor::BottomLeft)
                 .child(frame.test_support()),
         ))
         .into_any_element()
@@ -4154,6 +4237,21 @@ mod tests {
     use coris_agent::{Entry, SendState, TurnRecord};
 
     use super::{compact_tokens, is_last_reply, status_verb, tool_target, turn_time};
+
+    /// `057` FR-006: the toolbar sits above the selection's first line, at
+    /// its left end, whichever way the selection was dragged.
+    #[test]
+    fn the_selection_toolbar_goes_above_the_first_line() {
+        use gpui_kit::{point, px};
+        let at = |a: (f32, f32), b: (f32, f32)| {
+            super::selection_toolbar_at((point(px(a.0), px(a.1)), point(px(b.0), px(b.1))), 22.)
+        };
+        // One line, dragged right to left: its left end, 11 + 4 above.
+        assert_eq!(at((200., 100.), (40., 103.)), point(px(40.), px(85.)));
+        // Two lines, dragged upwards: the upper end.
+        assert_eq!(at((30., 144.), (90., 100.)), point(px(90.), px(85.)));
+        assert_eq!(at((90., 100.), (30., 144.)), point(px(90.), px(85.)));
+    }
 
     #[test]
     fn the_status_verb_changes_on_every_tool_call() {
