@@ -1337,10 +1337,10 @@ mod tests {
         assert!(!present(cx, o.window, &row("palette::TogglePalette")));
         click(cx, o.window, "keymap-filter-all");
         assert!(present(cx, o.window, &row("palette::TogglePalette")));
-        assert!(
-            label(cx, o.window, "keymap-footer")
-                .contains("1 changed from the base keymap · 2 conflicts.")
-        );
+        assert!(label(cx, o.window, "keymap-footer").contains(&format!(
+            "1 changed from the base keymap · {} conflicts.",
+            2 + BASE_CONFLICTS
+        )));
     }
 
     #[gpui_kit::test]
