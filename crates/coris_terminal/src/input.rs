@@ -60,7 +60,8 @@ fn tilde(n: u8, mods: Mods) -> Vec<u8> {
 }
 
 /// The bytes a key sends, or `None` when it sends nothing (Shift with Page Up,
-/// Page Down, Home or End scrolls the view instead).
+/// Page Down, Home or End scrolls the view instead, except on the alternate
+/// screen, which has no history: there the program gets them).
 ///
 /// With `option_as_meta` false, Alt does not change typed characters: the
 /// platform has already turned Option plus a key into the character it types.
@@ -103,7 +104,9 @@ pub fn encode_key(key: Key, mods: Mods, modes: &Modes, option_as_meta: bool) -> 
         Key::Down => csi('B', mods, modes.app_cursor),
         Key::Right => csi('C', mods, modes.app_cursor),
         Key::Left => csi('D', mods, modes.app_cursor),
-        Key::Home | Key::End | Key::PageUp | Key::PageDown if mods.shift && !mods.ctrl => {
+        Key::Home | Key::End | Key::PageUp | Key::PageDown
+            if mods.shift && !mods.ctrl && !modes.alt_screen =>
+        {
             return None;
         }
         Key::Home => csi('H', mods, modes.app_cursor),
@@ -343,6 +346,19 @@ mod tests {
         assert_eq!(enc(Key::PageDown, shift()), None);
         assert_eq!(enc(Key::Home, shift()), None);
         assert_eq!(enc(Key::End, shift()), None);
+        // A full-screen program has no history to scroll: it gets the keys.
+        let full = Modes {
+            alt_screen: true,
+            ..Modes::default()
+        };
+        assert_eq!(
+            encode_key(Key::PageUp, shift(), &full, true),
+            Some(b"\x1b[5;2~".to_vec())
+        );
+        assert_eq!(
+            encode_key(Key::End, shift(), &full, true),
+            Some(b"\x1b[1;2F".to_vec())
+        );
     }
 
     #[test]
