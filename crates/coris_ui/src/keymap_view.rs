@@ -1261,14 +1261,29 @@ mod tests {
         ));
         assert_eq!(label(cx, o.window, "keymap-filter-changed"), "Changed · 0");
         let n = CATALOGUE.len();
+        let conflicts = BASE_CONFLICTS;
         assert_eq!(
             label(cx, o.window, "keymap-footer"),
             format!(
-                "{n} actions · 0 changed from the base keymap · 0 conflicts. A conflict is two \
+                "{n} actions · 0 changed from the base keymap · {conflicts} conflicts. A conflict is two \
                  actions on the same keys in overlapping contexts; the more specific “When” wins."
             )
         );
+        if conflicts > 0 {
+            // VS Code's Ctrl Shift V on Linux: the terminal's Paste wins there.
+            for action in ["editor::ToggleMarkdownPreview", "terminal::Paste"] {
+                assert!(present(
+                    cx,
+                    o.window,
+                    &element_id("keymap-conflict", action)
+                ));
+            }
+        }
     }
+
+    /// Conflicts of the base keymap: on Linux Markdown preview and the
+    /// terminal's Paste share Ctrl Shift V, as in VS Code (`018` FR-024).
+    const BASE_CONFLICTS: usize = if cfg!(target_os = "macos") { 0 } else { 2 };
 
     #[gpui_kit::test]
     fn search_by_name_and_by_keys(cx: &mut TestAppContext) {
@@ -1306,7 +1321,7 @@ mod tests {
         assert_eq!(label(cx, o.window, "keymap-filter-changed"), "Changed · 1");
         assert_eq!(
             label(cx, o.window, "keymap-filter-conflicts"),
-            "Conflicts · 2"
+            format!("Conflicts · {}", 2 + BASE_CONFLICTS)
         );
         assert!(present(
             cx,
