@@ -182,7 +182,7 @@ nothing here was run on macOS, so what depends on it is listed in R14.
     as when a Coris is started from a Coris terminal. Agents also get
     `CORIS_AGENT=1`, so that their tabs open without the focus (US7.4).
 - **Rest**: a login file that sets `PATH` anew and no `coris` installed: not
-  found. On Debian and Ubuntu that is `/etc/profile`, for terminals only (agents
+  found. On Debian that is `/etc/profile`, for terminals only (agents
   have no login shell between). **The spec is corrected**: where the shell's own
   files replace `PATH`, the Install command is needed.
 - **Security**: the variables carry no secret and give no right: whoever can set
@@ -217,7 +217,7 @@ nothing here was run on macOS, so what depends on it is listed in R14.
   exist, so that "no such file" needs no running Coris.
 - **Rationale**: constitution VI; a dependency would replace a small function.
 
-## R14. Not verified here, to check first on a Mac
+## R14. Not verified here, to check first
 
 1. `cx.activate(true)` from another program's request on macOS 14 and later.
    If macOS refuses, the command runs `open -a <bundle>` after the answer: the
@@ -226,3 +226,5 @@ nothing here was run on macOS, so what depends on it is listed in R14.
    is noticeable.
 3. The `osascript` text: Cancel gives `-128`, and a non-administrator gets the
    system's own dialog for another account.
+4. On Debian (not a Mac): that `/etc/profile` replaces `PATH` (R10). Ubuntu
+   24.04 was tested and keeps it.
