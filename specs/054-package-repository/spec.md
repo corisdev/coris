@@ -6,6 +6,8 @@
 
 **Status**: Draft
 
+**Replaced**: the apt/dnf repository is withdrawn; Linux installs and updates through [`056-install-script`](../056-install-script/spec.md).
+
 **Input**: User description: apt/dnf repository on GitHub Pages so .deb/.rpm installs of Coris update through the package manager (apt upgrade / dnf upgrade). The release workflow, after the release is verified and published, builds a signed apt repository (apt-ftparchive, InRelease/Release.gpg) and a signed rpm repository (createrepo_c, repomd.xml.asc, packages signed or gpgcheck via repo metadata) from the release's .deb and .rpm and publishes them to GitHub Pages (orphan gh-pages branch force-pushed, keeping only the last few versions to stay under Pages' 1 GB limit). Stable and Preview (pre-release) channels as separate suites/repos. A new OpenPGP signing key kept as a repository secret (minisign cannot be used by apt/dnf); public key published on the Pages site; workflow fails without publishing when the secret is missing. README Linux install section: one-time commands to add the key and source for apt and dnf, then install/upgrade; the plain .deb/.rpm download stays. In the app: a package install stays announce-only (045/046), and the announce banner/hint may name the upgrade command. Cost: $0 on GitHub Pages (public repo). Builds on 045-auto-update and 046-linux-packages, which deferred the repository to a later spec. Out of scope: PPA/COPR, arm64, signing the .deb/.rpm files themselves beyond what the repository needs.
 
 **Design reference**: none. No new screen; at most the text of the existing announce banner and Updates hint of `045` changes (FR-010).
