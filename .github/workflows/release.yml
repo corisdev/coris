@@ -128,8 +128,12 @@ jobs:
         if: always() && runner.os == 'macOS'
         run: |
           if [ -n "${CORIS_KEYCHAIN:-}" ]; then security delete-keychain "$CORIS_KEYCHAIN" || true; fi
+      # The packages carry the repository key and the .rpm is signed with it
+      # (054 research R4); a missing key fails here, before any release.
       - name: Package (Linux)
         if: runner.os == 'Linux'
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
         run: |
           name="coris-$VERSION-linux-x86_64"
           mkdir -p "dist/$name"
@@ -233,8 +237,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Starts the package repository workflow (054 research R2).
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - run: gh release edit "$TAG" --draft=false
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      # The repository lists the published releases, so it is built after
+      # publishing; if this step fails, the release stays published.
+      - run: gh workflow run package-repository.yml --ref main

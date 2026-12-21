@@ -71,10 +71,34 @@ sudo apt install ./coris-<version>-linux-x86_64.deb
 sudo dnf install ./coris-<version>-linux-x86_64.rpm
 ```
 
-A package does not update itself: Coris tells you when a new version is out,
-and you install the newer file the same way. If you copied the launcher files
-of the tarball into `~/.local` before, remove them so the menu shows the
-package's entry.
+The package also adds the Coris package repository, so later versions come
+with your system's updates (`sudo apt upgrade`, `sudo dnf upgrade` or the
+Software app). A pre-release package follows the Preview channel, a final
+release the Stable one. To stop these updates, delete
+`/etc/apt/sources.list.d/coris.sources` or `/etc/yum.repos.d/coris.repo`; an
+upgrade does not bring it back. If you copied the launcher files of the
+tarball into `~/.local` before, remove them so the menu shows the package's
+entry.
+
+To add the repository without downloading a file first (Preview shown; use
+`stable` once 0.1.0 is out):
+
+```sh
+# Debian, Ubuntu
+curl -fsSL https://corisdev.github.io/coris/coris-archive-keyring.asc \
+  | sudo tee /usr/share/keyrings/coris-archive-keyring.asc >/dev/null
+printf 'Types: deb\nURIs: https://corisdev.github.io/coris/apt\nSuites: preview\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/coris-archive-keyring.asc\n' \
+  | sudo tee /etc/apt/sources.list.d/coris.sources >/dev/null
+sudo apt update && sudo apt install coris
+
+# Fedora
+sudo curl -fsSLo /etc/pki/rpm-gpg/RPM-GPG-KEY-coris https://corisdev.github.io/coris/coris-archive-keyring.asc
+sudo curl -fsSLo /etc/yum.repos.d/coris.repo https://corisdev.github.io/coris/rpm/coris-preview.repo
+sudo dnf install coris
+```
+
+The repository is signed with the key in
+[`assets/linux/coris-archive-keyring.asc`](assets/linux/coris-archive-keyring.asc).
 
 Or download `coris-<version>-linux-x86_64.AppImage`, make it executable and
 run it; it updates itself and does not need `libfuse2`:
