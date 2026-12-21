@@ -118,7 +118,7 @@ mod tests {
 
     use super::*;
 
-    const ASSET: &str = "coris-1.1.0-linux-x86_64.AppImage";
+    const ASSET: &str = "coris-1.1.0-linux-x86_64.tar.gz";
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -199,13 +199,13 @@ mod tests {
             "1.1.0",
             read("SHA256SUMS-1.1.0.txt").as_bytes(),
             &read("SHA256SUMS-1.1.0.txt.minisig"),
-            "coris-1.1.0-linux-riscv64.AppImage",
+            "coris-1.1.0-linux-riscv64.tar.gz",
             &fixture(ASSET),
         )
         .unwrap_err();
         assert_eq!(
             err,
-            VerifyError::NotListed("coris-1.1.0-linux-riscv64.AppImage".into())
+            VerifyError::NotListed("coris-1.1.0-linux-riscv64.tar.gz".into())
         );
         assert!(!err.retry());
     }
@@ -261,7 +261,7 @@ mod tests {
         let err = check(
             &read("SHA256SUMS-1.1.0.txt"),
             &read("SHA256SUMS-1.1.0.txt.minisig"),
-            Path::new("/nowhere/coris.AppImage"),
+            Path::new("/nowhere/coris.tar.gz"),
         )
         .unwrap_err();
         assert!(matches!(err, VerifyError::Io(_)));

@@ -124,30 +124,40 @@ jobs:
             echo "::error::Coris.app is not signed with the Coris certificate"
             exit 1
           fi
+      # install.sh puts this zip in /Applications on the runner (056 FR-011).
+      - name: Check the install script (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          check=$(mktemp -d)
+          cp dist/coris-"$VERSION"-macos-*.zip "$check/"
+          (cd "$check" && shasum -a 256 -- *.zip > SHA256SUMS.txt)
+          CORIS_BUNDLE=$(ls "$check"/*.zip) sh assets/site/install.sh
+          [ "$(/Applications/Coris.app/Contents/MacOS/coris --version)" = "coris $VERSION" ]
+          [ "$(readlink ~/.local/bin/coris)" = /Applications/Coris.app/Contents/MacOS/coris ]
       - name: Remove the signing keychain (macOS)
         if: always() && runner.os == 'macOS'
         run: |
           if [ -n "${CORIS_KEYCHAIN:-}" ]; then security delete-keychain "$CORIS_KEYCHAIN" || true; fi
-      # The packages carry the repository key and the .rpm is signed with it
-      # (054 research R4); a missing key fails here, before any release.
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        env:
-          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
         run: |
-          name="coris-$VERSION-linux-x86_64"
-          mkdir -p "dist/$name"
-          cp target/${{ matrix.target }}/release/coris LICENSE README.md "dist/$name/"
-          cp assets/linux/dev.coris.Coris.desktop "dist/$name/"
-          cp assets/brand/coris-app-icon.svg "dist/$name/dev.coris.Coris.svg"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          rm -rf "dist/$name"
-          scripts/package-appimage.sh ${{ matrix.target }} "$VERSION" dist
-          scripts/package-linux.sh ${{ matrix.target }} "$VERSION" dist
-      # Installs, runs and removes the .deb and .rpm in clean containers (046).
-      - name: Check the Linux packages
+          # One coris.app folder, as install.sh and the updater expect
+          # (056 contracts/release-assets.md).
+          app="dist/linux/coris.app"
+          install -Dm755 target/${{ matrix.target }}/release/coris "$app/bin/coris"
+          install -Dm644 assets/linux/dev.coris.Coris.desktop "$app/share/applications/dev.coris.Coris.desktop"
+          install -Dm644 assets/brand/coris-app-icon.svg "$app/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg"
+          install -m644 LICENSE README.md "$app/"
+          tar -C dist/linux -czf "dist/coris-$VERSION-linux-x86_64.tar.gz" coris.app
+          rm -rf dist/linux
+      # Installs the tarball with install.sh in clean containers (056 FR-011).
+      - name: Check the install script (Linux)
         if: runner.os == 'Linux'
-        run: scripts/check-linux-packages.sh "$VERSION" dist
+        run: |
+          check=$(mktemp -d)
+          cp "dist/coris-$VERSION-linux-x86_64.tar.gz" "$check/"
+          (cd "$check" && sha256sum -- *.tar.gz > SHA256SUMS.txt)
+          scripts/check-install.sh "$VERSION" "$check"
       - uses: actions/upload-artifact@v4
         with:
           name: coris-${{ matrix.target }}
@@ -237,13 +247,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      # Starts the package repository workflow (054 research R2).
+      # Starts the Pages workflow (056 research R1).
       actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - run: gh release edit "$TAG" --draft=false
-      # The repository lists the published releases, so it is built after
-      # publishing; if this step fails, the release stays published.
-      - run: gh workflow run package-repository.yml --ref main
+      # The site serves install.sh as of main; it is deployed after
+      # publishing so the live script never runs ahead of the release. If
+      # this step fails, the release stays published.
+      - run: gh workflow run pages.yml --ref main

@@ -187,15 +187,15 @@ mod tests {
         Offer {
             version: version.into(),
             page_url: format!("https://example.test/v{version}"),
-            asset: asset("coris.AppImage"),
+            asset: asset("coris.tar.gz"),
             sums: asset("SHA256SUMS.txt"),
             signature: asset("SHA256SUMS.txt.minisig"),
         }
     }
 
     fn image() -> InstallKind {
-        InstallKind::AppImage {
-            path: PathBuf::from("/a/Coris.AppImage"),
+        InstallKind::LinuxApp {
+            folder: PathBuf::from("/a/coris.app"),
         }
     }
 
@@ -301,7 +301,7 @@ mod tests {
             }
         );
         // Announce-only: a link.
-        let told = InstallKind::Announce(AnnounceReason::SystemPackage);
+        let told = InstallKind::Announce(AnnounceReason::PackageManaged);
         let cx = CheckContext {
             kind: &told,
             manual: false,

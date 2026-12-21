@@ -8,12 +8,14 @@ publish.workspace = true
 
 [dependencies]
 coris_settings.workspace = true
+flate2.workspace = true
 minisign-verify.workspace = true
 rusqlite.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tar.workspace = true
 thiserror.workspace = true
 
 [lints]

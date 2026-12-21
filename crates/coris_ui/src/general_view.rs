@@ -2335,7 +2335,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             UpdateModel::global(cx).unwrap().update(cx, |m, _| {
                 m.kind = coris_workspace::updates::InstallKind::Announce(
-                    coris_workspace::updates::AnnounceReason::SystemPackage,
+                    coris_workspace::updates::AnnounceReason::PackageManaged,
                 )
             })
         });

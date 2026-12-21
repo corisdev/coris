@@ -32,7 +32,7 @@ pub enum ApplyMode {
 pub struct Pending {
     pub version: String,
     pub mode: ApplyMode,
-    /// `mac-app` or `appimage`.
+    /// `mac-app` or `linux-app`.
     pub kind: String,
     pub target: PathBuf,
     pub staged: PathBuf,
@@ -147,14 +147,33 @@ fn stage(
                 .ok_or_else(|| ApplyError("the update names no executable".into()))?;
             Ok((staged, bundle.join("Contents/MacOS").join(exe)))
         }
-        InstallKind::AppImage { path } => {
-            let name = path
-                .file_name()
-                .ok_or_else(|| ApplyError(format!("{} has no name", path.display())))?;
-            let staged = staging.join(name);
-            std::fs::copy(&files.asset, &staged).map_err(io)?;
-            make_executable(&staged).map_err(io)?;
-            Ok((staged, path.clone()))
+        InstallKind::LinuxApp { folder } => {
+            let file = std::fs::File::open(&files.asset).map_err(io)?;
+            tar::Archive::new(flate2::read::GzDecoder::new(file))
+                .unpack(staging)
+                .map_err(|e| ApplyError(format!("the update could not be unpacked: {e}")))?;
+            let names: Vec<_> = std::fs::read_dir(staging)
+                .map_err(io)?
+                .filter_map(|entry| Some(entry.ok()?.file_name()))
+                .collect();
+            if names != ["coris.app"] {
+                return Err(ApplyError("the update is not one coris.app folder".into()));
+            }
+            let staged = staging.join("coris.app");
+            let program = staged.join("bin").join("coris");
+            if !is_executable(&program) {
+                return Err(ApplyError("the update has no bin/coris".into()));
+            }
+            let reported = reported_version(&program, WATCH)
+                .map_err(|e| ApplyError(format!("the update did not start: {e}")))?;
+            if reported != format!("coris {}", info.version) {
+                return Err(ApplyError(format!(
+                    "the update is version {}, not {}",
+                    reported.strip_prefix("coris ").unwrap_or(&reported),
+                    info.version
+                )));
+            }
+            Ok((staged, folder.join("bin").join("coris")))
         }
         InstallKind::Announce(_) => Err(ApplyError("this install does not update itself".into())),
     }
@@ -212,6 +231,17 @@ fn make_executable(path: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn make_executable(_: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// `update-result.json`: what the helper did, read once by the next start.
@@ -324,39 +354,48 @@ fn check_new(pending: &Pending, watch: Duration) -> Result<(), String> {
             Ok(())
         }
         ApplyMode::Quit => {
-            let mut child = Command::new(&pending.launch)
-                .arg("--version")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("the new version did not start: {e}"))?;
-            let end = Instant::now() + watch;
-            let status = loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break status,
-                    Ok(None) if Instant::now() < end => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Ok(None) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err("the new version did not answer".into());
-                    }
-                    Err(e) => return Err(e.to_string()),
-                }
-            };
-            let mut out = String::new();
-            if let Some(mut stdout) = child.stdout.take() {
-                let _ = stdout.read_to_string(&mut out);
-            }
-            let expected = format!("coris {}", pending.version);
-            if status.success() && out.trim() == expected {
+            let out = reported_version(&pending.launch, watch)?;
+            if out == format!("coris {}", pending.version) {
                 Ok(())
             } else {
-                Err(format!("the new version reported \"{}\"", out.trim()))
+                Err(format!("the new version reported \"{out}\""))
             }
         }
+    }
+}
+
+/// What `exe --version` prints, trimmed, within `wait`.
+fn reported_version(exe: &Path, wait: Duration) -> Result<String, String> {
+    let mut child = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("the new version did not start: {e}"))?;
+    let end = Instant::now() + wait;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("the new version did not answer".into());
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    if status.success() {
+        Ok(out.trim().to_owned())
+    } else {
+        Err(format!("the new version reported \"{}\"", out.trim()))
     }
 }
 
@@ -518,16 +557,55 @@ mod tests {
             .count()
     }
 
+    /// A release tarball at `<root>/<name>` holding `entries` (path, body;
+    /// a body starting with `#!` is executable).
+    fn tarball(root: &Path, name: &str, entries: &[(&str, &str)]) -> PathBuf {
+        let path = root.join(name);
+        let gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(&path).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut tar = tar::Builder::new(gz);
+        for (entry, body) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(if body.starts_with("#!") { 0o755 } else { 0o644 });
+            header.set_cksum();
+            tar.append_data(&mut header, entry, body.as_bytes())
+                .unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        path
+    }
+
+    fn release(root: &Path, reported: &str) -> PathBuf {
+        tarball(
+            root,
+            "coris-1.1.0-linux-x86_64.tar.gz",
+            &[
+                (
+                    "coris.app/bin/coris",
+                    &format!("#!/bin/sh\necho 'coris {reported}'\n"),
+                ),
+                ("coris.app/LICENSE", "license"),
+            ],
+        )
+    }
+
+    fn linux_app(apps: &Path) -> InstallKind {
+        let folder = apps.join("coris.app");
+        std::fs::create_dir_all(folder.join("bin")).unwrap();
+        std::fs::write(folder.join("bin/coris"), b"old").unwrap();
+        InstallKind::LinuxApp { folder }
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn an_appimage_is_staged_next_to_the_old_one() {
+    fn a_linux_app_is_unpacked_next_to_the_old_one() {
         let (root, data, apps, exe) = setup();
-        let kind = InstallKind::AppImage {
-            path: apps.join("Coris.AppImage"),
-        };
-        std::fs::write(apps.join("Coris.AppImage"), b"old").unwrap();
-        let asset = root.path().join("coris-1.1.0-linux-x86_64.AppImage");
-        std::fs::write(&asset, b"new").unwrap();
-        let info = ready(&kind, "coris-1.1.0-linux-x86_64.AppImage");
+        let kind = linux_app(&apps);
+        let asset = release(root.path(), "1.1.0");
+        let info = ready(&kind, "coris-1.1.0-linux-x86_64.tar.gz");
         let path = prepare(
             &data,
             &kind,
@@ -540,39 +618,81 @@ mod tests {
 
         let pending: Pending = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(pending.mode, ApplyMode::Quit);
-        assert_eq!(pending.kind, "appimage");
-        assert_eq!(pending.target, apps.join("Coris.AppImage"));
-        assert_eq!(pending.launch, pending.target);
-        assert_eq!(pending.previous, apps.join("Coris.AppImage.previous"));
+        assert_eq!(pending.kind, "linux-app");
+        assert_eq!(pending.target, apps.join("coris.app"));
+        assert_eq!(pending.launch, apps.join("coris.app/bin/coris"));
+        assert_eq!(pending.previous, apps.join("coris.app.previous"));
         assert_eq!(pending.result, data.result());
+        assert_eq!(pending.staged.file_name().unwrap(), "coris.app");
         assert_eq!(pending.staged.parent().unwrap().parent().unwrap(), apps);
-        assert_eq!(std::fs::read(&pending.staged).unwrap(), b"new");
-        assert_eq!(std::fs::read(apps.join("Coris.AppImage")).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(pending.staged.join("LICENSE")).unwrap(),
+            b"license"
+        );
+        assert!(is_executable(&pending.staged.join("bin/coris")));
+        assert_eq!(
+            std::fs::read(apps.join("coris.app/bin/coris")).unwrap(),
+            b"old"
+        );
         assert_eq!(std::fs::read(data.helper()).unwrap(), b"helper binary");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&pending.staged), 0o755);
-            assert_eq!(mode(&data.helper()), 0o755);
-        }
+        assert!(is_executable(&data.helper()));
         let json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(json["mode"], "quit");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_linux_update_that_is_not_one_coris_app_is_refused() {
+        let script = "#!/bin/sh\necho 'coris 1.1.0'\n";
+        let cases: [(&str, Vec<(&str, &str)>); 5] = [
+            (
+                "two top entries",
+                vec![("coris.app/bin/coris", script), ("other/x", "x")],
+            ),
+            ("another top folder", vec![("coris/bin/coris", script)]),
+            ("no bin/coris", vec![("coris.app/LICENSE", "license")]),
+            ("not executable", vec![("coris.app/bin/coris", "echo")]),
+            (
+                "another version",
+                vec![("coris.app/bin/coris", "#!/bin/sh\necho 'coris 1.0.9'\n")],
+            ),
+        ];
+        for (case, entries) in cases {
+            let (root, data, apps, exe) = setup();
+            let kind = linux_app(&apps);
+            let asset = tarball(root.path(), "coris-1.1.0-linux-x86_64.tar.gz", &entries);
+            let info = ready(&kind, "coris-1.1.0-linux-x86_64.tar.gz");
+            let err = prepare(
+                &data,
+                &kind,
+                &info,
+                &files(root.path(), &asset),
+                ApplyMode::Restart,
+                &exe,
+            )
+            .unwrap_err();
+            if case == "another version" {
+                assert!(err.0.contains("1.0.9"), "{err}");
+            }
+            assert_eq!(staging_folders(&apps), 0, "{case}");
+            assert!(!data.pending().exists(), "{case}");
+            assert_eq!(
+                std::fs::read(apps.join("coris.app/bin/coris")).unwrap(),
+                b"old"
+            );
+        }
+    }
+
     #[test]
     fn another_installs_update_is_not_staged() {
         let (root, data, apps, exe) = setup();
-        let kind = InstallKind::AppImage {
-            path: apps.join("Coris.AppImage"),
+        let kind = linux_app(&apps);
+        let other = InstallKind::LinuxApp {
+            folder: root.path().join("coris.app"),
         };
-        let other = InstallKind::AppImage {
-            path: root.path().join("Coris.AppImage"),
-        };
-        let asset = root.path().join("a.AppImage");
-        std::fs::write(&asset, b"new").unwrap();
-        let info = ready(&other, "a.AppImage");
+        let asset = release(root.path(), "1.1.0");
+        let info = ready(&other, "coris-1.1.0-linux-x86_64.tar.gz");
         let files = files(root.path(), &asset);
         assert!(prepare(&data, &kind, &info, &files, ApplyMode::Restart, &exe).is_err());
         let announce = InstallKind::Announce(super::super::AnnounceReason::Other);
@@ -584,11 +704,9 @@ mod tests {
     #[test]
     fn a_failed_stage_leaves_nothing() {
         let (root, data, apps, exe) = setup();
-        let kind = InstallKind::AppImage {
-            path: apps.join("Coris.AppImage"),
-        };
-        let info = ready(&kind, "missing.AppImage");
-        let files = files(root.path(), &root.path().join("missing.AppImage"));
+        let kind = linux_app(&apps);
+        let info = ready(&kind, "missing.tar.gz");
+        let files = files(root.path(), &root.path().join("missing.tar.gz"));
         assert!(prepare(&data, &kind, &info, &files, ApplyMode::Restart, &exe).is_err());
         assert_eq!(staging_folders(&apps), 0);
         assert!(!data.pending().exists());
@@ -709,21 +827,26 @@ mod tests {
             std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
             make_executable(path).unwrap();
         };
-        let target = apps.join("Coris.AppImage");
+        // The target is a coris.app folder, as on Linux; a macOS bundle
+        // is a folder too.
+        let target = apps.join("coris.app");
+        let staged = staging.join("coris.app");
+        std::fs::create_dir_all(target.join("bin")).unwrap();
+        std::fs::create_dir_all(staged.join("bin")).unwrap();
         let log_line = |who: &str| format!("echo \"{who} $1\" >> '{}'", log.display());
-        script(&target, &log_line("old"));
+        script(&target.join("bin/coris"), &log_line("old"));
         script(
-            &staging.join("Coris.AppImage"),
+            &staged.join("bin/coris"),
             &format!("{}\n{new_body}", log_line("new")),
         );
         let pending = Pending {
             version: "1.1.0".into(),
             mode,
-            kind: "appimage".into(),
+            kind: "linux-app".into(),
             target: target.clone(),
-            staged: staging.join("Coris.AppImage"),
-            previous: apps.join("Coris.AppImage.previous"),
-            launch: target,
+            staged,
+            previous: apps.join("coris.app.previous"),
+            launch: target.join("bin/coris"),
             result: dir.result(),
         };
         std::fs::write(dir.pending(), serde_json::to_vec(&pending).unwrap()).unwrap();
@@ -745,7 +868,7 @@ mod tests {
             assert!(!self.dir.lock().exists());
             assert!(!self.dir.helper().exists(), "the helper removes its copy");
             assert!(!self.pending.previous.exists());
-            assert!(!self.apps.join("Coris.AppImage.failed").exists());
+            assert!(!self.apps.join("coris.app.failed").exists());
         }
 
         fn result(&self) -> UpdateResult {
@@ -754,7 +877,7 @@ mod tests {
 
         /// Whether the target is the new version.
         fn replaced(&self) -> bool {
-            std::fs::read_to_string(&self.pending.target)
+            std::fs::read_to_string(self.pending.target.join("bin/coris"))
                 .unwrap()
                 .contains("new")
         }
@@ -821,7 +944,7 @@ mod tests {
     #[test]
     fn a_half_done_swap_is_undone_and_the_old_app_starts() {
         let world = swap_world(ApplyMode::Restart, "");
-        std::fs::remove_file(&world.pending.staged).unwrap();
+        std::fs::remove_dir_all(&world.pending.staged).unwrap();
         world.run();
         assert!(world.pending.target.exists() && !world.replaced());
         let result = world.result();

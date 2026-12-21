@@ -22,8 +22,7 @@ pub use fetch::{
     github_json, part_file, progress, release_list,
 };
 pub use install::{
-    AnnounceReason, InstallKind, InstallProbe, Os, PACKAGE_MARKER, UpdateCommand, classify,
-    is_source_build,
+    AnnounceReason, InstallKind, InstallProbe, Os, PACKAGE_MARKER, classify, is_source_build,
 };
 pub use offer::{AssetRef, CheckContext, DISMISS_MS, Offer, UpdateRecord, UpdateState};
 pub use verify::{PUBLIC_KEY, Verified, VerifyError, sha256_file, verify};
@@ -318,16 +317,16 @@ mod tests {
     #[test]
     fn the_offer_carries_this_installs_asset_and_the_signed_list() {
         let arch = std::env::consts::ARCH;
-        let image = InstallKind::AppImage {
-            path: PathBuf::from("/a/Coris.AppImage"),
+        let image = InstallKind::LinuxApp {
+            folder: PathBuf::from("/a/coris.app"),
         };
-        let mine = format!("coris-1.1.0-linux-{arch}.AppImage");
+        let mine = format!("coris-1.1.0-linux-{arch}.tar.gz");
         let json = list(&[with_assets(
             "v1.1.0",
             false,
             &[
                 &mine,
-                "coris-1.1.0-linux-x86_64.tar.gz",
+                "coris-1.1.0-macos-aarch64.zip",
                 "SHA256SUMS.txt",
                 "SHA256SUMS.txt.minisig",
             ],
@@ -349,11 +348,11 @@ mod tests {
 
     #[test]
     fn a_release_without_its_signature_or_this_arch_is_announce_only() {
-        let image = InstallKind::AppImage {
-            path: PathBuf::from("/a/Coris.AppImage"),
+        let image = InstallKind::LinuxApp {
+            folder: PathBuf::from("/a/coris.app"),
         };
         let arch = std::env::consts::ARCH;
-        let mine = format!("coris-1.1.0-linux-{arch}.AppImage");
+        let mine = format!("coris-1.1.0-linux-{arch}.tar.gz");
         let unsigned = list(&[with_assets("v1.1.0", false, &[&mine, "SHA256SUMS.txt"])]);
         let offer = super::newest(&unsigned, "1.0.0", UpdateChannel::Stable, &image)
             .unwrap()
@@ -364,7 +363,7 @@ mod tests {
             "v1.1.0",
             false,
             &[
-                "coris-1.1.0-linux-sparc.AppImage",
+                "coris-1.1.0-linux-sparc.tar.gz",
                 "SHA256SUMS.txt",
                 "SHA256SUMS.txt.minisig",
             ],
@@ -383,7 +382,7 @@ mod tests {
         let update = UpdateDir::new(dir);
         let ready = update.ready();
         std::fs::create_dir_all(&ready).unwrap();
-        let asset = "coris-1.1.0-linux-x86_64.AppImage";
+        let asset = "coris-1.1.0-linux-x86_64.tar.gz";
         std::fs::copy(fixtures.join(asset), ready.join(asset)).unwrap();
         std::fs::copy(
             fixtures.join("SHA256SUMS-1.1.0.txt"),
@@ -416,15 +415,15 @@ mod tests {
     }
 
     fn image(path: &str) -> InstallKind {
-        InstallKind::AppImage {
-            path: PathBuf::from(path),
+        InstallKind::LinuxApp {
+            folder: PathBuf::from(path),
         }
     }
 
     #[test]
     fn a_kept_update_is_offered_again_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let kind = image("/a/Coris.AppImage");
+        let kind = image("/a/coris.app");
         let update = kept(dir.path(), &kind, "1.1.0");
         let info =
             kept_update(&update, &kind, "1.0.0", UpdateChannel::Stable, &test_key()).unwrap();
@@ -435,10 +434,10 @@ mod tests {
     #[test]
     fn a_kept_update_that_no_longer_verifies_is_deleted() {
         let dir = tempfile::tempdir().unwrap();
-        let kind = image("/a/Coris.AppImage");
+        let kind = image("/a/coris.app");
         let update = kept(dir.path(), &kind, "1.1.0");
         std::fs::write(
-            update.ready().join("coris-1.1.0-linux-x86_64.AppImage"),
+            update.ready().join("coris-1.1.0-linux-x86_64.tar.gz"),
             b"changed",
         )
         .unwrap();
@@ -459,7 +458,7 @@ mod tests {
     #[test]
     fn a_kept_update_that_is_not_newer_is_deleted() {
         let dir = tempfile::tempdir().unwrap();
-        let kind = image("/a/Coris.AppImage");
+        let kind = image("/a/coris.app");
         let update = kept(dir.path(), &kind, "1.1.0");
         assert_eq!(
             kept_update(&update, &kind, "1.1.0", UpdateChannel::Stable, &test_key()),
@@ -471,14 +470,14 @@ mod tests {
     #[test]
     fn another_installs_ready_update_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let owner = image("/a/Coris.AppImage");
+        let owner = image("/a/coris.app");
         let update = kept(dir.path(), &owner, "1.1.0");
         for other in [
-            image("/b/Coris.AppImage"),
+            image("/b/coris.app"),
             InstallKind::MacApp {
-                bundle: PathBuf::from("/a/Coris.AppImage"),
+                bundle: PathBuf::from("/a/coris.app"),
             },
-            InstallKind::Announce(AnnounceReason::SystemPackage),
+            InstallKind::Announce(AnnounceReason::PackageManaged),
         ] {
             assert_eq!(
                 kept_update(&update, &other, "1.0.0", UpdateChannel::Stable, &test_key()),
@@ -491,7 +490,7 @@ mod tests {
     #[test]
     fn switching_to_stable_deletes_a_ready_pre_release() {
         let dir = tempfile::tempdir().unwrap();
-        let kind = image("/a/Coris.AppImage");
+        let kind = image("/a/coris.app");
         // The ready.json says a pre-release; Stable on a release drops it
         // before the signature is even read.
         let update = kept(dir.path(), &kind, "1.1.0-beta.1");
@@ -505,13 +504,13 @@ mod tests {
     #[test]
     fn a_newer_download_replaces_the_kept_one() {
         let dir = tempfile::tempdir().unwrap();
-        let kind = image("/a/Coris.AppImage");
+        let kind = image("/a/coris.app");
         let update = kept(dir.path(), &kind, "1.1.0");
         let staged = dir.path().join("staged");
         std::fs::create_dir_all(&staged).unwrap();
         let files = Downloaded {
-            asset: staged.join("coris-1.2.0-linux-x86_64.AppImage"),
-            asset_name: "coris-1.2.0-linux-x86_64.AppImage".into(),
+            asset: staged.join("coris-1.2.0-linux-x86_64.tar.gz"),
+            asset_name: "coris-1.2.0-linux-x86_64.tar.gz".into(),
             sums: staged.join("SHA256SUMS.txt"),
             signature: staged.join("SHA256SUMS.txt.minisig"),
         };
@@ -528,7 +527,7 @@ mod tests {
         assert!(
             !update
                 .ready()
-                .join("coris-1.1.0-linux-x86_64.AppImage")
+                .join("coris-1.1.0-linux-x86_64.tar.gz")
                 .exists()
         );
     }

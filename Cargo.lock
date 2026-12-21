@@ -1455,12 +1455,14 @@ name = "coris_workspace"
 version = "0.1.0-alpha.15"
 dependencies = [
  "coris_settings",
+ "flate2",
  "minisign-verify",
  "rusqlite",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
 ]

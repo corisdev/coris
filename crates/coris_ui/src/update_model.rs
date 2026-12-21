@@ -53,9 +53,6 @@ pub(crate) struct UpdateModel {
     pub current: String,
     /// How Coris was installed; tests set it.
     pub kind: InstallKind,
-    /// The package manager command that updates a system package install
-    /// from the Coris repository (`054` R9); tests set it.
-    pub update_command: Option<updates::UpdateCommand>,
     pub source: ReleaseSource,
     pub downloader: Downloader,
     /// The release signing key; tests pass the fixtures' key.
@@ -88,7 +85,6 @@ impl UpdateModel {
             let mut model = Self {
                 state: UpdateState::Idle,
                 current: CURRENT.to_owned(),
-                update_command: updates::UpdateCommand::current(&kind),
                 kind,
                 source: Arc::new(updates::release_list),
                 downloader: Arc::new(|dir: &UpdateDir, offer: &Offer| dir.download(offer)),
@@ -545,12 +541,9 @@ impl UpdateModel {
             UpdateState::Checking { manual: false } => format!("Coris {}", self.current),
             UpdateState::UpToDate => "Up to date".to_owned(),
             UpdateState::CheckFailed(reason) => format!("Could not check: {reason}"),
-            UpdateState::Available { offer, .. } => match self.update_command {
-                Some(command) => {
-                    format!("Coris {} is available · {}", offer.version, command.text())
-                }
-                None => format!("Coris {} is available", offer.version),
-            },
+            UpdateState::Available { offer, .. } => {
+                format!("Coris {} is available", offer.version)
+            }
             UpdateState::Downloading {
                 offer,
                 received,
@@ -690,7 +683,7 @@ pub(crate) mod tests {
             "prerelease": false,
             "html_url": format!("https://example.test/{tag}"),
             "assets": [
-                asset(format!("coris-{version}-linux-{arch}.AppImage")),
+                asset(format!("coris-{version}-linux-{arch}.tar.gz")),
                 asset("SHA256SUMS.txt".into()),
                 asset("SHA256SUMS.txt.minisig".into()),
             ],
@@ -710,8 +703,8 @@ pub(crate) mod tests {
         let (c, d) = (checks.clone(), downloads.clone());
         cx.update(|cx| {
             UpdateModel::global(cx).unwrap().update(cx, |m, _| {
-                m.kind = InstallKind::AppImage {
-                    path: PathBuf::from("/nowhere/Coris.AppImage"),
+                m.kind = InstallKind::LinuxApp {
+                    folder: PathBuf::from("/nowhere/coris.app"),
                 };
                 m.source = Arc::new(move || {
                     c.fetch_add(1, Ordering::SeqCst);
@@ -953,7 +946,7 @@ pub(crate) mod tests {
         let o = open(cx);
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../coris_workspace/tests/fixtures/updates");
-        let name = "coris-1.1.0-linux-x86_64.AppImage";
+        let name = "coris-1.1.0-linux-x86_64.tar.gz";
         let source = |file: &str| updates::AssetRef {
             name: file.to_owned(),
             url: format!("file://{}", fixtures.join(file).display()),
@@ -968,8 +961,8 @@ pub(crate) mod tests {
         };
         let key = std::fs::read_to_string(fixtures.join("test.pub")).unwrap();
         let data = o.dir.join("data");
-        let image = o.dir.join("Coris.AppImage");
-        std::fs::write(&image, b"old").unwrap();
+        let folder = o.dir.join("coris.app");
+        std::fs::create_dir_all(&folder).unwrap();
         let exe = o.dir.join("running-coris");
         std::fs::write(&exe, b"helper").unwrap();
         let started = Arc::new(std::sync::Mutex::new(Vec::<updates::Pending>::new()));
@@ -977,7 +970,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             UpdateModel::global(cx).unwrap().update(cx, |m, cx| {
                 m.current = "1.0.0".into();
-                m.kind = InstallKind::AppImage { path: image };
+                m.kind = InstallKind::LinuxApp { folder };
                 m.key = key;
                 m.dir = UpdateDir::new(&data);
                 m.exe = exe;
@@ -993,7 +986,7 @@ pub(crate) mod tests {
         assert_eq!(state(cx), UpdateState::Ready { offer });
         let (info, files) = UpdateDir::new(&data).read_ready().unwrap();
         assert_eq!(info.version, "1.1.0");
-        assert_eq!(info.kind, "appimage");
+        assert_eq!(info.kind, "linux-app");
         assert!(files.asset.exists());
         // Nothing runs: Coris restarts into it without a question (`047`).
         let modes: Vec<_> = started.lock().unwrap().iter().map(|p| p.mode).collect();
@@ -1004,7 +997,7 @@ pub(crate) mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../coris_workspace/tests/fixtures/updates")
     }
 
-    /// Downloads 1.1.0 for an AppImage into `data`, from `asset`, `sums`
+    /// Downloads 1.1.0 for a Linux app into `data`, from `asset`, `sums`
     /// and `signature` (paths), with the fixtures' key.
     fn download_from(
         cx: &mut TestAppContext,
@@ -1021,7 +1014,7 @@ pub(crate) mod tests {
         let offer = Offer {
             version: "1.1.0".into(),
             page_url: String::new(),
-            asset: Some(source(asset, "coris-1.1.0-linux-x86_64.AppImage")),
+            asset: Some(source(asset, "coris-1.1.0-linux-x86_64.tar.gz")),
             sums: Some(source(sums, "SHA256SUMS.txt")),
             signature: Some(source(signature, "SHA256SUMS.txt.minisig")),
         };
@@ -1029,8 +1022,8 @@ pub(crate) mod tests {
         let data = data.to_path_buf();
         cx.update(|cx| {
             UpdateModel::global(cx).unwrap().update(cx, |m, cx| {
-                m.kind = InstallKind::AppImage {
-                    path: PathBuf::from("/nowhere/Coris.AppImage"),
+                m.kind = InstallKind::LinuxApp {
+                    folder: PathBuf::from("/nowhere/coris.app"),
                 };
                 m.key = key;
                 m.dir = UpdateDir::new(&data);
@@ -1059,7 +1052,7 @@ pub(crate) mod tests {
     fn a_tampered_asset_is_deleted_and_retried_next_interval(cx: &mut TestAppContext) {
         let o = open(cx);
         let data = o.dir.join("data");
-        let tampered = o.dir.join("tampered.AppImage");
+        let tampered = o.dir.join("tampered.tar.gz");
         std::fs::write(&tampered, b"coris 1.1.0 test asset, changed\n").unwrap();
         let f = fixtures();
         let state = download_from(
@@ -1092,7 +1085,7 @@ pub(crate) mod tests {
         let state = download_from(
             cx,
             &data,
-            &f.join("coris-1.1.0-linux-x86_64.AppImage"),
+            &f.join("coris-1.1.0-linux-x86_64.tar.gz"),
             &f.join("SHA256SUMS-1.1.0.txt"),
             &f.join("SHA256SUMS-1.1.0.wrong-key.minisig"),
         );
@@ -1119,7 +1112,7 @@ pub(crate) mod tests {
         let state = download_from(
             cx,
             &o.dir.join("data"),
-            &f.join("coris-1.1.0-linux-x86_64.AppImage"),
+            &f.join("coris-1.1.0-linux-x86_64.tar.gz"),
             &f.join("SHA256SUMS-1.0.0.txt"),
             &f.join("SHA256SUMS-1.0.0.txt.minisig"),
         );
@@ -1139,7 +1132,7 @@ pub(crate) mod tests {
         let state = download_from(
             cx,
             &blocker.join("data"),
-            &f.join("coris-1.1.0-linux-x86_64.AppImage"),
+            &f.join("coris-1.1.0-linux-x86_64.tar.gz"),
             &f.join("SHA256SUMS-1.1.0.txt"),
             &f.join("SHA256SUMS-1.1.0.txt.minisig"),
         );
@@ -1167,14 +1160,14 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A ready 1.1.0 kept by an AppImage, and the helper's result.
+    /// A ready 1.1.0 kept by a Linux app, and the helper's result.
     fn after_swap(
         cx: &mut TestAppContext,
         o: &Opened,
         result: serde_json::Value,
     ) -> (UpdateDir, InstallKind) {
-        let kind = InstallKind::AppImage {
-            path: PathBuf::from("/nowhere/Coris.AppImage"),
+        let kind = InstallKind::LinuxApp {
+            folder: PathBuf::from("/nowhere/coris.app"),
         };
         let dir = keep(&o.dir.join("data"), &kind, "1.1.0");
         std::fs::write(dir.result(), result.to_string()).unwrap();
@@ -1254,7 +1247,7 @@ pub(crate) mod tests {
         let dir = UpdateDir::new(data);
         let ready = dir.ready();
         std::fs::create_dir_all(&ready).unwrap();
-        let asset = "coris-1.1.0-linux-x86_64.AppImage";
+        let asset = "coris-1.1.0-linux-x86_64.tar.gz";
         for (from, to) in [
             (asset, asset),
             ("SHA256SUMS-1.1.0.txt", "SHA256SUMS.txt"),
@@ -1274,7 +1267,7 @@ pub(crate) mod tests {
         dir
     }
 
-    /// A ready 1.1.0 for an AppImage under `root`, on a model running
+    /// A ready 1.1.0 for a Linux app under `root`, on a model running
     /// 1.0.0; each helper start is recorded as its `pending.json`.
     pub(crate) fn ready_to_install(
         cx: &mut TestAppContext,
@@ -1282,9 +1275,9 @@ pub(crate) mod tests {
     ) -> Arc<std::sync::Mutex<Vec<updates::Pending>>> {
         let apps = root.join("apps");
         std::fs::create_dir_all(&apps).unwrap();
-        std::fs::write(apps.join("Coris.AppImage"), b"old").unwrap();
-        let kind = InstallKind::AppImage {
-            path: apps.join("Coris.AppImage"),
+        std::fs::create_dir_all(apps.join("coris.app/bin")).unwrap();
+        let kind = InstallKind::LinuxApp {
+            folder: apps.join("coris.app"),
         };
         let dir = keep(&root.join("data"), &kind, "1.1.0");
         let exe = root.join("running-coris");
@@ -1339,8 +1332,8 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn a_kept_update_is_ready_after_a_restart(cx: &mut TestAppContext) {
         let o = open(cx);
-        let kind = InstallKind::AppImage {
-            path: PathBuf::from("/nowhere/Coris.AppImage"),
+        let kind = InstallKind::LinuxApp {
+            folder: PathBuf::from("/nowhere/coris.app"),
         };
         let data = o.dir.join("data");
         restore(cx, &o, keep(&data, &kind, "1.1.0"), kind);
@@ -1383,13 +1376,13 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn a_kept_update_that_no_longer_verifies_is_deleted(cx: &mut TestAppContext) {
         let o = open(cx);
-        let kind = InstallKind::AppImage {
-            path: PathBuf::from("/nowhere/Coris.AppImage"),
+        let kind = InstallKind::LinuxApp {
+            folder: PathBuf::from("/nowhere/coris.app"),
         };
         let data = o.dir.join("data");
         let dir = keep(&data, &kind, "1.1.0");
         std::fs::write(
-            dir.ready().join("coris-1.1.0-linux-x86_64.AppImage"),
+            dir.ready().join("coris-1.1.0-linux-x86_64.tar.gz"),
             b"changed",
         )
         .unwrap();
@@ -1402,8 +1395,8 @@ pub(crate) mod tests {
     fn switching_to_stable_deletes_a_ready_pre_release(cx: &mut TestAppContext) {
         let o = open(cx);
         let data = o.dir.join("data");
-        let kind = InstallKind::AppImage {
-            path: PathBuf::from("/nowhere/Coris.AppImage"),
+        let kind = InstallKind::LinuxApp {
+            folder: PathBuf::from("/nowhere/coris.app"),
         };
         let dir = keep(&data, &kind, "99.0.0-beta.1");
         let offer = Offer {
@@ -1449,11 +1442,11 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn an_announce_only_install_is_told_and_never_downloads(cx: &mut TestAppContext) {
-        use updates::AnnounceReason::{Other, PackageManaged, SystemPackage};
+        use updates::AnnounceReason::{Other, PackageManaged};
         let o = open(cx);
         // Other: a tarball, a read-only or translocated macOS app, a source
         // build (whose "Check now" still works).
-        for reason in [PackageManaged, SystemPackage, Other] {
+        for reason in [PackageManaged, Other] {
             let fakes = fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
             set_kind(cx, InstallKind::Announce(reason));
             for manual in [false, true] {
@@ -1506,7 +1499,7 @@ pub(crate) mod tests {
         fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
         set_kind(
             cx,
-            InstallKind::Announce(updates::AnnounceReason::SystemPackage),
+            InstallKind::Announce(updates::AnnounceReason::PackageManaged),
         );
         check(cx, &o, false);
         let (id, text, action) = cx.update(|cx| {
@@ -1520,26 +1513,6 @@ pub(crate) mod tests {
             cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).hint()),
             "Coris 99.0.0 is available"
         );
-        // With the Coris repository the hint names the command; the banner
-        // stays the same and nothing is run (`054` User Story 5).
-        cx.update(|cx| {
-            UpdateModel::global(cx).unwrap().update(cx, |m, _| {
-                m.update_command = Some(updates::UpdateCommand::Apt)
-            })
-        });
-        assert_eq!(
-            cx.update(|cx| UpdateModel::global(cx).unwrap().read(cx).hint()),
-            "Coris 99.0.0 is available · sudo apt upgrade"
-        );
-        let text = cx.update(|cx| {
-            UpdateModel::global(cx)
-                .unwrap()
-                .read(cx)
-                .banner()
-                .unwrap()
-                .text
-        });
-        assert_eq!(text, "Coris 99.0.0 is available");
     }
 
     #[gpui_kit::test]
