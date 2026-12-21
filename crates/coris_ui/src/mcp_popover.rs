@@ -108,21 +108,7 @@ impl McpLive {
                 .find(|l| l.name == name && l.status == LiveStatus::Connected)
                 .map(|l| tools_count(l.tools.len()))
         };
-        // A read that began before the sign-in ended still shows it
-        // waiting: the toast waits for the read after it.
-        if let Some(server) = self.announce.take() {
-            let status = self.servers.iter().find(|l| l.name == server);
-            match status.map(|l| &l.status) {
-                Some(LiveStatus::Connected) => {
-                    let n = tools(&self.servers, &server).unwrap_or_default();
-                    self.toast = Some(format!("Signed in to {server} \u{b7} {n} ready"));
-                }
-                Some(LiveStatus::NeedsSignIn | LiveStatus::Connecting) => {
-                    self.announce = Some(server);
-                }
-                _ => {}
-            }
-        }
+        self.say_signed_in();
         if std::mem::take(&mut self.notice_reconnect) {
             let mut said = Vec::new();
             for notice in &mut self.notices {
@@ -149,6 +135,27 @@ impl McpLive {
         self.read_at
             .is_none_or(|at| crate::agent_sessions::now_ms().saturating_sub(at) > 2000)
             || self.connecting()
+    }
+
+    /// "Signed in to …" once the server of a sign-in just done is
+    /// connected. A read that began before the sign-in ended still shows it
+    /// waiting, and its answer can come before the `system/init` that says
+    /// it connected: the toast waits for whichever tells it next.
+    fn say_signed_in(&mut self) {
+        let Some(server) = self.announce.take() else {
+            return;
+        };
+        let Some(live) = self.servers.iter().find(|l| l.name == server) else {
+            return;
+        };
+        match live.status {
+            LiveStatus::Connected => {
+                let n = tools_count(live.tools.len());
+                self.toast = Some(format!("Signed in to {server} \u{b7} {n} ready"));
+            }
+            LiveStatus::NeedsSignIn | LiveStatus::Connecting => self.announce = Some(server),
+            _ => {}
+        }
     }
 
     fn connecting(&self) -> bool {
@@ -215,6 +222,7 @@ impl AgentSessions {
             s.mcp.init = Some(init);
             s.mcp.read_at = Some(crate::agent_sessions::now_ms());
             s.mcp.rebuild(&passed, &off);
+            s.mcp.say_signed_in();
             cx.notify();
         }
     }
@@ -2551,6 +2559,41 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        assert_eq!(
+            live(cx, &o, &id, |m| m.toast.clone()).as_deref(),
+            Some("Signed in to linear \u{b7} 2 tools ready")
+        );
+    }
+
+    /// The answer of the read after a sign-in can arrive before the
+    /// `system/init` of that turn: the read still sees the server waiting,
+    /// and the init that says it connected shows the toast.
+    #[gpui_kit::test]
+    fn the_toast_follows_an_init_that_comes_after_the_read(cx: &mut TestAppContext) {
+        let (o, id) = sign_in(cx, live_script());
+        let sessions = agents(cx, &o);
+        let mut init = cx.update(|cx| {
+            sessions.update(cx, |a, _| {
+                let s = a.session_mut(&id).unwrap();
+                s.mcp.signing = None;
+                s.mcp.announce = Some("linear".into());
+                // The read's answer, with `linear` still waiting.
+                s.mcp.say_what_changed();
+                s.mcp.init.clone().unwrap()
+            })
+        });
+        assert!(live(cx, &o, &id, |m| m.toast.is_none() && m.announce.is_some()));
+        for server in &mut init.servers {
+            if server.name == "linear" {
+                server.status = coris_agent::mcp::session::LiveStatus::Connected;
+            }
+        }
+        for tool in ["mcp__linear__list_issues", "mcp__linear__create_issue"] {
+            if !init.tools.iter().any(|t| t == tool) {
+                init.tools.push(tool.into());
+            }
+        }
+        cx.update(|cx| sessions.update(cx, |a, cx| a.mcp_init(&id, init, cx)));
         assert_eq!(
             live(cx, &o, &id, |m| m.toast.clone()).as_deref(),
             Some("Signed in to linear \u{b7} 2 tools ready")
