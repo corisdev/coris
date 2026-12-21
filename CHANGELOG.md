@@ -5,6 +5,20 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.14] - 2026-12-21
+
+### Features
+
+- **ui:** Find in folder, search filters and results tree (055) ([`6c5109d`](https://github.com/corisdev/coris/commit/6c5109d593426b628fb4d8c53989581937afc891))
+
+### Bug fixes
+
+- **project:** Match whole words that start or end with punctuation (010) ([`7317310`](https://github.com/corisdev/coris/commit/73173102af234b0527c8038398dd25af51dda135))
+
+### Specifications
+
+- **spec:** Specify find in folder and find in workspace (055) ([`1d9a3bc`](https://github.com/corisdev/coris/commit/1d9a3bcfd657de4a3cb12e51291a82e28b380fb5))
+- **spec:** Add view as tree and stepwise collapse to search (010) ([`b31bfd6`](https://github.com/corisdev/coris/commit/b31bfd624ca6e3fd72f0715b462af6ee6faadca9))
 ## [0.1.0-alpha.13] - 2026-12-21
 
 ### Features
