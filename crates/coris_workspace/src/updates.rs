@@ -22,7 +22,8 @@ pub use fetch::{
     github_json, part_file, progress, release_list,
 };
 pub use install::{
-    AnnounceReason, InstallKind, InstallProbe, Os, PACKAGE_MARKER, classify, is_source_build,
+    AnnounceReason, InstallKind, InstallProbe, Os, PACKAGE_MARKER, UpdateCommand, classify,
+    is_source_build,
 };
 pub use offer::{AssetRef, CheckContext, DISMISS_MS, Offer, UpdateRecord, UpdateState};
 pub use verify::{PUBLIC_KEY, Verified, VerifyError, sha256_file, verify};

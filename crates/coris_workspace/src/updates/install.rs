@@ -61,6 +61,48 @@ pub struct InstallProbe {
 /// The name of the marker a package puts beside the executable.
 pub const PACKAGE_MARKER: &str = "managed-by-package-manager";
 
+/// The Coris repository sources a package adds (`054` contracts).
+const APT_SOURCE: &str = "/etc/apt/sources.list.d/coris.sources";
+const DNF_SOURCE: &str = "/etc/yum.repos.d/coris.repo";
+
+/// How a system package install gets a new version: the package manager,
+/// from the Coris repository (`054` research R9). Coris only names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateCommand {
+    Apt,
+    Dnf,
+}
+
+impl UpdateCommand {
+    /// The command, as the Updates hint shows it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Apt => "sudo apt upgrade",
+            Self::Dnf => "sudo dnf upgrade",
+        }
+    }
+
+    /// The command for `kind`: only a system package whose system has the
+    /// Coris source; apt's first. `exists` answers for the source files.
+    pub fn of(kind: &InstallKind, exists: impl Fn(&Path) -> bool) -> Option<Self> {
+        if *kind != InstallKind::Announce(AnnounceReason::SystemPackage) {
+            return None;
+        }
+        if exists(Path::new(APT_SOURCE)) {
+            Some(Self::Apt)
+        } else if exists(Path::new(DNF_SOURCE)) {
+            Some(Self::Dnf)
+        } else {
+            None
+        }
+    }
+
+    /// [`Self::of`] on this system.
+    pub fn current(kind: &InstallKind) -> Option<Self> {
+        Self::of(kind, Path::exists)
+    }
+}
+
 /// Classifies `probe`. `exists` answers for the marker file and `writable`
 /// for the folder a swap would write to; both are parameters so tests need
 /// no real files or permissions.
@@ -328,6 +370,36 @@ mod tests {
             (told.target(), told.name(), told.asset_name("1.1.0")),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn a_system_package_names_the_command_of_its_source() {
+        let package = InstallKind::Announce(AnnounceReason::SystemPackage);
+        let with = |paths: &'static [&'static str]| {
+            move |p: &Path| paths.iter().any(|q| p == Path::new(q))
+        };
+        let apt = with(&[APT_SOURCE]);
+        let dnf = with(&[DNF_SOURCE]);
+        let both = with(&[APT_SOURCE, DNF_SOURCE]);
+        let none = with(&[]);
+        assert_eq!(UpdateCommand::of(&package, none), None);
+        assert_eq!(UpdateCommand::of(&package, apt), Some(UpdateCommand::Apt));
+        assert_eq!(UpdateCommand::of(&package, dnf), Some(UpdateCommand::Dnf));
+        assert_eq!(UpdateCommand::of(&package, both), Some(UpdateCommand::Apt));
+        for other in [
+            InstallKind::Announce(AnnounceReason::PackageManaged),
+            InstallKind::Announce(AnnounceReason::Other),
+            InstallKind::AppImage {
+                path: PathBuf::from("/a/Coris.AppImage"),
+            },
+            InstallKind::MacApp {
+                bundle: PathBuf::from("/Applications/Coris.app"),
+            },
+        ] {
+            assert_eq!(UpdateCommand::of(&other, both), None, "{other:?}");
+        }
+        assert_eq!(UpdateCommand::Apt.text(), "sudo apt upgrade");
+        assert_eq!(UpdateCommand::Dnf.text(), "sudo dnf upgrade");
     }
 
     #[test]
