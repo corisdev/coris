@@ -157,7 +157,7 @@ The developer closes Coris and reopens the same workspace.
 
 ### User Story 7 - Tab context menu (Priority: P2)
 
-*`EditorDetails.dc.html` card 1. Built for file tabs: the close items, the path items, Reveal in Explorer, Pin and Unpin (scenarios 3 to 5) and Split Right (Ctrl \), Split Left, Split Down and Move to Other Group (`011` User Story 4); the close items act on the tabs of the menu's group. A pinned tab shows the file's icon without a close mark; Close (Ctrl W) still closes it, Close Saved does not spare it (FR-019 names only the other three). The menu on Chat, Terminal and Git Graph tabs (scenario 2) and the Ctrl K U / Ctrl K W / Ctrl K Shift Enter bindings are not built; only Close and Split Right show their shortcut.*
+*`EditorDetails.dc.html` card 1. Built for file tabs: the close items, the path items, Reveal in Explorer, Pin and Unpin (scenarios 3 to 5) and Split Right (Ctrl \), Split Left, Split Down and Move to Other Group (`011` User Story 4); the close items act on the tabs of the menu's group. A pinned tab shows the file's icon without a close mark; Close (Ctrl W) still closes it, Close Saved does not spare it (FR-019 names only the other three). Diff tabs have the menu too, without Pin, and without the path items when they show a group of changes (`057` FR-003). The menu on Chat, Terminal and Git Graph tabs (scenario 2) and the Ctrl K U / Ctrl K W / Ctrl K Shift Enter bindings are not built; only Close and Split Right show their shortcut.*
 
 **Why this priority**: Closing many tabs one by one is slow; the menu is where users look for it.
 
@@ -165,7 +165,7 @@ The developer closes Coris and reopens the same workspace.
 
 **Acceptance Scenarios**:
 
-1. **Given** a right-click on any tab, **When** the menu opens, **Then** it lists Close (Ctrl W), Close Others, Close to the Right, Close Saved (Ctrl K U), Close All (Ctrl K W), a separator, Copy Path, Copy Relative Path, Reveal in Explorer, a separator, Pin (Ctrl K Shift Enter), a separator, Split Right (Ctrl \), Split Left, Split Down, Move to Other Group.
+1. **Given** a right-click on any tab, **When** the menu opens, **Then** it lists Close (Ctrl W), Close Others, Close to the Right, Close Saved (Ctrl K U), Close All (Ctrl K W), a separator, Copy Path, Copy Relative Path, Copy Remote URL + Line (file tabs, `057` FR-007), Reveal in Explorer, a separator, Pin (Ctrl K Shift Enter), a separator, Split Right (Ctrl \), Split Left, Split Down, Move to Other Group.
 2. **Given** a Chat, Terminal or Git Graph tab, **When** the menu opens, **Then** it is the same without the three path items.
 3. **Given** a close item that reaches tabs with unsaved changes, **When** chosen, **Then** the Save changes dialog of User Story 2 asks for each, as closing them one by one would.
 4. **Given** Pin, **When** chosen, **Then** the tab shrinks to its icon and moves to the left end; Unpin reverses it.
@@ -185,7 +185,7 @@ The developer closes Coris and reopens the same workspace.
 
 1. **Given** "Toggle File Blame" (editor toolbar, palette "File: Toggle File Blame", View › File Blame), **When** on, **Then** a gutter left of the line numbers shows author, relative age and short hash on the first line of each run from one commit, and a 3 px bar whose strength is the age (newest strongest). Agent commits are not told apart (the design's `agent` color is not used).
 2. **Given** the caret on a line, **When** blame is known, **Then** the line shows "<author>, <age> ago · <summary>" after the code in subtle text, whether or not the gutter is on.
-3. **Given** hover on a gutter entry or the inline text, **When** it rests, **Then** a commit card shows author, hash, summary, age, and Open in Git Graph, Show changes, Copy hash.
+3. **Given** hover on a gutter entry, or on the inline text itself (not the rest of its line or the space past it) after the pointer was off that text since the last click and since the caret came to the line, **When** it rests, **Then** a commit card shows author, hash, summary, age, and Open in Git Graph, Show changes, Copy hash.
 4. **Given** lines not committed yet, **When** blamed, **Then** they read "Not committed yet".
 5. **Given** a file outside any repository, an untracked file or a file over the editor's size limit, **When** the command runs, **Then** it is disabled with the reason.
 

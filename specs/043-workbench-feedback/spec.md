@@ -25,7 +25,7 @@
 
 ### User Story 2 - New session draft (Priority: P1)
 
-- Pasting an image or a copied file into the draft's task attaches it as a chip with its size and a remove mark; the first message sends it with the task. Attachments alone can be sent.
+- Pasting an image or a copied file into the draft's task attaches it with a remove mark: an image as a thumbnail, a file as a chip with its size; the first message sends it with the task. Attachments alone can be sent.
 - In a trusted folder, with a chat agent chosen, the draft starts that agent and opens a session there without a prompt; a slash then lists the commands and skills it offers. The warm session is closed when the draft goes away; the agent process stays for the session. In an untrusted folder nothing starts and the slash lists what the agent last offered there, as before.
 
 ### User Story 3 - Explorer (Priority: P1)

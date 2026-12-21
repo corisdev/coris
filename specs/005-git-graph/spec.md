@@ -128,7 +128,7 @@ Part B. The graph, diffs and conflicts come from the repository selected in the 
 
 1. **Given** a repository, **When** the graph opens, **Then** commits are shown in topological order with lanes from `coris_git`, and history loads in pages as the user scrolls.
 2. **Given** the repository selector, **When** the user picks another repository of the workspace, **Then** the graph, diff pane and status bar show that repository.
-3. **Given** the branch filter, **When** the user picks a branch, **Then** only commits reachable from it are shown.
+3. **Given** the branch filter, **When** the user ticks one or more branches, **Then** only commits reachable from any of them are shown; a tick keeps the list open, unticking the last one or "Show All" draws every branch (amended by `057` FR-001).
 4. **Given** an operation that fails (for example checkout with conflicting local changes), **When** git refuses, **Then** the error dialog of `Dialogs.dc.html` says what failed and what to do next, with git's output under Details, and the repository is unchanged.
 5. **Given** "Ask agent to resolve", **When** the user presses it, **Then** the conflict is handed to an agent session and the proposed result appears in Result for the user to accept or edit before Mark resolved.
 

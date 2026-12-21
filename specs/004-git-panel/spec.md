@@ -102,7 +102,7 @@ The developer types a message and commits what is staged in one repository.
 
 **Acceptance Scenarios**:
 
-1. **Given** an expanded block, **When** it renders, **Then** the commit message field is 28 high on `sunken` with a `border-strong` outline, and its placeholder reads `Message (Ctrl+Enter to commit on "<branch>")`.
+1. **Given** an expanded block, **When** it renders, **Then** the commit message field is 28 high at one line (it grows to 8 lines as the message does; Enter breaks the line, Ctrl+Enter commits, `057` FR-002) on `sunken` with a `border-strong` outline, and its placeholder reads `Message (Ctrl+Enter to commit on "<branch>")`.
 2. **Given** staged files and no conflicts, **When** the Commit button renders, **Then** it is 26 high on `primary` and reads "Commit N staged"; with nothing staged it reads "Commit" and is disabled.
 3. **Given** a repository with conflicts, **When** the Commit button renders, **Then** it reads "Resolve conflicts first" and does not commit.
 4. **Given** a message and staged files, **When** the user presses Commit, the Commit (✓) action of the repository header, or Ctrl+Enter in the field, **Then** the staged files are committed on the current branch, the field is cleared, and the staged group empties.

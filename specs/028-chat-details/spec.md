@@ -94,7 +94,7 @@ The developer selects a sentence in an agent reply, right-clicks and chooses Quo
 
 **Acceptance Scenarios**:
 
-1. **Given** a text selection inside one agent reply, **When** the user releases the mouse button after selecting, or right-clicks it, **Then** a menu at the pointer offers Ask in a Side Chat (`029-side-chat`, hidden when that spec says so), Quote, and Copy (Ctrl C).
+1. **Given** a text selection inside one agent reply, **When** the user releases the mouse button after selecting, or right-clicks it, **Then** a one-row toolbar just above the selection's first line offers Ask in a Side Chat (`029-side-chat`, hidden when that spec says so), Quote, and Copy (Ctrl C) (`057` FR-006).
 2. **Given** a selection in a user message, a tool call or across several messages, **When** the user releases the mouse button after selecting, or right-clicks, **Then** only Copy is offered; there is no Quote button on any message toolbar. (Opening on release is not in the design, which shows a right-click; added after user feedback.)
 3. **Given** Quote, **When** chosen, **Then** the selected text appears above the draft with a blue bar on its left and × to remove it; quoting again stacks another quote under the first.
 4. **Given** quotes above the draft, **When** the message is sent, **Then** each quote is sent as a Markdown block quote before the typed text, in the order they were added, and the quotes are cleared; the sent message shows them as block quotes.
@@ -254,12 +254,13 @@ From a "⋯" menu at the end of the session header the developer renames the ses
 | Mentions (`AgentFlow` card 9) | A session attaches "with its summary" | Its title, the latest compaction summary the agent reported (if any) and its last agent reply | Coris has no summary of its own and may not ask an agent for one (`027` FR-018) |
 | Compaction divider (`AgentFlow` card 8) | Token counts before → after | The context used the agent reported just before and after the compaction; left out when missing | ACP's `compaction_update` carries no counts |
 | Composer (`027` Commands button) | — | The Commands button moves into the "+" menu | The design's "+" menu (`c31c1b2`) is now built; one entry point |
+| Selection menu (`ChatDetails` card 2) | A vertical menu under the selection | One row of buttons just above the selection's first line | User feedback (`057` FR-006): the menu covered the text it was about |
 | Queue | Rows reorder by drag; clicking edits in place | A ↑ button reorders; clicking a row's text takes it back into the composer | Simpler; no drag state needed |
 | Status line | "Sending…" | Only the user bubble says "Sending…" | One place is enough |
 | Edit | Works on any message | Only on messages sent after a reconnect (cursors announced during `session/load` are not kept) | Replay cursors are not reliable |
 | User message | Bubble at most 520 px wide, on the right | The bubble fits its text, on the right, at most 85% of the transcript's column; "Show <N> more lines" and "Show less" sit on its right | As in Claude Code for VS Code; decided by the user, 2026-12-16 (`048`) |
 | Retry | Resends the entry | A restored failed entry is retried as a new entry | The saved entry has no live state |
-| Attachments | Thumbnails; read off the main thread | Chips only; files read synchronously at Send (at most 1 MB / 5 MB) | Keeps the UI simple; limits bound the cost |
+| Attachments | Read off the main thread | Files read synchronously at Send (at most 1 MB / 5 MB) | Keeps the code simple; limits bound the cost |
 | Collapsed message | Click expands | Only the Show more link expands | Avoids clicks that clash with text selection |
 | Edit draft | Quotes and attachments come back | Only the text comes back | Mentions and attachments are not re-created |
 | "+" menu | Menu with Mention and commands | The "+" opens the file picker; the Commands button stays | Smaller scope |

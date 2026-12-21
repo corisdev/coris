@@ -19,7 +19,7 @@
 - Q: SVG: text first, as VS Code? → A: rendered first, as Markdown in Coris: a `.svg` is opened to be seen far more often than edited, and Show Source is one press away.
 - Q: Pixel-sharp zoom (VS Code draws zoomed pixels as squares)? → A: not built. The renderer has only smooth scaling; a zoomed image looks soft. Deviation.
 - Q: File size units? → A: those Coris already uses for the "too large" message (`812 B`, `48.2 KiB`, `3.1 MiB`), not VS Code's 1000-based ones, so one app shows one kind of unit.
-- Q: The chat's tables and inline code are hard to read too? → A: agent messages take the preview's tables (no fill, lines around every cell, semibold header) and inline code (mono 0.9em on `ELEVATED`); the chat keeps its own size and spacing otherwise.
+- Q: The chat's tables and inline code are hard to read too? → A: agent messages take the preview's tables (no fill, lines around every cell, semibold header) and inline code (mono 0.9em in `SUCCESS` on `SELECTED`, `057` FR-005); the chat keeps its own size and spacing otherwise.
 - Q: A done task in Markdown? → A: stays dimmed, as the renderer draws it; VS Code keeps it in the body color. Deviation.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -82,7 +82,7 @@ A user clicks `logo.png` in the Explorer and sees the picture instead of "logo.p
 2. Headings: `FOREGROUND_BRIGHT`, semibold; H1 2em, H2 1.5em, H3 1.25em, H4 1em, H5 0.875em, H6 0.85em in `MUTED`. H1 and H2 have a 1 px `BORDER_STRONG` line under them with 0.3em of space above it. A heading has 24 px above it (none when it is first) and 16 px below.
 3. Paragraphs, lists, quotes, code blocks and tables are 16 px apart (VS Code: `margin: 0 0 16px`).
 4. Lists are compact: items 4 px apart, the bullet or number in `MUTED`, nested lists indented 2em. A done task shows its checked box.
-5. Inline code: mono 0.9em on `ELEVATED` with a radius of 3 and 1 px × 4 px padding, in `FOREGROUND_BRIGHT`.
+5. Inline code: mono 0.9em on `SELECTED` with a radius of 3 and 1 px × 4 px padding, in `SUCCESS` (`057` FR-005, replacing `FOREGROUND_BRIGHT` on `ELEVATED`, too close to the text and the background).
 6. Code blocks: on `SUNKEN` (`#1d1f23`), no border, radius 4, padding 16, mono 13 px / 20 px, highlighted with the same One Dark Pro colors as the editor; the language label stays at the top right in `SUBTLE`.
 7. Blockquotes: a 4 px `BORDER_STRONG` bar on the left, `ELEVATED` at 50 % behind, padding 0 16 px, text in `MUTED` (not dimmed further).
 8. Tables: transparent background, 1 px `BORDER_STRONG` lines around every cell, cells padded 6 × 13 px, the header row semibold in `FOREGROUND_BRIGHT` with no fill; columns as wide as their content and the table scrolls sideways when wider than the column.
