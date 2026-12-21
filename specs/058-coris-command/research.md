@@ -35,8 +35,13 @@ nothing here was run on macOS, so what depends on it is listed in R14.
   group dies and one in a group of its own survives.
   `std::os::unix::process::CommandExt::process_group(0)` does that without
   `unsafe` and without a dependency.
-- **Decision**: Linux: spawn the running executable with `--app-for-command`, a
-  process group of its own and null input and output. macOS:
+- **Decision**: a request with targets starts the app with `--app-for-command`;
+  one without starts it with `--app`, an ordinary start, which reopens the last
+  windows as Settings say (US1.7). A bare `coris` is also what the Linux launcher
+  runs. The flag takes the place of `--app-for-command` below in that case.
+  Linux: spawn the running executable with `--app-for-command`, a process group
+  of its own, null input and output, and without `CORIS_EXE`, `CORIS_WINDOW` and
+  `CORIS_AGENT` (R10). macOS:
   `/usr/bin/open -n -a <bundle> --args --app-for-command`, so macOS starts it as
   it does from Finder, with Coris, not the terminal, as the program its
   permissions belong to. `-n` because the running-or-not question is answered by
@@ -102,11 +107,16 @@ nothing here was run on macOS, so what depends on it is listed in R14.
   thread, so a hung Coris is seen as one.
 - `--app-for-command` opens no window at start: the first request decides
   (`036` FR-008, "one window"). If none comes within 10 s it goes on as a
-  normal start.
+  normal start. `--app` opens its windows at once, through `Boot::open_all`; the
+  empty request that follows only brings the last active one to the front.
 - While the quit questions are up, a request is answered with `held`, which
   stops the 10 s. Cancel: it is handled. Quit: the connection ends without an
   answer, and the command starts over, once. The quit flow (`windows::quit_flow`)
-  has no "is running" state today; it gains one, cleared by every Cancel.
+  has no "is running" state today; it gains one, cleared on every way out that
+  does not quit, not only by Cancel: a window already has a dialog open
+  (`quit_flow` returns), "Don't ask again" could not be saved
+  (`quit_after_files`), the update helper did not start (`finish_quit`).
+  Otherwise a held command would wait for ever.
 
 ## R6. Which window
 
@@ -181,6 +191,9 @@ nothing here was run on macOS, so what depends on it is listed in R14.
   - `CORIS_WINDOW`: `<process id>-<window>`; one of another process is ignored,
     as when a Coris is started from a Coris terminal. Agents also get
     `CORIS_AGENT=1`, so that their tabs open without the focus (US7.4).
+    Terminals get it removed, and a command that starts the app does not pass
+    the three variables on (R2): a Coris started from an agent's shell would
+    otherwise give `CORIS_AGENT` to the user's own terminals.
 - **Rest**: a login file that sets `PATH` anew and no `coris` installed: not
   found. On Debian that is `/etc/profile`, for terminals only (agents
   have no login shell between). **The spec is corrected**: where the shell's own
@@ -193,10 +206,14 @@ nothing here was run on macOS, so what depends on it is listed in R14.
 
 ## R11. `--wait`
 
-- **Decision**: a GPUI global maps each waiting connection to its tabs
-  (`DocId`s). `Editors::close` and `close_all` are the two places a tab ends;
-  they emit an event it listens to. Normal quit answers every waiting connection
-  before `cx.quit()`.
+- **Finding**: a tab ends in more places than `Editors::close` and `close_all`.
+  Closing a window (`close_window`, `finish_close`, then `remove_window`) calls
+  neither, and the tab of `-d` is a `DiffId`, closed by the diff view's own
+  `close`.
+- **Decision**: a GPUI global maps each waiting connection to its tabs, a file's
+  (`DocId`) or a comparison's (`DiffId`), each with its window. `Editors` and the
+  diff view emit an event for each closed tab, and the end of a window ends all
+  of its tabs. Normal quit answers every waiting connection before `cx.quit()`.
 - "Close and continue" saves, and closes only if the save worked.
 - `--wait` without a file is a usage error: there is no tab to wait for.
 - Git's files are known by name inside a git folder: `COMMIT_EDITMSG`,

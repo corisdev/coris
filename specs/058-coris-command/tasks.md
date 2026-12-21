@@ -6,16 +6,17 @@
 
 **Format**: `- [ ] T### [P?] [US?] description (paths)`. `[P]` = different files, no dependency on an unfinished task.
 
-## Where the spec needs more than the plan says
+## Easy to miss
 
-Found by reading the code at `409f65b`. The tasks named here follow the spec.
+Found by reading the code at `409f65b` after the first plan; now in `research.md`
+(G1: R2, R5; G2: R5; G3, G4: R11; G5: R2, R10) and `data-model.md`.
 
-| # | Gap | Tasks |
+| # | What the first plan missed | Tasks |
 |---|---|---|
-| G1 | R2 and R5 start the app with `--app-for-command`, which opens no window until a request, and `route` answers "nothing" with a welcome window. A bare `coris`, which is also what the Linux launcher runs, would no longer reopen the last windows (US1.7, `Boot::open_all`). | T011, T013 |
-| G2 | R5 clears "a quit is being asked" on Cancel. The quit flow also stops without a Cancel: a window already has a dialog, "Don't ask again" could not be saved, the update helper did not start. A held command would then hang. | T014 |
-| G3 | R11 takes `Editors::close` and `close_all` as the only ends of a tab. Closing a window removes it without calling either, so `--wait` would not return (US6.3). | T036, T038 |
-| G4 | R11 maps a connection to `DocId`s; the tab of `-d` is a `DiffId`, closed by `DiffView`. `coris -d -w a b` would not return. | T036, T038 |
+| G1 | It always started the app with `--app-for-command`, which opens no window until a request, and `route` answered "nothing" with a welcome window. A bare `coris`, which is also what the Linux launcher runs, would no longer reopen the last windows (US1.7, `Boot::open_all`). | T011, T013 |
+| G2 | It cleared "a quit is being asked" on Cancel. The quit flow also stops without a Cancel: a window already has a dialog, "Don't ask again" could not be saved, the update helper did not start. A held command would then hang. | T014 |
+| G3 | It took `Editors::close` and `close_all` as the only ends of a tab. Closing a window removes it without calling either, so `--wait` would not return (US6.3). | T036, T038 |
+| G4 | It mapped a connection to `DocId`s; the tab of `-d` is a `DiffId`, closed by `DiffView`. `coris -d -w a b` would not return. | T036, T038 |
 | G5 | An app started from an agent's shell inherits `CORIS_AGENT` and would pass it on to the user's own terminals, whose tabs would then open without focus. | T010, T044 |
 
 ## Phase 1: Setup
