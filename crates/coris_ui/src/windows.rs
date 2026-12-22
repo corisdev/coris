@@ -36,6 +36,8 @@ pub(crate) struct AppState {
     pub local_history: Arc<Mutex<LocalHistory>>,
     /// Where Coris installs agent adapters (`027` R12).
     pub agents_dir: PathBuf,
+    /// Where the Untitled workspaces are kept (`060`).
+    pub untitled_dir: PathBuf,
     /// Things that went wrong while starting, for the first window's banner.
     pub notices: RefCell<Vec<String>>,
 }
@@ -62,6 +64,7 @@ impl AppState {
             state: Rc::new(state),
             local_history: Arc::new(Mutex::new(history)),
             agents_dir: user_data_dir().join("agents"),
+            untitled_dir: user_data_dir().join("workspaces"),
             notices: RefCell::new(notices),
         }
     }
@@ -126,7 +129,7 @@ fn new_window_then(
 /// Opens `path` in a new window, or brings forward the window that already
 /// shows it (`036` FR-004).
 pub(crate) fn open_in_new_window(path: PathBuf, cx: &mut App) {
-    if let Ok(workspace) = crate::startup::open_path(&path)
+    if let Ok(workspace) = crate::startup::open_path(&path, &cx.global::<AppState>().untitled_dir)
         && let Some(key) = workspace.key()
         && Windows::bring_forward(&key, None, cx)
     {
@@ -1223,5 +1226,121 @@ mod tests {
         crate::git_panel::tests::click(cx, o.window, "title-update");
         cx.run_until_parked();
         assert_eq!(modes(&started), [ApplyMode::Restart]);
+    }
+
+    /// Adds `other` to the window of `o`: an Untitled workspace (`060`).
+    fn make_untitled(cx: &mut TestAppContext, o: &Opened) -> Workspace {
+        let other = o.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        with(cx, o.window, |w, cx| {
+            o.shell.update(cx, |s, cx| s.add_folder(other, w, cx))
+        });
+        cx.run_until_parked();
+        let workspace = cx.update(|cx| o.shell.read(cx).workspace.clone());
+        assert!(workspace.untitled);
+        workspace
+    }
+
+    #[gpui_kit::test]
+    fn closing_an_untitled_workspace_asks_and_dont_save_forgets_it(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let alone = key_of(cx, &o);
+        let workspace = make_untitled(cx, &o);
+        let (key, file) = (workspace.key().unwrap(), workspace.file.unwrap());
+        let state = cx.update(|cx| o.shell.read(cx).state.clone());
+        modify(cx, &o, "a.rs");
+
+        // The file and the running session first; Cancel at the last
+        // question keeps everything.
+        dispatch(cx, &o, crate::menus::CloseWindow);
+        crate::git_panel::tests::click(cx, o.window, "dialog-discard");
+        assert!(!present(cx, o.window, "dialog-discard"));
+        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+        assert!(present(cx, o.window, "dialog-discard"));
+        crate::git_panel::tests::click(cx, o.window, "dialog-cancel");
+        assert_eq!(count(cx), 1);
+        assert!(file.exists() && live(cx, &o, &id));
+
+        dispatch(cx, &o, crate::menus::CloseWindow);
+        crate::git_panel::tests::click(cx, o.window, "dialog-discard");
+        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+        crate::git_panel::tests::click(cx, o.window, "dialog-discard");
+        assert_eq!(count(cx), 0);
+        assert!(!file.exists());
+        // A save that was still to come finds nothing to write to.
+        flush(cx, &o);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        cx.run_until_parked();
+        assert!(state.load_sessions(&key).unwrap().is_empty());
+        assert!(state.load_layout(&key).unwrap().is_none());
+        assert_eq!(state.load_sessions(&alone).unwrap().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_close_button_asks_and_save_closes_once_the_file_is_written(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let untitled = make_untitled(cx, &o).file.unwrap();
+        let close = |cx: &mut TestAppContext| {
+            let now = with(cx, o.window, |w, cx| {
+                o.shell.update(cx, |s, cx| s.close_requested(w, cx))
+            });
+            cx.run_until_parked();
+            assert!(!now, "asks first");
+            assert!(present(cx, o.window, "dialog-discard"));
+        };
+        close(cx);
+        with(cx, o.window, |w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert_eq!(count(cx), 1);
+
+        // No file picked, or one that cannot be written: the window stays.
+        let missing = o.dir.path().join("missing/team");
+        for answer in [None, Some(missing)] {
+            close(cx);
+            crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+            cx.simulate_new_path_selection(move |_| answer);
+            cx.run_until_parked();
+            assert_eq!(count(cx), 1);
+            assert!(untitled.exists());
+        }
+
+        close(cx);
+        crate::git_panel::tests::click(cx, o.window, "dialog-confirm");
+        let file = o.dir.path().join("team.coris-workspace");
+        let picked = file.clone();
+        cx.simulate_new_path_selection(move |_| Some(picked));
+        cx.run_until_parked();
+        assert_eq!(count(cx), 0);
+        assert!(file.exists() && !untitled.exists());
+    }
+
+    #[gpui_kit::test]
+    fn quitting_keeps_untitled_workspaces_and_asks_nothing_about_them(cx: &mut TestAppContext) {
+        let o1 = open_with(cx, Script::new(), "", |_| {});
+        let o2 = open_second_with(cx, &o1, Script::new());
+        let keys = [&o1, &o2].map(|o| {
+            let workspace = make_untitled(cx, o);
+            (workspace.key().unwrap(), workspace.file.unwrap())
+        });
+        let state = cx.update(|cx| o1.shell.read(cx).state.clone());
+        cx.update(quit);
+        cx.run_until_parked();
+        // "Quit Coris?", as ever, and no other question.
+        let n = asking(cx, &[&o1, &o2]);
+        let asked = [&o1, &o2][n];
+        assert!(!present(cx, asked.window, "dialog-discard"));
+        crate::git_panel::tests::click(cx, asked.window, "dialog-confirm");
+        cx.run_until_parked();
+        let rows = state.open_windows().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (row, (key, file)) in rows.iter().zip(&keys) {
+            assert_eq!(&row.key, key);
+            assert!(file.exists());
+            assert!(state.load_layout(key).unwrap().is_some());
+        }
     }
 }

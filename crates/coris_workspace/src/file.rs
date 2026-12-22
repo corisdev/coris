@@ -22,24 +22,61 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> WorkspaceError + '_ {
     }
 }
 
+/// The file's JSON object.
+fn read_object(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, WorkspaceError> {
+    let text = std::fs::read_to_string(path).map_err(io(path))?;
+    let parse = |line, column, message: String| WorkspaceError::Parse {
+        path: path.to_path_buf(),
+        line,
+        column,
+        message,
+    };
+    match serde_json::from_str(&text) {
+        Ok(serde_json::Value::Object(object)) => Ok(object),
+        Ok(_) => Err(parse(1, 1, "the file is not a JSON object".into())),
+        Err(e) => Err(parse(e.line(), e.column(), e.to_string())),
+    }
+}
+
+/// Replaces `file` in one step, so it is never seen half written.
+fn write_object(
+    file: &Path,
+    object: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), WorkspaceError> {
+    let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(object))
+        .expect("workspace serializes");
+    text.push('\n');
+    let tmp = file.with_extension("coris-workspace.tmp");
+    let written = std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, file))
+        .map_err(io(file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// The folder a workspace file is in, which its relative folders start from.
+fn base_of(path: &Path) -> PathBuf {
+    canonical(
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )
+}
+
 impl Workspace {
     /// Opens a workspace file. A folder that does not exist is kept and
     /// marked unavailable; the others load. Reads files only.
     pub fn open_file(path: &Path) -> Result<Self, WorkspaceError> {
-        let text = std::fs::read_to_string(path).map_err(io(path))?;
-        let parse = |line, column, message: String| WorkspaceError::Parse {
-            path: path.to_path_buf(),
-            line,
-            column,
-            message,
-        };
-        let value: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| parse(e.line(), e.column(), e.to_string()))?;
-        let serde_json::Value::Object(mut object) = value else {
-            return Err(parse(1, 1, "the file is not a JSON object".into()));
-        };
+        let mut object = read_object(path)?;
         let folders: Vec<WorkspaceFolder> = match object.remove("folders") {
-            Some(v) => serde_json::from_value(v).map_err(|e| parse(0, 0, e.to_string()))?,
+            Some(v) => serde_json::from_value(v).map_err(|e| WorkspaceError::Parse {
+                path: path.to_path_buf(),
+                line: 0,
+                column: 0,
+                message: e.to_string(),
+            })?,
             None => Vec::new(),
         };
         let settings = match object.remove("settings") {
@@ -47,11 +84,7 @@ impl Workspace {
             _ => serde_json::Map::new(),
         };
 
-        let base = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        let base = canonical(&base);
+        let base = base_of(path);
         let mut workspace = Self {
             file: Some(base.join(path.file_name().unwrap_or_default())),
             settings,
@@ -72,32 +105,28 @@ impl Workspace {
         Ok(workspace)
     }
 
-    /// Saves to `path` and makes it the workspace's file. A folder under the
-    /// file's directory is written relative to it, so the file can move with
-    /// its folders; others are written absolute.
-    pub fn save_as(&mut self, path: &Path) -> Result<(), WorkspaceError> {
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        let base = canonical(&dir);
+    /// The `folders` of a file in `base`. A folder under `base` is written
+    /// relative to it, so the file can move with its folders; others are
+    /// written absolute.
+    fn folder_list(&self, base: &Path) -> serde_json::Value {
         let folders: Vec<WorkspaceFolder> = self
             .projects
             .iter()
             .map(|p| WorkspaceFolder {
-                path: match p.root.strip_prefix(&base) {
+                path: match p.root.strip_prefix(base) {
                     Ok(rel) if !rel.as_os_str().is_empty() => rel.to_path_buf(),
                     _ => p.root.clone(),
                 },
                 name: (p.name != folder_name(&p.root)).then(|| p.name.clone()),
             })
             .collect();
+        serde_json::to_value(folders).expect("folders serialize")
+    }
 
+    /// The whole file from memory.
+    fn object(&self, base: &Path) -> serde_json::Map<String, serde_json::Value> {
         let mut object = serde_json::Map::new();
-        object.insert(
-            "folders".into(),
-            serde_json::to_value(folders).expect("folders serialize"),
-        );
+        object.insert("folders".into(), self.folder_list(base));
         object.insert(
             "settings".into(),
             serde_json::Value::Object(self.settings.clone()),
@@ -105,15 +134,56 @@ impl Workspace {
         for (key, value) in &self.extra {
             object.entry(key.clone()).or_insert_with(|| value.clone());
         }
-        let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(object))
-            .expect("workspace serializes");
-        text.push('\n');
+        object
+    }
 
+    /// Writes the folders to the workspace's file, if it has one. The rest
+    /// of the file stays as it is on disk, where Settings also writes; a
+    /// file that does not parse, or is read-only, is left alone (`060`).
+    pub fn write_folders(&self) -> Result<(), WorkspaceError> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let base = base_of(file);
+        let object = match read_object(file) {
+            Ok(mut object) => {
+                object.insert("folders".into(), self.folder_list(&base));
+                object
+            }
+            Err(WorkspaceError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                self.object(&base)
+            }
+            Err(e) => return Err(e),
+        };
+        // Replacing the file would get around its read-only mark.
+        if std::fs::metadata(file).is_ok_and(|m| m.permissions().readonly()) {
+            return Err(io(file)(std::io::ErrorKind::PermissionDenied.into()));
+        }
+        // A link to the file stays a link.
+        write_object(&canonical(file), object)
+    }
+
+    /// Saves to `path` and makes it the workspace's file, with the settings
+    /// and unknown keys the current file has on disk. An Untitled workspace
+    /// saved elsewhere is no longer one.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), WorkspaceError> {
+        let base = base_of(path);
+        let mut next = self.clone();
+        if let Some(mut object) = self.file.as_deref().and_then(|f| read_object(f).ok()) {
+            object.remove("folders");
+            next.settings = match object.remove("settings") {
+                Some(serde_json::Value::Object(settings)) => settings,
+                _ => serde_json::Map::new(),
+            };
+            next.extra = object;
+        }
         let file = base.join(path.file_name().unwrap_or_default());
-        let tmp = file.with_extension("coris-workspace.tmp");
-        std::fs::write(&tmp, text).map_err(io(&tmp))?;
-        std::fs::rename(&tmp, &file).map_err(io(&file))?;
-        self.file = Some(file);
+        write_object(&file, next.object(&base))?;
+        next.untitled &= self.file.as_ref() == Some(&file);
+        next.file = Some(file);
+        *self = next;
         Ok(())
     }
 }
@@ -248,5 +318,178 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Workspace::open_file(&file).unwrap().projects.len(), 1);
+    }
+
+    fn json(file: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    fn no_temp_file(dir: &Path) -> bool {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .all(|e| e.unwrap().path().extension() != Some("tmp".as_ref()))
+    }
+
+    /// A workspace file with folder `a`, open, and folders `b` and
+    /// `../out` to add.
+    fn opened(dir: &Path, text: &str) -> (Workspace, PathBuf) {
+        make(dir, &["ws/a", "ws/b", "out"]);
+        let file = dir.join("ws/w.coris-workspace");
+        std::fs::write(&file, text).unwrap();
+        (Workspace::open_file(&file).unwrap(), file)
+    }
+
+    #[test]
+    fn write_folders_changes_only_the_folders_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, file) = opened(dir.path(), r#"{ "folders": [{ "path": "a" }] }"#);
+        // Changed on disk since it was opened.
+        std::fs::write(
+            &file,
+            r#"{ "folders": [{ "path": "a" }], "settings": { "a": 1 }, "x": 2 }"#,
+        )
+        .unwrap();
+        ws.add_folder(dir.path().join("ws/b")).unwrap();
+        ws.add_folder(dir.path().join("out")).unwrap();
+        ws.write_folders().unwrap();
+        let out = canonical(&dir.path().join("out"));
+        assert_eq!(
+            json(&file),
+            serde_json::json!({
+                "folders": [{ "path": "a" }, { "path": "b" }, { "path": out }],
+                "settings": { "a": 1 },
+                "x": 2,
+            })
+        );
+        let first = ws.projects[0].id;
+        ws.remove_folder(first);
+        ws.write_folders().unwrap();
+        assert_eq!(json(&file)["folders"][0]["path"], "b");
+        assert!(no_temp_file(&dir.path().join("ws")));
+    }
+
+    #[test]
+    fn write_folders_without_a_file_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path(), &["a"]);
+        let ws = Workspace::single(dir.path().join("a"));
+        ws.write_folders().unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn write_folders_leaves_a_file_that_does_not_parse_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, file) = opened(dir.path(), r#"{ "folders": [{ "path": "a" }] }"#);
+        let broken = r#"{ "folders": [,] }"#;
+        std::fs::write(&file, broken).unwrap();
+        ws.add_folder(dir.path().join("ws/b")).unwrap();
+        assert!(matches!(
+            ws.write_folders(),
+            Err(WorkspaceError::Parse { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    }
+
+    #[test]
+    fn write_folders_writes_a_missing_file_from_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ws, file) = opened(
+            dir.path(),
+            r#"{ "folders": [{ "path": "a" }], "settings": { "a": 1 }, "x": 2 }"#,
+        );
+        let before = json(&file);
+        std::fs::remove_file(&file).unwrap();
+        ws.write_folders().unwrap();
+        assert_eq!(json(&file), before);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_file_and_the_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, file) = opened(dir.path(), r#"{ "folders": [{ "path": "a" }] }"#);
+        let before = json(&file);
+        ws.add_folder(dir.path().join("ws/b")).unwrap();
+        let fails = |ws: &Workspace| match ws.write_folders() {
+            Err(WorkspaceError::Io { path, .. }) => {
+                assert_eq!(path.file_name(), file.file_name());
+            }
+            other => panic!("expected an error, got {other:?}"),
+        };
+        // Something is in the way of the temporary file.
+        let tmp = file.with_extension("coris-workspace.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        fails(&ws);
+        std::fs::remove_dir(&tmp).unwrap();
+
+        let writable = std::fs::metadata(&file).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&file, read_only).unwrap();
+        fails(&ws);
+        std::fs::set_permissions(&file, writable).unwrap();
+
+        assert_eq!(json(&file), before);
+        assert_eq!(ws.projects.len(), 2);
+        assert!(no_temp_file(&dir.path().join("ws")));
+
+        // The target cannot be replaced: the temporary file is cleaned up.
+        assert!(ws.save_as(&dir.path().join("ws/a")).is_err());
+        assert!(no_temp_file(&dir.path().join("ws")));
+        assert_eq!(ws.name(), "w", "still the workspace of its own file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_folders_follows_a_link_to_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, file) = opened(dir.path(), r#"{ "folders": [] }"#);
+        let link = dir.path().join("link.coris-workspace");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let mut ws = Workspace::open_file(&link).unwrap();
+        ws.add_folder(dir.path().join("out")).unwrap();
+        ws.write_folders().unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(json(&file)["folders"][0]["path"], "out");
+    }
+
+    #[test]
+    fn save_as_takes_the_settings_the_file_has_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, file) = opened(
+            dir.path(),
+            r#"{ "folders": [{ "path": "a" }], "settings": { "a": 1 } }"#,
+        );
+        let newer = r#"{ "folders": [], "settings": { "a": 2 }, "x": 3 }"#;
+        std::fs::write(&file, newer).unwrap();
+        let other = dir.path().join("other.coris-workspace");
+        ws.save_as(&other).unwrap();
+        assert_eq!(json(&other)["settings"]["a"], 2);
+        assert_eq!(json(&other)["x"], 3);
+        assert_eq!(json(&other)["folders"][0]["path"], "ws/a");
+        assert_eq!(ws.settings["a"], 2);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer, "untouched");
+
+        // One that no longer parses: the settings read at open.
+        std::fs::write(&other, "{").unwrap();
+        ws.save_as(&dir.path().join("third.coris-workspace"))
+            .unwrap();
+        assert_eq!(ws.settings["a"], 2);
+    }
+
+    #[test]
+    fn an_untitled_workspace_saved_elsewhere_is_a_saved_one() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path(), &["a", "b"]);
+        let mut ws = Workspace::single(dir.path().join("a"));
+        ws.add_folder(dir.path().join("b")).unwrap();
+        ws.make_untitled(&dir.path().join("untitled")).unwrap();
+        let own = ws.file.clone().unwrap();
+        ws.save_as(&own).unwrap();
+        assert!(ws.untitled, "its own file");
+        ws.save_as(&dir.path().join("team.coris-workspace"))
+            .unwrap();
+        assert!(!ws.untitled);
+        assert_eq!(ws.name(), "team");
     }
 }

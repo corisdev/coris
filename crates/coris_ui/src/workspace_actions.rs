@@ -7,11 +7,12 @@ use std::rc::Rc;
 use coris_git::GitError;
 use coris_project::FsEvent;
 use coris_workspace::{
-    Layout, LayoutTab, ProjectId, WORKSPACE_FILE_EXTENSION, Workspace, WorkspaceError,
+    Layout, LayoutTab, ProjectId, WORKSPACE_FILE_EXTENSION, Workspace, WorkspaceError, WorkspaceKey,
 };
 use gpui_kit::{Context, PathPromptOptions, SharedString, Window};
 
 use crate::dialog;
+use crate::editing::Done;
 use crate::git_panel::unique_names;
 use crate::startup::{self, open_path};
 use crate::{CenterTab, RightTab, Shell};
@@ -44,6 +45,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What a folder opened alone has now goes with the window too, should
+        // this make it an Untitled workspace.
+        let old = self.workspace.key();
+        if self.workspace.file.is_none() {
+            self.save_layout(cx);
+            self.flush_sessions(cx);
+        }
         match self.workspace.add_folder(folder.clone()) {
             Ok(id) => {
                 if let Some(project) = self.workspace.projects.iter().find(|p| p.id == id)
@@ -51,6 +59,7 @@ impl Shell {
                 {
                     self.settings.add_project(&project.root);
                 }
+                self.keep_folders(old, window, cx);
                 self.sync_files(window, cx);
             }
             Err(WorkspaceError::DuplicateFolder(path)) => {
@@ -65,6 +74,43 @@ impl Shell {
                 );
             }
             Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
+        }
+    }
+
+    /// Writes a change of the folders to the workspace's file; several
+    /// folders without one become an Untitled workspace, which starts with
+    /// what is kept for `old`, the workspace until now (`060`).
+    fn keep_folders(
+        &mut self,
+        old: Option<WorkspaceKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = if self.workspace.file.is_some() {
+            self.workspace.write_folders().map_err(|e| e.to_string())
+        } else if self.workspace.is_unsaved() {
+            self.become_untitled(old)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = kept {
+            let text = format!("Could not save the workspace: {e}");
+            crate::toast::show(crate::toast::Toast::error(text), window, cx);
+        }
+    }
+
+    fn become_untitled(&mut self, old: Option<WorkspaceKey>) -> Result<(), String> {
+        self.workspace
+            .make_untitled(&self.untitled_dir)
+            .map_err(|e| e.to_string())?;
+        self.settings
+            .set_workspace(self.workspace.file.clone(), self.workspace.settings.clone());
+        match (old, self.workspace.key()) {
+            (Some(old), Some(new)) => self
+                .state
+                .copy_workspace(&old, &new)
+                .map_err(|e| e.to_string()),
+            _ => Ok(()),
         }
     }
 
@@ -104,32 +150,70 @@ impl Shell {
         if let Some(project) = self.workspace.remove_folder(id) {
             self.settings.remove_project(&project.root);
             self.general.forget_missing(&self.workspace);
+            self.keep_folders(None, window, cx);
             self.sync_files(window, cx);
         }
     }
 
     /// Saves the workspace to `path` (`.coris-workspace` is added when the
-    /// name has no extension).
+    /// name has no extension); false when it could not be written. What is
+    /// kept for an Untitled workspace moves to the new file (`060`).
     pub(crate) fn save_workspace_as(
         &mut self,
         mut path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if path.extension().is_none() {
             path.set_extension(WORKSPACE_FILE_EXTENSION);
         }
+        let untitled = self.workspace.untitled.then(|| self.workspace.clone());
+        if untitled.is_some() {
+            self.flush_sessions(cx);
+        }
         match self.workspace.save_as(&path) {
             Ok(()) => {
+                if let Some(old) = untitled.filter(|_| !self.workspace.untitled) {
+                    self.leave_untitled(&old, window, cx);
+                }
                 self.settings
                     .set_workspace(self.workspace.file.clone(), self.workspace.settings.clone());
                 let _ = startup::touch_recent(&self.state, &self.workspace);
                 crate::windows::Windows::announce(cx.entity_id(), &self.workspace, cx);
                 self.save_layout(cx);
-                self.sync_settings_watches();
-                cx.notify();
+                // The Explorer names the workspace.
+                self.sync_files(window, cx);
+                true
             }
+            Err(e) => {
+                crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx);
+                false
+            }
+        }
+    }
+
+    /// Moves what is kept for the Untitled workspace `old` to the file it
+    /// was saved as, and deletes its own.
+    fn leave_untitled(&mut self, old: &Workspace, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(old_key), Some(new_key)) = (old.key(), self.workspace.key()) else {
+            return;
+        };
+        match self.state.copy_workspace(&old_key, &new_key) {
+            Ok(()) => self.forget_untitled(old),
             Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
+        }
+    }
+
+    /// Deletes the file of an Untitled workspace and what is kept for it.
+    pub(crate) fn forget_untitled(&mut self, workspace: &Workspace) {
+        if !workspace.untitled {
+            return;
+        }
+        if let Some(key) = workspace.key() {
+            let _ = self.state.forget_workspace(&key);
+        }
+        if let Some(file) = &workspace.file {
+            let _ = std::fs::remove_file(file);
         }
     }
 
@@ -323,10 +407,22 @@ impl Shell {
     }
 
     pub(crate) fn save_as_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_as_dialog_then(Rc::new(|_, _, _| {}), window, cx);
+    }
+
+    /// Save Workspace As…, then `then` once the file is written.
+    pub(crate) fn save_as_dialog_then(
+        &mut self,
+        then: Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let start = self
             .workspace
             .file
             .as_deref()
+            // Not in Coris's own folder.
+            .filter(|_| !self.workspace.untitled)
             .and_then(Path::parent)
             .or_else(|| {
                 self.workspace
@@ -340,7 +436,9 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 this.update_in(cx, |this, window, cx| {
-                    this.save_workspace_as(path, window, cx)
+                    if this.save_workspace_as(path, window, cx) {
+                        then(this, window, cx);
+                    }
                 })
                 .ok();
             }
@@ -470,7 +568,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let opened = open_path(path);
+        let opened = open_path(path, &self.untitled_dir);
         // A workspace is shown by one window only: it is brought forward
         // rather than opened again (`036` FR-004).
         if let Ok(workspace) = &opened
@@ -496,7 +594,7 @@ impl Shell {
     }
 
     /// Running sessions stop with their workspace: asks once first, as
-    /// quitting does (`027` US5.6).
+    /// quitting does (`027` US5.6); then about an Untitled workspace.
     fn confirm_agents_then_open(
         &mut self,
         workspace: Workspace,
@@ -504,19 +602,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let live = self.agents.read(cx).live_count();
+        let name = workspace.name();
+        let open: Done = Rc::new(move |this, window, cx| {
+            this.open_workspace(workspace.clone(), window, cx);
+        });
         if live == 0 {
-            self.open_workspace(workspace, window, cx);
+            self.resolve_untitled(open, window, cx);
             return;
         }
-        let name = workspace.name();
         let shell = cx.entity().downgrade();
         crate::dialog::open_with_agents(
             &name,
             live,
             Rc::new(move |window, cx| {
-                let workspace = workspace.clone();
+                let open = open.clone();
                 shell
-                    .update(cx, |this, cx| this.open_workspace(workspace, window, cx))
+                    .update(cx, |this, cx| this.resolve_untitled(open, window, cx))
                     .ok();
             }),
             window,
@@ -1068,5 +1169,250 @@ mod tests {
         let id = cx.update(|cx| o.shell.read(cx).workspace.projects[0].id);
         with_shell(cx, &o, |s, w, cx| s.remove_folder(id, w, cx));
         assert!(!present(cx, o.window, "repo-proj"));
+    }
+
+    fn json(file: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    /// A window over `ws.coris-workspace`, which lists `proj`.
+    fn open_file(cx: &mut TestAppContext) -> (crate::files::tests::Opened, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        folder(dir.path(), "proj");
+        let file = dir.path().join("ws.coris-workspace");
+        std::fs::write(&file, r#"{ "folders": [{ "path": "proj" }], "x": 1 }"#).unwrap();
+        let user = dir.path().join("user");
+        let boot = Boot::for_test(Workspace::open_file(&file).unwrap(), &user);
+        let (window, shell) = open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
+        (crate::files::tests::Opened { window, shell, dir }, file)
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_workspaces_file_follows_its_folders(cx: &mut TestAppContext) {
+        let (o, file) = open_file(cx);
+        let paths = |file: &Path| -> Vec<String> {
+            json(file)["folders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // Settings writes the same file.
+        with_shell(cx, &o, |s, _, _| {
+            let key = "files.hide_ignored";
+            s.settings
+                .write(coris_settings::Scope::Workspace, key, false.into())
+                .unwrap()
+        });
+        let other = folder(o.dir.path(), "other");
+        with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
+        assert_eq!(paths(&file), ["proj", "other"]);
+        let id = cx.update(|cx| o.shell.read(cx).workspace.projects[0].id);
+        with_shell(cx, &o, |s, w, cx| s.remove_folder(id, w, cx));
+        assert_eq!(paths(&file), ["other"]);
+        assert_eq!(json(&file)["settings"]["files"]["hide_ignored"], false);
+        assert_eq!(json(&file)["x"], 1);
+
+        // The same folder again writes nothing.
+        let before = std::fs::read_to_string(&file).unwrap() + "\n";
+        std::fs::write(&file, &before).unwrap();
+        with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    }
+
+    #[gpui_kit::test]
+    fn a_workspace_file_that_cannot_be_written_is_reported(cx: &mut TestAppContext) {
+        let (o, file) = open_file(cx);
+        std::fs::write(&file, "{ broken").unwrap();
+        let other = folder(o.dir.path(), "other");
+        with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
+        assert!(present(cx, o.window, "toast-0"));
+        assert_eq!(names(cx, &o), ["proj", "other"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+    }
+
+    /// The files kept for the Untitled workspaces of `o`.
+    fn untitled_files(o: &crate::files::tests::Opened) -> usize {
+        std::fs::read_dir(o.dir.path().join("user/workspaces")).map_or(0, Iterator::count)
+    }
+
+    /// `proj` with a saved session, then `other` added.
+    fn open_untitled(cx: &mut TestAppContext) -> crate::files::tests::Opened {
+        let o = open_proj(cx, |proj| write(proj, "a.txt", ""));
+        let other = folder(o.dir.path(), "other");
+        let path = o.proj().join("a.txt");
+        with_shell(cx, &o, |s, w, cx| s.open_file(path, w, cx));
+        with_shell(cx, &o, |s, w, cx| {
+            let key = s.workspace.key().unwrap();
+            // Not one of the window's own: it goes along all the same.
+            s.state.save_session(&key, "old", 0, "{}").unwrap();
+            s.add_folder(other, w, cx)
+        });
+        o
+    }
+
+    fn sessions(
+        cx: &mut TestAppContext,
+        o: &crate::files::tests::Opened,
+        key: &WorkspaceKey,
+    ) -> usize {
+        cx.update(|cx| o.shell.read(cx).state.load_sessions(key).unwrap().len())
+    }
+
+    fn workspace(cx: &mut TestAppContext, o: &crate::files::tests::Opened) -> Workspace {
+        cx.update(|cx| o.shell.read(cx).workspace.clone())
+    }
+
+    #[gpui_kit::test]
+    fn a_second_folder_makes_an_untitled_workspace(cx: &mut TestAppContext) {
+        let o = open_untitled(cx);
+        let ws = workspace(cx, &o);
+        assert!(ws.untitled);
+        assert_eq!(untitled_files(&o), 1);
+        assert_eq!(
+            crate::title_bar::command_center_name(&ws),
+            "Untitled (Workspace)"
+        );
+        // It starts with what the folder had; the folder keeps its own.
+        let alone = WorkspaceKey::folder(&o.proj());
+        let key = ws.key().unwrap();
+        assert_eq!(sessions(cx, &o, &key), 1);
+        assert_eq!(sessions(cx, &o, &alone), 1);
+        cx.update(|cx| {
+            let state = &o.shell.read(cx).state;
+            for key in [&key, &alone] {
+                assert_eq!(state.load_layout(key).unwrap().unwrap().open_tabs.len(), 1);
+            }
+            assert!(state.recent(9).unwrap().iter().all(|r| r.key != key));
+        });
+
+        // Folders come and go; it stays one, down to none.
+        for project in ws.projects {
+            with_shell(cx, &o, |s, w, cx| s.remove_folder(project.id, w, cx));
+            let ws = workspace(cx, &o);
+            assert!(ws.untitled);
+            assert_eq!(ws.key().unwrap(), key);
+            let file = ws.file.clone().unwrap();
+            assert_eq!(
+                json(&file)["folders"].as_array().unwrap().len(),
+                ws.projects.len()
+            );
+            assert_eq!(
+                crate::title_bar::command_center_name(&ws),
+                "Untitled (Workspace)"
+            );
+        }
+        assert_eq!(untitled_files(&o), 1);
+    }
+
+    #[gpui_kit::test]
+    fn an_untitled_file_that_cannot_be_written_is_tried_again(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let blocked = o.dir.path().join("user/workspaces");
+        std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        std::fs::write(&blocked, "").unwrap();
+        let (one, two) = (folder(o.dir.path(), "one"), folder(o.dir.path(), "two"));
+        with_shell(cx, &o, |s, w, cx| s.add_folder(one, w, cx));
+        assert!(present(cx, o.window, "toast-0"));
+        assert_eq!(names(cx, &o), ["proj", "one"]);
+        let ws = workspace(cx, &o);
+        assert!(!ws.untitled && ws.is_unsaved());
+        std::fs::remove_file(&blocked).unwrap();
+        with_shell(cx, &o, |s, w, cx| s.add_folder(two, w, cx));
+        assert!(workspace(cx, &o).untitled);
+        assert_eq!(untitled_files(&o), 1);
+    }
+
+    #[gpui_kit::test]
+    fn saving_an_untitled_workspace_moves_it_to_the_file(cx: &mut TestAppContext) {
+        let o = open_untitled(cx);
+        let old = workspace(cx, &o).key().unwrap();
+        with_shell(cx, &o, |s, _, _| {
+            let key = "files.hide_ignored";
+            s.settings
+                .write(coris_settings::Scope::Workspace, key, false.into())
+                .unwrap()
+        });
+        // A write that fails changes nothing.
+        let nowhere = o.dir.path().join("missing/team");
+        assert!(!with_shell(cx, &o, |s, w, cx| s.save_workspace_as(nowhere, w, cx)));
+        assert_eq!(workspace(cx, &o).key().unwrap(), old);
+        assert_eq!((untitled_files(&o), sessions(cx, &o, &old)), (1, 1));
+        // Nor does its own file.
+        let own = workspace(cx, &o).file.unwrap();
+        assert!(with_shell(cx, &o, |s, w, cx| s.save_workspace_as(own, w, cx)));
+        assert!(workspace(cx, &o).untitled);
+        assert_eq!((untitled_files(&o), sessions(cx, &o, &old)), (1, 1));
+
+        let path = o.dir.path().join("team");
+        assert!(with_shell(cx, &o, |s, w, cx| s.save_workspace_as(path, w, cx)));
+        let ws = workspace(cx, &o);
+        let new = ws.key().unwrap();
+        assert!(!ws.untitled);
+        assert_eq!(
+            crate::title_bar::command_center_name(&ws),
+            "team (Workspace)"
+        );
+        let file = o.dir.path().join("team.coris-workspace");
+        assert_eq!(json(&file)["settings"]["files"]["hide_ignored"], false);
+        assert_eq!(untitled_files(&o), 0);
+        assert_eq!(sessions(cx, &o, &new), 1);
+        assert_eq!(sessions(cx, &o, &old), 0);
+        cx.update(|cx| {
+            let state = &o.shell.read(cx).state;
+            assert_eq!(state.recent(9).unwrap()[0].key, new);
+            assert_eq!(state.load_layout(&new).unwrap().unwrap().open_tabs.len(), 1);
+            assert!(state.load_layout(&old).unwrap().is_none());
+        });
+    }
+
+    /// `060` FR-014.
+    #[gpui_kit::test]
+    fn opening_another_folder_asks_about_an_untitled_workspace(cx: &mut TestAppContext) {
+        let o = open_untitled(cx);
+        let old = workspace(cx, &o).key().unwrap();
+        let alone = WorkspaceKey::folder(&o.proj());
+        let next = folder(o.dir.path(), "next");
+        let open = |cx: &mut TestAppContext| {
+            let next = next.clone();
+            with_shell(cx, &o, |s, w, cx| s.open_path_or_notify(&next, w, cx));
+            assert!(present(cx, o.window, "dialog"));
+        };
+        open(cx);
+        click(cx, o.window, "dialog-cancel");
+        assert_eq!(names(cx, &o), ["proj", "other"]);
+        assert_eq!(untitled_files(&o), 1);
+
+        open(cx);
+        click(cx, o.window, "dialog-discard");
+        assert_eq!(names(cx, &o), ["next"]);
+        assert_eq!(untitled_files(&o), 0);
+        assert_eq!(sessions(cx, &o, &old), 0);
+        // The folder first opened alone is as it was (FR-008).
+        assert_eq!(sessions(cx, &o, &alone), 1);
+        cx.update(|cx| {
+            let state = &o.shell.read(cx).state;
+            assert!(state.load_layout(&old).unwrap().is_none());
+            assert!(state.load_layout(&alone).unwrap().is_some());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_untitled_workspace_is_saved_before_another_folder_opens(cx: &mut TestAppContext) {
+        let o = open_untitled(cx);
+        let next = folder(o.dir.path(), "next");
+        with_shell(cx, &o, |s, w, cx| s.open_path_or_notify(&next, w, cx));
+        click(cx, o.window, "dialog-confirm");
+        let file = o.dir.path().join("team.coris-workspace");
+        let (picked, start) = (file.clone(), std::fs::canonicalize(o.dir.path()).unwrap());
+        cx.simulate_new_path_selection(move |dir| {
+            assert_eq!(dir, start, "not in Coris's own folder");
+            Some(picked)
+        });
+        cx.run_until_parked();
+        assert_eq!(names(cx, &o), ["next"]);
+        assert_eq!(json(&file)["folders"].as_array().unwrap().len(), 2);
+        assert_eq!(untitled_files(&o), 0);
     }
 }

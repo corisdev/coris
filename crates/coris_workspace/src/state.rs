@@ -460,6 +460,36 @@ impl StateStore {
         Ok(())
     }
 
+    /// Gives `new` what is kept for `old`: its layout, agent sessions and
+    /// palette recents, in place of any `new` had. `old` keeps its own.
+    pub fn copy_workspace(&self, old: &WorkspaceKey, new: &WorkspaceKey) -> Result<(), StateError> {
+        if old == new {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        forget_rows(&tx, new)?;
+        for sql in [
+            "INSERT INTO layout (key, json) SELECT ?2, json FROM layout WHERE key = ?1",
+            "INSERT INTO agent_session (workspace_key, id, position, json)
+             SELECT ?2, id, position, json FROM agent_session WHERE workspace_key = ?1",
+            "INSERT INTO palette_recent (workspace_key, key, opened_at)
+             SELECT ?2, key, opened_at FROM palette_recent WHERE workspace_key = ?1",
+        ] {
+            tx.execute(sql, params![old.as_str(), new.as_str()])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Drops everything kept for a workspace that is gone.
+    pub fn forget_workspace(&self, key: &WorkspaceKey) -> Result<(), StateError> {
+        let tx = self.conn.unchecked_transaction()?;
+        forget_rows(&tx, key)?;
+        tx.execute("DELETE FROM recent WHERE key = ?1", params![key.as_str()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Saves one agent session of a workspace; the JSON is opaque here.
     pub fn save_session(
         &self,
@@ -552,6 +582,18 @@ impl StateStore {
             .map(PathBuf::from)
             .collect())
     }
+}
+
+/// Deletes the rows `copy_workspace` copies.
+fn forget_rows(conn: &Connection, key: &WorkspaceKey) -> Result<(), StateError> {
+    for sql in [
+        "DELETE FROM layout WHERE key = ?1",
+        "DELETE FROM agent_session WHERE workspace_key = ?1",
+        "DELETE FROM palette_recent WHERE workspace_key = ?1",
+    ] {
+        conn.execute(sql, params![key.as_str()])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1088,5 +1130,51 @@ mod tests {
         let item = ItemKey::Command("app.open_settings".into());
         store.touch_palette_recent(&key, &item).unwrap();
         assert_eq!(store.palette_recents(&key).unwrap(), [item]);
+    }
+
+    #[test]
+    fn a_workspaces_state_is_copied_and_forgotten() {
+        let state = StateStore::in_memory();
+        let [old, new, other] = ["old", "new", "other"].map(|n| recent(n, 1).key);
+        let item = |name: &str| ItemKey::Session(name.to_owned());
+        for (key, name) in [(&old, "old"), (&new, "new"), (&other, "other")] {
+            let layout = Layout {
+                sessions_width: Some(name.len() as f32),
+                ..Layout::default()
+            };
+            state.save_layout(key, &layout).unwrap();
+            state.save_session(key, name, 0, "{}").unwrap();
+            state.touch_palette_recent(key, &item(name)).unwrap();
+            state.touch_recent(&recent(name, 1)).unwrap();
+        }
+        state.save_session(&old, "second", 1, "{ }").unwrap();
+        let kept = |key: &WorkspaceKey| {
+            (
+                state.load_layout(key).unwrap(),
+                state.load_sessions(key).unwrap(),
+                state.palette_recents(key).unwrap(),
+            )
+        };
+        let (before, others) = (kept(&old), kept(&other));
+        assert_eq!(before.1.len(), 2);
+
+        state.copy_workspace(&old, &new).unwrap();
+        assert_eq!(kept(&new), before, "in place of what it had");
+        assert_eq!(kept(&old), before);
+        state.copy_workspace(&old, &old).unwrap();
+        assert_eq!(kept(&old), before);
+
+        state.forget_workspace(&old).unwrap();
+        assert_eq!(kept(&old), (None, Vec::new(), Vec::new()));
+        assert_eq!(kept(&new), before);
+        assert_eq!(kept(&other), others);
+        let names: Vec<_> = state
+            .recent(9)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names.len(), 2);
+        assert!(!names.contains(&"old".to_owned()));
     }
 }

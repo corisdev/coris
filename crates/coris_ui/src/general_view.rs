@@ -2776,4 +2776,22 @@ pub(crate) mod tests {
             assert_eq!(files_show_target(cx, &o), (true, true));
         }
     }
+
+    /// `060` FR-013.
+    #[gpui_kit::test]
+    fn an_untitled_workspace_has_settings_of_its_own(cx: &mut TestAppContext) {
+        let o = crate::files::tests::open_proj(cx, |_| {});
+        let other = o.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        with(cx, o.window, |w, cx| {
+            o.shell.update(cx, |s, cx| s.add_folder(other, w, cx))
+        });
+        cx.run_until_parked();
+        open_page(cx, &o);
+        click(cx, o.window, "general-scope-workspace");
+        assert_eq!(scope(cx, &o), GeneralScope::Workspace);
+        click(cx, o.window, "general-switch-ignore");
+        let file = cx.update(|cx| o.shell.read(cx).workspace.file.clone().unwrap());
+        assert!(read(&file).contains("\"hide_ignored\": false"));
+    }
 }

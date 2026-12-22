@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_settings::{SettingsStore, StartupOpen};
 use coris_workspace::local_history::LocalHistory;
-use coris_workspace::{RecentWorkspace, StateStore, Workspace, user_config_dir};
+use coris_workspace::{
+    RecentWorkspace, StateStore, WORKSPACE_FILE_EXTENSION, Workspace, user_config_dir,
+};
 
 use crate::windows::AppState;
 
@@ -25,13 +27,16 @@ pub struct Boot {
     pub notices: Vec<String>,
     /// Where Coris installs agent adapters (`027` R12).
     pub agents_dir: PathBuf,
+    /// Where the Untitled workspaces are kept (`060`).
+    pub untitled_dir: PathBuf,
 }
 
 impl Boot {
     /// The windows to open at start: `path` (a folder or a workspace file)
     /// in one; without one, the workspaces of the windows open at quit when
     /// Settings say so, or after an update whatever they say (`045`), the
-    /// focused one flagged; else one welcome window. Reads files only.
+    /// focused one flagged, and every Untitled workspace whatever they say
+    /// (`060`); else one welcome window. Reads files only.
     pub fn open_all(
         path: Option<PathBuf>,
         after_update: bool,
@@ -40,7 +45,7 @@ impl Boot {
         // Start-up problems are shown once, by the first window.
         let mut notices = std::mem::take(&mut *app.notices.borrow_mut());
         if let Some(path) = path {
-            let workspace = open_path(&path).unwrap_or_else(|e| {
+            let workspace = open_path(&path, &app.untitled_dir).unwrap_or_else(|e| {
                 notices.push(e);
                 Workspace::default()
             });
@@ -48,7 +53,9 @@ impl Boot {
             return vec![(Self::start(workspace, settings, notices, app), true)];
         }
         let settings = SettingsStore::new(user_settings_file());
-        let mut windows = reopen_windows(&settings, &app.state, after_update);
+        let dir = &app.untitled_dir;
+        let mut windows = reopen_windows(&settings, &app.state, after_update, dir);
+        add_untitled(&mut windows, dir, &mut notices);
         if windows.is_empty() {
             windows.push((Workspace::default(), true));
         }
@@ -66,7 +73,7 @@ impl Boot {
     /// one that does not open leaves the welcome screen and says why.
     pub fn open(path: PathBuf, app: &AppState) -> Self {
         let mut notices = Vec::new();
-        let workspace = open_path(&path).unwrap_or_else(|e| {
+        let workspace = open_path(&path, &app.untitled_dir).unwrap_or_else(|e| {
             notices.push(e);
             Workspace::default()
         });
@@ -95,6 +102,7 @@ impl Boot {
             watch: !cfg!(test),
             notices,
             agents_dir: app.agents_dir.clone(),
+            untitled_dir: app.untitled_dir.clone(),
         };
         boot.adopt(workspace);
         boot
@@ -118,6 +126,7 @@ impl Boot {
             watch: false,
             notices: Vec::new(),
             agents_dir: user_dir.join("agents"),
+            untitled_dir: user_dir.join("workspaces"),
         };
         boot.adopt(workspace);
         boot
@@ -152,8 +161,12 @@ pub fn adopt(settings: &mut SettingsStore, state: &StateStore, old: &Workspace, 
     let _ = touch_recent(state, new);
 }
 
-/// Puts `workspace` at the top of the recent list.
+/// Puts `workspace` at the top of the recent list; an Untitled one is not
+/// listed (`060`).
 pub fn touch_recent(state: &StateStore, workspace: &Workspace) -> Result<(), String> {
+    if workspace.untitled {
+        return Ok(());
+    }
     let Some(key) = workspace.key() else {
         return Ok(());
     };
@@ -179,23 +192,30 @@ pub fn touch_recent(state: &StateStore, workspace: &Workspace) -> Result<(), Str
 }
 
 /// A directory opens as a one-folder workspace, anything else as a
-/// workspace file.
-pub fn open_path(path: &Path) -> Result<Workspace, String> {
+/// workspace file, an Untitled one when it is in `untitled_dir`.
+pub fn open_path(path: &Path, untitled_dir: &Path) -> Result<Workspace, String> {
     if path.is_dir() {
         Ok(Workspace::single(path.to_path_buf()))
     } else {
-        Workspace::open_file(path).map_err(|e| e.to_string())
+        let mut workspace = Workspace::open_file(path).map_err(|e| e.to_string())?;
+        workspace.mark_untitled(untitled_dir);
+        Ok(workspace)
     }
 }
 
 /// The most recent workspace that still opens; ones that no longer do are
 /// dropped from the list.
-fn reopen_last(settings: &SettingsStore, state: &StateStore, always: bool) -> Option<Workspace> {
+fn reopen_last(
+    settings: &SettingsStore,
+    state: &StateStore,
+    always: bool,
+    untitled_dir: &Path,
+) -> Option<Workspace> {
     if !always && settings.resolve(None).startup.open != StartupOpen::Last {
         return None;
     }
     for recent in state.recent(20).ok()? {
-        match open_path(&recent.path) {
+        match open_path(&recent.path, untitled_dir) {
             Ok(workspace) if !workspace.projects.is_empty() => return Some(workspace),
             _ => {
                 let _ = state.forget_recent(&recent.key);
@@ -213,6 +233,7 @@ fn reopen_windows(
     settings: &SettingsStore,
     state: &StateStore,
     after_update: bool,
+    untitled_dir: &Path,
 ) -> Vec<(Workspace, bool)> {
     if !after_update && settings.resolve(None).startup.open != StartupOpen::Last {
         return Vec::new();
@@ -220,21 +241,52 @@ fn reopen_windows(
     let saved = state.open_windows().unwrap_or_default();
     if saved.is_empty() {
         // A database from before windows were saved: the most recent one.
-        return reopen_last(settings, state, after_update)
+        return reopen_last(settings, state, after_update, untitled_dir)
             .into_iter()
             .map(|workspace| (workspace, true))
             .collect();
     }
     saved
         .into_iter()
-        .filter_map(|window| match open_path(&window.path) {
-            Ok(workspace) if !workspace.projects.is_empty() => Some((workspace, window.focused)),
+        .filter_map(|window| match open_path(&window.path, untitled_dir) {
+            Ok(workspace) if !workspace.projects.is_empty() || workspace.untitled => {
+                Some((workspace, window.focused))
+            }
             _ => {
                 let _ = state.forget_recent(&window.key);
                 None
             }
         })
         .collect()
+}
+
+/// Adds the Untitled workspaces of `dir` that `windows` does not show yet.
+/// Saving one, or choosing not to, deletes its file, so any still there was
+/// left by Quit or a crash, and nothing else lists it (`060` R9).
+fn add_untitled(windows: &mut Vec<(Workspace, bool)>, dir: &Path, notices: &mut Vec<String>) {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension() == Some(WORKSPACE_FILE_EXTENSION.as_ref()))
+        .collect();
+    // Oldest first: the stem is when it was made.
+    files.sort_by(|a, b| a.file_stem().cmp(&b.file_stem()));
+    for file in files {
+        match open_path(&file, dir) {
+            Ok(workspace) => {
+                if windows.iter().all(|(w, _)| w.key() != workspace.key()) {
+                    windows.push((workspace, false));
+                }
+            }
+            Err(e) => notices.push(e),
+        }
+    }
+    if windows.iter().all(|(_, focused)| !focused)
+        && let Some((_, focused)) = windows.last_mut()
+    {
+        *focused = true;
+    }
 }
 
 #[cfg(test)]
@@ -261,11 +313,11 @@ mod tests {
         touch_recent(&state, &Workspace::single(b.clone())).unwrap();
 
         // Same-second entries still order by insertion.
-        let ws = reopen_last(&settings, &state, false).unwrap();
+        let ws = reopen_last(&settings, &state, false, dir.path()).unwrap();
         assert_eq!(ws.projects[0].root, std::fs::canonicalize(&b).unwrap());
 
         std::fs::remove_dir(&b).unwrap();
-        let ws = reopen_last(&settings, &state, false).unwrap();
+        let ws = reopen_last(&settings, &state, false, dir.path()).unwrap();
         assert_eq!(ws.projects[0].root, std::fs::canonicalize(&a).unwrap());
         assert_eq!(
             state.recent(10).unwrap().len(),
@@ -274,7 +326,7 @@ mod tests {
         );
 
         std::fs::remove_dir(&a).unwrap();
-        assert!(reopen_last(&settings, &state, false).is_none());
+        assert!(reopen_last(&settings, &state, false, dir.path()).is_none());
     }
 
     #[test]
@@ -283,7 +335,7 @@ mod tests {
         let settings = SettingsStore::new(dir.path().join("settings.json"));
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(folder(dir.path(), "a"))).unwrap();
-        assert!(reopen_last(&settings, &state, false).is_none());
+        assert!(reopen_last(&settings, &state, false, dir.path()).is_none());
     }
 
     fn last_setting(dir: &Path) -> SettingsStore {
@@ -318,7 +370,7 @@ mod tests {
         let root = |w: &(Workspace, bool)| w.0.projects[0].root.clone();
         let canon = |p: &PathBuf| std::fs::canonicalize(p).unwrap();
 
-        let windows = reopen_windows(&settings, &state, false);
+        let windows = reopen_windows(&settings, &state, false, dir.path());
         assert_eq!(
             windows.iter().map(root).collect::<Vec<_>>(),
             [canon(&a), canon(&b), canon(&c)]
@@ -329,7 +381,7 @@ mod tests {
         );
 
         std::fs::remove_dir(&b).unwrap();
-        let windows = reopen_windows(&settings, &state, false);
+        let windows = reopen_windows(&settings, &state, false, dir.path());
         assert_eq!(
             windows.iter().map(root).collect::<Vec<_>>(),
             [canon(&a), canon(&c)]
@@ -338,7 +390,7 @@ mod tests {
         // None can open: the caller shows the welcome screen.
         std::fs::remove_dir(&a).unwrap();
         std::fs::remove_dir(&c).unwrap();
-        assert!(reopen_windows(&settings, &state, false).is_empty());
+        assert!(reopen_windows(&settings, &state, false, dir.path()).is_empty());
     }
 
     #[test]
@@ -348,7 +400,7 @@ mod tests {
         let settings = last_setting(dir.path());
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(a.clone())).unwrap();
-        let windows = reopen_windows(&settings, &state, false);
+        let windows = reopen_windows(&settings, &state, false, dir.path());
         assert_eq!(windows.len(), 1);
         assert_eq!(
             windows[0].0.projects[0].root,
@@ -363,7 +415,7 @@ mod tests {
         let settings = SettingsStore::new(dir.path().join("settings.json"));
         let state = StateStore::in_memory();
         state.save_open_windows(&[saved(&a, true)]).unwrap();
-        assert!(reopen_windows(&settings, &state, false).is_empty());
+        assert!(reopen_windows(&settings, &state, false, dir.path()).is_empty());
     }
 
     #[test]
@@ -374,8 +426,8 @@ mod tests {
         assert_eq!(settings.resolve(None).startup.open, StartupOpen::Welcome);
         let state = StateStore::in_memory();
         state.save_open_windows(&[saved(&a, true)]).unwrap();
-        assert!(reopen_windows(&settings, &state, false).is_empty());
-        let windows = reopen_windows(&settings, &state, true);
+        assert!(reopen_windows(&settings, &state, false, dir.path()).is_empty());
+        let windows = reopen_windows(&settings, &state, true, dir.path());
         assert_eq!(windows.len(), 1);
         assert_eq!(
             windows[0].0.projects[0].root,
@@ -384,8 +436,8 @@ mod tests {
         // From before windows were saved: the most recent one.
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(a)).unwrap();
-        assert!(reopen_windows(&settings, &state, false).is_empty());
-        assert_eq!(reopen_windows(&settings, &state, true).len(), 1);
+        assert!(reopen_windows(&settings, &state, false, dir.path()).is_empty());
+        assert_eq!(reopen_windows(&settings, &state, true, dir.path()).len(), 1);
     }
 
     #[test]
@@ -402,17 +454,97 @@ mod tests {
             .unwrap();
         let state = StateStore::in_memory();
         touch_recent(&state, &Workspace::single(a)).unwrap();
-        assert!(reopen_last(&settings, &state, false).is_none());
+        assert!(reopen_last(&settings, &state, false, dir.path()).is_none());
     }
 
     #[test]
     fn a_folder_or_a_workspace_file_opens() {
         let dir = tempfile::tempdir().unwrap();
         let a = folder(dir.path(), "a");
-        assert_eq!(open_path(&a).unwrap().projects.len(), 1);
+        let untitled = dir.path().join("workspaces");
+        assert_eq!(open_path(&a, dir.path()).unwrap().projects.len(), 1);
         let file = dir.path().join("w.coris-workspace");
         std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
-        assert_eq!(open_path(&file).unwrap().projects.len(), 1);
-        assert!(open_path(&dir.path().join("missing.coris-workspace")).is_err());
+        assert_eq!(open_path(&file, &untitled).unwrap().projects.len(), 1);
+        assert!(open_path(&dir.path().join("missing.coris-workspace"), dir.path()).is_err());
+    }
+
+    /// Two folders kept as an Untitled workspace in `dir/workspaces`.
+    fn untitled(dir: &Path) -> Workspace {
+        let mut workspace = Workspace::single(folder(dir, "a"));
+        workspace.add_folder(folder(dir, "b")).unwrap();
+        workspace.make_untitled(&dir.join("workspaces")).unwrap();
+        workspace
+    }
+
+    #[test]
+    fn an_untitled_workspace_is_not_in_the_recent_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::in_memory();
+        touch_recent(&state, &untitled(dir.path())).unwrap();
+        assert!(state.recent(10).unwrap().is_empty());
+    }
+
+    fn app(dir: &Path) -> AppState {
+        AppState {
+            state: Rc::new(StateStore::in_memory()),
+            local_history: Arc::new(Mutex::new(LocalHistory::in_memory(Default::default()))),
+            agents_dir: dir.join("agents"),
+            untitled_dir: dir.join("workspaces"),
+            notices: Default::default(),
+        }
+    }
+
+    /// The Welcome setting and no saved windows, as after a crash.
+    #[test]
+    fn every_untitled_workspace_reopens_at_a_start_without_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (untitled(dir.path()), untitled(dir.path()));
+        let app = app(dir.path());
+        std::fs::write(app.untitled_dir.join("0.coris-workspace"), "{").unwrap();
+        std::fs::write(app.untitled_dir.join("other.txt"), "").unwrap();
+
+        let windows = Boot::open_all(None, false, &app);
+        let keys: Vec<_> = windows.iter().map(|(b, _)| b.workspace.key()).collect();
+        assert_eq!(keys, [one.key(), two.key()]);
+        assert!(windows.iter().all(|(b, _)| b.workspace.untitled));
+        let focused: Vec<_> = windows.iter().map(|w| w.1).collect();
+        assert_eq!(focused, [false, true]);
+        // The one that does not parse is reported, and kept.
+        assert_eq!(windows[0].0.notices.len(), 1);
+        assert!(app.untitled_dir.join("0.coris-workspace").exists());
+        assert!(app.state.recent(10).unwrap().is_empty());
+
+        // A path opens alone; the others wait.
+        let windows = Boot::open_all(Some(folder(dir.path(), "a")), false, &app);
+        assert_eq!(windows.len(), 1);
+        assert!(!windows[0].0.workspace.untitled);
+        assert!(one.file.unwrap().exists() && two.file.unwrap().exists());
+    }
+
+    #[test]
+    fn an_untitled_window_saved_at_quit_reopens_once_in_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = folder(dir.path(), "c");
+        let mut workspace = untitled(dir.path());
+        // Left with no folder, it is still an Untitled workspace.
+        for project in workspace.projects.clone() {
+            workspace.remove_folder(project.id);
+        }
+        workspace.write_folders().unwrap();
+        let settings = last_setting(dir.path());
+        let state = StateStore::in_memory();
+        let row = coris_workspace::OpenWindow {
+            key: workspace.key().unwrap(),
+            path: workspace.file.clone().unwrap(),
+            focused: true,
+        };
+        state.save_open_windows(&[row, saved(&c, false)]).unwrap();
+        let untitled_dir = dir.path().join("workspaces");
+        let mut windows = reopen_windows(&settings, &state, false, &untitled_dir);
+        add_untitled(&mut windows, &untitled_dir, &mut Vec::new());
+        assert_eq!(windows.len(), 2);
+        assert!(windows[0].0.untitled && windows[0].1);
+        assert!(!windows[1].0.untitled && !windows[1].1);
     }
 }

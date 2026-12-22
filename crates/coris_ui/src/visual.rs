@@ -147,7 +147,11 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let workspace = if view == "welcome" {
         coris_workspace::Workspace::default()
     } else {
-        open_path(&folder.canonicalize().expect("the folder exists")).expect("opens")
+        open_path(
+            &folder.canonicalize().expect("the folder exists"),
+            &std::env::temp_dir().join("coris-shot/workspaces"),
+        )
+        .expect("opens")
     };
     let user_dir = std::env::temp_dir().join("coris-shot");
     // The fake agent, for the agent views only.
