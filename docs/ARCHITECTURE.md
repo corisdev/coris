@@ -62,6 +62,7 @@ added by the milestone that first uses it.
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
+| Folder dialog | `rfd` 0.18 with its default features (NSOpenPanel on macOS, the desktop portal on Linux), only in `coris_ui::folder_dialog`: Open Folder and Add Folder to Workspace start beside the folder picked last (`067`); GPUI's own prompt, used for the other dialogs, takes no starting folder | in use |
 | Updates | `semver` 1 (also in `coris_agent::adapters`, `061`), `minisign-verify` 0.3 and `sha2` 0.10, only inside `coris_workspace::updates`: release order, the minisign (ed25519) signature of a release's `SHA256SUMS.txt` against the key built in from `assets/update/coris.pub`, the asset's SHA-256. Requests and downloads are the `curl` CLI, so no HTTP or TLS stack is built in; with "Check for updates automatically" on, the release list is read 10 s after start and every 6 hours; a download starts only from the user's Update (`045`, `047`) | in use |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in

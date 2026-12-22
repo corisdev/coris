@@ -485,3 +485,42 @@ fn kill_ends_a_program_that_ignores_the_interrupt() {
     t.interrupt();
     t.kill();
 }
+
+#[test]
+fn clear_keeps_the_cursors_line_and_forgets_the_rest() {
+    let t = sh("seq 1 200; printf 'ask> '; exec cat");
+    wait_text(&t, "ask>");
+    t.select_start(Point { row: 0, col: 0 }, SelectKind::Line);
+    t.clear();
+    let s = t.screen();
+    assert_eq!(s.text().trim(), "ask>");
+    assert_eq!(s.row_text(0).trim(), "ask>");
+    assert_eq!(s.cursor.map(|c| (c.row, c.col)), Some((0, 5)));
+    assert_eq!(s.selection, None);
+    t.scroll_to_top();
+    assert!(!t.scrolled_back(), "no history is left");
+    // What comes next follows the line that was kept.
+    t.text("hi\r");
+    let s = wait_for(&t, "the echo", |s| s.row_text(1).contains("hi"));
+    assert_eq!(s.row_text(0).trim(), "ask> hi");
+}
+
+#[test]
+fn clear_keeps_every_row_of_a_wrapped_line() {
+    // 100 characters in 80 columns: two rows.
+    let t = sh("seq 1 50; printf 'x%.0s' $(seq 1 99); printf 'y'; exec cat");
+    wait_text(&t, "y");
+    t.clear();
+    let s = t.screen();
+    assert_eq!(s.row_text(0).trim().len(), 80);
+    assert_eq!(s.row_text(1).trim(), format!("{}y", "x".repeat(19)));
+    assert_eq!(s.cursor.map(|c| c.row), Some(1));
+}
+
+#[test]
+fn clear_leaves_a_full_screen_program_alone() {
+    let t = sh("printf '\\033[?1049hfull screen'; exec cat");
+    wait_text(&t, "full screen");
+    t.clear();
+    assert!(t.screen().text().contains("full screen"));
+}

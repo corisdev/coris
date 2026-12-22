@@ -1160,7 +1160,7 @@ impl RebaseScreen {
                             .text_size(size(theme::TEXT_XS))
                             .font_weight(FontWeight::NORMAL)
                             .opacity(0.75)
-                            .child("Ctrl+Enter"),
+                            .child(crate::git_panel::COMMIT_HINT),
                     )
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| this.start(window, cx)),

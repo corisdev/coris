@@ -79,8 +79,8 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.defer(quit));
     // With no window, the menus that open something open it in a new one;
     // with a window, its own handlers run first.
-    cx.on_action(|_: &OpenFolder, cx| pick_and_open(true, cx));
-    cx.on_action(|_: &OpenWorkspace, cx| pick_and_open(false, cx));
+    cx.on_action(|_: &OpenFolder, cx| pick_folder_and_open(cx));
+    cx.on_action(|_: &OpenWorkspace, cx| pick_file_and_open(cx));
     cx.on_action(|entry: &OpenRecentEntry, cx| {
         let path = cx
             .try_global::<MenusSent>()
@@ -155,11 +155,23 @@ pub(crate) fn open_workspace_window(workspace: Workspace, cx: &mut App) -> crate
     crate::open_main_window(boot, cx)
 }
 
-/// The system dialog for a folder or a workspace file, then a new window.
-fn pick_and_open(directories: bool, cx: &mut App) {
+/// The system dialog for a folder, then a new window.
+fn pick_folder_and_open(cx: &mut App) {
+    let state = cx.global::<AppState>().state.clone();
+    let picked = crate::folder_dialog::pick(false, state, None, cx);
+    cx.spawn(async move |cx| {
+        if let Some(path) = picked.await.into_iter().next() {
+            cx.update(|cx| open_in_new_window(path, cx));
+        }
+    })
+    .detach();
+}
+
+/// The system dialog for a workspace file, then a new window.
+fn pick_file_and_open(cx: &mut App) {
     let rx = cx.prompt_for_paths(PathPromptOptions {
-        files: !directories,
-        directories,
+        files: true,
+        directories: false,
         multiple: false,
         prompt: None,
     });

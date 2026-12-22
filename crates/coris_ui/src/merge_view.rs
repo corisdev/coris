@@ -707,20 +707,30 @@ impl MergeView {
                     )
                     .child(line())
                     .child(
-                        item("merge-menu-close-all", "Close All", false, "Ctrl K W")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                close(this, cx);
-                                cx.emit(MergeEvent::CloseTabs { saved_only: false });
-                            }))
-                            .test_support(),
+                        item(
+                            "merge-menu-close-all",
+                            "Close All",
+                            false,
+                            &binding_label("cmd-k w"),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            close(this, cx);
+                            cx.emit(MergeEvent::CloseTabs { saved_only: false });
+                        }))
+                        .test_support(),
                     )
                     .child(
-                        item("merge-menu-close-saved", "Close Saved", false, "Ctrl K U")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                close(this, cx);
-                                cx.emit(MergeEvent::CloseTabs { saved_only: true });
-                            }))
-                            .test_support(),
+                        item(
+                            "merge-menu-close-saved",
+                            "Close Saved",
+                            false,
+                            &binding_label("cmd-k u"),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            close(this, cx);
+                            cx.emit(MergeEvent::CloseTabs { saved_only: true });
+                        }))
+                        .test_support(),
                     );
             }
             Menu::Annotations => {

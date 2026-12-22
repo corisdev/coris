@@ -9,7 +9,7 @@ use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -92,6 +92,12 @@ CREATE TABLE IF NOT EXISTS adapter_state (
 CREATE TABLE IF NOT EXISTS worktree_commands (
   folder   TEXT PRIMARY KEY,
   commands TEXT NOT NULL
+);
+-- Version 12: where the folder dialog starts, the parent of the folder
+-- picked last (067).
+CREATE TABLE IF NOT EXISTS folder_dialog (
+  id   INTEGER PRIMARY KEY CHECK (id = 0),
+  path TEXT NOT NULL
 );
 ";
 
@@ -392,6 +398,26 @@ impl StateStore {
         self.conn.execute(
             "INSERT OR REPLACE INTO worktree_commands (folder, commands) VALUES (?1, ?2)",
             params![folder, commands],
+        )?;
+        Ok(())
+    }
+
+    /// Where Open Folder and Add Folder to Workspace start: beside the
+    /// folder picked last, while that place exists (`067`).
+    pub fn folder_dialog_start(&self) -> Option<PathBuf> {
+        let path: String = self
+            .conn
+            .query_row("SELECT path FROM folder_dialog", [], |r| r.get(0))
+            .ok()?;
+        Some(PathBuf::from(path)).filter(|path| path.is_dir())
+    }
+
+    /// `picked` was chosen in the folder dialog.
+    pub fn save_folder_dialog(&self, picked: &Path) -> Result<(), StateError> {
+        let start = picked.parent().unwrap_or(picked);
+        self.conn.execute(
+            "INSERT OR REPLACE INTO folder_dialog (id, path) VALUES (0, ?1)",
+            params![start.to_string_lossy()],
         )?;
         Ok(())
     }
@@ -729,7 +755,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         for table in [
             "recent",
             "layout",
@@ -743,6 +769,7 @@ mod tests {
             "mcp_trust",
             "command_link_notice",
             "worktree_commands",
+            "folder_dialog",
         ] {
             store
                 .conn
@@ -1003,6 +1030,23 @@ mod tests {
             store.save_command_link_notice(target).unwrap();
             assert_eq!(store.command_link_notice().as_deref(), Some(target));
         }
+    }
+
+    #[test]
+    fn the_folder_dialog_starts_beside_the_folder_picked_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        std::fs::create_dir_all(projects.join("api")).unwrap();
+        let state = dir.path().join("state");
+        let store = StateStore::open(&state).unwrap();
+        assert_eq!(store.folder_dialog_start(), None);
+        store.save_folder_dialog(&projects.join("api")).unwrap();
+        drop(store);
+        // The next run knows it too.
+        let store = StateStore::open(&state).unwrap();
+        assert_eq!(store.folder_dialog_start(), Some(projects.clone()));
+        std::fs::remove_dir_all(&projects).unwrap();
+        assert_eq!(store.folder_dialog_start(), None);
     }
 
     #[test]

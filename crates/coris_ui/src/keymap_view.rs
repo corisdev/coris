@@ -166,6 +166,7 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("terminals::NewTerminal", "New terminal", Terminal),
         entry("terminal::Copy", "Copy", Terminal),
         entry("terminal::Paste", "Paste", Terminal),
+        entry("terminal::Clear", "Clear", Terminal),
         entry("terminal::ScrollPageUp", "Scroll page up", Terminal),
         entry("terminal::ScrollPageDown", "Scroll page down", Terminal),
         entry("terminal::ScrollToTop", "Scroll to top", Terminal),
