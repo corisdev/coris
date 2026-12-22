@@ -85,8 +85,23 @@ impl SavedSession {
             serde_json::from_value(value).map_err(|e| AgentError::Protocol(e.to_string()))?;
         saved.version = VERSION;
         saved.info.queue.restored();
+        drop_repeated_subagents(&mut saved.entries);
         Ok(saved)
     }
+}
+
+/// Sessions resumed before the fix kept a blank copy of each ended
+/// sub-agent per resume: a sub-agent call with no title whose id an
+/// earlier call already has. Those copies go.
+fn drop_repeated_subagents(entries: &mut Vec<Entry>) {
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|e| match e {
+        Entry::Tool(t) if t.subagent.is_some() => {
+            let first = seen.insert(t.id.clone());
+            first || !t.title.is_empty()
+        }
+        _ => true,
+    });
 }
 
 /// Version 1 kept a user message as `{"User": {"text": "…"}}`.
@@ -183,6 +198,42 @@ pub(crate) mod tests {
         assert!(
             matches!(&back.entries[1], Entry::Permission(p) if p.state == PermissionState::Cancelled)
         );
+    }
+
+    #[test]
+    fn blank_copies_of_a_sub_agent_left_by_resumes_are_dropped() {
+        let call = |id: &str, title: &str| {
+            Entry::Tool(crate::ToolCall {
+                id: id.into(),
+                kind: crate::ToolKind::Other,
+                title: title.into(),
+                status: crate::ToolStatus::Completed,
+                locations: vec![],
+                command: None,
+                output: vec![],
+                diffs: vec![],
+                added: 0,
+                removed: 0,
+                started_at: 0,
+                ended_at: Some(0),
+                subagent: Some(crate::Subagent::default()),
+                parent: None,
+            })
+        };
+        let saved = SavedSession {
+            version: VERSION,
+            info: info(),
+            entries: vec![
+                call("a", "Map code"),
+                call("b", ""),
+                call("a", ""),
+                call("a", ""),
+            ],
+            review: Default::default(),
+        };
+        let back = SavedSession::from_json(&saved.to_json()).unwrap();
+        // The first of each stays, even without a title.
+        assert_eq!(back.entries, vec![call("a", "Map code"), call("b", "")]);
     }
 
     /// `027` FR-005a: a chat session open with its agent comes back Idle,

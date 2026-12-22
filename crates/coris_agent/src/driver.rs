@@ -3068,6 +3068,19 @@ impl Driver {
                 if self.children.contains_key(from) {
                     patch.parent = Some(from.to_owned());
                 }
+                // After a load the agent reports every child it knows, ended
+                // ones too. A child this connection never saw, reported with
+                // no title and not running, is one the saved transcript
+                // already shows: adding it would list it twice.
+                let seen = self
+                    .sessions
+                    .get(id)
+                    .is_some_and(|s| s.conversation.tool_call(&patch.id).is_some());
+                let titled = patch.task.as_deref().is_some_and(|t| !t.is_empty());
+                let live = patch.state.is_some_and(crate::SubagentState::is_live);
+                if !seen && !titled && !live {
+                    return;
+                }
                 Update::Subagent(patch)
             }
             AgentUpdate::Message {
