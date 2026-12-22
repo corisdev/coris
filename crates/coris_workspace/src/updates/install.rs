@@ -110,7 +110,7 @@ pub fn is_source_build(exe: &Path, debug_build: bool) -> bool {
 }
 
 /// `<X>.app` for an executable at `<X>.app/Contents/MacOS/<name>`.
-fn bundle_of(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
     let bundle = contents.parent()?;
@@ -121,7 +121,7 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
 }
 
 /// `<X>/coris.app` for an executable at `<X>/coris.app/bin/coris`.
-fn linux_app_of(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn linux_app_of(exe: &Path) -> Option<PathBuf> {
     let bin = exe.parent()?;
     let folder = bin.parent()?;
     let is_app = exe.file_name()? == "coris"
