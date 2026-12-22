@@ -767,7 +767,7 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_archive(
+    pub(crate) fn run_archive(
         &mut self,
         id: &SessionId,
         choice: crate::dialog::ArchiveChoice,

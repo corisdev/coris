@@ -443,6 +443,9 @@ impl Shell {
             graph: self.group_owns(ix, CenterTab::Graph),
             rebase: main && self.rebase.is_some(),
             settings: main && self.settings_tab,
+            compare: main
+                .then(|| self.compare.as_ref().map(|c| c.title.clone()))
+                .flatten(),
             split: self.split.as_ref().map(|s| s.sidebar),
             scroll: &self.tab_scrolls[ix.min(MAX_GROUPS - 1)],
         };
@@ -472,6 +475,7 @@ impl Shell {
             CenterTab::Rebase => self.rebase_body(),
             CenterTab::Graph => Some(self.graph_parts(cx).body),
             CenterTab::Settings => Some(self.settings_body(cx)),
+            CenterTab::Compare => Some(self.compare_body(cx)),
             CenterTab::Terminal => {
                 let reopen = self.session_cli_reopen(cx);
                 Some(crate::terminals::render(&self.terminals, reopen, cx).into_any_element())

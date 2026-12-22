@@ -19,6 +19,7 @@ mod branch_picker;
 mod chat;
 mod command_link;
 mod commanding;
+mod compare_view;
 mod composer;
 mod context_panel;
 mod dialog;
@@ -141,6 +142,8 @@ pub enum CenterTab {
     Merge(merge_view::MergeId),
     /// The Settings screen (`007-settings`).
     Settings,
+    /// Compare attempts of a task (`066`): one at a time.
+    Compare,
 }
 
 /// Tabs of the right sidebar.
@@ -456,6 +459,10 @@ pub struct Shell {
     graph: Entity<graph_view::Graph>,
     /// The Interactive Rebase tab, while open.
     rebase: Option<(Entity<rebase_view::RebaseScreen>, Subscription)>,
+    /// The open Compare tab (`066`).
+    compare: Option<compare_view::CompareTab>,
+    /// Attempts that did not start, with why (`066` US1.6).
+    failed_attempts: Vec<compare_view::FailedAttempt>,
     /// The open branch picker, over the window.
     picker: Option<Entity<branch_picker::BranchPicker>>,
     terminals: terminals::TerminalList,
@@ -723,6 +730,8 @@ impl Shell {
             next_merge: 0,
             graph,
             rebase: None,
+            compare: None,
+            failed_attempts: Vec::new(),
             picker: None,
             terminals: terminals::TerminalList::new(),
             tasks: tasks_panel::Tasks::new(cx),
@@ -1125,7 +1134,11 @@ impl Render for Shell {
         let can_close_tab = has_file
             || matches!(
                 self.center,
-                CenterTab::Diff(_) | CenterTab::Merge(_) | CenterTab::Rebase | CenterTab::Settings
+                CenterTab::Diff(_)
+                    | CenterTab::Merge(_)
+                    | CenterTab::Rebase
+                    | CenterTab::Settings
+                    | CenterTab::Compare
             );
         let merge_active = matches!(self.center, CenterTab::Merge(_));
         let has_repo = !self.git.read(cx).repos.is_empty();
@@ -1295,6 +1308,9 @@ impl Render for Shell {
                         this.request_close_merges(vec![id], window, cx);
                     } else if this.center == CenterTab::Rebase {
                         this.close_rebase_tab(cx);
+                        this.focus_center(window, cx);
+                    } else if this.center == CenterTab::Compare {
+                        this.close_compare(cx);
                         this.focus_center(window, cx);
                     } else if this.center == CenterTab::Settings {
                         this.close_settings(cx);

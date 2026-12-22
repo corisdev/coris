@@ -14,6 +14,7 @@
 
 mod acp;
 pub mod adapters;
+pub mod attempts;
 pub mod compose;
 mod conversation;
 mod driver;
@@ -704,6 +705,10 @@ pub struct SessionInfo {
     /// The session it was forked from (`064` US4.6): listed under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionId>,
+    /// The attempt of a task this session is (`066`): grouped with the
+    /// others in Sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<attempts::AttemptOf>,
 }
 
 /// What the agent behind a session offers, from `initialize`.
@@ -1229,6 +1234,7 @@ mod tests {
             caps: Default::default(),
             mcp: Vec::new(),
             parent: None,
+            attempt: None,
         }
     }
 
@@ -1367,6 +1373,7 @@ mod tests {
             caps: Default::default(),
             mcp: Vec::new(),
             parent: None,
+            attempt: None,
         };
         let gone = dir.path().join("gone");
         let sessions = [

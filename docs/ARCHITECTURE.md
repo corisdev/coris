@@ -33,9 +33,9 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
-| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`). | no |
+| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`). | no |
 
 ## Dependencies
 
@@ -640,6 +640,22 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   the user ticks losing changes, `git branch -d`, then done). Reopen attaches
   a worktree to the session's branch again (`git worktree add <path>
   <branch>`) and sets it up; a reopened worktree is not swept again.
+- **Parallel attempts and Compare (`066`).** New session's "+ agent" adds
+  up to three more attempts of the task (New worktree only). Each attempt
+  gets its own branch (`-b`, `-c`, `-d` after the typed one,
+  `attempts::attempt_branches`) and worktree from the same base, its setup
+  (`065`) and the same first message; one that fails to start does not stop
+  the others and is listed in its group with the reason. `SessionInfo.attempt` (`AttemptOf`: group, letter, base
+  commit) is saved with the session; the Sessions sidebar lists a group's
+  attempts together under "▾ <title>". Compare (`coris_ui::compare_view`,
+  `CenterTab::Compare`, one at a time) reads each worktree's changes since
+  the base with `Repository::diff_to` off the UI thread, the last test run
+  (the agent's own test command or a task run in the worktree), the turns'
+  time and the tokens the agent reported, and shows a read-only base / A /
+  B view of a file. Keep clears the kept session's `attempt`, archives the
+  others through `065`'s archive steps (branches kept, a worktree with
+  uncommitted changes kept) and opens the kept worktree's changes. Nothing
+  is merged.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only. The one exception
   (constitution 1.1.0) is an MCP server's secret, allowed only in the OS

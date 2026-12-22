@@ -853,6 +853,7 @@ mod tests {
                     task: task.to_owned(),
                     attachments: Vec::new(),
                     setup: None,
+                    attempt: None,
                 };
                 agents
                     .update(cx, |a, cx| a.start(start, composer, cx))

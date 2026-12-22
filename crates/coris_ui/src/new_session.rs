@@ -80,6 +80,8 @@ pub enum Picker {
     Branch,
     Agent,
     RunAs,
+    /// The agent of attempt B, C or D (`066`), by its place in `attempts`.
+    Attempt(usize),
 }
 
 /// What Start session asks the shell to do.
@@ -94,12 +96,17 @@ pub struct Request {
     pub switch_to: Option<String>,
     pub task: String,
     pub attachments: Vec<coris_agent::Attachment>,
+    /// One attempt of several (`066`); its `base` is filled in once the
+    /// worktree exists.
+    pub attempt: Option<coris_agent::attempts::AttemptOf>,
 }
 
 pub struct NewSession {
     shell: WeakEntity<Shell>,
     pub cards: Vec<AgentCard>,
     pub agent: Option<String>,
+    /// The agents of attempts B to D, after the first (`066` US1).
+    pub attempts: Vec<String>,
     pub folders: Vec<FolderChoice>,
     pub folder: usize,
     pub run_as: RunMode,
@@ -202,6 +209,7 @@ impl NewSession {
             shell,
             cards,
             agent,
+            attempts: Vec::new(),
             folders,
             folder,
             run_as: RunMode::Chat,
@@ -539,6 +547,44 @@ impl NewSession {
         }
     }
 
+    /// "+ agent": another attempt, with an installed agent not yet picked
+    /// when there is one (`066` US1.1).
+    pub fn add_attempt(&mut self, cx: &mut Context<Self>) {
+        if self.place != Where::Worktree
+            || self.attempts.len() + 1 >= coris_agent::attempts::MAX_ATTEMPTS
+        {
+            return;
+        }
+        let picked: Vec<&String> = self.agent.iter().chain(&self.attempts).collect();
+        let found = self.cards.iter().filter(|c| c.found);
+        let Some(id) = found
+            .clone()
+            .find(|c| !picked.contains(&&c.id))
+            .or_else(|| found.clone().next())
+            .map(|c| c.id.clone())
+        else {
+            return;
+        };
+        self.attempts.push(id);
+        cx.notify();
+    }
+
+    pub fn remove_attempt(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.attempts.len() {
+            self.attempts.remove(index);
+            self.open = None;
+            cx.notify();
+        }
+    }
+
+    pub fn pick_attempt_agent(&mut self, index: usize, id: &str, cx: &mut Context<Self>) {
+        if index < self.attempts.len() && self.cards.iter().any(|c| c.id == id && c.found) {
+            self.attempts[index] = id.to_owned();
+        }
+        self.open = None;
+        cx.notify();
+    }
+
     pub fn pick_folder(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.folders.len() {
             return;
@@ -547,6 +593,7 @@ impl NewSession {
         let folder = &self.folders[index];
         if !folder.git {
             self.place = Where::Folder;
+            self.attempts.clear();
         }
         self.base = folder
             .default_branch
@@ -594,6 +641,10 @@ impl NewSession {
             return;
         }
         self.place = place;
+        if place == Where::Folder {
+            // Several attempts need a worktree each (`066` US1.3).
+            self.attempts.clear();
+        }
         self.open = None;
         cx.notify();
     }
@@ -696,6 +747,9 @@ impl NewSession {
             RunMode::Terminal => "in a terminal",
         };
         let dash = "\u{2014}";
+        if !self.attempts.is_empty() {
+            return format!("{} attempts, one worktree each", self.attempts.len() + 1);
+        }
         match self.place {
             Where::Worktree => format!(
                 "{} in {}, {how}, on a new worktree from {}",
@@ -771,17 +825,57 @@ impl NewSession {
             switch_to,
             task: self.task.read(cx).value().to_string(),
             attachments: self.attachments.clone(),
+            attempt: None,
         };
         self.open = None;
         self.busy = true;
         self.error = None;
         let dialog = cx.entity().downgrade();
+        let requests = self.attempt_requests(request.clone(), &folder.branches);
         if let Some(shell) = self.shell.upgrade() {
-            shell.update(cx, |shell, cx| {
-                shell.start_session_request(request, dialog, window, cx)
+            shell.update(cx, |shell, cx| match requests {
+                Some(requests) => shell.start_attempts(requests, dialog, window, cx),
+                None => shell.start_session_request(request, dialog, window, cx),
             });
         }
         cx.notify();
+    }
+
+    /// With several attempts, one request per attempt: its agent, a branch
+    /// of its own (`-b`, `-c`, `-d` after the typed one) and its worktree,
+    /// all from the same base (`066` US1.4).
+    fn attempt_requests(&self, first: Request, taken: &[String]) -> Option<Vec<Request>> {
+        use coris_agent::attempts::{AttemptOf, attempt_branches, letter};
+        if self.attempts.is_empty() {
+            return None;
+        }
+        let (branch, base, _) = first.worktree.clone()?;
+        let agents: Vec<String> = std::iter::once(first.agent_id.clone())
+            .chain(self.attempts.iter().cloned())
+            .collect();
+        let branches = attempt_branches(&branch, agents.len(), &|b| taken.iter().any(|t| t == b));
+        let requests = agents
+            .into_iter()
+            .zip(branches)
+            .enumerate()
+            .map(|(i, (agent_id, branch))| Request {
+                agent_id,
+                worktree: self
+                    .worktree_path(&branch)
+                    .map(|path| (branch.clone(), base.clone(), path)),
+                attempt: Some(AttemptOf {
+                    group: first
+                        .worktree
+                        .as_ref()
+                        .map(|w| w.0.clone())
+                        .unwrap_or_default(),
+                    letter: letter(i),
+                    base: String::new(),
+                }),
+                ..first.clone()
+            })
+            .collect();
+        Some(requests)
     }
 
     /// The shell could not start the session: the draft keeps the message
@@ -912,9 +1006,9 @@ pub fn folder_choices(shell: &Shell, cx: &App) -> Vec<FolderChoice> {
 }
 
 /// A pill of the toolbar on the composer.
-fn pill(id: &'static str, open: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
+fn pill(id: impl Into<ElementId>, open: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
-        .id(id)
+        .id(id.into())
         .h(size(theme::DRAFT_PILL_HEIGHT))
         .px(size(theme::DRAFT_PILL_PADDING))
         .flex()
@@ -1244,6 +1338,22 @@ impl NewSession {
                         .test_support(),
                 );
             }
+            Picker::Attempt(i) => {
+                for card in self.cards.iter().filter(|c| c.found) {
+                    let id = card.id.clone();
+                    menu = menu.child(
+                        row(
+                            ElementId::Name(format!("draft-attempt-{i}-{}", card.id).into()),
+                            self.attempts.get(i) == Some(&card.id),
+                        )
+                        .child(card.name.clone())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.pick_attempt_agent(i, &id, cx)
+                        }))
+                        .test_support(),
+                    );
+                }
+            }
             Picker::RunAs => {
                 let card = self.card().cloned();
                 menu = menu
@@ -1368,6 +1478,66 @@ impl Render for NewSession {
                     .child(card.as_ref().map(|c| c.name.clone()).unwrap_or_default())
                     .on_click(toggle(Picker::Agent))
                     .test_support(),
+            )
+            .children(self.attempts.iter().enumerate().map(|(i, id)| {
+                let name = self
+                    .cards
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                pill(
+                    ElementId::Name(format!("draft-attempt-{i}").into()),
+                    self.open == Some(Picker::Attempt(i)),
+                )
+                .child(crate::widgets::dot(theme::AGENT, theme::DRAFT_AGENT_DOT))
+                .child(name)
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("draft-attempt-remove-{i}").into()))
+                        .px(size(theme::SPACE_2))
+                        .rounded(size(theme::RADIUS_ICON_BUTTON))
+                        .cursor_pointer()
+                        .hover(|b| b.bg(color(theme::BORDER_STRONG)))
+                        .aria_label("Remove")
+                        .child(codicon(
+                            Codicon::Close,
+                            theme::DRAFT_PILL_ICON,
+                            theme::MUTED,
+                        ))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.remove_attempt(i, cx)
+                        }))
+                        .test_support(),
+                )
+                .on_click(toggle(Picker::Attempt(i)))
+                .test_support()
+            }))
+            .when(
+                self.attempts.len() + 1 < coris_agent::attempts::MAX_ATTEMPTS,
+                |bar| {
+                    let enabled = self.place == Where::Worktree;
+                    bar.child(
+                        pill("draft-add-attempt", false)
+                            .text_color(color(theme::MUTED))
+                            .child("+ agent")
+                            .when(!enabled, |p| {
+                                p.opacity(theme::DISABLED_OPACITY).cursor_default().tooltip(
+                                    |window, cx| {
+                                        Tooltip::new("Several attempts need a worktree each")
+                                            .build(window, cx)
+                                    },
+                                )
+                            })
+                            .when(enabled, |p| {
+                                p.on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.add_attempt(cx)),
+                                )
+                            })
+                            .test_support(),
+                    )
+                },
             )
             .child(
                 pill("draft-run", self.open == Some(Picker::RunAs))
@@ -1521,7 +1691,11 @@ impl Render for NewSession {
                     .child(
                         div()
                             .id("draft-send")
-                            .size(size(theme::DRAFT_SEND_SIZE))
+                            .h(size(theme::DRAFT_SEND_SIZE))
+                            .min_w(size(theme::DRAFT_SEND_SIZE))
+                            .when(!self.attempts.is_empty(), |b| {
+                                b.px(size(theme::SPACE_8)).gap(size(theme::SPACE_4))
+                            })
                             .ml(size(theme::SPACE_6))
                             .flex()
                             .items_center()
@@ -1537,7 +1711,23 @@ impl Render for NewSession {
                                     |this, _: &ClickEvent, window, cx| this.start(window, cx),
                                 ))
                             })
-                            .child(codicon(Codicon::ArrowUp, theme::DRAFT_ICON, theme::ON_FILL))
+                            .when(self.attempts.is_empty(), |b| {
+                                b.child(codicon(
+                                    Codicon::ArrowUp,
+                                    theme::DRAFT_ICON,
+                                    theme::ON_FILL,
+                                ))
+                            })
+                            .when(!self.attempts.is_empty(), |b| {
+                                let text = if self.attempts.len() == 1 {
+                                    "Start both"
+                                } else {
+                                    "Start all"
+                                };
+                                b.text_color(color(theme::ON_FILL))
+                                    .aria_label(text)
+                                    .child(text)
+                            })
                             .test_support(),
                     ),
             );
@@ -1553,6 +1743,7 @@ impl Render for NewSession {
                 div()
                     .id("new-session-summary")
                     .text_color(color(theme::MUTED))
+                    .aria_label(self.summary(cx))
                     .child(self.summary(cx))
                     .test_support(),
             );

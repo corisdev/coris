@@ -48,6 +48,8 @@ pub struct GroupBar<'a> {
     pub graph: bool,
     pub rebase: bool,
     pub settings: bool,
+    /// The Compare tab's task title, while it is open (`066`).
+    pub compare: Option<String>,
     /// The session split, while open: whether it shows the right sidebar.
     pub split: Option<bool>,
     pub scroll: &'a ScrollHandle,
@@ -115,6 +117,7 @@ fn tab_bar(
         graph,
         rebase,
         settings,
+        compare,
         split,
         scroll,
     } = bar;
@@ -226,6 +229,26 @@ fn tab_bar(
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.close_rebase_tab(cx);
+                            }))
+                            .test_support(),
+                    )
+                    .test_support(),
+            )
+        })
+        .when_some(compare, |bar, title| {
+            bar.child(
+                center_tab(CenterTab::Compare, active, focused, cx)
+                    .child(format!("Compare \u{b7} {title}"))
+                    .child(
+                        div()
+                            .id("center-tab-Compare-close")
+                            .ml(size(theme::SPACE_4))
+                            .text_color(color(theme::MUTED))
+                            .cursor_pointer()
+                            .child("\u{d7}")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.close_compare(cx);
                             }))
                             .test_support(),
                     )
