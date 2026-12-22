@@ -41,7 +41,8 @@ plain state machine with `start`, `finish`, `retry`, `skip`, `next`. A command r
 `std::process::Command` through the platform shell (`sh -c` on Unix, `cmd /C` on Windows), in the
 worktree, with the login environment the agents get, stdin closed, stdout and stderr gathered
 into one log (last 64 KB kept). The UI runs a step on the background executor and keeps the
-`Child` to stop it (Stop fails the step). Setup commands get no `PORT` (Edge Cases).
+`Child` to stop it (Stop kills its process group and fails the step). Setup commands get no
+`PORT` (Edge Cases).
 
 **Rationale**: the steps and output belong to the session's view, not to a terminal tab; a
 terminal tab per setup command would take the user away from the chat.

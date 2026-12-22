@@ -180,6 +180,13 @@ pub struct Stopper(Arc<Mutex<Child>>);
 impl Stopper {
     pub fn stop(&self) {
         if let Ok(mut child) = self.0.lock() {
+            // The whole group: what the shell started holds the output open.
+            #[cfg(unix)]
+            {
+                use nix::sys::signal::{Signal, killpg};
+                use nix::unistd::Pid;
+                let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
+            }
             let _ = child.kill();
         }
     }
@@ -187,7 +194,8 @@ impl Stopper {
 
 impl CommandRun {
     /// Starts `command` through the platform's shell in `dir`, with `env`
-    /// over the inherited environment and no input.
+    /// over the inherited environment and no input, in its own process
+    /// group, so stopping it stops what it started.
     pub fn start(command: &str, dir: &Path, env: &[(OsString, OsString)]) -> std::io::Result<Self> {
         let mut shell = if cfg!(windows) {
             let mut c = Command::new("cmd");
@@ -199,6 +207,11 @@ impl CommandRun {
             c.arg("-c");
             c
         };
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            shell.process_group(0);
+        }
         let mut child = shell
             .arg(command)
             .current_dir(dir)
@@ -352,6 +365,22 @@ mod tests {
     fn stop_ends_a_command_that_waits() {
         let dir = tempfile::tempdir().unwrap();
         let run = CommandRun::start("sleep 30", dir.path(), &[]).unwrap();
+        let stop = run.stopper();
+        let started = std::time::Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            stop.stop();
+        });
+        assert!(run.wait().is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// The shell waits for a process of its own, which holds the output open.
+    #[cfg(unix)]
+    #[test]
+    fn stop_ends_what_the_command_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = CommandRun::start("sleep 15; true", dir.path(), &[]).unwrap();
         let stop = run.stopper();
         let started = std::time::Instant::now();
         std::thread::spawn(move || {

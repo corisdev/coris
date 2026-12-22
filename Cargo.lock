@@ -1397,6 +1397,7 @@ version = "0.1.0-alpha.20"
 dependencies = [
  "ignore",
  "jsonc-parser",
+ "nix",
  "notify",
  "regex",
  "saphyr",
