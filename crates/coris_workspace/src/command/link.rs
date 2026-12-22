@@ -435,9 +435,10 @@ mod tests {
             w.link(&place, &between);
             assert_eq!(w.state(), LinkState::Installed);
 
+            // Apart: `Coris.app` and `coris.app` are one folder on macOS.
             for other in [
-                "other/Coris.app/Contents/MacOS/coris",
-                "other/coris.app/bin/coris",
+                "macos/Coris.app/Contents/MacOS/coris",
+                "linux/coris.app/bin/coris",
                 "src/target/release/coris",
             ] {
                 let path = w.program(other);
