@@ -8,9 +8,9 @@
 
 **Input**: User description: "Send search results to the agent, and Open in editor: make the parts of the Search view work that are still faded (Send to agent, Open in editor, Open New Search Editor)"
 
-**Design reference**: `corisdev/coris-design` @ `2392c37`
+**Design reference**: `corisdev/coris-design` @ `46d598a`
 
-**Screens**: `screens/Search.dc.html` (the summary line with "Open in editor" and "Send to agent", the title row). The results tab and the rows' menu are not drawn; to be requested in `../coris-design` before the plan.
+**Screens**: `screens/SearchResults.dc.html` (this feature), `screens/Search.dc.html` (the summary line with "Open in editor" and "Send to agent", the title row)
 
 **Depends on**: `010-search` and `055-find-in-folder` (the search and its list), `019-lsp` (references in the same list, "Send to agent" on a problem). `072-replace-in-files` and `078-peek-call-hierarchy` add to the same list; neither has to be built first.
 
@@ -70,7 +70,7 @@ Of eleven places, two files matter. The developer sends just those.
 
 **Acceptance Scenarios**:
 
-1. **Given** a right click on a folder, file or match, **When** the menu opens, **Then** it has "Send to Agent" and "Copy", each for what is under that row.
+1. **Given** a right click on a folder, file or match, **When** the menu opens, **Then** it has Open, "Send to Agent" and Copy, each for what is under that row (Open for a file or a match), and Dismiss once `072` is built.
 2. **Given** a match, **When** it is sent, **Then** the message box gets a mention of the file and line followed by the line's text, as a problem does (`019` US3).
 3. **Given** matches dismissed from the list (`072`), **When** the list is sent, **Then** they are not in it.
 4. **Given** two sends one after the other, **When** the second arrives, **Then** it is added after the first; nothing typed is lost.
@@ -128,7 +128,7 @@ The developer works through forty places over an afternoon, and searches for oth
 
 **Rows**
 
-- **FR-010**: The menu of a row MUST offer "Send to Agent" and "Copy", for that row and what is under it, by pointer and by keyboard.
+- **FR-010**: The menu of a row MUST offer Open, "Send to Agent" and Copy, for that row and what is under it, by pointer and by keyboard.
 
 **Design of the change**
 
@@ -156,8 +156,7 @@ Keys can be set in Settings › Keymap (`017`).
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| Results tab | Not drawn | A read-only tab with the search at its top | To be drawn before the plan |
-| Menu of a row | Not drawn | "Send to Agent" and "Copy" | The same |
+| Scope in the results tab | Named in the counts ("in api") | The same; it is changed in the Search view, not in the tab | One field less at the top of the tab |
 
 ## Success Criteria *(mandatory)*
 

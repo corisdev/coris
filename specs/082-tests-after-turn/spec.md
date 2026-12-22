@@ -8,9 +8,9 @@
 
 **Input**: User description: "Run the tests by itself after each turn of the agent, for folders where the user turned it on"
 
-**Design reference**: `corisdev/coris-design` @ `2392c37`
+**Design reference**: `corisdev/coris-design` @ `46d598a`
 
-**Screens**: `screens/Tests.dc.html` (the Tests view and its marks), `screens/Main.dc.html` (the end of a turn, the sessions list). The switch, its question and the line under a turn are not drawn; to be requested in `../coris-design` before the plan.
+**Screens**: `screens/TestsAfterTurn.dc.html` (this feature), `screens/Tests.dc.html` (the Tests view and its marks), `screens/Main.dc.html` (the end of a turn, the sessions list)
 
 **Depends on**: `077-test-explorer`, which must be built first (finding, running, results, "Send failures"), `027-agent-sessions` (turns, worktrees). Works with `066-parallel-attempts`, whose Compare shows the last test run.
 
@@ -57,7 +57,7 @@ The agent says it is done. Under its answer the developer reads "Tests of api ·
 2. **Given** such a run, **When** it goes on, **Then** a line under the turn reads "Running tests of api… 12s" with Stop, and afterwards "Tests of api · 41 passed · 2 failed · 12s" with Show and "Send failures".
 3. **Given** the line, **When** the user presses Show, **Then** the Tests view opens with the filter "Failed" on, or without it when all passed.
 4. **Given** failures, **When** the user presses "Send failures", **Then** the message box of that session gets them as in `077` US3; nothing is sent.
-5. **Given** failures, **When** the sessions list renders, **Then** the session's row says "2 tests failed" until the next turn starts or a later run of its tests passes.
+5. **Given** failures, **When** the sessions list renders, **Then** the session's row says "Testing…" while they run, "Tests wait" while they wait, and "2 tests failed" until the next turn starts or a later run of its tests passes.
 6. **Given** a turn that changed no file of any package, **When** it ends, **Then** nothing runs and no line shows.
 
 ---
@@ -76,7 +76,7 @@ The developer turns it on for one folder, after reading what will run.
 2. **Given** Changed Packages or All Tests picked while it was off, **When** the dialog opens, **Then** it names the folder and the command, and says: "Tests are code, and an agent may have written them. They will run after each turn without asking you." with Turn On and Cancel.
 3. **Given** a folder that is not trusted, **When** the user picks either, **Then** the question of trust comes first, as for any run (`033` FR-007); without trust it stays off.
 4. **Given** it is on, **When** trust is taken from the folder, **Then** it is off, and stays off when trust is given again.
-5. **Given** it is on, **When** the Tests view renders, **Then** the folder's row shows a mark for it, with the choice in its tooltip.
+5. **Given** it is on, **When** the Tests view renders, **Then** the folder's row shows an eye for it, with the choice in its tooltip.
 6. **Given** a workspace opened again, **When** a turn ends, **Then** the choice still holds. In another copy of the repository it is off.
 
 ---
@@ -162,9 +162,8 @@ Three sessions finish within a minute, each in its own worktree. Their tests do 
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| The line under a turn | Not drawn | Beside the summary of changed files | To be drawn before the plan |
-| Menu of a folder row, its mark, the dialog | Not drawn | The menus and dialogs Coris has (`013`) | The same |
-| "2 tests failed" in the sessions list | Not drawn here | As `066` writes "1 test failed" for an attempt | One wording for both |
+| The command in the dialog | Cargo's | The command of the folder's own tool | The board shows a Rust folder |
+| "Run Again" on a run the user stopped | Drawn | Runs the same tests, as a run of the user | Not named in the user stories |
 
 ## Success Criteria *(mandatory)*
 
