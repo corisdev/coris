@@ -213,7 +213,7 @@ Another agent sends its plan as text and ends its turn. The developer reads it i
 |---|---|---|---|
 | Card 2 | The menu shows three ways to approve | As many as the agent offers | Claude Code offers "accept edits" only when neither auto nor bypass is available. |
 | Card 4, "2 steps changed, 1 removed" | Counts steps | Counts parts (paragraphs, list items, headings, code blocks) | Not every plan is a list of steps. |
-| Card 2, the notification | Shows the session's title and the plan's | Only the session's | A notification never holds what the agent wrote (`014` FR-014, FR-015). |
+| Card 2, the notification | Shows the session's title and the plan's | Only the session's | The plan's title is text the agent wrote about the user's code, and the system may keep notifications (FR-015 here). |
 | Card 2, sessions not on screen | Only the notification is drawn | The dialog of `027` changes too | It offers Allow once today, which would approve an unread plan. |
 
 ## Success Criteria *(mandatory)*
