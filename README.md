@@ -132,6 +132,32 @@ A Linux install by the script and a macOS app in a folder Coris can write to
 update themselves; any other copy (a folder Coris cannot write to, a build
 from source, a distribution's package) only tells you a new version is out.
 
+### Command line
+
+`coris` opens folders and files in the running Coris, or starts it:
+
+```sh
+coris .                  # this folder
+coris api web            # two folders in one workspace
+coris src/main.rs:42     # a file at a line
+coris --help             # the options
+```
+
+The install script puts `coris` on your `PATH`. If you downloaded the macOS
+app, open the command palette and run **Shell Command: Install 'coris' command
+in PATH**; it is also in the Coris menu and in **Settings → General**. In
+Coris's own terminals it works without installing, unless your shell's start
+files replace `PATH`.
+
+To write commit messages in Coris:
+
+```sh
+git config --global core.editor "coris --wait"
+```
+
+**Uninstall** in the same places removes the link Coris made. The install
+script's link is removed with `rm ~/.local/bin/coris`.
+
 ## Build
 
 Requires Rust 1.100.1, installed through [rustup](https://rustup.rs):

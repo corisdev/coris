@@ -119,7 +119,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 **Platforms**
 
 - **FR-005**: The menus MUST NOT be drawn in Coris's title bar on any platform (design `2a56330`). On Windows and Linux Coris MUST hand the menu model to the platform as on macOS, and every item MUST stay reachable through its palette command and shortcut (User Story 1).
-- **FR-006**: On macOS the menus MUST be the system menu bar's, after a "Coris" menu holding About Coris, Settings…, Check for Updates… and Quit Coris; the title bar MUST NOT draw them; items moved to the Coris menu MUST NOT be repeated in File or Help.
+- **FR-006**: On macOS the menus MUST be the system menu bar's, after a "Coris" menu holding About Coris, Settings…, Check for Updates… and Quit Coris; the title bar MUST NOT draw them; items moved to the Coris menu MUST NOT be repeated in File or Help. (`058` adds "Install Command Line Tool…" after Check for Updates….)
 
 **State**
 

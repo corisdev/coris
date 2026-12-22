@@ -86,7 +86,8 @@ crates/coris_workspace/src/
 ├── state.rs                             # schema 9, command_link_notice
 └── lib.rs
 crates/coris_ui/src/
-├── commanding.rs                        # new: requests, steps, Waiting, install flow
+├── commanding.rs                        # new: requests, steps, Waiting
+├── command_link.rs                      # new: installing, the notice of a gone copy
 ├── lib.rs                               # run: start for a command, the request task
 ├── windows.rs                           # activation order, quit being asked, answers at quit
 ├── startup.rs                           # several folders in one Boot

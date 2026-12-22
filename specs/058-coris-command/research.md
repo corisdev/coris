@@ -61,7 +61,8 @@ nothing here was run on macOS, so what depends on it is listed in R14.
   `coris.sock`. The app takes the lock before anything else, after
   `wait_for_swap`; it removes a leftover socket and binds its own. An app that
   does not get the lock tries for up to 5 s (the owner may be quitting), then
-  asks the owner to come to the front and exits with success.
+  asks the owner to come to the front and exits with success. One started for a
+  command only exits: the command itself talks to the owner.
 - **Two commands at once**: both may start an app; one gets the lock, the other
   exits, and both commands connect to the winner. No step depends on who is first.
 - **Alternatives**: a process id file (stale after a crash, ids are reused);
@@ -116,7 +117,8 @@ nothing here was run on macOS, so what depends on it is listed in R14.
   does not quit, not only by Cancel: a window already has a dialog open
   (`quit_flow` returns), "Don't ask again" could not be saved
   (`quit_after_files`), the update helper did not start (`finish_quit`).
-  Otherwise a held command would wait for ever.
+  Otherwise a held command would wait for ever. **As built**: the state is a guard
+  owned by the open question, so every way out ends it without being listed.
 
 ## R6. Which window
 
@@ -194,6 +196,9 @@ nothing here was run on macOS, so what depends on it is listed in R14.
     Terminals get it removed, and a command that starts the app does not pass
     the three variables on (R2): a Coris started from an agent's shell would
     otherwise give `CORIS_AGENT` to the user's own terminals.
+- **As built**: for terminals `CORIS_AGENT` is set to nothing instead of removed,
+  as the terminal can only add variables. A source build ignores `CORIS_EXE`, so
+  that `cargo run` in a Coris terminal starts the build.
 - **Rest**: a login file that sets `PATH` anew and no `coris` installed: not
   found. On Debian that is `/etc/profile`, for terminals only (agents
   have no login shell between). **The spec is corrected**: where the shell's own
@@ -214,6 +219,8 @@ nothing here was run on macOS, so what depends on it is listed in R14.
   (`DocId`) or a comparison's (`DiffId`), each with its window. `Editors` and the
   diff view emit an event for each closed tab, and the end of a window ends all
   of its tabs. Normal quit answers every waiting connection before `cx.quit()`.
+- **As built**: no new event. `Editors` and the diff view already tell the shell
+  of every change; it then drops the waited tabs that are no longer there.
 - "Close and continue" saves, and closes only if the save worked.
 - `--wait` without a file is a usage error: there is no tab to wait for.
 - Git's files are known by name inside a git folder: `COMMIT_EDITMSG`,
