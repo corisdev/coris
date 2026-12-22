@@ -4715,9 +4715,20 @@ pub(crate) mod window_tests {
         });
     }
 
+    /// Waits for the turn to end. A session is still idle while its message
+    /// goes out, so that has to be over too.
     pub(crate) fn wait_idle(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
         wait_until(cx, "the turn to end", |cx| {
             state(cx, o, id) == SessionState::Idle
+                && !entries(cx, o, id).iter().any(|entry| {
+                    matches!(
+                        entry,
+                        Entry::User {
+                            state: SendState::Sending,
+                            ..
+                        }
+                    )
+                })
         });
     }
 
