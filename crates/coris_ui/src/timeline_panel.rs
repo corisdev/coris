@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 use coris_git::{FileLog, GitRepository};
 use coris_workspace::local_history::LocalHistory;
 use coris_workspace::timeline::{EntryKind, Timeline, TimelineEntry, relative_time};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -26,7 +25,7 @@ use gpui_kit::{
 use crate::graph_view::menu_item;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::icon;
+
 use crate::{Shell, sidebar};
 
 /// The footer of the view (User Story 2, scenario 5).
@@ -96,7 +95,7 @@ fn title_button(
     element_id: &'static str,
     label: &'static str,
     tip: &'static str,
-    glyph: IconName,
+    glyph: Codicon,
     glyph_size: f32,
     on: bool,
 ) -> Stateful<Div> {
@@ -114,7 +113,7 @@ fn title_button(
         .role(Role::Button)
         .aria_label(label)
         .aria_selected(on)
-        .child(icon(
+        .child(codicon(
             glyph,
             glyph_size,
             if on {
@@ -143,7 +142,7 @@ fn mark(entry: &TimelineEntry) -> AnyElement {
             .w(px(14.))
             .flex()
             .justify_center()
-            .child(icon(IconName::Circle, 10., theme::SUBTLE))
+            .child(codicon(Codicon::CircleLarge, 10., theme::SUBTLE))
             .into_any_element(),
     }
 }
@@ -230,7 +229,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             "timeline-pin",
             "Pin the Current Timeline",
             "Pin the Current Timeline: stop following the active editor",
-            IconName::Pin,
+            Codicon::Pin,
             14.,
             view.model.pinned(),
         )
@@ -241,7 +240,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             "timeline-refresh",
             "Refresh",
             "Refresh",
-            IconName::RefreshCw,
+            Codicon::Refresh,
             14.,
             false,
         )
@@ -252,7 +251,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             "timeline-filter",
             "Filter Timeline",
             "Filter Timeline: Git History, Agent Edits, Local History",
-            IconName::ListFilter,
+            Codicon::Filter,
             15.,
             view.filter_menu.is_some(),
         )
@@ -288,7 +287,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             .pr(size(theme::SPACE_10))
             .text_size(size(theme::TEXT_BASE))
             .whitespace_nowrap()
-            .child(icon(IconName::File, 13., theme::MUTED))
+            .child(codicon(Codicon::File, 13., theme::MUTED))
             .child(
                 div()
                     .flex_shrink_0()
@@ -469,7 +468,7 @@ pub(crate) fn render_menu(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyE
                     .aria_selected(on)
                     .child(div().flex_1())
                     .when(on, |this| {
-                        this.child(icon(IconName::Check, 14., theme::FOREGROUND_BRIGHT))
+                        this.child(codicon(Codicon::Check, 14., theme::FOREGROUND_BRIGHT))
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let mut filter = this.timeline.model.filter();

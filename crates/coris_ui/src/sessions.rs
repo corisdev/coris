@@ -15,8 +15,7 @@ use crate::Shell;
 use crate::agent_sessions::elapsed;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot, heading, icon};
-use gpui_kit::assets::IconName;
+use crate::widgets::{Fonts, chip, dot, heading};
 use gpui_kit::component::tooltip::Tooltip;
 
 /// The hover group of a session row, for its close button.
@@ -183,7 +182,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                             .invisible()
                             .group_hover(FOLDER_GROUP, |s| s.visible())
                             .hover(|b| b.bg(color(theme::BORDER_STRONG)))
-                            .child(icon(IconName::Plus, theme::ICON_SIZE_SMALL, theme::MUTED))
+                            .child(codicon(Codicon::Add, theme::ICON_SIZE_SMALL, theme::MUTED))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.open_draft(Some(root.clone()), window, cx)
@@ -279,7 +278,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                         .rounded(size(theme::RADIUS_ICON_BUTTON))
                         .cursor_pointer()
                         .hover(|b| b.bg(color(theme::ELEVATED)))
-                        .child(icon(IconName::Plus, theme::ICON_SIZE, theme::MUTED))
+                        .child(codicon(Codicon::Add, theme::ICON_SIZE, theme::MUTED))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_new_session(window, cx)
                         }))
@@ -560,7 +559,11 @@ fn session_row(
                     .invisible()
                     .group_hover(ROW_GROUP, |s| s.visible())
                     .hover(|s| s.bg(color(theme::BORDER_STRONG)))
-                    .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
+                    .child(codicon(
+                        Codicon::Close,
+                        theme::ICON_SIZE_SMALL,
+                        theme::MUTED,
+                    ))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.remove_session(&id, false, cx);
@@ -691,7 +694,11 @@ fn draft_row(detail: String, shown: bool, cx: &mut Context<Shell>) -> AnyElement
                 .cursor_pointer()
                 .invisible()
                 .group_hover(ROW_GROUP, |s| s.visible())
-                .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
+                .child(codicon(
+                    Codicon::Close,
+                    theme::ICON_SIZE_SMALL,
+                    theme::MUTED,
+                ))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.close_draft(cx);
@@ -824,7 +831,11 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
     if session.subagents > 0 {
         row = row
             .child("\u{b7}")
-            .child(icon(IconName::Bot, theme::SESSIONS_BOT, theme::SUBAGENT))
+            .child(codicon(
+                Codicon::Robot,
+                theme::SESSIONS_BOT,
+                theme::SUBAGENT,
+            ))
             .child(
                 div()
                     .id(row_id("session-subagents", &session.info.id))

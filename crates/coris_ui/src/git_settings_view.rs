@@ -10,7 +10,6 @@ use std::rc::Rc;
 
 use coris_git::{GitError, Identity, IdentityField, RemoteEdit, RemoteInfo, mask_url};
 use coris_settings::{GraphBranches, GraphSettings};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,9 +24,10 @@ use crate::Shell;
 use crate::dialog;
 use crate::general_view::{GeneralScope, RowSpec, dropdown_chip, field};
 use crate::git_panel::{ConfigOp, RepoId};
+use crate::icons::{Codicon, codicon};
 use crate::settings_view::{SettingsSection, short_path};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, icon};
+use crate::widgets::{Fonts, chip};
 
 /// What the per-repository groups show.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -592,8 +592,8 @@ impl Shell {
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .gap(size(theme::SPACE_6))
                             .cursor_pointer()
-                            .child(icon(
-                                IconName::GitBranch,
+                            .child(codicon(
+                                Codicon::GitBranch,
                                 theme::GIT_ACTION_ICON,
                                 theme::MUTED,
                             ))
@@ -756,7 +756,7 @@ impl Shell {
                             div()
                                 .id(SharedString::from(format!("git-lock-{id}")))
                                 .flex()
-                                .child(icon(IconName::Lock, theme::GENERAL_LOCK, theme::SUBTLE))
+                                .child(codicon(Codicon::Lock, theme::GENERAL_LOCK, theme::SUBTLE))
                                 .test_support(),
                         )
                         .child(div().flex_1())
@@ -913,7 +913,7 @@ impl Shell {
             let busy = |op: RemoteOp| self.git_page.busy.contains(&(name.clone(), op));
             let action = |suffix: &'static str,
                           tip: &'static str,
-                          glyph: IconName,
+                          glyph: Codicon,
                           tint: u32,
                           running: bool| {
                 div()
@@ -930,11 +930,11 @@ impl Shell {
                     .aria_label(tip)
                     .child(if running {
                         crate::widgets::spinning(
-                            icon(IconName::LoaderCircle, theme::GIT_ACTION_ICON, tint),
+                            codicon(Codicon::Loading, theme::GIT_ACTION_ICON, tint),
                             "git-remote-spinner",
                         )
                     } else {
-                        icon(glyph, theme::GIT_ACTION_ICON, tint).into_any_element()
+                        codicon(glyph, theme::GIT_ACTION_ICON, tint).into_any_element()
                     })
                     .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             };
@@ -1004,7 +1004,7 @@ impl Shell {
                                 action(
                                     "fetch",
                                     "Fetch from this remote",
-                                    IconName::CloudDownload,
+                                    Codicon::RepoFetch,
                                     theme::MUTED,
                                     busy(RemoteOp::Fetch),
                                 )
@@ -1022,7 +1022,7 @@ impl Shell {
                                 action(
                                     "prune",
                                     "Prune deleted remote branches",
-                                    IconName::Scissors,
+                                    Codicon::ClearAll,
                                     theme::MUTED,
                                     busy(RemoteOp::Prune),
                                 )
@@ -1037,23 +1037,23 @@ impl Shell {
                                 .test_support(),
                             )
                             .child(
-                                action(
-                                    "edit",
-                                    "Edit remote",
-                                    IconName::Pencil,
-                                    theme::MUTED,
-                                    false,
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.open_remote_dialog(Some(edit_remote.clone()), window, cx)
-                                }))
-                                .test_support(),
+                                action("edit", "Edit remote", Codicon::Edit, theme::MUTED, false)
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.open_remote_dialog(
+                                                Some(edit_remote.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ))
+                                    .test_support(),
                             )
                             .child(
                                 action(
                                     "delete",
                                     "Delete remote",
-                                    IconName::Trash,
+                                    Codicon::Trash,
                                     theme::DANGER,
                                     false,
                                 )
@@ -1090,7 +1090,7 @@ impl Shell {
                         .gap(size(theme::SPACE_4))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .cursor_pointer()
-                        .child(icon(IconName::Plus, theme::GIT_ACTION_ICON, theme::MUTED))
+                        .child(codicon(Codicon::Add, theme::GIT_ACTION_ICON, theme::MUTED))
                         .child("Add remote")
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_remote_dialog(None, window, cx)

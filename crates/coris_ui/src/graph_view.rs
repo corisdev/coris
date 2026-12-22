@@ -35,11 +35,10 @@ use crate::diff_view::{DiffId, DiffKey};
 use crate::git_panel::{BranchOp, CommitOp, RefOp, RepoId, StashOp};
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, icon};
+use crate::widgets::{Fonts, chip};
 use crate::{CenterTab, Shell};
 use crate::{icons, sidebar};
 use gpui_kit::ScrollHandle;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 
 actions!(graph, [ShowGraph, FindInGraph]);
@@ -1432,14 +1431,14 @@ fn render_details(
                         .test_support(),
                 )
                 .child(
-                    strip_button("graph-files-tree", Some(IconName::ListTree), tree_view)
+                    strip_button("graph-files-tree", Some(Codicon::ListTree), tree_view)
                         .on_click(move |_: &ClickEvent, _, cx| {
                             tree_shell.update(cx, |this, cx| this.graph_files_as(true, cx))
                         })
                         .test_support(),
                 )
                 .child(
-                    strip_button("graph-files-list", Some(IconName::List), !tree_view)
+                    strip_button("graph-files-list", Some(Codicon::ListFlat), !tree_view)
                         .on_click(move |_: &ClickEvent, _, cx| {
                             list_shell.update(cx, |this, cx| this.graph_files_as(false, cx))
                         })
@@ -1498,7 +1497,7 @@ fn confirm_hard_reset(
 /// A button of the strip at the right of the details row.
 fn strip_button(
     id: &'static str,
-    glyph: Option<IconName>,
+    glyph: Option<Codicon>,
     active: bool,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let tint = if active { theme::PRIMARY } else { theme::MUTED };
@@ -1512,7 +1511,7 @@ fn strip_button(
         .cursor_pointer()
         .text_color(color(tint))
         .hover(|style| style.bg(color(theme::SELECTED)))
-        .children(glyph.map(|name| icon(name, theme::ICON_SIZE, tint)))
+        .children(glyph.map(|name| codicon(name, theme::ICON_SIZE, tint)))
 }
 
 /// An entry of the commit actions menu; faded and inert when `action` is None.
@@ -2247,7 +2246,7 @@ impl Shell {
                         .test_support(),
                 )
                 .child(
-                    strip_button("graph-find-prev", Some(IconName::ChevronUp), false)
+                    strip_button("graph-find-prev", Some(Codicon::ChevronUp), false)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.graph
                                 .update(cx, |graph, cx| graph.find_step(false, cx))
@@ -2255,7 +2254,7 @@ impl Shell {
                         .test_support(),
                 )
                 .child(
-                    strip_button("graph-find-next", Some(IconName::ChevronDown), false)
+                    strip_button("graph-find-next", Some(Codicon::ChevronDown), false)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.graph.update(cx, |graph, cx| graph.find_step(true, cx))
                         }))
@@ -2499,8 +2498,8 @@ impl Shell {
                                 theme::BORDER_STRONG
                             }))
                             .when(remotes, |this| {
-                                this.bg(color(theme::fill(theme::PRIMARY))).child(icon(
-                                    IconName::Check,
+                                this.bg(color(theme::fill(theme::PRIMARY))).child(codicon(
+                                    Codicon::Check,
                                     theme::SPACE_10,
                                     theme::ON_FILL,
                                 ))
@@ -2531,7 +2530,7 @@ impl Shell {
             ))
             .child(div().flex_1())
             .child(
-                strip_button("graph-find", Some(IconName::Search), find_open)
+                strip_button("graph-find", Some(Codicon::Search), find_open)
                     .tooltip(|window, cx| Tooltip::new("Find").build(window, cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.graph_open_find(window, cx)
@@ -2539,7 +2538,7 @@ impl Shell {
                     .test_support(),
             )
             .child(
-                strip_button("graph-fetch", Some(IconName::CloudDownload), fetching)
+                strip_button("graph-fetch", Some(Codicon::Cloud), fetching)
                     .relative()
                     // Fetching: a small loader turns at the corner (`042`).
                     .when(fetching, |this| {
@@ -2551,8 +2550,8 @@ impl Shell {
                                 .rounded_full()
                                 .bg(color(theme::BACKGROUND))
                                 .child(crate::widgets::spinning(
-                                    icon(
-                                        IconName::LoaderCircle,
+                                    codicon(
+                                        Codicon::Loading,
                                         theme::ICON_SIZE_SMALL - 4.,
                                         theme::PRIMARY,
                                     ),
@@ -2576,14 +2575,14 @@ impl Shell {
                     .test_support(),
             )
             .child(
-                strip_button("graph-refresh", Some(IconName::RefreshCw), false)
+                strip_button("graph-refresh", Some(Codicon::Refresh), false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.graph.update(cx, |graph, cx| graph.reload(cx))
                     }))
                     .test_support(),
             )
             .child(
-                strip_button("graph-settings", Some(IconName::Settings), false)
+                strip_button("graph-settings", Some(Codicon::SettingsGear), false)
                     .tooltip(|window, cx| Tooltip::new("Repository settings").build(window, cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.graph_open_settings(window, cx)

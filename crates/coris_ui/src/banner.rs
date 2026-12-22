@@ -6,7 +6,6 @@
 
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -14,8 +13,8 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::icon;
 
 /// What a banner's button does.
 pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -110,9 +109,9 @@ pub fn render(banner: &Banner) -> AnyElement {
         .text_size(size(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .child(if info {
-            icon(IconName::Info, theme::BANNER_ICON, theme::PRIMARY)
+            codicon(Codicon::Info, theme::BANNER_ICON, theme::PRIMARY)
         } else {
-            icon(IconName::TriangleAlert, theme::BANNER_ICON, theme::WARNING)
+            codicon(Codicon::Warning, theme::BANNER_ICON, theme::WARNING)
         })
         .child(div().min_w_0().truncate().child(banner.text.clone()))
         .child(div().flex_1())

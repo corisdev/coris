@@ -22,7 +22,6 @@ use coris_workspace::palette::{
     command_order, rank, recent_order, score_text,
 };
 use futures::StreamExt as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,9 +33,10 @@ use gpui_kit::{
 };
 
 use crate::git_panel::unique_names;
+use crate::icons::{Codicon, codicon};
 use crate::mcp_view::McpPlace;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, icon, key_caps};
+use crate::widgets::{Fonts, key_caps};
 use crate::{CenterTab, Shell, editing, searching, settings_view};
 
 actions!(
@@ -231,36 +231,36 @@ fn is_link_command(key: &ItemKey) -> bool {
 }
 
 /// Add server's step 1 (`051` US3.2): the type, its description and icon.
-const ADD_KINDS: &[(AddKind, &str, &str, IconName)] = &[
+const ADD_KINDS: &[(AddKind, &str, &str, Codicon)] = &[
     (
         AddKind::Command,
         "Command (stdio)",
         "Run a local command that speaks MCP",
-        IconName::Terminal,
+        Codicon::Terminal,
     ),
     (
         AddKind::Http,
         "HTTP",
         "Connect to a remote server (HTTP or SSE)",
-        IconName::Globe,
+        Codicon::Globe,
     ),
     (
         AddKind::Npm,
         "npm package",
         "Run a package with npx",
-        IconName::Code,
+        Codicon::Package,
     ),
     (
         AddKind::Pip,
         "pip package",
         "Run a package with uvx",
-        IconName::Code,
+        Codicon::Package,
     ),
     (
         AddKind::Docker,
         "Docker image",
         "Run a server in a container",
-        IconName::Square,
+        Codicon::Vm,
     ),
 ];
 
@@ -1366,12 +1366,8 @@ impl Palette {
                     RowIcon::Session => {
                         crate::widgets::dot(theme::AGENT, theme::DOT_SIZE).into_any_element()
                     }
-                    RowIcon::File => icon(
-                        gpui_kit::assets::IconName::File,
-                        theme::SEARCH_ICON_SIZE,
-                        theme::MUTED,
-                    )
-                    .into_any_element(),
+                    RowIcon::File => codicon(Codicon::File, theme::SEARCH_ICON_SIZE, theme::MUTED)
+                        .into_any_element(),
                 }),
         )
         .child(
@@ -1431,11 +1427,11 @@ impl Palette {
                 .flex_shrink_0()
                 .flex()
                 .justify_center()
-                .child(icon(
+                .child(codicon(
                     if row.workspace {
-                        gpui_kit::assets::IconName::Frame
+                        Codicon::RootFolder
                     } else {
-                        gpui_kit::assets::IconName::Folder
+                        Codicon::Folder
                     },
                     theme::SEARCH_ICON_SIZE,
                     theme::MUTED,
@@ -1484,8 +1480,8 @@ impl Palette {
                 .hover(|style| style.bg(color(theme::SELECTED)))
                 .aria_label("Remove from Recently Opened")
                 .tooltip(|window, cx| Tooltip::new("Remove from Recently Opened").build(window, cx))
-                .child(icon(
-                    gpui_kit::assets::IconName::Close,
+                .child(codicon(
+                    Codicon::Close,
                     theme::SEARCH_ICON_SIZE,
                     theme::FOREGROUND_BRIGHT,
                 ))
@@ -1533,7 +1529,7 @@ impl Palette {
                 (glyph, label.to_owned(), detail.to_owned())
             }
             _ => match add.places.get(i) {
-                Some(place) => (IconName::Folder, place.label.clone(), place.detail.clone()),
+                Some(place) => (Codicon::Folder, place.label.clone(), place.detail.clone()),
                 None => return div().into_any_element(),
             },
         };
@@ -1543,7 +1539,7 @@ impl Palette {
         )
         .h(size(theme::MCP_ADD_CHOICE_HEIGHT))
         .aria_label(label.clone())
-        .child(icon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED))
+        .child(codicon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED))
         .child(
             div()
                 .text_color(color(theme::FOREGROUND_BRIGHT))

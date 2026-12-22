@@ -14,7 +14,6 @@ use coris_agent::{
 };
 use coris_git::{GitRepository, Repository as _, is_valid_branch_name};
 use coris_settings::{RunIn, SessionSettings};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
     Input, InputContent, InputEvent, InputState, Textarea, TextareaState,
 };
@@ -32,10 +31,11 @@ use crate::composer::{
     CloseCommands, CommandDown, CommandUp, CompleteCommand, PickCommand, commands_menu,
     commands_popup, skill_text, styled_input,
 };
+use crate::icons::{Codicon, codicon};
 
 use crate::Shell;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, icon};
+use crate::widgets::{Fonts, chip};
 
 /// One agent card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,8 +418,8 @@ impl NewSession {
                         ))
                         .aria_label("Remove attachment")
                         .cursor_pointer()
-                        .child(crate::widgets::icon(
-                            gpui_kit::assets::IconName::X,
+                        .child(crate::icons::codicon(
+                            Codicon::Close,
                             theme::ICON_SIZE_SMALL,
                             theme::MUTED,
                         ))
@@ -1319,15 +1319,19 @@ impl Render for NewSession {
             .text_size(size(theme::TEXT_TAB))
             .child(
                 pill("draft-folder", self.open == Some(Picker::Folder))
-                    .child(icon(IconName::Folder, theme::DRAFT_PILL_ICON, theme::MUTED))
+                    .child(codicon(
+                        Codicon::Folder,
+                        theme::DRAFT_PILL_ICON,
+                        theme::MUTED,
+                    ))
                     .child(folder_name.clone())
                     .on_click(toggle(Picker::Folder))
                     .test_support(),
             )
             .child(
                 pill("draft-where", self.open == Some(Picker::Where))
-                    .child(icon(
-                        IconName::ListTree,
+                    .child(codicon(
+                        Codicon::ListTree,
                         theme::DRAFT_PILL_ICON,
                         theme::MUTED,
                     ))
@@ -1341,8 +1345,8 @@ impl Render for NewSession {
             .when(folder.as_ref().is_some_and(|f| f.git), |bar| {
                 bar.child(
                     pill("draft-branch", self.open == Some(Picker::Branch))
-                        .child(icon(
-                            IconName::GitBranch,
+                        .child(codicon(
+                            Codicon::GitBranch,
                             theme::DRAFT_PILL_ICON,
                             theme::MUTED,
                         ))
@@ -1367,10 +1371,10 @@ impl Render for NewSession {
             )
             .child(
                 pill("draft-run", self.open == Some(Picker::RunAs))
-                    .child(icon(
+                    .child(codicon(
                         match self.run_as {
-                            RunMode::Chat => IconName::MessageSquare,
-                            RunMode::Terminal => IconName::Terminal,
+                            RunMode::Chat => Codicon::Comment,
+                            RunMode::Terminal => Codicon::Terminal,
                         },
                         theme::DRAFT_PILL_ICON,
                         theme::MUTED,
@@ -1488,7 +1492,7 @@ impl Render for NewSession {
                             .hover(|b| b.bg(color(theme::ELEVATED)))
                             .aria_label("Attach")
                             .tooltip(|window, cx| Tooltip::new("Attach").build(window, cx))
-                            .child(icon(IconName::Plus, theme::DRAFT_ICON, theme::MUTED))
+                            .child(codicon(Codicon::Add, theme::DRAFT_ICON, theme::MUTED))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.pick_attachments(window, cx)
                             }))
@@ -1504,7 +1508,11 @@ impl Render for NewSession {
                             .gap(size(theme::SPACE_6))
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .aria_label(mode)
-                            .child(icon(IconName::Shield, theme::DRAFT_PILL_ICON, theme::MUTED))
+                            .child(codicon(
+                                Codicon::Shield,
+                                theme::DRAFT_PILL_ICON,
+                                theme::MUTED,
+                            ))
                             .child(mode)
                             .test_support()
                     }))
@@ -1529,7 +1537,7 @@ impl Render for NewSession {
                                     |this, _: &ClickEvent, window, cx| this.start(window, cx),
                                 ))
                             })
-                            .child(icon(IconName::ArrowUp, theme::DRAFT_ICON, theme::ON_FILL))
+                            .child(codicon(Codicon::ArrowUp, theme::DRAFT_ICON, theme::ON_FILL))
                             .test_support(),
                     ),
             );
@@ -1572,7 +1580,11 @@ impl Render for NewSession {
                         chip()
                             .id(gpui_kit::SharedString::from(format!("new-session-mcp-{i}")))
                             .gap(size(theme::SPACE_4))
-                            .child(icon(IconName::Server, theme::ICON_SIZE_SMALL, theme::MUTED))
+                            .child(codicon(
+                                Codicon::Server,
+                                theme::ICON_SIZE_SMALL,
+                                theme::MUTED,
+                            ))
                             .child(label.clone())
                             .aria_label(label)
                             .test_support()

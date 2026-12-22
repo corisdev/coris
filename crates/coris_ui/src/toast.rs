@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,8 +19,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, WindowId, div,
 };
 
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::icon;
 
 /// What a toast's action does.
 pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -61,7 +60,7 @@ pub struct Toast {
     detail: Option<SharedString>,
     /// The texts take the lines they need.
     wrap: bool,
-    icon: IconName,
+    icon: Codicon,
     /// The icon's color.
     tint: u32,
     action: Option<(SharedString, Handler)>,
@@ -78,7 +77,7 @@ pub struct Toast {
 // only the tests and the design screenshots build these.
 #[cfg_attr(not(any(test, feature = "visual-test")), allow(dead_code))]
 impl Toast {
-    fn new(kind: Kind, icon: IconName, tint: u32, text: impl Into<SharedString>) -> Self {
+    fn new(kind: Kind, icon: Codicon, tint: u32, text: impl Into<SharedString>) -> Self {
         Self {
             kind,
             text: text.into(),
@@ -95,27 +94,27 @@ impl Toast {
 
     /// Something was done; with `action`, it can be undone.
     pub fn done(text: impl Into<SharedString>) -> Self {
-        Self::new(Kind::Done, IconName::Check, theme::SUCCESS, text)
+        Self::new(Kind::Done, Codicon::Check, theme::SUCCESS, text)
     }
 
     /// Something happened elsewhere, such as a session that finished.
-    pub fn event(icon: IconName, text: impl Into<SharedString>) -> Self {
+    pub fn event(icon: Codicon, text: impl Into<SharedString>) -> Self {
         Self::new(Kind::Event, icon, theme::AGENT, text)
     }
 
     /// Something worth knowing that is not a failure.
     pub fn note(text: impl Into<SharedString>) -> Self {
-        Self::new(Kind::Event, IconName::Info, theme::PRIMARY, text)
+        Self::new(Kind::Event, Codicon::Info, theme::PRIMARY, text)
     }
 
     /// Something the user should put right.
     pub fn warning(text: impl Into<SharedString>) -> Self {
-        Self::new(Kind::Event, IconName::TriangleAlert, theme::WARNING, text)
+        Self::new(Kind::Event, Codicon::Warning, theme::WARNING, text)
     }
 
     /// What failed; `detail` says why or where.
     pub fn error(text: impl Into<SharedString>) -> Self {
-        Self::new(Kind::Error, IconName::CircleX, theme::DANGER, text)
+        Self::new(Kind::Error, Codicon::Error, theme::DANGER, text)
     }
 
     /// A second line.
@@ -379,7 +378,7 @@ impl Toasts {
                     this.hovered = None;
                 }
             }))
-            .child(icon(toast.icon, theme::TOAST_ICON, toast.tint))
+            .child(codicon(toast.icon, theme::TOAST_ICON, toast.tint))
             .child(
                 div()
                     .flex_1()
@@ -860,7 +859,7 @@ mod tests {
             toast(
                 cx,
                 window,
-                Toast::event(IconName::CircleCheck, "Fix flaky cart test finished")
+                Toast::event(Codicon::Check, "Fix flaky cart test finished")
                     .action("Open", Rc::new(move |_, _| seen.set(seen.get() + 1))),
             );
             with(cx, window, crate::dialog::about);

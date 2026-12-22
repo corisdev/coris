@@ -4,7 +4,6 @@
 //! never adds to the transcript.
 
 use coris_agent::{Category, ContextReport, SessionId};
-use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
@@ -14,8 +13,8 @@ use gpui_kit::{
 
 use crate::Shell;
 use crate::agent_sessions::{ContextGroup, ContextResult};
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::icon;
 
 /// The colour of a category's swatch and bar segment.
 pub fn category_color(category: &Category) -> u32 {
@@ -125,7 +124,7 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
                 .cursor_pointer()
                 .hover(|b| b.bg(color(theme::ELEVATED)))
                 .aria_label("Close")
-                .child(icon(IconName::Close, theme::SPACE_14, theme::MUTED))
+                .child(codicon(Codicon::Close, theme::SPACE_14, theme::MUTED))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.close_composer_menu(&session, cx);
                 }))
@@ -224,8 +223,8 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
                 .id("context-refresh")
                 .cursor_pointer()
                 .aria_label("Refresh")
-                .child(icon(
-                    IconName::RefreshCw,
+                .child(codicon(
+                    Codicon::Refresh,
                     theme::SPACE_14 - 1.,
                     theme::MUTED,
                 ))
@@ -469,11 +468,11 @@ fn group_rows(
                         .w(size(theme::CONTEXT_SWATCH))
                         .flex()
                         .justify_center()
-                        .child(icon(
+                        .child(codicon(
                             if open {
-                                IconName::ChevronDown
+                                Codicon::ChevronDown
                             } else {
-                                IconName::ChevronRight
+                                Codicon::ChevronRight
                             },
                             theme::SPACE_12 + 1.,
                             theme::MUTED,

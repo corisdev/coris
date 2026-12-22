@@ -6,7 +6,6 @@
 use coris_agent::{
     Conversation, PermissionRequest, SessionId, SubagentState, ToolCall, ToolKind, ToolStatus,
 };
-use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -16,8 +15,9 @@ use gpui_kit::{
 
 use crate::Shell;
 use crate::chat::{act, chevron, eid};
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{dot, icon, spinning};
+use crate::widgets::{dot, spinning};
 
 /// What a sub-agent's block, transcript and rows show, read from the
 /// conversation.
@@ -166,23 +166,23 @@ pub(crate) fn state_icon(state: SubagentState) -> AnyElement {
     };
     match state {
         SubagentState::Running => spinning(
-            icon(IconName::LoaderCircle, side, theme::SUBAGENT),
+            codicon(Codicon::Loading, side, theme::SUBAGENT),
             "subagent-spinner",
         ),
         SubagentState::Waiting => frame()
             .child(dot(theme::AGENT, theme::SUBAGENT_STATE_DOT))
             .into_any_element(),
-        SubagentState::Done => icon(IconName::Check, side, theme::SUCCESS).into_any_element(),
+        SubagentState::Done => codicon(Codicon::Check, side, theme::SUCCESS).into_any_element(),
         SubagentState::Stopped => frame()
-            .child(icon(
-                IconName::Square,
+            .child(codicon(
+                Codicon::DebugStop,
                 theme::SUBAGENT_STOP_ICON,
                 theme::MUTED,
             ))
             .into_any_element(),
-        SubagentState::Failed => icon(IconName::X, side, theme::DANGER).into_any_element(),
+        SubagentState::Failed => codicon(Codicon::Close, side, theme::DANGER).into_any_element(),
         SubagentState::Unknown => {
-            icon(IconName::CircleDashed, side, theme::SUBTLE).into_any_element()
+            codicon(Codicon::CircleLarge, side, theme::SUBTLE).into_any_element()
         }
     }
 }
@@ -208,7 +208,7 @@ fn kind_chip(kind: &str) -> AnyElement {
 /// A 24 px icon button (`.ib`).
 pub(crate) fn icon_button(
     id: SharedString,
-    name: IconName,
+    name: Codicon,
     side: f32,
     tip: &'static str,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -222,7 +222,7 @@ pub(crate) fn icon_button(
         .rounded(size(theme::RADIUS_ICON_BUTTON))
         .cursor_pointer()
         .hover(|s| s.bg(color(theme::BORDER_STRONG)))
-        .child(icon(name, side, theme::MUTED))
+        .child(codicon(name, side, theme::MUTED))
         .aria_label(tip)
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
 }
@@ -238,7 +238,7 @@ fn stop_button(
     let (sid, child) = (sid.clone(), agent.id.clone());
     icon_button(
         id,
-        IconName::Square,
+        Codicon::DebugStop,
         theme::SUBAGENT_STOP_ICON,
         if agent.cancel {
             "Stop this subagent"
@@ -258,11 +258,11 @@ fn stop_button(
 fn step_row(ix: usize, n: usize, call: &ToolCall, mono: &SharedString) -> AnyElement {
     let running = !call.status.is_finished();
     let glyph = match call.kind {
-        ToolKind::Search => IconName::Search,
-        ToolKind::Fetch => IconName::Globe,
-        ToolKind::Run => IconName::Terminal,
-        ToolKind::Edit | ToolKind::Create | ToolKind::Delete | ToolKind::Move => IconName::Pencil,
-        _ => IconName::FileText,
+        ToolKind::Search => Codicon::Search,
+        ToolKind::Fetch => Codicon::Globe,
+        ToolKind::Run => Codicon::Terminal,
+        ToolKind::Edit | ToolKind::Create | ToolKind::Delete | ToolKind::Move => Codicon::Edit,
+        _ => Codicon::File,
     };
     let label = step_label(call);
     div()
@@ -273,15 +273,11 @@ fn step_row(ix: usize, n: usize, call: &ToolCall, mono: &SharedString) -> AnyEle
         .gap(size(theme::SPACE_8))
         .child(if running {
             spinning(
-                icon(
-                    IconName::LoaderCircle,
-                    theme::SUBAGENT_STEP_ICON,
-                    theme::SUBAGENT,
-                ),
+                codicon(Codicon::Loading, theme::SUBAGENT_STEP_ICON, theme::SUBAGENT),
                 "subagent-step-spinner",
             )
         } else {
-            icon(glyph, theme::SUBAGENT_STEP_ICON, theme::MUTED).into_any_element()
+            codicon(glyph, theme::SUBAGENT_STEP_ICON, theme::MUTED).into_any_element()
         })
         .child(
             div()
@@ -463,7 +459,11 @@ pub(crate) fn block(
                 .cursor_pointer()
                 .child(chevron(agent.open))
                 .child(state_icon(agent.state))
-                .child(icon(IconName::Bot, theme::SUBAGENT_BOT, theme::SUBAGENT))
+                .child(codicon(
+                    Codicon::Robot,
+                    theme::SUBAGENT_BOT,
+                    theme::SUBAGENT,
+                ))
                 .when(!agent.kind.is_empty(), |d| d.child(kind_chip(&agent.kind)))
                 .child(
                     div()
@@ -504,7 +504,7 @@ pub(crate) fn block(
         .child(
             icon_button(
                 format!("subagent-open-{ix}").into(),
-                IconName::ArrowUpRight,
+                Codicon::LinkExternal,
                 theme::TEXT_BASE,
                 "Open the subagent\u{2019}s transcript",
             )
@@ -676,7 +676,11 @@ pub(crate) fn pane(
                 .h(size(theme::SUBAGENT_EDGE))
                 .bg(color(theme::SUBAGENT)),
         )
-        .child(icon(IconName::Bot, theme::SUBAGENT_BOT, theme::SUBAGENT))
+        .child(codicon(
+            Codicon::Robot,
+            theme::SUBAGENT_BOT,
+            theme::SUBAGENT,
+        ))
         .when(!agent.kind.is_empty(), |h| {
             h.child(
                 div()
@@ -702,7 +706,7 @@ pub(crate) fn pane(
         .child(
             icon_button(
                 "subagent-pane-close".into(),
-                IconName::X,
+                Codicon::Close,
                 theme::ICON_SIZE_SMALL,
                 "Close",
             )

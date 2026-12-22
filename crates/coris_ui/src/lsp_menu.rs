@@ -7,7 +7,6 @@ use std::time::Instant;
 
 use coris_lsp::plan::FolderSwitch;
 use coris_lsp::{ServerKey, ServerState};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -17,8 +16,9 @@ use gpui_kit::{
 };
 
 use crate::Shell;
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{dot, icon, spinning};
+use crate::widgets::{dot, spinning};
 
 const MENU_WIDTH: f32 = 380.;
 const SUBMENU_WIDTH: f32 = 210.;
@@ -251,7 +251,7 @@ pub(crate) fn item(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> A
                     .items_center()
                     .gap(size(theme::SPACE_6))
                     .child(spinning(
-                        icon(IconName::LoaderCircle, theme::TEXT_SM, theme::WARNING),
+                        codicon(Codicon::Loading, theme::TEXT_SM, theme::WARNING),
                         "status-lsp-spinner",
                     ))
                     .child(
@@ -263,7 +263,7 @@ pub(crate) fn item(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> A
                             .test_support(),
                     )
             }))
-            .child(icon(IconName::Zap, LIGHTNING, tint))
+            .child(codicon(Codicon::SymbolEvent, LIGHTNING, tint))
             .child(
                 div()
                     .id("status-lsp-count")
@@ -499,7 +499,7 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
                             .child(row_text)
                             .test_support(),
                     )
-                    .child(icon(IconName::ChevronRight, theme::TEXT_SM, theme::MUTED))
+                    .child(codicon(Codicon::ChevronRight, theme::TEXT_SM, theme::MUTED))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.toggle_lsp_submenu(row_key.clone(), cx)
                     }))

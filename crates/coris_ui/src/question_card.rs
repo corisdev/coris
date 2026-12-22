@@ -12,9 +12,8 @@ use gpui_kit::{
 };
 
 use crate::Shell;
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::icon;
-use gpui_kit::assets::IconName;
 
 /// What the card needs besides the request: the draft and where the keys go.
 #[derive(Clone)]
@@ -140,7 +139,7 @@ pub fn question_element(
                     theme::MUTED
                 }))
                 .when(draft.is_answered(n), |c| {
-                    c.child(icon(IconName::Check, theme::TEXT_SM, theme::PRIMARY))
+                    c.child(codicon(Codicon::Check, theme::TEXT_SM, theme::PRIMARY))
                 })
                 .child(question.header.clone())
                 .on_click(move |_, window, cx| {
@@ -212,7 +211,7 @@ pub fn question_element(
                         })),
                 )
                 .when(picked, |d| {
-                    d.child(icon(IconName::Check, theme::TEXT_SM, theme::PRIMARY))
+                    d.child(codicon(Codicon::Check, theme::TEXT_SM, theme::PRIMARY))
                 })
                 .on_click(move |_, window, cx| {
                     edit(&shell, &sid, window, cx, move |d, qs| d.pick(qs, n));
@@ -331,8 +330,8 @@ pub fn question_element(
                         .items_center()
                         .gap(size(theme::SPACE_8))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(icon(
-                            IconName::MessagesSquare,
+                        .child(codicon(
+                            Codicon::CommentDiscussion,
                             theme::TEXT_BASE,
                             theme::PRIMARY,
                         ))
@@ -852,7 +851,7 @@ fn server_card(
                         .items_center()
                         .gap(size(theme::SPACE_8))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(icon(IconName::Plug, theme::TEXT_BASE, theme::PRIMARY))
+                        .child(codicon(Codicon::Plug, theme::TEXT_BASE, theme::PRIMARY))
                         .child(title),
                 )
                 .child(body)

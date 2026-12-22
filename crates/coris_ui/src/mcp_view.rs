@@ -15,7 +15,6 @@ use coris_agent::mcp::{
     self, Layer, Level, ProbeResult, ProbeState, Server, ServerEntry, Status, trust_key,
 };
 use coris_settings::Scope;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -27,9 +26,10 @@ use serde_json::Value;
 
 use crate::Shell;
 use crate::git_settings_view::caption;
+use crate::icons::{Codicon, codicon};
 use crate::settings_view::{SettingsSection, short_path};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, icon};
+use crate::widgets::{Fonts, chip};
 
 const KEY: &str = "mcp.servers";
 /// The lines of a log kept (data-model.md `Probe`).
@@ -674,7 +674,7 @@ impl Shell {
                 .text_size(size(theme::TEXT_MCP_ADD))
                 .text_color(color(theme::MUTED))
                 .hover(|s| s.bg(color(theme::ELEVATED)))
-                .child(icon(IconName::Plus, theme::ICON_SIZE_SMALL, theme::MUTED))
+                .child(codicon(Codicon::Add, theme::ICON_SIZE_SMALL, theme::MUTED))
                 .child("Add server\u{2026}")
                 .child(div().flex_1())
                 .child(
@@ -738,7 +738,7 @@ impl Shell {
                             .cursor_pointer()
                             .text_size(size(theme::TEXT_SM))
                             .text_color(color(theme::PRIMARY))
-                            .child(icon(IconName::Plus, theme::ICON_SIZE_SMALL, theme::PRIMARY))
+                            .child(codicon(Codicon::Add, theme::ICON_SIZE_SMALL, theme::PRIMARY))
                             .child("Add server")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_add_mcp(window, cx)
@@ -1004,8 +1004,8 @@ impl Shell {
         buttons = buttons
             .child(
                 button("mcp-restart")
-                    .child(icon(
-                        IconName::RotateCw,
+                    .child(codicon(
+                        Codicon::DebugRestart,
                         theme::ICON_SIZE_SMALL,
                         theme::MUTED,
                     ))
@@ -1017,8 +1017,8 @@ impl Shell {
             )
             .child(
                 button("mcp-output")
-                    .child(icon(
-                        IconName::Terminal,
+                    .child(codicon(
+                        Codicon::Terminal,
                         theme::ICON_SIZE_SMALL,
                         theme::MUTED,
                     ))
@@ -1137,8 +1137,8 @@ impl Shell {
                                 theme::MCP_TICK_OFF
                             }))
                             .when(ticked, |b| {
-                                b.bg(color(theme::PRIMARY)).child(icon(
-                                    IconName::Check,
+                                b.bg(color(theme::PRIMARY)).child(codicon(
+                                    Codicon::Check,
                                     theme::MCP_TICK - 4.,
                                     theme::PANEL,
                                 ))

@@ -14,7 +14,6 @@ use coris_settings::{
 };
 use coris_workspace::Workspace;
 use coris_workspace::updates::UpdateState;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -26,10 +25,11 @@ use serde_json::{Value, json};
 
 use crate::Shell;
 use crate::banner::Handler;
+use crate::icons::{Codicon, codicon};
 use crate::settings_view::short_path;
 use crate::theme::{self, color, size};
 use crate::update_model::UpdateModel;
-use crate::widgets::{Fonts, chip, icon};
+use crate::widgets::{Fonts, chip};
 
 /// Which layer the page shows and writes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1039,7 +1039,7 @@ impl Shell {
                             div()
                                 .id(SharedString::from(format!("general-lock-{id}")))
                                 .flex()
-                                .child(icon(IconName::Lock, theme::GENERAL_LOCK, theme::SUBTLE))
+                                .child(codicon(Codicon::Lock, theme::GENERAL_LOCK, theme::SUBTLE))
                                 .test_support(),
                         )
                         .child(div().flex_1())
