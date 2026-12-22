@@ -65,7 +65,7 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 - [X] T021 [US2] Add the `osascript` form for macOS in `crates/coris_workspace/src/command/link.rs`, only when the folder is not writable; the path is an argument, `-128` is "cancelled", any other failure carries the system's text; test the arguments built for a path with `'` and spaces (contracts/command-link.md)
 - [X] T022 [P] [US2] Add "Install Command Line Tool…" after "Check for Updates…" to the macOS Coris menu in `crates/coris_workspace/src/menu.rs`, with its test
 - [X] T023 [P] [US2] Add the "Install the 'coris' command?" dialog of card 2 to `crates/coris_ui/src/dialog.rs`; Escape is Cancel (contracts/ui.md)
-- [X] T024 [US2] Implement the global actions `InstallCommand` and `UninstallCommand` in `crates/coris_ui/src/commanding.rs`, off the main thread, with the state computed again after the dialog; show the notifications of card 3, and on Linux the warning with "Copy line" when `login_environment` lacks the folder; a cancelled password shows nothing. Window tests for each result (FR-010, FR-013; depends on T020, T021, T023)
+- [X] T024 [US2] Implement the global actions `InstallCommand` and `UninstallCommand` in `crates/coris_ui/src/command_link.rs`, off the main thread, with the state computed again after the dialog; show the notifications of card 3, and on Linux the warning with "Copy line" when `login_environment` lacks the folder; a cancelled password shows nothing. Window tests for each result (FR-010, FR-013; depends on T020, T021, T023)
 - [X] T025 [US2] Offer the commands in `crates/coris_ui/src/palette.rs` and enable the menu item in `crates/coris_ui/src/menus.rs` by `LinkState` (contracts/ui.md); test that "shell" lists the one that applies, and that a first start offers nothing (US2.8; depends on T022, T024)
 
 **Checkpoint**: quickstart.md step 7 passes except its second-copy cases.
@@ -89,8 +89,8 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 
 - [X] T028 [P] [US4] Add table `command_link_notice` with schema 8 → 9 to `crates/coris_workspace/src/state.rs`, following data-model.md `command_link_notice.id` and `command_link_notice.target`; tests for the migration from 8 and for reading and writing it
 - [X] T029 [P] [US4] Add the "'coris' already points to another copy" dialog of card 5 to `crates/coris_ui/src/dialog.rs`, with both places, Cancel and Replace
-- [X] T030 [US4] Use it for `OtherCopy` in `crates/coris_ui/src/commanding.rs`, going straight to the password on macOS, and show the error naming the path for `SomethingElse`; window tests for Cancel and Replace (contracts/command-link.md; depends on T024, T029)
-- [X] T031 [US4] Check the link after start, off the main thread, in `crates/coris_ui/src/commanding.rs`, and show the "copy that is gone" notification with Not now and Reinstall once per target; tests: shown once, shown again for another target, nothing for a link that works (FR-015; depends on T028, T030)
+- [X] T030 [US4] Use it for `OtherCopy` in `crates/coris_ui/src/command_link.rs`, going straight to the password on macOS, and show the error naming the path for `SomethingElse`; window tests for Cancel and Replace (contracts/command-link.md; depends on T024, T029)
+- [X] T031 [US4] Check the link after start, off the main thread, in `crates/coris_ui/src/command_link.rs`, and show the "copy that is gone" notification with Not now and Reinstall once per target; tests: shown once, shown again for another target, nothing for a link that works (FR-015; depends on T028, T030)
 
 **Checkpoint**: quickstart.md step 7 passes in full.
 
@@ -136,9 +136,9 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 
 ## Phase 10: Polish
 
-- [ ] T045 [P] Describe the command, its channel, the lock and the debug data folder in `docs/ARCHITECTURE.md` (FR-018)
-- [ ] T046 [P] Show `coris .`, installing it on macOS, `core.editor "coris --wait"` and removing the install script's link in `README.md` (FR-018, research R8)
-- [ ] T047 [P] Note this spec in FR-006 of `specs/035-menu-bar/spec.md`, and that `036` FR-008 is for a Coris that is starting in `specs/036-multi-window/spec.md`
+- [X] T045 [P] Describe the command, its channel, the lock and the debug data folder in `docs/ARCHITECTURE.md` (FR-018)
+- [X] T046 [P] Show `coris .`, installing it on macOS, `core.editor "coris --wait"` and removing the install script's link in `README.md` (FR-018, research R8)
+- [X] T047 [P] Note this spec in FR-006 of `specs/035-menu-bar/spec.md`, and that `036` FR-008 is for a Coris that is starting in `specs/036-multi-window/spec.md`
 - [ ] T048 Compare the General page, both dialogs, the notifications and the bar with `screens/CommandLine.dc.html` @ `6b4f3c2` (CLAUDE.md, visual work), and fix differences in `crates/coris_ui/src/`
 - [ ] T049 Run the three quality gates and all of `specs/058-coris-command/quickstart.md`, with SC-002 and SC-003 measured over 100 runs; record what could not be run
 
