@@ -93,30 +93,8 @@ pub fn remote_file_url(
     rel: &std::path::Path,
     (first, last): (usize, usize),
 ) -> Option<String> {
-    let url = fetch_url.trim();
-    if url.starts_with("file://")
-        || url.starts_with('/')
-        || url.starts_with('.')
-        || std::path::Path::new(url).is_absolute()
-    {
-        return None;
-    }
-    let clean = crate::refs::clean_url(url);
-    let (authority, repo) = clean.split_once('/')?;
-    // An SSH port is not the web server's.
-    let host = match url.split_once("://") {
-        Some(("http" | "https", _)) => authority,
-        _ => authority.split(':').next().unwrap_or(authority),
-    };
-    if !host.contains('.') || repo.is_empty() {
-        return None;
-    }
-    let scheme = if url.starts_with("http://") {
-        "http"
-    } else {
-        "https"
-    };
-    let base = format!("{scheme}://{host}/{repo}");
+    let web = Web::of(fetch_url)?;
+    let (host, base) = (web.host.as_str(), web.base());
     let path = rel
         .components()
         .map(|c| encode_segment(&c.as_os_str().to_string_lossy()))
@@ -155,6 +133,173 @@ pub fn remote_file_url(
     })
 }
 
+/// A remote's repository on its web host: no user, password or SSH port.
+struct Web {
+    scheme: &'static str,
+    host: String,
+    /// `owner/repo`, or `group/sub/repo` on GitLab.
+    repo: String,
+}
+
+impl Web {
+    /// `None` for a local path or a `file://` URL.
+    fn of(fetch_url: &str) -> Option<Web> {
+        let url = fetch_url.trim();
+        if url.starts_with("file://")
+            || url.starts_with('/')
+            || url.starts_with('.')
+            || std::path::Path::new(url).is_absolute()
+        {
+            return None;
+        }
+        let clean = crate::refs::clean_url(url);
+        let (authority, repo) = clean.split_once('/')?;
+        // An SSH port is not the web server's.
+        let host = match url.split_once("://") {
+            Some(("http" | "https", _)) => authority,
+            _ => authority.split(':').next().unwrap_or(authority),
+        };
+        if !host.contains('.') || repo.is_empty() {
+            return None;
+        }
+        let scheme = if url.starts_with("http://") {
+            "http"
+        } else {
+            "https"
+        };
+        Some(Web {
+            scheme,
+            host: host.to_owned(),
+            repo: repo.to_owned(),
+        })
+    }
+
+    fn base(&self) -> String {
+        format!("{}://{}/{}", self.scheme, self.host, self.repo)
+    }
+
+    fn owner(&self) -> &str {
+        self.repo.split('/').next().unwrap_or(&self.repo)
+    }
+}
+
+/// `owner/repo` of a remote on a web host, for Settings › Git (`031`);
+/// `None` for a local path.
+pub fn web_repository(fetch_url: &str) -> Option<String> {
+    Web::of(fetch_url).map(|web| web.repo)
+}
+
+/// Where a pull request is opened (`031` R7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forge {
+    GitHub,
+    GitLab,
+}
+
+impl Forge {
+    /// GitLab when the host says so, else GitHub (as [`remote_file_url`]).
+    pub fn guess(fetch_url: &str) -> Forge {
+        match Web::of(fetch_url) {
+            Some(web) if web.host.to_ascii_lowercase().contains("gitlab") => Forge::GitLab,
+            _ => Forge::GitHub,
+        }
+    }
+}
+
+/// A new pull request page to open (data-model.md `CompareRequest`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareRequest {
+    pub provider: Forge,
+    /// The fetch URL of the remote the head is pushed to.
+    pub source_url: String,
+    /// The fetch URL of the remote that receives the pull request.
+    pub destination_url: String,
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// The page, and whether the body fits in it (data-model.md `CompareUrl`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareUrl {
+    pub url: String,
+    pub body_in_url: bool,
+}
+
+/// Longer pages leave the body out (`031` R7).
+pub const COMPARE_URL_LIMIT: usize = 8_000;
+
+/// The provider's new pull request page with the fields filled in
+/// (contracts/compare-url.md). `None` when a remote is not on a web host.
+/// No user, password or token of a remote URL is kept.
+pub fn compare_url(request: &CompareRequest) -> Option<CompareUrl> {
+    let source = Web::of(&request.source_url)?;
+    let destination = Web::of(&request.destination_url)?;
+    let branch = |name: &str| {
+        name.split('/')
+            .map(encode_segment)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let page = |body: Option<&str>| -> String {
+        match request.provider {
+            Forge::GitHub => {
+                let head = if source.repo.eq_ignore_ascii_case(&destination.repo)
+                    && source.host.eq_ignore_ascii_case(&destination.host)
+                {
+                    branch(&request.head)
+                } else {
+                    format!(
+                        "{}:{}",
+                        encode_segment(source.owner()),
+                        branch(&request.head)
+                    )
+                };
+                let mut url = format!(
+                    "{}/compare/{}...{head}?expand=1&title={}",
+                    destination.base(),
+                    branch(&request.base),
+                    encode_segment(&request.title)
+                );
+                if let Some(body) = body {
+                    url.push_str(&format!("&body={}", encode_segment(body)));
+                }
+                url
+            }
+            Forge::GitLab => {
+                let field = |name: &str, value: &str| {
+                    format!("merge_request%5B{name}%5D={}", encode_segment(value))
+                };
+                let mut url = format!(
+                    "{}/-/merge_requests/new?{}&{}&{}",
+                    source.base(),
+                    field("source_branch", &request.head),
+                    field("target_branch", &request.base),
+                    field("title", &request.title)
+                );
+                if let Some(body) = body {
+                    url.push('&');
+                    url.push_str(&field("description", body));
+                }
+                url
+            }
+        }
+    };
+    let full = page(Some(&request.body));
+    Some(if full.len() <= COMPARE_URL_LIMIT {
+        CompareUrl {
+            url: full,
+            body_in_url: true,
+        }
+    } else {
+        CompareUrl {
+            url: page(None),
+            body_in_url: false,
+        }
+    })
+}
+
 /// One path segment of a URL, percent-encoded but for the unreserved
 /// characters.
 fn encode_segment(segment: &str) -> String {
@@ -172,6 +317,19 @@ fn encode_segment(segment: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_web_repository_of_a_remote() {
+        assert_eq!(
+            web_repository("git@github.com:o/r.git").as_deref(),
+            Some("o/r")
+        );
+        assert_eq!(
+            web_repository("https://user:token@gitlab.com/g/sub/r.git").as_deref(),
+            Some("g/sub/r")
+        );
+        assert_eq!(web_repository("/srv/git/r.git"), None);
+    }
 
     #[test]
     fn mask_url_hides_only_a_password() {
@@ -220,6 +378,120 @@ mod tests {
         assert_eq!(url("/srv/git/api.git", (1, 1)), None);
         assert_eq!(url("file:///srv/git/api.git", (1, 1)), None);
         assert_eq!(url("../api", (1, 1)), None);
+    }
+
+    fn request(provider: Forge, source: &str, destination: &str) -> CompareRequest {
+        CompareRequest {
+            provider,
+            source_url: source.into(),
+            destination_url: destination.into(),
+            head: "agent/refund".into(),
+            base: "main".into(),
+            title: "Add refunds".into(),
+            body: "## What changed\n- 402 & 404".into(),
+        }
+    }
+
+    #[test]
+    fn github_compare_pages_name_the_fork_owner_and_carry_the_fields() {
+        let same = compare_url(&request(
+            Forge::GitHub,
+            "git@github.com:acme/api.git",
+            "https://github.com/acme/api",
+        ))
+        .unwrap();
+        assert_eq!(
+            same.url,
+            "https://github.com/acme/api/compare/main...agent/refund?expand=1\
+             &title=Add%20refunds&body=%23%23%20What%20changed%0A-%20402%20%26%20404"
+        );
+        assert!(same.body_in_url);
+        let fork = compare_url(&request(
+            Forge::GitHub,
+            "ssh://git@github.com:22/me/api.git",
+            "https://github.com/acme/api.git",
+        ))
+        .unwrap();
+        assert!(
+            fork.url
+                .starts_with("https://github.com/acme/api/compare/main...me:agent/refund?"),
+            "{}",
+            fork.url
+        );
+        let enterprise = compare_url(&request(
+            Forge::GitHub,
+            "https://git.corp.example/acme/api",
+            "https://git.corp.example/acme/api",
+        ))
+        .unwrap();
+        assert!(
+            enterprise
+                .url
+                .starts_with("https://git.corp.example/acme/api/compare/")
+        );
+    }
+
+    #[test]
+    fn gitlab_pages_open_on_the_source_project() {
+        let page = compare_url(&request(
+            Forge::GitLab,
+            "git@gitlab.com:group/sub/api.git",
+            "git@gitlab.com:group/sub/api.git",
+        ))
+        .unwrap();
+        assert_eq!(
+            page.url,
+            "https://gitlab.com/group/sub/api/-/merge_requests/new?\
+             merge_request%5Bsource_branch%5D=agent%2Frefund\
+             &merge_request%5Btarget_branch%5D=main\
+             &merge_request%5Btitle%5D=Add%20refunds\
+             &merge_request%5Bdescription%5D=%23%23%20What%20changed%0A-%20402%20%26%20404"
+        );
+    }
+
+    #[test]
+    fn a_compare_page_keeps_no_credential_and_needs_a_web_host() {
+        let page = compare_url(&request(
+            Forge::GitHub,
+            "https://user:ghp_secret@github.com/acme/api.git",
+            "https://user:ghp_secret@github.com/acme/api.git",
+        ))
+        .unwrap();
+        assert!(
+            !page.url.contains("secret") && !page.url.contains("user"),
+            "{}",
+            page.url
+        );
+        for local in ["/srv/git/api.git", "file:///srv/api.git", "../api"] {
+            assert_eq!(compare_url(&request(Forge::GitHub, local, local)), None);
+        }
+        assert_eq!(
+            Forge::guess("git@gitlab.example.com:a/b.git"),
+            Forge::GitLab
+        );
+        assert_eq!(Forge::guess("git@github.com:a/b.git"), Forge::GitHub);
+        assert_eq!(Forge::guess("/srv/git/api.git"), Forge::GitHub);
+    }
+
+    #[test]
+    fn branch_names_are_encoded_and_a_long_body_is_left_out() {
+        let mut r = request(
+            Forge::GitHub,
+            "git@github.com:acme/api.git",
+            "git@github.com:acme/api.git",
+        );
+        r.head = "fix/#12-résumé".into();
+        let page = compare_url(&r).unwrap();
+        assert!(
+            page.url.contains("...fix/%2312-r%C3%A9sum%C3%A9?"),
+            "{}",
+            page.url
+        );
+        r.body = "x".repeat(9_000);
+        let page = compare_url(&r).unwrap();
+        assert!(!page.body_in_url);
+        assert!(!page.url.contains("body="));
+        assert!(page.url.contains("title=Add%20refunds"));
     }
 
     #[test]

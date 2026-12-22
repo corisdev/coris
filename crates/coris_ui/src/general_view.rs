@@ -89,6 +89,8 @@ pub struct GeneralPage {
     location: Option<Entity<InputState>>,
     prefix: Option<Entity<InputState>>,
     agent_menu: bool,
+    /// Settings › Agents' "Agent for drafts" menu is open (`031`).
+    pub(crate) draft_agent_menu: bool,
     /// The key of the notification row whose menu is open.
     notify_menu: Option<&'static str>,
     pub notifier: Notifier,
@@ -108,6 +110,7 @@ impl Default for GeneralPage {
             location: None,
             prefix: None,
             agent_menu: false,
+            draft_agent_menu: false,
             notify_menu: None,
             // Tests never reach the system: a window test's background
             // window would post a real, empty banner for every turn.

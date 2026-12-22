@@ -326,6 +326,22 @@ impl Default for Policy {
     }
 }
 
+impl Policy {
+    /// A draft's session (`031`): every request is refused, none waits for
+    /// the user.
+    pub fn deny_all() -> Self {
+        Policy {
+            values: PermissionValues {
+                mode: Mode::Ask,
+                actions: [Level::Deny; 6],
+                allow: Vec::new(),
+                deny: Vec::new(),
+            },
+            ..Policy::default()
+        }
+    }
+}
+
 /// One permission request, in Coris's terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
@@ -352,6 +368,11 @@ impl Policy {
             PermissionKind::Edit => Action::Edit,
             PermissionKind::Fetch => Action::Network,
             PermissionKind::Command => Action::RunCommand,
+            PermissionKind::Other if values.actions.iter().all(|l| *l == Level::Deny) => {
+                return Decision::Deny {
+                    reason: "Refused: every action is set to Deny".into(),
+                };
+            }
             PermissionKind::Other => return Decision::Ask,
         };
         let paths: Vec<PathBuf> = call
@@ -754,6 +775,21 @@ mod tests {
             command: Some(line.to_owned()),
             paths: Vec::new(),
         }
+    }
+
+    #[test]
+    fn deny_all_refuses_every_kind_of_request() {
+        let p = Policy::deny_all();
+        for kind in [
+            PermissionKind::Read,
+            PermissionKind::Edit,
+            PermissionKind::Command,
+            PermissionKind::Fetch,
+            PermissionKind::Other,
+        ] {
+            assert!(denied(&p.decide(&call(kind, "src/a.rs"))), "{kind:?}");
+        }
+        assert!(denied(&p.decide(&command("ls"))));
     }
 
     fn call(kind: PermissionKind, path: &str) -> Call {

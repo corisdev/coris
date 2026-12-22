@@ -34,7 +34,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 - **FR-001**: Writes to `.git/config` MUST go through the git program, not by editing the file.
 - **FR-002**: A value the user did not set MUST show where it comes from, as General does.
-- **FR-003**: Pull request creation and Issue linking MAY be drawn first and wired later; unwired controls are shown disabled with the reason.
+- **FR-003**: Pull request creation and Issue linking MAY be drawn first and wired later; unwired controls are shown disabled with the reason. *(Pull request creation is wired by `031-agent-drafts`: its four rows write `git.pull_request.*` at the repository folder's scope; Issue linking stays disabled.)*
 
 ## Out of scope
 

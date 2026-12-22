@@ -191,6 +191,8 @@ pub struct RepoBlock {
     pub expanded: bool,
     /// The commit message, created when the block first expands.
     pub draft: Option<Entity<TextareaState>>,
+    /// The agent's draft of the message (`031` US1).
+    pub message_draft: Option<coris_agent::drafts::CommitDraft>,
     /// A git call is running; the block's actions wait for it.
     pub busy: bool,
     /// What the running call is, for the buttons that show it.
@@ -221,7 +223,7 @@ impl Running {
             Op::Commit(_) => Running::Commit,
             Op::Sync => Running::Sync,
             Op::Pull => Running::Pull,
-            Op::PushBranch(name) => Running::Push(name.clone()),
+            Op::PushBranch(name) | Op::PushTo { branch: name, .. } => Running::Push(name.clone()),
             Op::Fetch => Running::Fetch,
             Op::Config(ConfigOp::FetchRemote(name)) => Running::FetchRemote(name.clone()),
             Op::Config(ConfigOp::PruneRemote(name)) => Running::PruneRemote(name.clone()),
@@ -258,6 +260,8 @@ pub struct GitPanel {
     /// Bumped by [`GitPanel::set_sources`]: results of older calls are dropped.
     generation: u64,
     subscriptions: Vec<Subscription>,
+    /// The agent for drafts, `(id, name)`, or why there is none (`031`).
+    pub draft_agent: Result<(String, String), String>,
 }
 
 /// A click on a change row, View Changes or View Staged Changes
@@ -289,15 +293,27 @@ pub struct OpenStashPrompt {
     pub scope: StashScope,
 }
 
-/// "Ask the agent to write the message" was pressed: the shell sends
-/// `patch`, the staged changes, to the selected session of `folder`, then
-/// calls [`GitPanel::fill_message`] with the answer (`004` FR-014).
+/// The sparkle asks for a draft of the message (`031` US1): the shell
+/// starts it with the agent for drafts and hands its text back through
+/// [`GitPanel::draft_text`] and [`GitPanel::draft_ended`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AskForMessage {
+pub struct DraftMessage {
     pub root: PathBuf,
-    pub folder: PathBuf,
-    pub name: String,
-    pub patch: String,
+    pub agent: String,
+    pub prompt: String,
+}
+
+/// The draft of the repository at this root stops (Stop, or the user typed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopDraft(pub PathBuf);
+
+/// Create Pull Request's push ended (`031`); a failure has shown its
+/// dialog already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushedTo {
+    pub root: PathBuf,
+    pub branch: String,
+    pub ok: bool,
 }
 
 /// The graph button of a repository header was pressed.
@@ -322,10 +338,9 @@ impl EventEmitter<OpenGraph> for GitPanel {}
 impl EventEmitter<OpenStashPrompt> for GitPanel {}
 impl EventEmitter<BranchOpFinished> for GitPanel {}
 impl EventEmitter<RebaseFinished> for GitPanel {}
-impl EventEmitter<AskForMessage> for GitPanel {}
-
-/// About 4,000 tokens of staged diff go to the agent; the rest is cut.
-const MESSAGE_DIFF_LIMIT: usize = 16_000;
+impl EventEmitter<DraftMessage> for GitPanel {}
+impl EventEmitter<StopDraft> for GitPanel {}
+impl EventEmitter<PushedTo> for GitPanel {}
 
 /// What a hunk action does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -501,6 +516,12 @@ enum Op {
         force: bool,
     },
     PushBranch(String),
+    /// Create Pull Request's push (`031`): never forced, skipped when the
+    /// remote already holds the branch.
+    PushTo {
+        remote: String,
+        branch: String,
+    },
     MergeBranch(String),
     Fetch,
     ApplyStash(StashRef),
@@ -610,6 +631,7 @@ impl Op {
             Op::RenameBranch { old, new } => repo.rename_branch(old, new),
             Op::DeleteBranch { name, force } => repo.delete_branch(name, *force),
             Op::PushBranch(name) => repo.push_branch(name),
+            Op::PushTo { remote, branch } => repo.push_to(remote, branch).map(drop),
             Op::MergeBranch(name) => repo.merge_branch(name),
             // The toolbar leaves pruning to git's own `fetch.prune`.
             Op::Fetch => repo.fetch(false),
@@ -673,6 +695,7 @@ impl Op {
                 | Op::RenameBranch { .. }
                 | Op::DeleteBranch { .. }
                 | Op::PushBranch(_)
+                | Op::PushTo { .. }
                 | Op::MergeBranch(_)
                 | Op::Fetch
                 | Op::Config(
@@ -723,6 +746,7 @@ fn block(name: String, source: Source) -> RepoBlock {
         refs: Vec::new(),
         expanded: source.expanded.unwrap_or(false),
         draft: None,
+        message_draft: None,
         busy: false,
         running: None,
         error: None,
@@ -746,6 +770,7 @@ impl GitPanel {
             menu: None,
             generation: 0,
             subscriptions: Vec::new(),
+            draft_agent: Err(coris_agent::drafts::DraftAgentError::NoAgent.to_string()),
         };
         // The commit field of an open block is made when its status (and
         // with it the branch the placeholder names) arrives.
@@ -860,66 +885,310 @@ impl GitPanel {
         }
     }
 
-    /// Runs `op` for block `ix` in the background, unless a call is already
-    /// running for it. A write in a folder that is not trusted asks first.
-    /// Reads the staged diffs of block `ix` off the main thread, then asks
-    /// the shell to have an agent write the message.
-    fn ask_for_message(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// The sparkle, Again, or Git › Draft Commit Message (`031` US1): reads
+    /// what the agent needs off the main thread, then asks the shell to
+    /// draft. Stops the draft that runs. A folder that is not trusted asks
+    /// first.
+    pub fn draft_message(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.repos.get(ix) else {
             return;
         };
-        let Some(status) = &block.status else {
+        if block.message_draft.as_ref().is_some_and(|d| d.running()) {
+            self.stop_message_draft(ix, cx);
+            return;
+        }
+        if self.draft_disabled(ix).is_some() {
+            return;
+        }
+        let Ok((agent, name)) = self.draft_agent.clone() else {
             return;
         };
-        let staged: Vec<PathBuf> = status
-            .changes
-            .iter()
-            .filter(|c| c.staged)
-            .map(|c| c.path.clone())
-            .collect();
+        if !block.trusted {
+            self.trust_then_draft(ix, window, cx);
+            return;
+        }
+        self.ensure_draft(ix, window, cx);
+        let block = &mut self.repos[ix];
+        let before = block
+            .draft
+            .as_ref()
+            .map(|d| d.read(cx).value().to_string())
+            .unwrap_or_default();
+        match &mut block.message_draft {
+            Some(draft) => draft.again(&name, 0, true),
+            None => {
+                block.message_draft = Some(coris_agent::drafts::CommitDraft::start(
+                    &name, &before, 0, true,
+                ))
+            }
+        }
+        cx.notify();
         let repo = block.repo.clone();
-        let (root, folder, name) = (block.root.clone(), block.folder.clone(), block.name.clone());
-        let task = cx.background_executor().spawn(async move {
-            let diffs: Vec<_> = staged
-                .iter()
-                .filter_map(|path| repo.diff(path, DiffSide::Staged).ok())
-                .collect();
-            coris_git::patch_text(&diffs, MESSAGE_DIFF_LIMIT)
-        });
+        let root = block.root.clone();
+        let generation = self.generation;
+        let task = cx
+            .background_executor()
+            .spawn(async move { repo.commit_draft_input(coris_agent::drafts::DIFF_LIMIT) });
         cx.spawn_in(window, async move |this, cx| {
-            let patch = task.await;
-            this.update(cx, |_, cx| {
-                cx.emit(AskForMessage {
-                    root,
-                    folder,
-                    name,
-                    patch,
-                })
+            let source = task.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                let Some(draft) = this
+                    .repos
+                    .get_mut(ix)
+                    .and_then(|b| b.message_draft.as_mut())
+                else {
+                    return;
+                };
+                if !draft.running() {
+                    return;
+                }
+                match source {
+                    Ok(source) => {
+                        draft.count = source.paths.len();
+                        draft.staged = source.staged;
+                        let prompt = coris_agent::drafts::commit_prompt(&source);
+                        cx.emit(DraftMessage {
+                            root,
+                            agent,
+                            prompt,
+                        });
+                    }
+                    Err(error) => this.draft_ended(&root, Err(error.to_string()), window, cx),
+                }
+                cx.notify();
             })
             .ok();
         })
         .detach();
     }
 
-    /// Puts the agent's `message` in the commit field of the repository at
-    /// `root`, for the user to edit before committing.
-    pub fn fill_message(
+    /// Pushes `branch` of the repository at `root` to `remote` for a pull
+    /// request, through the trust check and the failure dialog of every
+    /// call; [`PushedTo`] tells how it ended. `false` when no block has
+    /// that root.
+    pub fn push_to(
         &mut self,
         root: &Path,
-        message: &str,
+        remote: String,
+        branch: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ix) = self.repos.iter().position(|b| b.root == root) else {
+            return false;
+        };
+        self.run(ix, Op::PushTo { remote, branch }, window, cx);
+        true
+    }
+
+    /// Git › Create Pull Request… (`031` US2.1): the root and current
+    /// branch of the selected row's repository, else the first one; `Err`
+    /// says why there is none.
+    pub fn pull_request_head(&self) -> Result<(PathBuf, String), String> {
+        let ix = self.selected.as_ref().map_or(0, |(repo, _, _)| *repo);
+        let block = self.repos.get(ix).ok_or("No repository is open")?;
+        let status = block
+            .status
+            .as_ref()
+            .ok_or("The repository is still being read")?;
+        let has_remote = block.repo.remotes().is_ok_and(|r| !r.is_empty());
+        let head = coris_agent::drafts::pull_request_target(&status.head, has_remote)?;
+        Ok((block.root.clone(), head))
+    }
+
+    /// Git › Draft Commit Message (`031` T010): drafts in the block of the
+    /// selected row, else the first block with changes, and focuses its
+    /// field; `Err` says why nothing can be drafted.
+    pub fn draft_from_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let ix = self
+            .selected
+            .as_ref()
+            .map(|(repo, _, _)| *repo)
+            .or_else(|| {
+                self.repos
+                    .iter()
+                    .position(|b| b.status.as_ref().is_some_and(|s| s.dirty()))
+            })
+            .ok_or("No repository with changes")?;
+        if let Some(reason) = self.draft_disabled(ix) {
+            return Err(reason);
+        }
+        self.repos[ix].expanded = true;
+        self.ensure_draft(ix, window, cx);
+        if let Some(field) = &self.repos[ix].draft {
+            field.update(cx, |field, cx| field.focus(window, cx));
+        }
+        if !self.repos[ix]
+            .message_draft
+            .as_ref()
+            .is_some_and(|d| d.running())
+        {
+            self.draft_message(ix, window, cx);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// Why block `ix` cannot draft its message (US1.1); `None` when it can.
+    pub fn draft_disabled(&self, ix: usize) -> Option<String> {
+        let block = self.repos.get(ix)?;
+        if block.message_draft.as_ref().is_some_and(|d| d.running()) {
+            return None;
+        }
+        if !block.status.as_ref().is_some_and(|s| s.dirty()) {
+            return Some("No changes".into());
+        }
+        self.draft_agent.as_ref().err().cloned()
+    }
+
+    fn stop_message_draft(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let block = &mut self.repos[ix];
+        if let Some(draft) = &mut block.message_draft {
+            draft.stop();
+            cx.emit(StopDraft(block.root.clone()));
+            cx.notify();
+        }
+    }
+
+    /// The draft's reply so far, into the commit field of the repository at
+    /// `root`.
+    pub fn draft_text(
+        &mut self,
+        root: &Path,
+        reply: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(draft) = self
-            .repos
-            .iter()
-            .find(|b| b.root == root)
-            .and_then(|b| b.draft.clone())
-        else {
+        let Some(block) = self.repos.iter_mut().find(|b| b.root == root) else {
             return;
         };
-        let message = message.to_owned();
-        draft.update(cx, |draft, cx| draft.set_value(message, window, cx));
+        let Some(text) = block.message_draft.as_mut().and_then(|d| d.stream(reply)) else {
+            return;
+        };
+        if let Some(field) = block.draft.clone() {
+            field.update(cx, |field, cx| field.set_value(text, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The draft's end: its message, or the text from before and the reason
+    /// (US1.8).
+    pub fn draft_ended(
+        &mut self,
+        root: &Path,
+        outcome: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(block) = self.repos.iter_mut().find(|b| b.root == root) else {
+            return;
+        };
+        let Some(draft) = block.message_draft.as_mut() else {
+            return;
+        };
+        let text = match outcome {
+            Ok(reply) => draft.finish(&reply),
+            Err(reason) => draft.fail(&reason),
+        };
+        if let (Some(text), Some(field)) = (text, block.draft.clone()) {
+            field.update(cx, |field, cx| field.set_value(text, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Undo: the text from before the draft, and no draft line (US1.6).
+    fn undo_message_draft(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let block = &mut self.repos[ix];
+        let Some(draft) = block.message_draft.take() else {
+            return;
+        };
+        if let Some(field) = block.draft.clone() {
+            field.update(cx, |field, cx| field.set_value(draft.before, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The commit field changed: the user's typing stops a running draft,
+    /// and clearing the field drops the draft's line (US1.5, US1.9).
+    fn message_changed(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let block = &mut self.repos[ix];
+        let (Some(field), Some(draft)) = (&block.draft, &mut block.message_draft) else {
+            return;
+        };
+        let value = field.read(cx).value().to_string();
+        if value == draft.text {
+            return;
+        }
+        if draft.user_edit(&value) {
+            cx.emit(StopDraft(block.root.clone()));
+        }
+        if value.trim().is_empty() {
+            block.message_draft = None;
+        }
+        cx.notify();
+    }
+
+    /// The warning dialog before the first draft in a folder that is not
+    /// trusted (spec Edge Cases): "Trust and continue" trusts it and drafts.
+    fn trust_then_draft(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let then: dialog::Action = Rc::new(move |window, cx| {
+            this.update(cx, |this, cx| this.draft_message(ix, window, cx))
+                .ok();
+        });
+        let root = self.repos[ix].root.clone();
+        self.with_trust(&root, then, window, cx);
+    }
+
+    /// Runs `then` once the folder of the repository at `root` is trusted,
+    /// asking first when it is not (`004` FR-019), always after the
+    /// current update. `false` when no block
+    /// has that root.
+    pub fn with_trust(
+        &mut self,
+        root: &Path,
+        then: dialog::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(block) = self.repos.iter().find(|b| b.root == root) else {
+            return false;
+        };
+        // Deferred: the caller may be inside an update of what `then` uses.
+        if block.trusted {
+            window.defer(cx, move |window, cx| then(window, cx));
+            return true;
+        }
+        let folder = block.folder.clone();
+        let generation = self.generation;
+        let this = cx.entity().downgrade();
+        let on_confirm: dialog::Action = Rc::new(move |window, cx| {
+            let folder = folder.clone();
+            let trusted = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return false;
+                }
+                for block in &mut this.repos {
+                    if block.folder == folder {
+                        block.trusted = true;
+                    }
+                }
+                cx.emit(TrustFolder(folder));
+                true
+            });
+            if trusted.unwrap_or(false) {
+                then(window, cx);
+            }
+        });
+        dialog::trust_git(block.name.clone().into(), on_confirm, window, cx);
+        true
     }
 
     fn run(&mut self, ix: usize, op: Op, window: &mut Window, cx: &mut Context<Self>) {
@@ -1000,10 +1269,11 @@ impl GitPanel {
         let error = outcome.result.err().or_else(|| outcome.status.err());
         match error {
             None => {
-                if matches!(op, Op::Commit(_))
-                    && let Some(draft) = &block.draft
-                {
-                    draft.update(cx, |draft, cx| draft.set_value("", window, cx));
+                if matches!(op, Op::Commit(_)) {
+                    block.message_draft = None;
+                    if let Some(draft) = &block.draft {
+                        draft.update(cx, |draft, cx| draft.set_value("", window, cx));
+                    }
                 }
             }
             Some(error) => {
@@ -1063,6 +1333,13 @@ impl GitPanel {
         }
         if let Some(result) = outcome.rebase {
             cx.emit(RebaseFinished { repo: ix, result });
+        }
+        if let Op::PushTo { branch, .. } = &op {
+            cx.emit(PushedTo {
+                root: self.repos[ix].root.clone(),
+                branch: branch.clone(),
+                ok: self.repos[ix].error.is_none(),
+            });
         }
         cx.emit(StatusChanged(ix));
         if self.repos[ix].stale {
@@ -1349,15 +1626,19 @@ impl GitPanel {
             &draft,
             window,
             move |this, draft, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter {
-                    secondary: true, ..
-                } = event
-                    && let Some(ix) = this
-                        .repos
-                        .iter()
-                        .position(|b| b.draft.as_ref() == Some(draft))
-                {
-                    this.commit(ix, window, cx);
+                let Some(ix) = this
+                    .repos
+                    .iter()
+                    .position(|b| b.draft.as_ref() == Some(draft))
+                else {
+                    return;
+                };
+                match event {
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.commit(ix, window, cx),
+                    InputEvent::Change => this.message_changed(ix, cx),
+                    _ => {}
                 }
             },
         ));
@@ -1597,10 +1878,10 @@ fn stash_moved() -> &'static str {
 /// The error dialog for a failed call: what failed, what to do next.
 fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Failure {
     let details: SharedString = error.to_string().into();
-    let rejected = matches!(op, Op::Sync | Op::PushBranch(_))
+    let rejected = matches!(op, Op::Sync | Op::PushBranch(_) | Op::PushTo { .. })
         && matches!(error, GitError::Command(out) if out.contains("[rejected]"));
     let branch = match op {
-        Op::PushBranch(name) => name.as_str(),
+        Op::PushBranch(name) | Op::PushTo { branch: name, .. } => name.as_str(),
         _ => branch,
     };
     let title = match op {
@@ -1631,7 +1912,7 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::DropCommit(_) => "Couldn\u{2019}t drop the commit",
         Op::RenameBranch { .. } => "Couldn\u{2019}t rename the branch",
         Op::DeleteBranch { .. } => "Couldn\u{2019}t delete the branch",
-        Op::PushBranch(_) => "Couldn\u{2019}t push the branch",
+        Op::PushBranch(_) | Op::PushTo { .. } => "Couldn\u{2019}t push the branch",
         Op::MergeBranch(_) => "Couldn\u{2019}t merge the branch",
         Op::Fetch => "Fetch failed",
         Op::ApplyStash(_) => "Could not apply the stash",
@@ -2097,15 +2378,28 @@ impl GitPanel {
                     ),
             );
         }
-        let staged = status.changes.iter().any(|c| c.staged);
-        let ask = icon_button(
-            id(format!("commit-ai-{name}")),
-            "Ask the agent to write the message",
-            small_icon(Codicon::Sparkle, theme::AGENT),
-        );
-        let ask = if staged {
+        // The sparkle drafts the message; while a draft runs it is Stop
+        // (`031` US1.1, US1.4).
+        let drafting = block.message_draft.as_ref().is_some_and(|d| d.running());
+        let disabled = self.draft_disabled(ix);
+        let (ask_label, ask_glyph) = match (&disabled, drafting) {
+            (_, true) => (
+                "Stop".to_owned(),
+                small_icon(Codicon::DebugStop, theme::AGENT).into_any_element(),
+            ),
+            (Some(reason), false) => (
+                reason.clone(),
+                small_icon(Codicon::Sparkle, theme::AGENT).into_any_element(),
+            ),
+            (None, false) => (
+                "Draft commit message".to_owned(),
+                small_icon(Codicon::Sparkle, theme::AGENT).into_any_element(),
+            ),
+        };
+        let ask = icon_button(id(format!("commit-ai-{name}")), ask_label, ask_glyph);
+        let ask = if disabled.is_none() {
             ask.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.ask_for_message(ix, window, cx)
+                this.draft_message(ix, window, cx)
             }))
         } else {
             ask.opacity(theme::DISABLED_OPACITY).cursor_default()
@@ -2116,9 +2410,14 @@ impl GitPanel {
                     .h(row)
                     .flex()
                     .items_center()
-                    .child(ask.test_support().a11y_disabled(!staged)),
+                    .child(ask.test_support().a11y_disabled(disabled.is_some())),
             )
             .test_support();
+        let line = block
+            .message_draft
+            .as_ref()
+            .filter(|d| !d.running())
+            .map(|d| self.draft_line(ix, name, d, cx));
         let button = div()
             .h(size(theme::FIELD_HEIGHT))
             .flex()
@@ -2177,7 +2476,65 @@ impl GitPanel {
             .flex_col()
             .gap(size(theme::SPACE_6))
             .child(field)
+            .children(line)
             .child(button)
+    }
+
+    /// The line under the commit field: who drafted it and from what, with
+    /// Undo · Again, or why the draft failed, with Again (US1.6, US1.8).
+    fn draft_line(
+        &self,
+        ix: usize,
+        name: &str,
+        draft: &coris_agent::drafts::CommitDraft,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let failed = matches!(draft.state, coris_agent::drafts::DraftState::Failed(_));
+        let link = |id_text: String, label: &'static str| {
+            div()
+                .id(id(id_text))
+                .text_color(color(theme::MUTED))
+                .cursor_pointer()
+                .hover(|s| s.text_color(color(theme::FOREGROUND)))
+                .role(Role::Button)
+                .aria_label(label)
+                .child(label)
+        };
+        div()
+            .id(id(format!("commit-draft-line-{name}")))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_4))
+            .text_size(size(theme::TEXT_SM))
+            .child(
+                div()
+                    .id(id(format!("commit-draft-text-{name}")))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color(if failed { theme::DANGER } else { theme::SUBTLE }))
+                    .child(draft.line())
+                    .test_support(),
+            )
+            .when(!failed, |line| {
+                line.child(
+                    link(format!("commit-draft-undo-{name}"), "Undo")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.undo_message_draft(ix, window, cx)
+                        }))
+                        .test_support(),
+                )
+                .child(div().text_color(color(theme::MUTED)).child("\u{b7}"))
+            })
+            .child(
+                link(format!("commit-draft-again-{name}"), "Again")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.draft_message(ix, window, cx)
+                    }))
+                    .test_support(),
+            )
+            .test_support()
+            .into_any_element()
     }
 
     /// `group` is the group the row is in; `open` tells whether a header or
@@ -2962,7 +3319,7 @@ pub(crate) mod tests {
         assert_eq!(cx.update(|cx| draft.read(cx).value()), "Refund orders");
     }
 
-    /// `057` FR-002: the agent's message keeps its subject and body lines.
+    /// `057` FR-002: the drafted message keeps its subject and body lines.
     #[gpui_kit::test]
     fn a_filled_message_keeps_its_lines(cx: &mut TestAppContext) {
         let repo = Arc::new(SampleRepository::new(&sample::REPOS[0]));
@@ -2972,7 +3329,9 @@ pub(crate) mod tests {
         let p = panel.clone();
         with(cx, window, move |window, cx| {
             p.update(cx, |panel, cx| {
-                panel.fill_message(&root, message, window, cx)
+                panel.repos[0].message_draft =
+                    Some(coris_agent::drafts::CommitDraft::start("Fake", "", 1, true));
+                panel.draft_ended(&root, Ok(message.to_owned()), window, cx)
             })
         });
         let draft = draft(cx, &panel, 0);

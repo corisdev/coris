@@ -13,6 +13,7 @@ mod branch;
 pub mod checkpoint;
 mod clone;
 mod diff;
+mod drafts;
 mod graph;
 mod history;
 mod lanes;
@@ -34,6 +35,7 @@ pub use blame::{Blame, BlameCommit, age_ago, compact_age};
 pub use branch::{is_valid_branch_name, is_valid_tag_name};
 pub use clone::{clone_repository, repo_name_from_url};
 pub use diff::{diff_texts, hunk_patch, patch_text};
+pub use drafts::{CommitDraftSource, PullRequestSource};
 pub use graph::GraphWalker;
 pub use history::{FileCommit, FileLog, FileText};
 pub use lanes::{LaneRow, LaneState, STASH_COLOR};
@@ -45,7 +47,9 @@ pub use rebase::{
     Group as RebaseGroup, PlannedCommit, RebaseAction, RebaseOutcome, RebasePlan, RebaseProgress,
     RebaseTodo, StopReason, StoppedCommit, TodoEntry, TodoProblem,
 };
-pub use remote::{mask_url, remote_file_url};
+pub use remote::{
+    CompareRequest, CompareUrl, Forge, compare_url, mask_url, remote_file_url, web_repository,
+};
 pub use repo::GitRepository;
 pub use rules::{commit_action, group, rows, status_letter};
 pub use tree::{TreeEntry, layout as tree_layout};
@@ -787,6 +791,45 @@ pub trait Repository: Send + Sync {
         let _ = name;
         Err(GitError::Unsupported)
     }
+    /// What a commit message is drafted from (`031` R5): the staged changes,
+    /// else every change, cut at about `limit` bytes, and the current
+    /// branch's last 20 subjects.
+    fn commit_draft_input(&self, limit: usize) -> Result<CommitDraftSource, GitError> {
+        let _ = limit;
+        Err(GitError::Unsupported)
+    }
+    /// What a pull request of local branch `head` into `base` (a branch or a
+    /// remote-tracking name) is drafted from: the commits since their merge
+    /// base, the diff from it cut at about `limit` bytes, the template.
+    fn pull_request_source(
+        &self,
+        head: &str,
+        base: &str,
+        limit: usize,
+    ) -> Result<PullRequestSource, GitError> {
+        let _ = (head, base, limit);
+        Err(GitError::Unsupported)
+    }
+    /// The default branch of `remote`: its `HEAD`, else local `main` or
+    /// `master`.
+    fn remote_default_branch(&self, remote: &str) -> Result<Option<String>, GitError> {
+        let _ = remote;
+        Err(GitError::Unsupported)
+    }
+    /// `git push -u <remote>` of local branch `branch`, never forced; no
+    /// push when the remote-tracking branch already holds it (`031` R11).
+    fn push_to(&self, remote: &str, branch: &str) -> Result<Pushed, GitError> {
+        let _ = (remote, branch);
+        Err(GitError::Unsupported)
+    }
+}
+
+/// What [`Repository::push_to`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pushed {
+    Pushed,
+    /// The remote branch equals or contains the local one.
+    UpToDate,
 }
 
 /// `user.name` or `user.email` (`026`).

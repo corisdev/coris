@@ -612,6 +612,23 @@ impl Shell {
             .on_action(cx.listener(|this, _: &ShowSourceControl, _, cx| {
                 this.show_right(RightTab::Changes, cx)
             }))
+            // Always on: when nothing can be drafted a toast says why (`031`
+            // Deviations).
+            .on_action(cx.listener(|this, _: &CreatePullRequest, window, cx| {
+                match this.git.read(cx).pull_request_head() {
+                    Ok((root, head)) => this.open_pull_request(root, head, None, window, cx),
+                    Err(reason) => {
+                        crate::toast::show(crate::toast::Toast::note(reason), window, cx)
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DraftCommitMessage, window, cx| {
+                this.show_right(RightTab::Changes, cx);
+                let git = this.git.clone();
+                if let Err(reason) = git.update(cx, |g, cx| g.draft_from_menu(window, cx)) {
+                    crate::toast::show(crate::toast::Toast::note(reason), window, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &ShowTasks, _, cx| this.show_right(RightTab::Tasks, cx)),
             )

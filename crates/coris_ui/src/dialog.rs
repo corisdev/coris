@@ -2602,6 +2602,173 @@ pub fn fork_session(d: ForkSession, window: &mut Window, cx: &mut App) {
     );
 }
 
+/// Create Pull Request (`031` US2.2): the head, "into" and the base, the
+/// title and body fields, Cancel and "Create pull request". The state lives
+/// in `view`; Cancel and Escape close it and stop its draft.
+pub fn pull_request(
+    view: gpui_kit::Entity<crate::pull_request::PullRequest>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let refresh = Rc::new(window.observe(&view, cx, |_, window, _| window.refresh()));
+    let [cancel_focus, confirm_focus] = handles(cx);
+    let title_field = view.read(cx).title.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let _keep = refresh.clone();
+        let pr = view.read(cx);
+        let fonts = cx.global::<Fonts>();
+        let mono = fonts.mono.clone();
+        let base_label = if pr.form.base.is_empty() {
+            "\u{2026}".to_owned()
+        } else {
+            pr.form.base.clone()
+        };
+        let top = div()
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_6))
+            .text_size(size(theme::TEXT_SM))
+            .child(
+                div()
+                    .id("pr-head")
+                    .font_family(mono.clone())
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(pr.form.head.clone())
+                    .test_support(),
+            )
+            .child(div().text_color(color(theme::MUTED)).child("into"))
+            .child({
+                let view = view.clone();
+                div()
+                    .id("pr-base")
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_4))
+                    .px(size(theme::SPACE_6))
+                    .rounded(size(theme::RADIUS_BUTTON))
+                    .border_1()
+                    .border_color(color(theme::BORDER_STRONG))
+                    .cursor_pointer()
+                    .font_family(mono.clone())
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(format!("{base_label} \u{25BE}"))
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |pr, cx| {
+                            pr.choosing_base = !pr.choosing_base;
+                            cx.notify();
+                        })
+                    })
+                    .test_support()
+            });
+        let bases = pr.choosing_base.then(|| {
+            div()
+                .id("pr-bases")
+                .flex()
+                .flex_col()
+                .max_h(size(theme::SPACE_10 * 16.))
+                .overflow_y_scroll()
+                .border_1()
+                .border_color(color(theme::BORDER))
+                .rounded(size(theme::RADIUS_BUTTON))
+                .children(pr.form.bases.iter().map(|base| {
+                    let (view, pick) = (view.clone(), base.clone());
+                    div()
+                        .id(SharedString::from(format!("pr-base-{base}")))
+                        .px(size(theme::SPACE_8))
+                        .py(size(theme::SPACE_4))
+                        .cursor_pointer()
+                        .font_family(mono.clone())
+                        .text_size(size(theme::TEXT_SM))
+                        .hover(|s| s.bg(color(theme::ELEVATED)))
+                        .when(*base == pr.form.base, |this| {
+                            this.text_color(color(theme::FOREGROUND_BRIGHT))
+                        })
+                        .child(base.clone())
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |pr, cx| pr.change_base(&pick, window, cx))
+                        })
+                        .test_support()
+                }))
+        });
+        let note = pr.note.clone().map(|note| {
+            div()
+                .id("pr-note")
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::SUBTLE))
+                .child(note)
+                .test_support()
+        });
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_8))
+            .child(top)
+            .children(bases)
+            .children(note)
+            .child(Input::new(&pr.title).id("pr-title"))
+            .child(div().id("pr-body").child(Textarea::new(&pr.body)));
+        let can_create = pr.can_create(cx);
+        let (cancel_view, create_view) = (view.clone(), view.clone());
+        let footer = vec![
+            (
+                cancel_focus.clone(),
+                button("dialog-cancel", "Cancel".into(), theme::ELEVATED)
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .border_color(color(theme::BORDER_STRONG))
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        cancel_view.update(cx, |pr, cx| pr.close(cx));
+                        close(window, cx);
+                    }),
+            ),
+            (
+                confirm_focus.clone(),
+                button(
+                    "dialog-confirm",
+                    "Create pull request".into(),
+                    theme::PRIMARY,
+                )
+                .disabled(!can_create)
+                .when(!can_create, |this| this.cursor_default())
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    let made = create_view.update(cx, |pr, cx| pr.create(cx));
+                    if let Err(reason) = made {
+                        failure(
+                            Failure {
+                                title: "Cannot create the pull request".into(),
+                                message: reason.into(),
+                                details: SharedString::default(),
+                                next: None,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }),
+            ),
+        ];
+        let escape_view = view.clone();
+        frame(
+            dialog,
+            Frame {
+                width: theme::DIALOG_WIDTH_WIDE,
+                level: Level::Info,
+                title: "Create pull request".into(),
+                body: body.into_any_element(),
+                footer_left: None,
+                footer,
+            },
+            window,
+        )
+        // Escape stops the draft; Enter in the title does not create.
+        .on_close(move |_, window, cx| {
+            escape_view.update(cx, |pr, cx| pr.close(cx));
+            closed(window, cx);
+        })
+        .on_ok(|_, _, _| false)
+    });
+    title_field.update(cx, |title, cx| title.focus(window, cx));
+}
+
 #[derive(Clone, Copy)]
 enum Level {
     Info,
@@ -2634,6 +2801,11 @@ fn open(
 ) {
     window.open_dialog(cx, build);
     default.focus(window, cx);
+}
+
+/// Closes the dialog on top, for a dialog whose work ends elsewhere.
+pub(crate) fn close_top(window: &mut Window, cx: &mut App) {
+    close(window, cx);
 }
 
 /// Closes the dialog on top and lets what waited for it go on.

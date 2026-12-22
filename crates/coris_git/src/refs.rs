@@ -20,7 +20,7 @@ fn commit_time(repo: &git2::Repository, oid: Oid) -> Option<i64> {
 
 /// The default branch for `remote`: what `refs/remotes/<remote>/HEAD`
 /// points to, else local `main`, else `master`. Its local name and tip.
-fn default_branch(repo: &git2::Repository, remote: &str) -> Option<(String, Oid)> {
+pub(crate) fn default_branch(repo: &git2::Repository, remote: &str) -> Option<(String, Oid)> {
     let remote_head = format!("refs/remotes/{remote}/HEAD");
     if let Ok(reference) = repo.find_reference(&remote_head)
         && let Ok(Some(target)) = reference.symbolic_target()

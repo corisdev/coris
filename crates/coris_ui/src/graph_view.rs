@@ -3305,6 +3305,7 @@ impl Shell {
         let (rename, delete, push, merge) = (name.clone(), name.clone(), name.clone(), name);
         let (checkout, merge_id, rebase_id) = (label.clone(), id.clone(), id);
         let copy = label.name.clone();
+        let pull_request = label.name.clone();
         let mut menu = menu_frame("graph-branch-menu").child(commit_menu_item(
             "graph-branch-menu-checkout",
             "Checkout Branch",
@@ -3377,6 +3378,42 @@ impl Shell {
                 ),
                 shell,
             ));
+            // `031` US2.1: a local chip only; without a remote it says why.
+            let repo = self.graph.read(cx).repo.and_then(|ix| {
+                let block = self.git.read(cx).repos.get(ix)?;
+                Some((block.root.clone(), block.repo.clone()))
+            });
+            if let Some((root, repo)) = repo {
+                let has_remote = repo.remotes().is_ok_and(|r| !r.is_empty());
+                menu = menu.child(if has_remote {
+                    commit_menu_item(
+                        "graph-branch-menu-pull-request",
+                        "Create Pull Request\u{2026}",
+                        Some(Box::new(move |this, window, cx| {
+                            this.graph_close_menu(cx);
+                            this.open_pull_request(
+                                root.clone(),
+                                pull_request.clone(),
+                                None,
+                                window,
+                                cx,
+                            )
+                        })),
+                        shell,
+                    )
+                } else {
+                    menu_item(
+                        "graph-branch-menu-pull-request".to_owned(),
+                        "Create Pull Request\u{2026}".to_owned(),
+                        false,
+                    )
+                    .opacity(theme::DISABLED_OPACITY)
+                    .cursor_default()
+                    .tooltip(|window, cx| Tooltip::new("No remote to push to").build(window, cx))
+                    .test_support()
+                    .into_any_element()
+                });
+            }
         }
         let menu = menu.child(menu_rule()).child(commit_menu_item(
             "graph-branch-menu-copy-name",
@@ -4857,6 +4894,7 @@ mod tests {
             "merge",
             "rebase",
             "push",
+            "pull-request",
             "copy-name",
         ] {
             assert!(
@@ -4879,7 +4917,7 @@ mod tests {
                 "{item}"
             );
         }
-        for item in ["rename", "delete", "push"] {
+        for item in ["rename", "delete", "push", "pull-request"] {
             assert!(
                 !present(cx, o.window, &format!("graph-branch-menu-{item}")),
                 "{item}"

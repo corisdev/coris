@@ -3529,3 +3529,116 @@ fn the_next_prompt_ends_undo() {
     };
     assert!(!restore.undo);
 }
+
+/// A draft's script (`031`): a plan mode, requests of each kind and a write.
+fn draft_script(write: &Path) -> Script {
+    let refused = |what: &str| vec![Step::say("", &[&format!("{what} refused")])];
+    let mut script = Script::new().on_prompt(
+        "draft",
+        vec![
+            ask("e1", ToolKind::Edit)
+                .then_on(Some(PermissionOptionKind::RejectOnce), refused("edit")),
+            ask("c1", ToolKind::Run)
+                .then_on(Some(PermissionOptionKind::RejectOnce), refused("command")),
+            ask("r1", ToolKind::Read)
+                .then_on(Some(PermissionOptionKind::RejectOnce), refused("read")),
+            Step::Write {
+                path: write.to_path_buf(),
+                text: "x".into(),
+            },
+            Step::say("", &["Add drafts"]),
+        ],
+    );
+    script.modes = vec![
+        ("default".into(), "Default".into()),
+        ("plan".into(), "Plan Mode".into()),
+    ];
+    script
+}
+
+/// A draft opened and prompted at once (`031` R1, R2).
+fn draft(h: &mut Harness, dir: &Path) -> SessionId {
+    let id = SessionId::new();
+    h.process.open_draft(id.clone(), dir.to_path_buf());
+    h.process.prompt(&id, "draft".into());
+    h.until_state(&id, SessionState::Running);
+    h.until_state(&id, SessionState::Idle);
+    id
+}
+
+#[test]
+fn a_draft_reads_in_plan_mode_and_refuses_every_request_without_asking() {
+    let tmp = dir();
+    let path = tmp.path().join("new.txt");
+    let script = draft_script(&path);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = draft(&mut h, tmp.path());
+
+    let calls = log.calls();
+    let mode = calls.iter().position(|c| c == "session/set_mode:plan");
+    let prompt = calls.iter().position(|c| c == "session/prompt:draft");
+    assert!(mode.is_some() && mode < prompt, "{calls:#?}");
+    assert!(!path.exists());
+    assert!(!h.seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::Session {
+            event: SessionEvent::State(SessionState::NeedsApproval),
+            ..
+        }
+    )));
+    let decided = h
+        .entries(&id)
+        .into_iter()
+        .filter(|e| matches!(
+            e,
+            Entry::Permission(p) if matches!(p.state, PermissionState::Decided { kind: PermissionOptionKind::RejectOnce, .. })
+        ))
+        .count();
+    assert_eq!(decided, 3);
+    let text = h.agent_text(&id).concat();
+    assert!(
+        text.starts_with("edit refusedcommand refusedread refusedwrite error"),
+        "{text}"
+    );
+    assert!(text.ends_with("Add drafts"));
+    assert_eq!(suggestions_off(&log, "new"), [true]);
+}
+
+#[test]
+fn a_draft_keeps_an_asking_mode_when_there_is_no_plan_mode() {
+    let tmp = dir();
+    let path = tmp.path().join("new.txt");
+    let mut script = draft_script(&path);
+    script.modes = vec![("default".into(), "Default".into())];
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    draft(&mut h, tmp.path());
+    assert!(
+        !log.calls()
+            .iter()
+            .any(|c| c.starts_with("session/set_mode"))
+    );
+    assert!(log.calls().contains(&"session/prompt:draft".to_owned()));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_draft_fails_when_every_mode_acts_without_asking() {
+    let tmp = dir();
+    let mut script = draft_script(&tmp.path().join("new.txt"));
+    script.modes = vec![("bypassPermissions".into(), "Bypass Permissions".into())];
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = SessionId::new();
+    h.process.open_draft(id.clone(), tmp.path().to_path_buf());
+    h.process.prompt(&id, "draft".into());
+    h.until(
+        "failed",
+        |e| matches!(e, AgentEvent::Session { session, event: SessionEvent::State(SessionState::Failed { .. }) } if *session == id),
+    );
+    assert!(!log.calls().iter().any(|c| c.starts_with("session/prompt")));
+}

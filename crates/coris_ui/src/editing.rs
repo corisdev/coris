@@ -86,6 +86,7 @@ impl Shell {
             a.set_installed_claude(all.chat.installed_claude_code);
             a.set_suggestions(all.chat.suggest_next, cx);
         });
+        self.sync_draft_agent(cx);
     }
 
     /// View › Word Wrap (Alt Z): flips `editor.word_wrap` in the user's

@@ -31,6 +31,8 @@ pub(crate) enum Item {
     Fork,
     Clear,
     Compact,
+    /// A worktree session's branch (`031` US2.1).
+    CreatePullRequest,
     Archive,
     Delete,
 }
@@ -44,6 +46,7 @@ impl Item {
             Item::Fork => "Fork session\u{2026}",
             Item::Clear => "Clear conversation\u{2026}",
             Item::Compact => "Compact conversation",
+            Item::CreatePullRequest => "Create Pull Request\u{2026}",
             Item::Archive => "Archive session",
             Item::Delete => "Delete session",
         }
@@ -57,6 +60,7 @@ impl Item {
             Item::Fork => "session-menu-fork",
             Item::Clear => "session-menu-clear",
             Item::Compact => "session-menu-compact",
+            Item::CreatePullRequest => "session-menu-pull-request",
             Item::Archive => "session-menu-archive",
             Item::Delete => "session-menu-delete",
         }
@@ -80,6 +84,9 @@ pub(crate) fn items(info: &SessionInfo, forkable: bool) -> Vec<Vec<Item>> {
         conversation.push(Item::Compact);
     }
     groups.push(conversation);
+    if matches!(info.workdir, coris_agent::SessionWorkdir::Worktree { .. }) {
+        groups.push(vec![Item::CreatePullRequest]);
+    }
     groups.push(vec![Item::Archive]);
     groups
 }
@@ -275,6 +282,10 @@ impl Shell {
                     crate::toast::show(crate::toast::Toast::error(message), window, cx);
                 }
             }
+            Item::CreatePullRequest => {
+                self.close_composer_menu(id, cx);
+                self.session_pull_request(id, window, cx);
+            }
             Item::Archive => {
                 self.close_composer_menu(id, cx);
                 // A worktree session cleans up first (`065` US3.2).
@@ -295,6 +306,55 @@ impl Shell {
                 self.agents.update(cx, |agents, cx| agents.delete(id, cx));
             }
         }
+    }
+
+    /// Create Pull Request… of a worktree session: its branch into its base,
+    /// or a toast when the repository has no remote (`031` Deviations).
+    fn session_pull_request(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workdir = self
+            .agents
+            .read(cx)
+            .session(id)
+            .map(|s| s.info.workdir.clone());
+        let Some(coris_agent::SessionWorkdir::Worktree {
+            project,
+            worktree,
+            branch,
+            base,
+        }) = workdir
+        else {
+            return;
+        };
+        let block = {
+            let git = self.git.read(cx);
+            git.repos
+                .iter()
+                .find(|b| b.root == worktree)
+                .or_else(|| git.repos.iter().find(|b| b.root == project))
+                .map(|b| (b.root.clone(), b.repo.clone()))
+        };
+        let Some((root, repo)) = block else {
+            crate::toast::show(
+                crate::toast::Toast::note("No repository is open there"),
+                window,
+                cx,
+            );
+            return;
+        };
+        if !repo.remotes().is_ok_and(|r| !r.is_empty()) {
+            crate::toast::show(
+                crate::toast::Toast::note("No remote to push to"),
+                window,
+                cx,
+            );
+            return;
+        }
+        self.open_pull_request(root, branch, Some(base), window, cx);
     }
 
     /// Rename…: the menu turns into an input holding the title; Enter keeps
