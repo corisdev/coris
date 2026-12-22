@@ -31,6 +31,8 @@ use gpui_kit::{
 };
 
 mod side_chat;
+#[cfg(test)]
+mod suggestion_tests;
 pub use side_chat::SideChat;
 
 /// What the window must do for the sessions: the agent's reads and writes go
@@ -66,6 +68,8 @@ pub enum AgentSessionsEvent {
     /// An agent's process became ready: an open history asks it for its
     /// sessions (FR-020).
     ProcessReady,
+    /// The session's suggestion arrived, ended or was dismissed (`059`).
+    SuggestionChanged(SessionId),
     /// A merge resolver's answer, or why there is none (`032` US5).
     Resolved {
         tag: u64,
@@ -219,6 +223,8 @@ pub struct SessionView {
     pub subagents_toggled: BTreeSet<String>,
     /// The sub-agent whose transcript is open beside the chat.
     pub subagent_pane: Option<String>,
+    /// The next message the agent suggests (`059`); never saved.
+    pub suggestion: coris_agent::NextMessage,
 }
 
 /// The menu a right-click on a selection opens (US3).
@@ -280,6 +286,7 @@ impl SessionView {
             mcp: crate::mcp_popover::McpLive::default(),
             subagents_toggled: BTreeSet::new(),
             subagent_pane: None,
+            suggestion: coris_agent::NextMessage::default(),
         }
     }
 
@@ -502,6 +509,8 @@ pub struct AgentSessions {
     programs: HashMap<String, (PathBuf, BTreeMap<String, String>)>,
     /// `chat.installed_claude_code` (`062`).
     installed_claude: bool,
+    /// `chat.suggest_next` (`059`).
+    suggest: bool,
     /// The built-ins' adapters, read when the registry is built.
     adapters: BTreeMap<String, AdapterInfo>,
     /// The adapter versions the user went back from, by agent.
@@ -571,6 +580,7 @@ impl AgentSessions {
             processes: HashMap::new(),
             programs: HashMap::new(),
             installed_claude: false,
+            suggest: true,
             adapters: BTreeMap::new(),
             declined: BTreeMap::new(),
             npm: false,
@@ -662,6 +672,52 @@ impl AgentSessions {
         if on != self.installed_claude {
             self.installed_claude = on;
             self.rebuild_registry();
+        }
+    }
+
+    /// Turns `chat.suggest_next` on or off (`059` R5): off ends every
+    /// session's suggestion at once.
+    pub fn set_suggestions(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.suggest {
+            return;
+        }
+        self.suggest = on;
+        for (process, _) in self.processes.values() {
+            process.set_suggestions(on);
+        }
+        for session in &mut self.sessions {
+            if !on {
+                session.suggestion.spend();
+            }
+            cx.emit(AgentSessionsEvent::SuggestionChanged(
+                session.info.id.clone(),
+            ));
+        }
+    }
+
+    /// The suggestion session `id` shows, given whether its composer is
+    /// empty (FR-007).
+    pub fn suggestion(&self, id: &SessionId, composer_empty: bool) -> Option<&str> {
+        let s = self.session(id)?;
+        s.suggestion.shown(&coris_agent::Moment {
+            composer_empty,
+            live_turn: s.info.state.is_live_turn(),
+            queued: !s.info.queue.is_empty(),
+            waiting: s.pending_request().is_some() || s.pending_question().is_some(),
+            enabled: self.suggest,
+        })
+    }
+
+    /// Esc on a shown suggestion, or its end (`059` FR-005).
+    pub fn change_suggestion(
+        &mut self,
+        id: &SessionId,
+        change: impl FnOnce(&mut coris_agent::NextMessage),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.session_mut(id) {
+            change(&mut s.suggestion);
+            cx.emit(AgentSessionsEvent::SuggestionChanged(id.clone()));
         }
     }
 
@@ -1177,12 +1233,15 @@ impl AgentSessions {
                     command,
                     env: self.env.clone(),
                     cwd: cwd.to_path_buf(),
+                    suggestions: self.suggest,
                 })
             }
             #[cfg(test)]
-            Starter::Fake(script) => {
-                AgentProcess::in_process(entry.definition.clone(), script(&entry.definition))
-            }
+            Starter::Fake(script) => AgentProcess::in_process(
+                entry.definition.clone(),
+                script(&entry.definition),
+                self.suggest,
+            ),
         };
         self.generation += 1;
         let generation = self.generation;
@@ -1309,6 +1368,8 @@ impl AgentSessions {
         }
         // A side chat stays out of alerts and saving (`029` R2).
         let side = self.is_side(id);
+        // Only a listed session holds a suggestion (`059` R8).
+        let suggests = self.suggest && !side && !self.resolvers.contains_key(id);
         let selected = side || self.selected.as_ref() == Some(id);
         let Some(session) = self
             .sessions
@@ -1326,6 +1387,11 @@ impl AgentSessions {
         };
         match event {
             SessionEvent::State(state) => {
+                // Work started, whatever started it: the suggestion ends
+                // (`059` US3.1).
+                if state.is_live_turn() && !session.info.state.is_live_turn() {
+                    session.suggestion.spend();
+                }
                 if state.is_live_turn() && session.running_since.is_none() {
                     session.running_since = Some(Instant::now());
                 } else if !state.is_live_turn() {
@@ -1454,6 +1520,14 @@ impl AgentSessions {
                 session.info.commands = commands;
                 self.dirty.insert(id.clone());
             }
+            SessionEvent::Suggestion(text) => {
+                if suggests {
+                    let queued = !session.info.queue.is_empty();
+                    session.suggestion.arrive(text, queued);
+                    cx.emit(AgentSessionsEvent::SuggestionChanged(id.clone()));
+                    cx.notify();
+                }
+            }
             // Taken before this match.
             SessionEvent::McpInit(_) => {}
             SessionEvent::McpNotice(notice) => session.mcp.notices.push(notice),
@@ -1566,6 +1640,9 @@ impl AgentSessions {
         // Sending brings the transcript back to its end, even when the user
         // had scrolled up, so the message is seen at once.
         session.list.set_follow_mode(FollowMode::Tail);
+        // A sent message ends the suggestion for good (`059` FR-005).
+        session.suggestion.spend();
+        cx.emit(AgentSessionsEvent::SuggestionChanged(id.clone()));
         let agent = session.info.agent_id.clone();
         if retitled {
             self.dirty.insert(id.clone());
@@ -1781,6 +1858,9 @@ impl AgentSessions {
     /// A queue row goes out as a prompt: the driver's own entry is its
     /// first sign in the chat.
     fn send_queued(&mut self, id: &SessionId, message: OutgoingMessage, cx: &mut Context<Self>) {
+        if let Some(s) = self.session_mut(id) {
+            s.suggestion.spend();
+        }
         if self.reconnect(id, false, cx).is_ok() {
             let agent = self.session(id).map(|s| s.info.agent_id.clone());
             if let Some(agent) = agent {
@@ -2525,6 +2605,7 @@ impl AgentSessions {
         session.info.queue.clear();
         session.info.agent_session_id = None;
         session.reset_transcript();
+        session.suggestion.spend();
         if connected {
             session.info.state = SessionState::Starting;
         }
@@ -3238,6 +3319,10 @@ impl crate::Shell {
             AgentSessionsEvent::Resolved { tag, reply } => {
                 self.merge_resolved(*tag, reply, window, cx)
             }
+            AgentSessionsEvent::SuggestionChanged(id) => {
+                self.sync_composer_placeholder(id, window, cx);
+                cx.notify();
+            }
             AgentSessionsEvent::ProcessReady => {
                 if self.history.is_some() {
                     let folders: Vec<PathBuf> = self
@@ -3259,11 +3344,15 @@ impl crate::Shell {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(s) = self.agents.read(cx).session(id) else {
+        let agents = self.agents.read(cx);
+        let Some(s) = agents.session(id) else {
             return;
         };
         let text = if s.pending_question().is_some() {
             "Answer above, or type to reply instead".to_owned()
+        } else if agents.suggestion(id, true).is_some() {
+            // The suggestion takes the line (`059` R7).
+            String::new()
         } else {
             format!("Ask {}", s.info.agent_name)
         };

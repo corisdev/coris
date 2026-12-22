@@ -773,9 +773,15 @@ pub fn render(
     ),
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
-    // Whether it is a side chat, `chat.font_size`, and the agent menu's
-    // rows while it is open.
-    (side, chat_font_size, agents): (bool, f32, Vec<crate::new_session::AgentCard>),
+    // Whether it is a side chat, `chat.font_size`, the agent menu's rows
+    // while it is open, and the suggested next message while it shows
+    // (`059`).
+    (side, chat_font_size, agents, suggestion): (
+        bool,
+        f32,
+        Vec<crate::new_session::AgentCard>,
+        Option<String>,
+    ),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let id = info.id.clone();
@@ -1139,6 +1145,11 @@ pub fn render(
                         } else {
                             "Composer"
                         })
+                        .relative()
+                        .children(
+                            suggestion
+                                .map(|text| suggestion_line(&id, input, text, chat_font_size, cx)),
+                        )
                         .pt(size(theme::SPACE_8))
                         .pb(size(theme::SPACE_4))
                         .px(size(theme::SPACE_14))
@@ -1217,6 +1228,60 @@ pub fn render(
                 ),
         )
         .test_support()
+}
+
+/// The suggested next message over the empty composer's first line: one
+/// line cut with "…", all of it on hover, and the Tab key at the right
+/// (`059` R7). It takes the line's place, so nothing moves.
+fn suggestion_line(
+    id: &SessionId,
+    input: &Entity<TextareaState>,
+    text: String,
+    chat_font_size: f32,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
+    let tip = gpui_kit::SharedString::from(text.clone());
+    let (id, input) = (id.clone(), input.clone());
+    // Where the textarea draws its first line inside the same box: its own
+    // inset in gpui-kit's default size (a window test holds them equal).
+    const TEXT_INSET_X: f32 = 10.;
+    const TEXT_INSET_Y: f32 = 7.;
+    div()
+        .absolute()
+        .top(size(theme::SPACE_8 + TEXT_INSET_Y))
+        .left(size(theme::SPACE_14 + TEXT_INSET_X))
+        .right(size(theme::SPACE_14))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .text_size(size(chat_font_size + 1.))
+        .line_height(gpui_kit::relative(
+            1.25 * theme::TEXT_BASE / theme::TEXT_INPUT,
+        ))
+        .child(
+            div()
+                .id("composer-suggestion")
+                .flex_1()
+                .min_w_0()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_color(color(theme::SUBTLE))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(coris_agent::one_line(&text))
+                .test_support(),
+        )
+        .child(
+            keycap("Tab")
+                .id("composer-suggestion-tab")
+                .flex_shrink_0()
+                .cursor_pointer()
+                .text_color(color(theme::MUTED))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.use_suggestion(&id, &input, window, cx);
+                }))
+                .test_support(),
+        )
 }
 
 /// Paste: images and copied files attach; anything else with text stays text.

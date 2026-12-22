@@ -754,6 +754,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_user_turns_off_next_message_suggestions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        assert!(s.resolve(None).chat.suggest_next);
+        s.set_workspace(
+            Some(dir.path().join("w.coris-workspace")),
+            table(serde_json::json!({ "chat": { "suggest_next": false } })),
+        );
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "chat": { "suggest_next": false } }"#,
+        );
+        s.add_project(&api);
+        assert!(s.resolve(Some(&api)).chat.suggest_next);
+        assert!(matches!(
+            s.write(Scope::Workspace, "chat.suggest_next", false.into()),
+            Err(crate::SettingsError::UserOnly { .. })
+        ));
+        user(dir.path(), r#"{ "chat": { "suggest_next": false } }"#);
+        s.reload(&dir.path().join("settings.json"));
+        assert!(!s.resolve(Some(&api)).chat.suggest_next);
+    }
+
+    #[test]
     fn a_repository_cannot_choose_the_installed_claude_code() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());

@@ -990,6 +990,13 @@ fn chat_view(
     let item_shell = shell.clone();
     let item_mono = mono.clone();
     let font = agents.read(cx).chat_font_size;
+    let suggestion = {
+        let empty = composer.read(cx).value().is_empty();
+        agents
+            .read(cx)
+            .suggestion(&info.id, empty)
+            .map(str::to_owned)
+    };
     let agent_rows = if menu == Some(composer::ComposerMenu::Agent) {
         crate::new_session::agent_cards(agents.read(cx))
     } else {
@@ -1341,6 +1348,16 @@ fn chat_view(
                 }
             })
         })
+        // ⇥ on a shown suggestion puts it in (`059` R6); otherwise ⇥ is
+        // unchanged.
+        .capture_action({
+            let (id, composer) = (info.id.clone(), composer.clone());
+            cx.listener(move |this, _: &input::IndentInline, window, cx| {
+                if this.use_suggestion(&id, &composer, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+        })
         // ⇧⏎ on a list item starts the next one; ⇥ moves it in (`037`).
         .capture_action({
             let composer = composer.clone();
@@ -1487,7 +1504,7 @@ fn chat_view(
                     (menu, &subagents, context, mcp),
                     (pick, &scroll),
                     (mention.as_ref(), &gone),
-                    (side, font, agent_rows),
+                    (side, font, agent_rows, suggestion),
                     cx,
                 ))
                 .child(composer_cap(&agents, &info.id, &composer))
@@ -4112,8 +4129,41 @@ impl Shell {
             }
             return false;
         }
+        // Esc dismisses a shown suggestion until the next one (`059` US2.3).
+        if key == "escape" && agents.suggestion(id, true).is_some() {
+            self.agents.update(cx, |a, cx| {
+                a.change_suggestion(id, coris_agent::NextMessage::dismiss, cx)
+            });
+            return true;
+        }
         // Esc never stops a turn: Stop does, so a stray Esc loses no work.
         false
+    }
+
+    /// Tab, or a click on its key: the shown suggestion goes into the
+    /// composer as one undoable edit, cursor at the end; nothing is sent
+    /// (`059` FR-003). The suggestion stays held, so undo shows it again.
+    pub(crate) fn use_suggestion(
+        &mut self,
+        id: &SessionId,
+        composer: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let empty = composer.read(cx).value().is_empty();
+        let Some(text) = self
+            .agents
+            .read(cx)
+            .suggestion(id, empty)
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        composer.update(cx, |c, cx| {
+            c.insert(text, window, cx);
+            window.focus(&gpui_kit::Focusable::focus_handle(c, cx), cx);
+        });
+        true
     }
 
     /// "Start new conversation": forget the agent's session and open a new
@@ -4127,6 +4177,7 @@ impl Shell {
         let result = self.agents.update(cx, |a, cx| {
             if let Some(s) = a.session_mut(id) {
                 s.info.agent_session_id = None;
+                s.suggestion.spend();
             }
             a.reconnect(id, true, cx)
         });

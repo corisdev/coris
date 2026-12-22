@@ -408,6 +408,19 @@ impl Step {
         }))
     }
 
+    /// A `prompt_suggestions_update` with one text suggestion per item; none
+    /// withdraws (`059`).
+    pub fn suggest(texts: &[&str]) -> Step {
+        let suggestions: Vec<_> = texts
+            .iter()
+            .map(|t| serde_json::json!({ "prompt": [{ "type": "text", "text": t }] }))
+            .collect();
+        Step::Notify(serde_json::json!({
+            "sessionUpdate": "prompt_suggestions_update",
+            "suggestions": suggestions,
+        }))
+    }
+
     /// A `session_message` from `sender` to `recipient`.
     pub fn message(sender: &str, recipient: &str, text: &str) -> Step {
         Step::Notify(serde_json::json!({
@@ -1073,7 +1086,14 @@ async fn run_fake(
         .on_receive_request(
             async move |r: InitializeRequest, responder, _cx| {
                 f1.script.record("initialize".into());
-                let _ = r;
+                let declared = r
+                    .client_capabilities
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.prompt_suggestions.is_some());
+                if declared {
+                    f1.script.record("init:promptSuggestions".into());
+                }
                 if let Some(version) = f1.script.protocol_version.filter(|v| *v != 1) {
                     // Past the SDK, which speaks v1 only: a raw answer.
                     let id = serde_json::to_value(responder.id()).unwrap_or_default();

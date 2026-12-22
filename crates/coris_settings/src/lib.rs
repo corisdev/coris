@@ -33,6 +33,7 @@ pub const USER_ONLY: &[&str] = &[
     "notifications",
     "updates",
     "chat.installed_claude_code",
+    "chat.suggest_next",
     "lsp.auto_download",
     "lsp.folders",
 ];
@@ -106,6 +107,8 @@ pub struct ChatSettings {
     /// The built-in Claude Code chats with the `claude` on the login `PATH`
     /// instead of the one its adapter brings (`062`). User only.
     pub installed_claude_code: bool,
+    /// The agent suggests the next message after a turn (`059`). User only.
+    pub suggest_next: bool,
 }
 
 impl Default for ChatSettings {
@@ -113,6 +116,7 @@ impl Default for ChatSettings {
         Self {
             font_size: FontSize::new(14),
             installed_claude_code: false,
+            suggest_next: true,
         }
     }
 }

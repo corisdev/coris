@@ -28,6 +28,8 @@ pub struct Spawn {
     pub env: Vec<(OsString, OsString)>,
     /// The first session's directory.
     pub cwd: PathBuf,
+    /// Declare that suggested next messages are taken (`059` R2).
+    pub suggestions: bool,
 }
 
 impl Spawn {
@@ -417,6 +419,7 @@ mod tests {
                 ("ANTHROPIC_API_KEY".into(), "sk-from-env".into()),
             ],
             cwd: PathBuf::from("/"),
+            suggestions: true,
         };
         let env = spawn.environment();
         let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
