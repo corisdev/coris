@@ -30,7 +30,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app; answers `--version` and runs the update helper (`--update-helper`, `045`) before any UI code. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`). | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`). | no |
@@ -713,6 +713,37 @@ runner image.
   `main` after publishing, deploys `assets/site/` and checks that the live
   script is the committed one. The AppImage, `.deb`, `.rpm` and the apt/dnf
   repository of specs `046` and `054` are gone.
+
+### The `coris` command
+
+One program is both the app and the command (`058`). `crates/coris/src/main.rs`
+picks the role: `--app` and `--app-for-command` (hidden), or a start from the
+Finder or the Dock, are the app; anything else is the command.
+
+- `coris_workspace::command` holds everything without a window: `args` reads
+  the arguments, `route` decides which window does what, `channel` is the
+  socket, `link` the link on `PATH`.
+- **At most one Coris per user data folder.** The app takes the lock
+  `<user data folder>/run/lock` before it opens the database, and binds
+  `run/coris.sock`; the folder has mode 0700, so only the user can connect. The
+  lock goes with its process: a crash leaves nothing to clean. A debug build
+  uses a data folder of its own (`coris-dev`, `Coris Dev`), so that `cargo run`
+  works beside an installed Coris.
+- A command that finds no running Coris starts the app in a process group of
+  its own (`open -n` on macOS) and then sends its request as to any other. A
+  source build becomes the app itself.
+- One connection is one command, one JSON object per line. With `--wait` it
+  stays open until the tabs are closed; either side sees the other end.
+- `coris_ui::commanding` handles the requests one after another on the UI
+  thread. While the user is asked whether to quit they are held: handled after
+  Cancel, sent to the next Coris after a quit.
+- Terminals and agents get `CORIS_EXE` and `CORIS_WINDOW`, and the program's
+  folder on `PATH`: `coris` there acts on its own window with nothing
+  installed. Agents also get `CORIS_AGENT`, and what they open takes no focus.
+- `coris_ui::command_link` installs the link: `~/.local/bin/coris` on Linux,
+  `/usr/local/bin/coris` on macOS, where `osascript` asks for the password that
+  Coris never sees. The state is read from the files each time; only a link to
+  a Coris is ever replaced, and only the one that starts this copy removed.
 
 ## Milestones
 

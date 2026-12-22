@@ -34,7 +34,8 @@ when the folder is not writable.
 
 ## After an install
 
-"On `PATH`" is read from `coris_terminal::login_environment`. If the folder is
+"On `PATH`" is read from `coris_terminal::login_path`, the login shell's own
+`PATH`: `login_environment` adds `~/.local/bin` for the agents. If the folder is
 missing there (Linux), the notification shows the line for `$SHELL`:
 
 | Shell | Line |

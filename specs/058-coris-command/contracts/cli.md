@@ -21,7 +21,7 @@ Short options do not combine (`-nw` is unknown). `--` ends the options.
 
 | Exit | When | Output |
 |---|---|---|
-| 0 | accepted; with `--wait`, all tabs closed or Coris quit normally | nothing; `-a` prints `Added <folder> to <workspace>.` |
+| 0 | accepted; with `--wait`, all tabs closed or Coris quit normally | nothing; `-a` prints `Added <folder> to <workspace>.`, or `<folder> is already in <workspace>.` |
 | 1 | could not be done | `coris: <reason>` on the error output |
 | 2 | wrong options | `coris: <reason>`, then `Try 'coris --help'.` on the error output |
 
@@ -31,8 +31,12 @@ Short options do not combine (`-nw` is unknown). `--` ends the options.
 | Unknown option | `unknown option '<option>'` |
 | Excluding options | `<a> and <b> cannot be used together` |
 | `--wait` with no file | `--wait needs a file` |
+| `-d` without two files | `--diff needs two files` |
+| `-a` without one folder | `--add needs one folder` |
+| A workspace file with anything else | `a workspace file opens alone` |
 | No desktop, Coris not running | `Coris needs a desktop session` |
 | Did not start | `Coris did not start` |
+| `-r --wait`, and the user pressed Cancel | `cancelled` |
 | No answer in 10 s | `Coris is not answering` |
 | Coris ended while waited for | `Coris closed unexpectedly` |
 | Other version of the channel | `Coris was updated; restart it to use this command` |
