@@ -277,7 +277,18 @@ impl Shell {
             }
             Item::Archive => {
                 self.close_composer_menu(id, cx);
-                self.agents.update(cx, |agents, cx| agents.close(id, cx));
+                // A worktree session cleans up first (`065` US3.2).
+                let worktree = self
+                    .agents
+                    .read(cx)
+                    .session(id)
+                    .is_some_and(|s| s.info.workdir.branch().is_some());
+                if worktree {
+                    self.archive_session(id, window, cx);
+                } else {
+                    self.stop_session_runs(id, cx);
+                    self.agents.update(cx, |agents, cx| agents.close(id, cx));
+                }
             }
             Item::Delete => {
                 self.close_composer_menu(id, cx);

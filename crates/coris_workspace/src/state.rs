@@ -9,7 +9,7 @@ use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -86,6 +86,12 @@ CREATE TABLE IF NOT EXISTS command_link_notice (
 CREATE TABLE IF NOT EXISTS adapter_state (
   agent_id TEXT PRIMARY KEY,
   json     TEXT NOT NULL
+);
+-- Version 11: per folder, the exact commands of its .coris/worktree.toml
+-- the user approved (065 research R2). Never a settings layer.
+CREATE TABLE IF NOT EXISTS worktree_commands (
+  folder   TEXT PRIMARY KEY,
+  commands TEXT NOT NULL
 );
 ";
 
@@ -351,6 +357,41 @@ impl StateStore {
         self.conn.execute(
             "INSERT OR REPLACE INTO mcp_trust (key, trusted_at) VALUES (?1, ?2)",
             params![key, now],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the user approved exactly `commands` (the config's
+    /// `commands_key`) for `folder` (`065` FR-002).
+    pub fn commands_approved(&self, folder: &Path, commands: &str) -> Result<bool, StateError> {
+        let folder = canonical(folder);
+        let Some(folder) = folder.to_str() else {
+            return Ok(false);
+        };
+        let stored: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT commands FROM worktree_commands WHERE folder = ?1",
+                params![folder],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        Ok(stored.as_deref() == Some(commands))
+    }
+
+    /// The user approved `commands` for `folder`; a changed list asks again.
+    pub fn approve_commands(&self, folder: &Path, commands: &str) -> Result<(), StateError> {
+        let folder = canonical(folder);
+        let Some(folder) = folder.to_str() else {
+            return Ok(());
+        };
+        self.conn.execute(
+            "INSERT OR REPLACE INTO worktree_commands (folder, commands) VALUES (?1, ?2)",
+            params![folder, commands],
         )?;
         Ok(())
     }
@@ -663,6 +704,23 @@ mod tests {
     }
 
     #[test]
+    fn approved_commands_are_kept_per_folder_until_they_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        let folder = dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(!store.commands_approved(&folder, "pnpm i").unwrap());
+        store.approve_commands(&folder, "pnpm i").unwrap();
+        assert!(store.commands_approved(&folder, "pnpm i").unwrap());
+        assert!(
+            !store
+                .commands_approved(&folder, "pnpm i\nrm -rf /")
+                .unwrap()
+        );
+        assert!(!store.commands_approved(dir.path(), "pnpm i").unwrap());
+    }
+
+    #[test]
     fn the_schema_is_created_with_its_version() {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::open(dir.path()).unwrap();
@@ -671,7 +729,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         for table in [
             "recent",
             "layout",
@@ -684,6 +742,7 @@ mod tests {
             "task_cache",
             "mcp_trust",
             "command_link_notice",
+            "worktree_commands",
         ] {
             store
                 .conn

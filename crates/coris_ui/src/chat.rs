@@ -929,6 +929,29 @@ fn chat_view(
             .child(chip().font_family(mono.clone()).child(branch.to_owned()))
             .child(chip().child("own worktree"));
     }
+    // Run, and Archive once the branch is merged (`065`).
+    if !side {
+        let (config, runs, menu_open, merged) = {
+            let a = agents.read(cx);
+            (
+                a.worktree_configs.get(&info.folder).ok().flatten(),
+                a.runs.clone(),
+                a.run_menu.as_ref() == Some(&info.id),
+                a.merged.contains(&info.id),
+            )
+        };
+        if let Some(config) = config.filter(|c| !c.run.is_empty())
+            && info.run_mode == coris_agent::RunMode::Chat
+            && !info.read_only
+        {
+            chips = chips.child(crate::worktree_run::run_control(
+                &info, &config, &runs, menu_open, cx,
+            ));
+        }
+        if merged && !info.done && info.workdir.branch().is_some() {
+            chips = chips.child(crate::worktree_run::archive_button(&info.id, cx));
+        }
+    }
     if !info.done {
         chips = chips.child(done_button(&info.id, cx));
     }
@@ -1548,7 +1571,8 @@ fn chat_view(
             )
         })
         .when(!info.read_only, |d| {
-            d.children(composer::attachments(&info, &attached, cx))
+            d.children(worktree_notes(&agents, &info, cx))
+                .children(composer::attachments(&info, &attached, cx))
                 .children(composer::queue(&info, &composer, cx))
                 .children(composer::reopen_notice(&info))
                 .children(composer::context_notice(&info, cx))
@@ -3135,6 +3159,34 @@ fn toolbar(
         )
         .test_support()
         .into_any_element()
+}
+
+/// Above the composer: the worktree's setup, or Reopen when the worktree is
+/// gone (`065`).
+fn worktree_notes(
+    agents: &Entity<AgentSessions>,
+    info: &coris_agent::SessionInfo,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let shell = cx.entity().downgrade();
+    let mono = Fonts::mono(cx);
+    if let Some(setup) = agents
+        .read(cx)
+        .session(&info.id)
+        .and_then(|s| s.setup.as_ref())
+    {
+        return Some(crate::worktree_run::setup_card(
+            setup, &shell, &info.id, &mono,
+        ));
+    }
+    let coris_agent::SessionWorkdir::Worktree {
+        worktree, branch, ..
+    } = &info.workdir
+    else {
+        return None;
+    };
+    (!worktree.exists() && !info.state.is_live_turn())
+        .then(|| crate::worktree_run::reopen_banner(&info.id, branch, cx))
 }
 
 /// Whether a restore can be undone: until the next message, and only when

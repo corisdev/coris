@@ -90,6 +90,8 @@ pub struct TerminalTab {
     pub bound: bool,
     /// What the right of the bar says while this tab is active.
     pub note: Option<SharedString>,
+    /// A name kept over the foreground program's ("Run", `065`).
+    pub fixed_label: bool,
 }
 
 pub struct TerminalList {
@@ -277,6 +279,31 @@ impl Shell {
         self.open_terminal_tab(spawn, true, window, cx)
     }
 
+    /// A `[run]` command of a worktree config (`065` US2.3): a task
+    /// terminal named "Run", with `env` over the login environment.
+    pub(crate) fn open_run_terminal(
+        &mut self,
+        command: &str,
+        folder: &Path,
+        dir: PathBuf,
+        env: &[(String, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalPane>> {
+        let settings = self.settings.resolve(Some(folder)).terminal;
+        let mut spawn = spawn_command(&settings, &[], None);
+        spawn.args.extend(["-c".to_string(), command.to_string()]);
+        spawn.cwd = Some(dir);
+        spawn.env.extend(env.iter().cloned());
+        let pane = self.open_terminal_tab(spawn, true, window, cx)?;
+        let id = pane.read(cx).terminal.id();
+        if let Some(tab) = self.terminals.tabs.iter_mut().find(|t| t.id == id) {
+            tab.label = "Run".into();
+            tab.fixed_label = true;
+        }
+        Some(pane)
+    }
+
     fn open_terminal_tab(
         &mut self,
         command: SpawnCommand,
@@ -321,6 +348,7 @@ impl Shell {
             session: None,
             bound: false,
             note: None,
+            fixed_label: false,
         });
         self.terminals.notice = None;
         self.terminals.active = Some(id);
@@ -434,7 +462,11 @@ impl Shell {
         let mut changed = false;
         for tab in &mut self.terminals.tabs {
             let fg = tab.pane.read(cx).terminal.foreground();
-            let label: SharedString = fg.name.into();
+            let label: SharedString = if tab.fixed_label {
+                tab.label.clone()
+            } else {
+                fg.name.into()
+            };
             let busy = !fg.is_shell;
             if tab.label != label || tab.busy != busy {
                 tab.label = label;

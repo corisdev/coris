@@ -1,0 +1,1734 @@
+//! Worktree setup, Run and Archive (`065`): the flows between the session,
+//! the folder's `.coris/worktree.toml`, the terminals and git. What the file
+//! says and how setup steps go is `coris_project`'s; this module runs them
+//! on the background executor and draws them.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Instant, SystemTime};
+
+use coris_agent::{OutgoingMessage, SessionId, SessionWorkdir};
+use coris_project::worktree_config::{CONFIG_PATH, ConfigError, WorktreeConfig, port_free};
+use coris_project::worktree_setup::{CommandRun, Setup, StepKind, StepState, Stopper, copy_step};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, WeakEntity, Window, deferred, div,
+};
+
+use crate::Shell;
+use crate::chat::{act, eid};
+use crate::icons::{Codicon, codicon};
+use crate::theme::{self, color, size};
+
+/// A worktree being set up (`065` US1).
+pub struct SetupView {
+    pub setup: Setup,
+    pub config: WorktreeConfig,
+    pub started: Instant,
+    /// The folder's main checkout, where copied files come from.
+    pub main: PathBuf,
+    pub worktree: PathBuf,
+    /// The command running now, to stop it.
+    pub stopper: Option<Stopper>,
+    /// Messages waiting for setup: the task first.
+    pub held: Vec<OutgoingMessage>,
+    /// A terminal session's CLI, with its task, waiting for setup too.
+    pub cli: Option<Option<String>>,
+    /// The step whose output is shown.
+    pub open_log: Option<usize>,
+    /// Commands were left out because the folder is not trusted (US1.5).
+    pub untrusted: bool,
+    /// The commands wait for the user's approval (US1.6).
+    pub asking: bool,
+}
+
+/// A folder's config as read, and the file's time then.
+type CachedConfig = (
+    Option<SystemTime>,
+    Result<Option<WorktreeConfig>, ConfigError>,
+);
+
+/// Each folder's config, read again when the file's time changes.
+#[derive(Default)]
+pub struct ConfigCache(RefCell<HashMap<PathBuf, CachedConfig>>);
+
+impl ConfigCache {
+    pub fn get(&self, folder: &Path) -> Result<Option<WorktreeConfig>, ConfigError> {
+        let time = std::fs::metadata(folder.join(CONFIG_PATH))
+            .and_then(|m| m.modified())
+            .ok();
+        let mut cache = self.0.borrow_mut();
+        if let Some((at, config)) = cache.get(folder)
+            && *at == time
+        {
+            return config.clone();
+        }
+        let config = WorktreeConfig::read(folder);
+        cache.insert(folder.to_path_buf(), (time, config.clone()));
+        config
+    }
+}
+
+/// A `[run]` command started from a session header (`065` US2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningCommand {
+    pub session: SessionId,
+    pub workdir: PathBuf,
+    /// The working copy's branch, for the menu's rows.
+    pub place: String,
+    pub name: String,
+    pub port: u16,
+    pub terminal: u64,
+}
+
+impl RunningCommand {
+    /// "api :8081".
+    pub fn label(&self) -> String {
+        format!("{} :{}", self.name, self.port)
+    }
+}
+
+impl Shell {
+    /// What a new worktree in `folder` sets up, if anything (research R2,
+    /// R8): copies always, commands only in a trusted folder, asked first
+    /// when they were not approved.
+    pub(crate) fn plan_setup(&self, folder: &Path, workdir: &SessionWorkdir) -> Option<SetupView> {
+        let SessionWorkdir::Worktree { worktree, .. } = workdir else {
+            return None;
+        };
+        let config = WorktreeConfig::read(folder).ok().flatten()?;
+        if !config.has_setup() {
+            return None;
+        }
+        let trusted = self.state.is_trusted(folder).unwrap_or(false);
+        let approved = config.setup.is_empty()
+            || self
+                .state
+                .commands_approved(folder, &config.commands_key())
+                .unwrap_or(false);
+        Some(SetupView {
+            setup: Setup::new(&config, trusted),
+            started: Instant::now(),
+            main: folder.to_path_buf(),
+            worktree: worktree.clone(),
+            stopper: None,
+            held: Vec::new(),
+            cli: None,
+            open_log: None,
+            untrusted: !trusted && !config.setup.is_empty(),
+            asking: trusted && !approved,
+            config,
+        })
+    }
+
+    /// Starts the session's setup: asks for its commands first when needed.
+    pub(crate) fn begin_setup(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let asking = self
+            .agents
+            .read(cx)
+            .session(id)
+            .and_then(|s| s.setup.as_ref())
+            .map(|s| (s.asking, s.config.setup.clone(), s.config.run.clone()));
+        let Some((asking, setup, run)) = asking else {
+            return;
+        };
+        if !asking {
+            self.setup_next(id, window, cx);
+            return;
+        }
+        let commands = setup
+            .into_iter()
+            .chain(run.into_iter().map(|(n, c)| format!("{n}: {c}")))
+            .map(SharedString::from)
+            .collect();
+        let shell = cx.entity().downgrade();
+        let (run_id, skip_id) = (id.clone(), id.clone());
+        let skip_shell = shell.clone();
+        crate::dialog::approve_commands(
+            commands,
+            Rc::new(move |window, cx| {
+                shell
+                    .update(cx, |this, cx| {
+                        this.setup_answered(&run_id, true, window, cx)
+                    })
+                    .ok();
+            }),
+            Rc::new(move |window, cx| {
+                skip_shell
+                    .update(cx, |this, cx| {
+                        this.setup_answered(&skip_id, false, window, cx)
+                    })
+                    .ok();
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn setup_answered(
+        &mut self,
+        id: &SessionId,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((folder, key)) = self.agents.read(cx).session(id).and_then(|s| {
+            let s = s.setup.as_ref()?;
+            Some((s.main.clone(), s.config.commands_key()))
+        }) else {
+            return;
+        };
+        if run && let Err(e) = self.state.approve_commands(&folder, &key) {
+            crate::toast::show(
+                crate::toast::Toast::error(format!("Could not save the approval: {e}")),
+                window,
+                cx,
+            );
+        }
+        self.agents.update(cx, |a, _| {
+            if let Some(s) = a.session_mut(id).and_then(|s| s.setup.as_mut()) {
+                s.asking = false;
+                if !run {
+                    s.setup = Setup::new(&s.config, false);
+                }
+            }
+        });
+        self.setup_next(id, window, cx);
+    }
+
+    /// Runs the next step, or, when all are through, sends what waited.
+    pub(crate) fn setup_next(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let env = self.agents.read(cx).login_env().to_vec();
+        let next = self.agents.update(cx, |a, cx| {
+            cx.notify();
+            let s = a.session_mut(id)?.setup.as_mut()?;
+            if s.asking {
+                return None;
+            }
+            let (ix, kind) = s.setup.start_next()?;
+            Some((ix, kind, s.main.clone(), s.worktree.clone()))
+        });
+        let Some((ix, kind, main, worktree)) = next else {
+            self.release_held(id, window, cx);
+            return;
+        };
+        let task = match kind {
+            StepKind::Copy(paths) => cx
+                .background_executor()
+                .spawn(async move { copy_step(&main, &worktree, &paths) }),
+            StepKind::Run(command) => match CommandRun::start(&command, &worktree, &env) {
+                Ok(run) => {
+                    let stopper = run.stopper();
+                    self.agents.update(cx, |a, _| {
+                        if let Some(s) = a.session_mut(id).and_then(|s| s.setup.as_mut()) {
+                            s.stopper = Some(stopper);
+                        }
+                    });
+                    cx.background_executor().spawn(async move { run.wait() })
+                }
+                Err(e) => {
+                    let error = format!("{command}: {e}");
+                    cx.background_executor().spawn(async move { Err(error) })
+                }
+            },
+        };
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.agents.update(cx, |a, _| {
+                    if let Some(s) = a.session_mut(&id).and_then(|s| s.setup.as_mut()) {
+                        s.stopper = None;
+                        if result.is_err() {
+                            s.open_log = Some(ix);
+                        }
+                        s.setup.finish(ix, result);
+                    }
+                });
+                this.setup_next(&id, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Setup is through: the card goes (unless it has something to say)
+    /// and the waiting messages are sent.
+    fn release_held(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.agents.update(cx, |a, _| {
+            let view = a.session_mut(id)?;
+            let setup = view.setup.as_mut().filter(|s| s.setup.is_done())?;
+            let held = std::mem::take(&mut setup.held);
+            let cli = setup.cli.take();
+            if !setup.setup.commands_skipped {
+                view.setup = None;
+            }
+            Some((held, cli))
+        });
+        let Some((held, cli)) = held else {
+            return;
+        };
+        if let Some(task) = cli {
+            self.open_cli_terminal(id, task, window, cx);
+        }
+        for message in held {
+            let sent = self
+                .agents
+                .update(cx, |a, cx| a.send_message(id, message, false, cx));
+            if let Err(error) = sent {
+                self.error_toast(error, cx);
+            }
+        }
+    }
+
+    pub(crate) fn retry_setup(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.update(cx, |a, _| {
+            if let Some(s) = a.session_mut(id).and_then(|s| s.setup.as_mut())
+                && let Some(ix) = s.setup.failed()
+            {
+                s.setup.retry(ix);
+            }
+        });
+        self.setup_next(id, window, cx);
+    }
+
+    pub(crate) fn skip_setup(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.update(cx, |a, _| {
+            if let Some(s) = a.session_mut(id).and_then(|s| s.setup.as_mut())
+                && let Some(ix) = s.setup.failed()
+            {
+                s.setup.skip(ix);
+            }
+        });
+        self.setup_next(id, window, cx);
+    }
+
+    /// Stop on the running command: its step fails.
+    pub(crate) fn stop_setup(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        if let Some(stop) = self
+            .agents
+            .read(cx)
+            .session(id)
+            .and_then(|s| s.setup.as_ref()?.stopper.clone())
+        {
+            stop.stop();
+        }
+    }
+
+    pub(crate) fn toggle_setup_log(&mut self, id: &SessionId, ix: usize, cx: &mut Context<Self>) {
+        self.agents.update(cx, |a, cx| {
+            if let Some(s) = a.session_mut(id).and_then(|s| s.setup.as_mut()) {
+                s.open_log = if s.open_log == Some(ix) {
+                    None
+                } else {
+                    Some(ix)
+                };
+            }
+            cx.notify();
+        });
+    }
+
+    /// The card's close: a note that has been read.
+    pub(crate) fn dismiss_setup(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.agents.update(cx, |a, cx| {
+            if let Some(view) = a.session_mut(id)
+                && view.setup.as_ref().is_some_and(|s| s.setup.is_done())
+            {
+                view.setup = None;
+            }
+            cx.notify();
+        });
+    }
+
+    /// Trust folder on a setup whose commands were skipped (US1.5): the
+    /// folder is trusted, then the commands are asked for and run.
+    pub(crate) fn trust_for_setup(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(folder) = self
+            .agents
+            .read(cx)
+            .session(id)
+            .and_then(|s| s.setup.as_ref().map(|s| s.main.clone()))
+        else {
+            return;
+        };
+        let name = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let shell = cx.entity().downgrade();
+        let id = id.clone();
+        crate::dialog::trust_task(
+            name.into(),
+            Rc::new(move |window, cx| {
+                shell
+                    .update(cx, |this, cx| {
+                        if let Err(e) = this.state.set_trusted(&folder, true) {
+                            this.error_toast(format!("Could not save the trusted folder: {e}"), cx);
+                            return;
+                        }
+                        let approved = this.agents.read(cx).session(&id).and_then(|s| {
+                            let s = s.setup.as_ref()?;
+                            Some(
+                                this.state
+                                    .commands_approved(&s.main, &s.config.commands_key())
+                                    .unwrap_or(false),
+                            )
+                        });
+                        let Some(approved) = approved else {
+                            return;
+                        };
+                        this.agents.update(cx, |a, _| {
+                            if let Some(s) = a.session_mut(&id).and_then(|s| s.setup.as_mut()) {
+                                let commands = WorktreeConfig {
+                                    setup: s.config.setup.clone(),
+                                    ..WorktreeConfig::default()
+                                };
+                                s.setup = Setup::new(&commands, true);
+                                s.untrusted = false;
+                                s.asking = !approved;
+                            }
+                        });
+                        this.sync_git(window, cx);
+                        this.begin_setup(&id, window, cx);
+                    })
+                    .ok();
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Run in the session header (`065` US2.2): one command starts at once,
+    /// several open the menu.
+    pub(crate) fn press_run(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let names = self.run_names(id, cx);
+        match names.as_slice() {
+            [only] => {
+                let only = only.clone();
+                self.run_command(id, &only, window, cx);
+            }
+            _ => self.toggle_run_menu(id, cx),
+        }
+    }
+
+    fn run_names(&self, id: &SessionId, cx: &Context<Self>) -> Vec<String> {
+        let agents = self.agents.read(cx);
+        let Some(folder) = agents.session(id).map(|s| s.info.folder.clone()) else {
+            return Vec::new();
+        };
+        agents
+            .worktree_configs
+            .get(&folder)
+            .ok()
+            .flatten()
+            .map(|c| c.run.into_iter().map(|(n, _)| n).collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn toggle_run_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.agents.update(cx, |a, cx| {
+            a.run_menu = if a.run_menu.as_ref() == Some(id) {
+                None
+            } else {
+                Some(id.clone())
+            };
+            cx.notify();
+        });
+    }
+
+    /// Edit run commands…: the file in the editor.
+    pub(crate) fn edit_run_commands(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(folder) = self
+            .agents
+            .read(cx)
+            .session(id)
+            .map(|s| s.info.folder.clone())
+        else {
+            return;
+        };
+        self.agents.update(cx, |a, _| a.run_menu = None);
+        self.open_file(folder.join(CONFIG_PATH), window, cx);
+    }
+
+    /// Starts `name` of the folder's `[run]` in the session's working copy:
+    /// in a trusted folder, once its commands are approved (FR-002, FR-004).
+    pub(crate) fn run_command(
+        &mut self,
+        id: &SessionId,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.update(cx, |a, _| a.run_menu = None);
+        let Some(info) = self.agents.read(cx).session(id).map(|s| s.info.clone()) else {
+            return;
+        };
+        let config = match self.agents.read(cx).worktree_configs.get(&info.folder) {
+            Ok(Some(config)) => config,
+            Ok(None) => return,
+            Err(e) => {
+                self.error_toast(e.to_string(), cx);
+                return;
+            }
+        };
+        let Some(command) = config
+            .run
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, c)| c.clone())
+        else {
+            return;
+        };
+        let shell = cx.entity().downgrade();
+        let (again, name) = (id.clone(), name.to_owned());
+        if !self.state.is_trusted(&info.folder).unwrap_or(false) {
+            let folder = info.folder.clone();
+            let folder_name = folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            crate::dialog::trust_task(
+                folder_name.into(),
+                Rc::new(move |window, cx| {
+                    shell
+                        .update(cx, |this, cx| {
+                            if this.state.set_trusted(&folder, true).is_ok() {
+                                this.sync_git(window, cx);
+                                this.run_command(&again, &name, window, cx);
+                            }
+                        })
+                        .ok();
+                }),
+                window,
+                cx,
+            );
+            return;
+        }
+        let key = config.commands_key();
+        if !self
+            .state
+            .commands_approved(&info.folder, &key)
+            .unwrap_or(false)
+        {
+            let folder = info.folder.clone();
+            let commands = config
+                .setup
+                .iter()
+                .cloned()
+                .chain(config.run.iter().map(|(n, c)| format!("{n}: {c}")))
+                .map(SharedString::from)
+                .collect();
+            crate::dialog::approve_commands(
+                commands,
+                Rc::new(move |window, cx| {
+                    shell
+                        .update(cx, |this, cx| {
+                            if this.state.approve_commands(&folder, &key).is_ok() {
+                                this.run_command(&again, &name, window, cx);
+                            }
+                        })
+                        .ok();
+                }),
+                Rc::new(|_, _| {}),
+                window,
+                cx,
+            );
+            return;
+        }
+        let workdir = info.workdir.dir().to_path_buf();
+        let port = self
+            .agents
+            .update(cx, |a, _| a.ports.pick(&workdir, &name, port_free));
+        let place = info
+            .workdir
+            .branch()
+            .map(str::to_owned)
+            .or_else(|| coris_git::checkpoint::current_branch(&workdir))
+            .unwrap_or_else(|| "main".into());
+        let env = [("PORT".to_owned(), port.to_string())];
+        let Some(pane) =
+            self.open_run_terminal(&command, &info.folder, workdir.clone(), &env, window, cx)
+        else {
+            return;
+        };
+        let terminal = pane.read(cx).terminal.id().0;
+        self.agents.update(cx, |a, cx| {
+            a.runs.push(RunningCommand {
+                session: id.clone(),
+                workdir,
+                place,
+                name,
+                port,
+                terminal,
+            });
+            cx.notify();
+        });
+        // A command that ends by itself gives the chip back to Run; its
+        // tab keeps the output and exit code (US2.8).
+        cx.observe(&pane, move |this, pane, cx| {
+            if pane.read(cx).terminal.exit().is_some() {
+                this.agents.update(cx, |a, cx| {
+                    a.runs.retain(|r| r.terminal != terminal);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Stop on the running chip.
+    pub(crate) fn stop_run_command(&mut self, terminal: u64, cx: &mut Context<Self>) {
+        if let Some(tab) = self.terminals.tabs.iter().find(|t| t.id.0 == terminal) {
+            tab.pane.read(cx).terminal.kill();
+        }
+        self.agents.update(cx, |a, cx| {
+            a.runs.retain(|r| r.terminal != terminal);
+            cx.notify();
+        });
+    }
+
+    /// A session closes, ends or is archived: what it runs stops and its
+    /// ports are given back (FR-006).
+    pub(crate) fn stop_session_runs(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let runs: Vec<RunningCommand> = self
+            .agents
+            .read(cx)
+            .runs
+            .iter()
+            .filter(|r| r.session == *id)
+            .cloned()
+            .collect();
+        for run in &runs {
+            self.stop_run_command(run.terminal, cx);
+        }
+        let workdir = self
+            .agents
+            .read(cx)
+            .session(id)
+            .map(|s| s.info.workdir.dir().to_path_buf());
+        if let Some(workdir) = workdir {
+            self.agents.update(cx, |a, _| a.ports.release(&workdir));
+        }
+    }
+
+    /// Quitting: every running command stops.
+    pub(crate) fn stop_all_runs(&mut self, cx: &mut Context<Self>) {
+        let terminals: Vec<u64> = self
+            .agents
+            .read(cx)
+            .runs
+            .iter()
+            .map(|r| r.terminal)
+            .collect();
+        for terminal in terminals {
+            self.stop_run_command(terminal, cx);
+        }
+    }
+
+    /// Archive of a worktree session (`065` US3): the dialog, then the
+    /// ticked steps, then the session is done.
+    pub(crate) fn archive_session(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use coris_git::Repository as _;
+        let Some(info) = self.agents.read(cx).session(id).map(|s| s.info.clone()) else {
+            return;
+        };
+        let SessionWorkdir::Worktree {
+            project,
+            worktree,
+            branch,
+            base,
+        } = info.workdir.clone()
+        else {
+            return;
+        };
+        let runs: Vec<RunningCommand> = self
+            .agents
+            .read(cx)
+            .runs
+            .iter()
+            .filter(|r| r.session == *id)
+            .cloned()
+            .collect();
+        let (b, bs, p, w) = (
+            branch.clone(),
+            base.clone(),
+            project.clone(),
+            worktree.clone(),
+        );
+        let task = cx.background_executor().spawn(async move {
+            let repo = coris_git::GitRepository::open(&p).ok();
+            // When the base took the branch in.
+            let when = repo
+                .as_ref()
+                .and_then(|r| r.merged_at(&b, &bs).ok())
+                .flatten();
+            let merged = when.is_some();
+            let there = w.is_dir();
+            let size = there.then(|| dir_size(&w));
+            let changed = if there {
+                coris_git::changed_files(&w).unwrap_or(0)
+            } else {
+                0
+            };
+            (merged, when, size, changed)
+        });
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (merged, when, size, changed) = task.await;
+            this.update_in(cx, |_, window, cx| {
+                let shell = cx.entity().downgrade();
+                let merged_text =
+                    merged.then(|| when.map_or_else(|| SharedString::from(""), |t| ago(t).into()));
+                let labels = runs.iter().map(|r| SharedString::from(r.label())).collect();
+                let (b, p, w) = (branch.clone(), project.clone(), worktree.clone());
+                crate::dialog::archive_session(
+                    crate::dialog::ArchiveSession {
+                        title: info.title.clone().into(),
+                        branch: branch.clone().into(),
+                        base: base.clone().into(),
+                        merged: merged_text,
+                        worktree: size.map(|s| {
+                            (
+                                SharedString::from(worktree.display().to_string()),
+                                SharedString::from(size_text(s)),
+                            )
+                        }),
+                        changed,
+                        runs: labels,
+                        on_archive: Rc::new(move |choice, window, cx| {
+                            let (id, runs, b, p, w) =
+                                (id.clone(), runs.clone(), b.clone(), p.clone(), w.clone());
+                            shell
+                                .update(cx, |this, cx| {
+                                    this.run_archive(
+                                        &id,
+                                        choice,
+                                        &runs,
+                                        (p, w, b),
+                                        changed,
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .ok();
+                        }),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_archive(
+        &mut self,
+        id: &SessionId,
+        choice: crate::dialog::ArchiveChoice,
+        runs: &[RunningCommand],
+        (project, worktree, branch): (PathBuf, PathBuf, String),
+        changed: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use coris_git::Repository as _;
+        for i in &choice.stop {
+            if let Some(run) = runs.get(*i) {
+                self.stop_run_command(run.terminal, cx);
+            }
+        }
+        let task = cx.background_executor().spawn(async move {
+            let mut failures = Vec::new();
+            let repo = match coris_git::GitRepository::open(&project) {
+                Ok(repo) => repo,
+                Err(e) => return vec![e.to_string()],
+            };
+            if choice.remove_worktree {
+                let removed = if changed > 0 {
+                    repo.discard_worktree(&worktree)
+                } else {
+                    repo.remove_worktree(&worktree)
+                };
+                if let Err(e) = removed {
+                    failures.push(format!("The worktree was not removed: {e}"));
+                }
+            }
+            if choice.delete_branch
+                && let Err(e) = repo.delete_branch(&branch, false)
+            {
+                failures.push(format!("{branch} was not deleted: {e}"));
+            }
+            failures
+        });
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let failures = task.await;
+            this.update_in(cx, |this, window, cx| {
+                // Each step that failed is told; the others stay done (US3.5).
+                for failure in failures {
+                    crate::toast::show(crate::toast::Toast::error(failure), window, cx);
+                }
+                this.stop_session_runs(&id, cx);
+                this.agents.update(cx, |a, cx| {
+                    a.merged.remove(&id);
+                    a.mark_done(&id, cx);
+                });
+                this.sync_git(window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reopen of a session whose worktree is gone (`065` US3.6): the
+    /// worktree again from its branch, set up as a new one.
+    pub(crate) fn reopen_worktree(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use coris_git::Repository as _;
+        let Some(info) = self.agents.read(cx).session(id).map(|s| s.info.clone()) else {
+            return;
+        };
+        let SessionWorkdir::Worktree {
+            project,
+            worktree,
+            branch,
+            ..
+        } = info.workdir.clone()
+        else {
+            return;
+        };
+        if !self.state.is_trusted(&project).unwrap_or(false) {
+            let name = project
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let shell = cx.entity().downgrade();
+            let (id, folder) = (id.clone(), project.clone());
+            crate::dialog::trust_git(
+                name.into(),
+                Rc::new(move |window, cx| {
+                    shell
+                        .update(cx, |this, cx| {
+                            if this.state.set_trusted(&folder, true).is_ok() {
+                                this.reopen_worktree(&id, window, cx);
+                            }
+                        })
+                        .ok();
+                }),
+                window,
+                cx,
+            );
+            return;
+        }
+        let (p, w, b) = (project.clone(), worktree.clone(), branch.clone());
+        let task = cx.background_executor().spawn(async move {
+            if let Some(parent) = w.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            coris_git::GitRepository::open(&p)
+                .and_then(|repo| repo.attach_worktree(&w, &b))
+                .map_err(|e| e.to_string())
+        });
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => {
+                    // The user wants it back: never swept away again.
+                    this.agents.update(cx, |a, _| {
+                        a.reopened.insert(id.clone());
+                    });
+                    this.sync_git(window, cx);
+                    let setup = this.plan_setup(&info.folder, &info.workdir);
+                    this.agents.update(cx, |a, cx| {
+                        if let Some(view) = a.session_mut(&id) {
+                            view.setup = setup;
+                        }
+                        cx.notify();
+                    });
+                    this.begin_setup(&id, window, cx);
+                }
+                Err(reason) => crate::toast::show(
+                    crate::toast::Toast::error(format!(
+                        "The worktree could not be made again from {branch}: {reason}"
+                    )),
+                    window,
+                    cx,
+                ),
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// The bytes of the files under `dir`; links are not followed.
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// "412 MB".
+fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000. && unit + 1 < UNITS.len() {
+        value /= 1000.;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
+/// "2 hours ago" for Unix seconds `at`.
+fn ago(at: i64) -> String {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let secs = (now - at).max(0);
+    let (n, unit) = match secs {
+        0..60 => return "just now".into(),
+        60..3600 => (secs / 60, "minute"),
+        3600..86_400 => (secs / 3600, "hour"),
+        _ => (secs / 86_400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// The card above the composer while the worktree is set up (US1.2–1.5).
+pub(crate) fn setup_card(
+    setup: &SetupView,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+    mono: &SharedString,
+) -> AnyElement {
+    let (at, of) = setup.setup.position();
+    let done = setup.setup.is_done();
+    let secs = setup.started.elapsed().as_secs();
+    let elapsed = coris_project::tasks::runs::duration_text(secs);
+    let status = if setup.asking {
+        "waiting for your answer".to_owned()
+    } else if done {
+        "done".to_owned()
+    } else {
+        format!("step {at} of {of} \u{b7} {elapsed}")
+    };
+    let failed = setup.setup.failed();
+    let running = setup
+        .setup
+        .steps
+        .iter()
+        .any(|s| s.state == StepState::Running);
+    let (retry, skip, stop, trust, close) = (
+        sid.clone(),
+        sid.clone(),
+        sid.clone(),
+        sid.clone(),
+        sid.clone(),
+    );
+    div()
+        .id("setup-card")
+        .w_full()
+        .max_w(size(theme::CHAT_MAX_WIDTH))
+        .px(size(theme::SPACE_24))
+        .pb(size(theme::SPACE_8))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_6))
+                .p(size(theme::SPACE_10))
+                .rounded(size(theme::RADIUS_INPUT))
+                .border_1()
+                .border_color(color(theme::BORDER_STRONG))
+                .bg(color(theme::ELEVATED))
+                .text_size(size(theme::TEXT_SM))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(size(theme::SPACE_8))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(color(theme::FOREGROUND_BRIGHT))
+                                .child(if done {
+                                    "Worktree set up"
+                                } else {
+                                    "Setting up the worktree"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("setup-status")
+                                .flex_1()
+                                .text_color(color(theme::SUBTLE))
+                                .child(status)
+                                .test_support(),
+                        )
+                        .when(done, |b| {
+                            b.child(
+                                div()
+                                    .id("setup-close")
+                                    .cursor_pointer()
+                                    .child(codicon(
+                                        Codicon::Close,
+                                        theme::ICON_SIZE_SMALL,
+                                        theme::MUTED,
+                                    ))
+                                    .on_click(act(shell, move |this, _, cx| {
+                                        this.dismiss_setup(&close, cx)
+                                    }))
+                                    .test_support(),
+                            )
+                        }),
+                )
+                .children(setup.setup.steps.iter().enumerate().map(|(i, step)| {
+                    let (mark, tint) = match step.state {
+                        StepState::Done => ("\u{2713}", theme::SUCCESS),
+                        StepState::Running => ("\u{203a}", theme::FOREGROUND_BRIGHT),
+                        StepState::Failed => ("\u{2717}", theme::DANGER),
+                        StepState::Skipped => ("\u{2013}", theme::SUBTLE),
+                        StepState::Pending => ("\u{b7}", theme::SUBTLE),
+                    };
+                    let open = setup.open_log == Some(i);
+                    let toggle = sid.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id(eid("setup-step", i))
+                                .flex()
+                                .gap(size(theme::SPACE_6))
+                                .cursor_pointer()
+                                .text_color(color(tint))
+                                .child(mark)
+                                .child(div().font_family(mono.clone()).child(step.line()))
+                                .on_click(act(shell, move |this, _, cx| {
+                                    this.toggle_setup_log(&toggle, i, cx)
+                                }))
+                                .test_support(),
+                        )
+                        .when(open && !step.log.is_empty(), |b| {
+                            let tail: Vec<&str> = step.log.lines().rev().take(40).collect();
+                            let text: Vec<&str> = tail.into_iter().rev().collect();
+                            b.child(
+                                div()
+                                    .id(eid("setup-log", i))
+                                    .mt(size(theme::SPACE_4))
+                                    .p(size(theme::SPACE_6))
+                                    .rounded(size(theme::RADIUS_BUTTON))
+                                    .bg(color(theme::SUNKEN))
+                                    .font_family(mono.clone())
+                                    .text_color(color(theme::MUTED))
+                                    .child(text.join("\n"))
+                                    .test_support(),
+                            )
+                        })
+                }))
+                .when(setup.setup.commands_skipped, |b| {
+                    b.child(
+                        div()
+                            .id("setup-skipped")
+                            .flex()
+                            .gap(size(theme::SPACE_8))
+                            .text_color(color(theme::WARNING))
+                            .child(if setup.untrusted {
+                                "Commands skipped: the folder is not trusted."
+                            } else {
+                                "Setup commands skipped."
+                            })
+                            .when(setup.untrusted, |b| {
+                                b.child(
+                                    div()
+                                        .id("setup-trust")
+                                        .cursor_pointer()
+                                        .text_color(color(theme::PRIMARY))
+                                        .child("Trust folder")
+                                        .on_click(act(shell, move |this, window, cx| {
+                                            this.trust_for_setup(&trust, window, cx)
+                                        }))
+                                        .test_support(),
+                                )
+                            })
+                            .test_support(),
+                    )
+                })
+                .when(failed.is_some() || running, |b| {
+                    b.child(
+                        div()
+                            .flex()
+                            .gap(size(theme::SPACE_12))
+                            .when(failed.is_some(), |b| {
+                                b.child(
+                                    div()
+                                        .id("setup-retry")
+                                        .cursor_pointer()
+                                        .text_color(color(theme::PRIMARY))
+                                        .child("Retry")
+                                        .on_click(act(shell, move |this, window, cx| {
+                                            this.retry_setup(&retry, window, cx)
+                                        }))
+                                        .test_support(),
+                                )
+                                .child(
+                                    div()
+                                        .id("setup-skip")
+                                        .cursor_pointer()
+                                        .text_color(color(theme::PRIMARY))
+                                        .child("Skip")
+                                        .on_click(act(shell, move |this, window, cx| {
+                                            this.skip_setup(&skip, window, cx)
+                                        }))
+                                        .test_support(),
+                                )
+                            })
+                            .when(running && setup.stopper.is_some(), |b| {
+                                b.child(
+                                    div()
+                                        .id("setup-stop")
+                                        .cursor_pointer()
+                                        .text_color(color(theme::PRIMARY))
+                                        .child("Stop")
+                                        .on_click(act(shell, move |this, _, cx| {
+                                            this.stop_setup(&stop, cx)
+                                        }))
+                                        .test_support(),
+                                )
+                            }),
+                    )
+                }),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// Run in the session header, or what runs (`065` US2.1, 2.4), with its
+/// menu (US2.2, 2.5).
+pub(crate) fn run_control(
+    info: &coris_agent::SessionInfo,
+    config: &WorktreeConfig,
+    runs: &[RunningCommand],
+    menu_open: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let shell = cx.entity().downgrade();
+    let own = runs.iter().find(|r| r.session == info.id).cloned();
+    let sid = info.id.clone();
+    let button = div()
+        .h(size(22.))
+        .px(size(theme::SPACE_8))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .rounded(size(5.))
+        .border_1()
+        .text_size(size(theme::TEXT_SM));
+    let control = match own {
+        Some(run) => {
+            let url = format!("http://localhost:{}", run.port);
+            let stop = run.terminal;
+            button
+                .id("run-running")
+                .border_color(color(0x4d6b3c))
+                .text_color(color(theme::SUCCESS))
+                .child(crate::widgets::dot(theme::SUCCESS, 7.))
+                .child(
+                    div()
+                        .id("run-open")
+                        .aria_label(run.label())
+                        .cursor_pointer()
+                        .child(run.label())
+                        .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
+                        .test_support(),
+                )
+                .child("\u{b7}")
+                .child(
+                    div()
+                        .id("run-stop")
+                        .cursor_pointer()
+                        .child("Stop")
+                        .on_click(act(&shell, move |this, _, cx| {
+                            this.stop_run_command(stop, cx)
+                        }))
+                        .test_support(),
+                )
+                .test_support()
+                .into_any_element()
+        }
+        None => {
+            let (press, chevron) = (sid.clone(), sid.clone());
+            button
+                .id("run-button")
+                .border_color(color(theme::BORDER_STRONG))
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .cursor_pointer()
+                .hover(|b| b.bg(color(theme::ELEVATED)))
+                .child(codicon(
+                    Codicon::RunAll,
+                    theme::ICON_SIZE_SMALL,
+                    theme::SUCCESS,
+                ))
+                .child("Run")
+                .when(config.run.len() == 1, |b| {
+                    b.child(
+                        div()
+                            .id("run-chevron")
+                            .child(codicon(
+                                Codicon::ChevronDown,
+                                theme::ICON_SIZE_SMALL,
+                                theme::MUTED,
+                            ))
+                            .on_click(act(&shell, move |this, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_run_menu(&chevron, cx)
+                            }))
+                            .test_support(),
+                    )
+                })
+                .on_click(act(&shell, move |this, window, cx| {
+                    this.press_run(&press, window, cx)
+                }))
+                .test_support()
+                .into_any_element()
+        }
+    };
+    let menu = menu_open.then(|| {
+        let mut list = div()
+            .id("run-menu")
+            .absolute()
+            .right_0()
+            .top(size(26.))
+            .w(size(theme::MENU_WIDTH * 1.4))
+            .py(size(theme::SPACE_4))
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_POPOVER))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .shadow_lg()
+            .occlude()
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::FOREGROUND));
+        for (name, command) in &config.run {
+            let (sid, name2) = (sid.clone(), name.clone());
+            list = list.child(
+                crate::graph_view::menu_item(
+                    format!("run-menu-{name}"),
+                    format!("{name} \u{b7} {command}"),
+                    false,
+                )
+                .on_click(act(&shell, move |this, window, cx| {
+                    this.run_command(&sid, &name2, window, cx)
+                }))
+                .test_support(),
+            );
+        }
+        // What runs in the folder's other working copies (US2.5).
+        let others: Vec<&RunningCommand> = runs.iter().filter(|r| r.session != info.id).collect();
+        if !others.is_empty() {
+            list = list.child(
+                div()
+                    .px(size(theme::SPACE_10))
+                    .pt(size(theme::SPACE_6))
+                    .text_color(color(theme::SUBTLE))
+                    .child("Running"),
+            );
+            for (i, run) in others.into_iter().enumerate() {
+                list = list.child(
+                    div()
+                        .id(eid("run-menu-running", i))
+                        .px(size(theme::SPACE_10))
+                        .py(size(theme::SPACE_2))
+                        .flex()
+                        .gap(size(theme::SPACE_6))
+                        .child(
+                            div()
+                                .text_color(color(theme::MUTED))
+                                .child(run.place.clone()),
+                        )
+                        .child(format!("{} :{}", run.name, run.port))
+                        .test_support(),
+                );
+            }
+        }
+        let edit = sid.clone();
+        list = list.child(
+            crate::graph_view::menu_item(
+                "run-menu-edit".into(),
+                "Edit run commands\u{2026}".into(),
+                false,
+            )
+            .on_click(act(&shell, move |this, window, cx| {
+                this.edit_run_commands(&edit, window, cx)
+            }))
+            .test_support(),
+        );
+        deferred(list.test_support())
+    });
+    div()
+        .relative()
+        .flex()
+        .child(control)
+        .children(menu)
+        .into_any_element()
+}
+
+/// Archive in the header of a merged worktree session (US3.1).
+pub(crate) fn archive_button(id: &SessionId, cx: &mut Context<Shell>) -> AnyElement {
+    let shell = cx.entity().downgrade();
+    let id = id.clone();
+    div()
+        .id("archive-button")
+        .h(size(22.))
+        .px(size(theme::SPACE_8))
+        .flex()
+        .items_center()
+        .rounded(size(5.))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .cursor_pointer()
+        .hover(|b| b.bg(color(theme::ELEVATED)))
+        .child("Archive")
+        .on_click(act(&shell, move |this, window, cx| {
+            this.archive_session(&id, window, cx)
+        }))
+        .test_support()
+        .into_any_element()
+}
+
+/// Over the composer of a session whose worktree is gone (US3.6).
+pub(crate) fn reopen_banner(id: &SessionId, branch: &str, cx: &mut Context<Shell>) -> AnyElement {
+    let shell = cx.entity().downgrade();
+    let id = id.clone();
+    div()
+        .id("worktree-gone")
+        .w_full()
+        .max_w(size(theme::CHAT_MAX_WIDTH))
+        .px(size(theme::SPACE_24))
+        .pb(size(theme::SPACE_8))
+        .flex()
+        .gap(size(theme::SPACE_8))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .child(format!("The worktree of {branch} was removed."))
+        .child(
+            div()
+                .id("reopen-worktree")
+                .cursor_pointer()
+                .text_color(color(theme::PRIMARY))
+                .child("Reopen")
+                .on_click(act(&shell, move |this, window, cx| {
+                    this.reopen_worktree(&id, window, cx)
+                }))
+                .test_support(),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    use coris_agent::testing::{Script, Step};
+    use coris_agent::{SessionId, SessionWorkdir};
+    use gpui_kit::TestAppContext;
+
+    use crate::agent_sessions::window_tests::{
+        agents, git, open_with, pick, repo, selected, start, type_task, wait_idle, wait_until,
+    };
+    use crate::files::tests::{Opened, write};
+    use crate::git_panel::tests::{click, label, present, with};
+
+    fn settings(trees: &Path) -> String {
+        format!(
+            r#""sessions": {{ "worktree_location": {} }}"#,
+            serde_json::Value::from(trees.display().to_string())
+        )
+    }
+
+    /// A repository whose `.env` is ignored and whose config is `config`.
+    fn project(proj: &Path, config: &str) {
+        repo(proj);
+        write(proj, ".gitignore", ".env\n");
+        write(proj, ".env", "SECRET=1\n");
+        write(proj, ".coris/worktree.toml", config);
+        git(proj, &["add", "-A"]);
+        git(
+            proj,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "-m",
+                "config",
+            ],
+        );
+    }
+
+    fn prompts(log: &Script) -> Vec<String> {
+        log.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("session/prompt:"))
+            .collect()
+    }
+
+    /// A worktree session started with `task` from New session.
+    fn start_on_worktree(cx: &mut TestAppContext, o: &Opened, task: &str) -> SessionId {
+        click(cx, o.window, "new-session");
+        pick(cx, o, "draft-agent", "draft-agent-fake");
+        type_task(cx, o.window, task);
+        click(cx, o.window, "draft-send");
+        wait_until(cx, "the draft to become a session", |cx| {
+            !present(cx, o.window, "new-session-draft")
+        });
+        selected(cx, o)
+    }
+
+    fn worktree_of(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> PathBuf {
+        let agents = agents(cx, o);
+        let workdir = cx.update(|cx| agents.read(cx).session(id).unwrap().info.workdir.clone());
+        match workdir {
+            SessionWorkdir::Worktree { worktree, .. } => worktree,
+            other => panic!("a worktree session: {other:?}"),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_new_worktree_is_set_up_before_the_first_message(cx: &mut TestAppContext) {
+        let trees = tempfile::tempdir().unwrap();
+        let trees_path = std::fs::canonicalize(trees.path()).unwrap();
+        let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        let log = script.clone();
+        let o = open_with(cx, script, &settings(&trees_path), |proj| {
+            project(
+                proj,
+                "[setup]\ncopy = [\".env\"]\nrun = [\"read x < .env; echo \\\"$x\\\" > marker\"]\n",
+            )
+        });
+        let id = start_on_worktree(cx, &o, "hello");
+        // The commands are new: asked once, nothing sent meanwhile.
+        wait_until(cx, "the question", |cx| {
+            present(cx, o.window, "dialog-commands")
+        });
+        assert!(present(cx, o.window, "setup-card"));
+        assert!(prompts(&log).is_empty());
+        click(cx, o.window, "dialog-confirm");
+        wait_until(cx, "the first message", |_| !prompts(&log).is_empty());
+        let tree = worktree_of(cx, &o, &id);
+        assert_eq!(
+            std::fs::read_to_string(tree.join(".env")).unwrap(),
+            "SECRET=1\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tree.join("marker")).unwrap(),
+            "SECRET=1\n"
+        );
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "setup-card"));
+
+        // Approved: the next worktree asks nothing.
+        let second = start_on_worktree(cx, &o, "again");
+        wait_until(cx, "the second message", |_| prompts(&log).len() == 2);
+        assert!(worktree_of(cx, &o, &second).join("marker").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_terminal_session_opens_its_cli_once_setup_is_done(cx: &mut TestAppContext) {
+        let trees = tempfile::tempdir().unwrap();
+        let trees_path = std::fs::canonicalize(trees.path()).unwrap();
+        let o = open_with(cx, Script::new(), &settings(&trees_path), |proj| {
+            project(proj, "[setup]\nrun = [\"echo ok > marker\"]\n")
+        });
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        pick(cx, &o, "draft-run", "draft-run-terminal");
+        pick(cx, &o, "draft-where", "draft-where-worktree");
+        type_task(cx, o.window, "hello");
+        click(cx, o.window, "draft-send");
+        wait_until(cx, "the question", |cx| {
+            present(cx, o.window, "dialog-commands")
+        });
+        // Nothing opens while the commands wait for approval.
+        assert_eq!(cx.update(|cx| o.shell.read(cx).terminals.tabs.len()), 0);
+        click(cx, o.window, "dialog-confirm");
+        wait_until(cx, "the CLI", |cx| {
+            cx.update(|cx| o.shell.read(cx).terminals.tabs.len()) == 1
+        });
+        let id = selected(cx, &o);
+        assert!(worktree_of(cx, &o, &id).join("marker").exists());
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_step_waits_for_retry_or_skip(cx: &mut TestAppContext) {
+        let trees = tempfile::tempdir().unwrap();
+        let trees_path = std::fs::canonicalize(trees.path()).unwrap();
+        let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        let log = script.clone();
+        let o = open_with(cx, script, &settings(&trees_path), |proj| {
+            project(proj, "[setup]\ncopy = [\"missing.txt\"]\n")
+        });
+        let id = start_on_worktree(cx, &o, "hello");
+        wait_until(cx, "the failure", |cx| present(cx, o.window, "setup-retry"));
+        assert!(present(cx, o.window, "setup-log-0"));
+        assert!(present(cx, o.window, "setup-skip"));
+        assert!(prompts(&log).is_empty());
+        click(cx, o.window, "setup-retry");
+        wait_until(cx, "the failure again", |cx| {
+            present(cx, o.window, "setup-retry")
+        });
+        click(cx, o.window, "setup-skip");
+        wait_until(cx, "the message", |_| prompts(&log).len() == 1);
+        wait_idle(cx, &o, &id);
+    }
+
+    #[gpui_kit::test]
+    fn run_gives_each_working_copy_its_port_and_stop_ends_it(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| {
+            project(proj, "[run]\napi = \"serve --port $PORT\"\n")
+        });
+        // The command's environment, as the terminal received it.
+        let seen: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+        let record = seen.clone();
+        let shell = o.shell.clone();
+        cx.update(|cx| {
+            shell.update(cx, |s, _| {
+                let cat = crate::terminal_view::cat_factory();
+                s.terminals.factory = Rc::new(move |command, size, palette, notify| {
+                    record.borrow_mut().push(command.env.get("PORT").cloned());
+                    cat(command, size, palette, notify)
+                });
+            })
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        assert!(present(cx, o.window, "run-button"));
+        click(cx, o.window, "run-button");
+        // One command starts at once, once approved.
+        wait_until(cx, "the question", |cx| {
+            present(cx, o.window, "dialog-commands")
+        });
+        click(cx, o.window, "dialog-confirm");
+        let agents_entity = agents(cx, &o);
+        wait_until(cx, "the run", |cx| {
+            cx.update(|cx| !agents_entity.read(cx).runs.is_empty())
+        });
+        // The run's tab took the center: back to the chat.
+        cx.update(|cx| shell.update(cx, |s, cx| s.select_center(crate::CenterTab::Chat, cx)));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "run-running"));
+        let port = seen
+            .borrow()
+            .last()
+            .cloned()
+            .flatten()
+            .expect("PORT is set");
+        let runs = cx.update(|cx| agents_entity.read(cx).runs.clone());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].port.to_string(), port);
+        assert_eq!(label(cx, o.window, "run-open"), format!("api :{port}"));
+        let tab = cx.update(|cx| {
+            shell
+                .read(cx)
+                .terminals
+                .tabs
+                .iter()
+                .find(|t| t.id.0 == runs[0].terminal)
+                .map(|t| t.label.to_string())
+        });
+        assert_eq!(tab.as_deref(), Some("Run"));
+        click(cx, o.window, "run-stop");
+        assert!(present(cx, o.window, "run-button"));
+        assert!(cx.update(|cx| agents_entity.read(cx).runs.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn without_run_commands_there_is_no_run_button(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| {
+            project(proj, "[setup]\ncopy = [\".env\"]\n")
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "run-button"));
+    }
+
+    #[gpui_kit::test]
+    fn archive_removes_the_worktree_and_branch_and_reopen_brings_it_back(cx: &mut TestAppContext) {
+        let trees = tempfile::tempdir().unwrap();
+        let trees_path = std::fs::canonicalize(trees.path()).unwrap();
+        let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        let o = open_with(cx, script, &settings(&trees_path), |proj| project(proj, ""));
+        let id = start_on_worktree(cx, &o, "work");
+        wait_idle(cx, &o, &id);
+        let tree = worktree_of(cx, &o, &id);
+        let agents_entity = agents(cx, &o);
+        let branch = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .info
+                .workdir
+                .branch()
+                .unwrap()
+                .to_owned()
+        });
+        // The branch gets a commit and is merged into main.
+        write(&tree, "done.txt", "x\n");
+        git(&tree, &["add", "-A"]);
+        git(
+            &tree,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "-m",
+                "work",
+            ],
+        );
+        let proj = o.proj();
+        git(
+            &proj,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "merge",
+                &branch,
+            ],
+        );
+        cx.update(|cx| agents_entity.update(cx, |a, _| a.merged.insert(id.clone())));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "archive-button"));
+        click(cx, o.window, "archive-button");
+        wait_until(cx, "the dialog", |cx| {
+            present(cx, o.window, "dialog-archive-merged")
+        });
+        assert!(present(cx, o.window, "dialog-archive-worktree"));
+        assert!(present(cx, o.window, "dialog-archive-branch"));
+        // Keep the branch, for Reopen.
+        click(cx, o.window, "dialog-archive-branch");
+        click(cx, o.window, "dialog-confirm");
+        wait_until(cx, "the worktree gone", |_| !tree.exists());
+        wait_until(cx, "done", |cx| {
+            cx.update(|cx| agents_entity.read(cx).session(&id).unwrap().info.done)
+        });
+        // The transcript stays; Reopen makes the worktree again.
+        assert!(present(cx, o.window, "reopen-worktree"));
+        click(cx, o.window, "reopen-worktree");
+        wait_until(cx, "the worktree back", |_| tree.join("done.txt").exists());
+    }
+
+    #[gpui_kit::test]
+    fn archive_of_an_unmerged_branch_keeps_it_and_dirty_files_unless_ticked(
+        cx: &mut TestAppContext,
+    ) {
+        let trees = tempfile::tempdir().unwrap();
+        let trees_path = std::fs::canonicalize(trees.path()).unwrap();
+        let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        let o = open_with(cx, script, &settings(&trees_path), |proj| project(proj, ""));
+        let id = start_on_worktree(cx, &o, "work");
+        wait_idle(cx, &o, &id);
+        let tree = worktree_of(cx, &o, &id);
+        write(&tree, "draft.txt", "x\n");
+        let shell = o.shell.clone();
+        let target = id.clone();
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.archive_session(&target, w, cx))
+        });
+        wait_until(cx, "the dialog", |cx| {
+            present(cx, o.window, "dialog-archive-not-merged")
+        });
+        assert!(!present(cx, o.window, "dialog-archive-branch"));
+        let note = label(cx, o.window, "dialog-archive-worktree");
+        assert_eq!(note, "Remove the worktree");
+        click(cx, o.window, "dialog-confirm");
+        let agents_entity = agents(cx, &o);
+        wait_until(cx, "done", |cx| {
+            cx.update(|cx| agents_entity.read(cx).session(&id).unwrap().info.done)
+        });
+        // Unticked by default: the changes stay.
+        assert!(tree.join("draft.txt").exists());
+    }
+}

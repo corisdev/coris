@@ -115,11 +115,17 @@ pub(crate) fn branch_exists(repo: &git2::Repository, branch: &str) -> bool {
 
 /// Whether the worktree at `path` has no change, untracked files included.
 pub(crate) fn is_clean(path: &Path) -> Result<bool, GitError> {
+    Ok(changed_files(path)? == 0)
+}
+
+/// How many files of the worktree at `path` have changes, untracked files
+/// included: what removing it would lose (`065` US3.4).
+pub fn changed_files(path: &Path) -> Result<usize, GitError> {
     let repo = git2::Repository::open(path).map_err(git_error)?;
     let mut options = git2::StatusOptions::new();
-    options.include_untracked(true).include_ignored(false);
-    Ok(repo
-        .statuses(Some(&mut options))
-        .map_err(git_error)?
-        .is_empty())
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    Ok(repo.statuses(Some(&mut options)).map_err(git_error)?.len())
 }

@@ -1101,6 +1101,27 @@ impl Repository for GitRepository {
         self.run_git(&args, None).map(drop)
     }
 
+    fn attach_worktree(&self, path: &Path, branch: &str) -> Result<(), GitError> {
+        let args = [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("-q"),
+            path.as_os_str(),
+            OsStr::new(branch),
+        ];
+        self.run_git(&args, None).map(drop)
+    }
+
+    fn discard_worktree(&self, path: &Path) -> Result<(), GitError> {
+        let args = [
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            OsStr::new("--force"),
+            path.as_os_str(),
+        ];
+        self.run_git(&args, None).map(drop)
+    }
+
     fn rename_branch(&self, old: &str, new: &str) -> Result<(), GitError> {
         branch::is_valid_branch_name(new)?;
         self.run_git(&["branch", "-m", "--", old, new], None)
@@ -1205,6 +1226,36 @@ impl Repository for GitRepository {
             return Ok(false);
         };
         Ok(ours != theirs && repo.graph_descendant_of(theirs, ours).map_err(git_error)?)
+    }
+
+    fn merged_at(&self, branch: &str, into: &str) -> Result<Option<i64>, GitError> {
+        if !self.is_merged(branch, into)? {
+            return Ok(None);
+        }
+        let repo = self.repo()?;
+        let tip = |name: &str| {
+            repo.revparse_single(name)
+                .and_then(|o| o.peel_to_commit())
+                .map_err(git_error)
+        };
+        let ours = tip(branch)?.id();
+        let mut commit = tip(into)?;
+        let mut when = None;
+        loop {
+            let holds = commit.id() == ours
+                || repo
+                    .graph_descendant_of(commit.id(), ours)
+                    .map_err(git_error)?;
+            if !holds || commit.id() == ours {
+                break;
+            }
+            when = Some(commit.time().seconds());
+            match commit.parent(0) {
+                Ok(parent) => commit = parent,
+                Err(_) => break,
+            }
+        }
+        Ok(when)
     }
 
     fn identity(&self) -> Result<Identity, GitError> {

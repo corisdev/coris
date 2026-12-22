@@ -127,6 +127,24 @@ fn remove_is_refused_while_dirty_and_keeps_the_branch() {
 }
 
 #[test]
+fn a_dirty_worktree_counts_its_files_is_discarded_and_comes_back_from_its_branch() {
+    let fx = repo_with_commit();
+    let path = fx.dir.path().join("tree");
+    fx.repo.add_worktree(&path, "agent/work", "main").unwrap();
+    assert_eq!(coris_git::changed_files(&path).unwrap(), 0);
+    fs::write(path.join("a.txt"), "two\n").unwrap();
+    fs::create_dir_all(path.join("new")).unwrap();
+    fs::write(path.join("new/b.txt"), "x").unwrap();
+    assert_eq!(coris_git::changed_files(&path).unwrap(), 2);
+    fx.repo.discard_worktree(&path).unwrap();
+    assert!(!path.exists());
+    assert!(branches(&fx).lines().any(|b| b == "agent/work"));
+    fx.repo.attach_worktree(&path, "agent/work").unwrap();
+    assert_eq!(fs::read_to_string(path.join("a.txt")).unwrap(), "one\n");
+    assert_eq!(fx.repo.worktrees().unwrap().len(), 2);
+}
+
+#[test]
 fn the_default_branch_follows_origin_head_then_main() {
     let fx = Fixture::with_head("trunk");
     fx.write("a.txt", "one\n");
@@ -166,6 +184,25 @@ fn is_merged_needs_the_branch_in_the_base_and_a_different_tip() {
     // A name that does not resolve.
     assert!(!fx.repo.is_merged("agent/none", "main").unwrap());
     assert!(!fx.repo.is_merged("agent/work", "nope").unwrap());
+}
+
+#[test]
+fn merged_at_is_the_time_of_the_commit_that_took_the_branch_in() {
+    let fx = repo_with_commit();
+    fx.git(&["checkout", "-q", "-b", "agent/work"]);
+    fx.write("b.txt", "b\n");
+    fx.commit_all("work");
+    fx.git(&["checkout", "-q", "main"]);
+    assert_eq!(fx.repo.merged_at("agent/work", "main").unwrap(), None);
+    fx.git(&["merge", "-q", "--no-ff", "-m", "merge", "agent/work"]);
+    let merge = fx.head();
+    fx.write("c.txt", "c\n");
+    fx.commit_all("later");
+    let time: i64 = fx
+        .git(&["log", "-1", "--format=%ct", &merge])
+        .parse()
+        .unwrap();
+    assert_eq!(fx.repo.merged_at("agent/work", "main").unwrap(), Some(time));
 }
 
 #[test]
