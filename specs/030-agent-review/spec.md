@@ -18,9 +18,13 @@ The design changelog says AgentFlow is not yet applied to the interactive screen
 
 ## Clarifications
 
-- Q: Following opens files in the editor, but editor tabs fill the whole center column (`011-split-view`: the split belongs to the Chat tab; files show across the column), which would hide the chat and the composer that keeps focus. Where does the followed file open? → A: [NEEDS CLARIFICATION: recommended: in a second pane to the right of the chat, opened for following when the chat is alone and left open afterwards; this extends `011-split-view` to put an editor in a pane. Alternative: the followed file replaces the chat in the center, and the composer is out of sight while following.]
-- Q: The Review diff keys are drawn as Ctrl Y / Ctrl N, but Ctrl N is New Session (`MenuBar.dc.html`) and Ctrl Y is Redo outside macOS; `027-agent-sessions` already chose ⌘Y / ⌘N on macOS and Ctrl Shift Y / Ctrl Shift N on Linux for the editor bar. Which keys does the Review diff use? → A: [NEEDS CLARIFICATION: recommended: the same keys as the editor bar of 027, one pair of bindings for both places.]
-- Q: `027-agent-sessions` User Story 3a scenario 7 counts every undecided change as kept when the next turn starts. Does the Review diff then hold only the last turn's changes, or every undecided change of the session? → A: [NEEDS CLARIFICATION: recommended: drop the automatic keep; changes stay undecided across turns until the user decides, and the Review diff and the chat bar cover the whole session. Keeping 027's rule makes "counts only changes not yet decided" mean the last turn only.]
+- Q: Following opens files in the editor, but editor tabs fill the whole center column (`011-split-view`: the split belongs to the Chat tab; files show across the column), which would hide the chat and the composer that keeps focus. Where does the followed file open? → A: In an editor group to the right of the chat's group (`011-split-view` User Story 4). When the chat's group is the only one, following splits right once to make it; the group stays after following ends.
+- Q: The Review diff keys are drawn as Ctrl Y / Ctrl N, but Ctrl N is New Session (`MenuBar.dc.html`) and Ctrl Y is Redo outside macOS; `027-agent-sessions` already chose ⌘Y / ⌘N on macOS and Ctrl Shift Y / Ctrl Shift N on Linux for the editor bar. Which keys does the Review diff use? → A: The same keys as the editor bar of 027, one pair of bindings for both places: Keep ⌘Y (Ctrl Shift Y on Linux), Reject ⌥⌘N (Ctrl Alt N on Linux; 027 moved Reject off ⌘N when ⌘N became New Session, `035`).
+- Q: `027-agent-sessions` User Story 3a scenario 7 counts every undecided change as kept when the next turn starts. Does the Review diff then hold only the last turn's changes, or every undecided change of the session? → A: Drop the automatic keep. Changes stay undecided across turns until the user decides, and the Review diff and the chat bar cover the whole session. This replaces `027` User Story 3a scenario 7. Clear Conversation still keeps every undecided change, as before.
+
+### Session 2026-12-22
+
+- The three questions above were answered while planning (`plan.md`).
 
 ## Relation to other specs
 
@@ -31,10 +35,12 @@ The design changelog says AgentFlow is not yet applied to the interactive screen
   - **Keep all / Reject all** across the review, not only per turn.
   - **Keyboard**: a focused change, keep and reject keys, Alt ↓ / Alt ↑ to move.
   - The chat's "N files changed" bar **counts only undecided changes**; 027's summary counts everything the turn changed.
+  - The chat shows **one bar per session** under the last turn summary with changes, with "Show changes · Review diff"; it replaces 027's inline Review, Keep all and Reject all of each turn summary.
   - Explicitly: neither Keep nor Reject stages or commits.
 - `018-editor` decided that every open adds a tab and there is no preview tab. Following adds one preview tab, used only by following (User Story 1).
 - `021-source-control-review`: line comments also work in its diff view of a changed file, when the file is in a session's worktree (User Story 2).
-- `028-chat-details`: comments sent during a turn go to its queue once that is built.
+- `028-chat-details`: comments sent during a turn go to its queue, which is built.
+- `027-agent-sessions` User Story 3a scenario 7 (undecided changes count as kept when the next turn starts) is replaced by this spec (third clarification).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -77,7 +83,7 @@ The developer leaves comments on specific lines while reading the agent's change
 4. **Given** at least one draft, **When** the diff renders, **Then** a bar at its foot reads "<n> comments in <m> files" with Discard and "Send to <agent>"; drafts from every file of that session count, wherever they were written.
 5. **Given** Discard, **When** the user presses it, **Then** a confirmation (`013-dialogs`, destructive) asks "Discard <n> comments?"; on confirm every draft of the session is removed.
 6. **Given** "Send to <agent>", **When** the session is idle, **Then** one ordinary user message is sent to that session, shown in the chat like any message, holding each comment in file order with the path relative to the working directory, the line or range, the quoted code of those lines and the comment text; the drafts become sent comments and the bar goes away.
-7. **Given** a running turn, **When** the user presses "Send to <agent>", **Then** the message joins the queue of `028-chat-details`; until that queue exists, the button is disabled with the tooltip "Wait for the turn to end".
+7. **Given** a running turn, **When** the user presses "Send to <agent>", **Then** the message joins the queue of `028-chat-details` as any message sent during a turn does.
 8. **Given** a sent comment, **When** its file is shown in either diff, **Then** the card stays on its line, greyed, without Edit; it goes away once the text of its lines changes or they leave the diff.
 9. **Given** a session, **When** Coris quits and starts again, **Then** its drafts and sent comments are restored with it.
 
@@ -93,8 +99,8 @@ The developer opens one diff of everything the agent changed and decides change 
 
 **Acceptance Scenarios**:
 
-1. **Given** the chat's bar "<n> files changed +a −r" (027 User Story 2, scenario 6), **When** the user presses "Review diff", or chooses Session › Review Changes, **Then** the Review diff opens as a center tab for that session (selected if already open).
-2. **Given** the Review diff, **When** it renders, **Then** its header reads "<n> changes in <m> files" with Reject all and Keep all, and each change is a block titled "<file> · @@ <line>,<count>" with Reject and Keep, its removed lines in `danger` and added lines in `success`; a change is one hunk as 027 records it.
+1. **Given** the chat's bar "<n> files changed +a −r" (027 User Story 2, scenario 6), **When** the user presses "Review diff", or chooses Session › Review Changes, **Then** the Review diff opens as a center tab for that session (selected if already open); the tab is titled "Review · <session title>".
+2. **Given** the Review diff, **When** it renders, **Then** its header reads "<n> changes in <m> files", counting undecided changes, with Reject all and Keep all, and each change is a block titled "<file> · @@ <line>,<count>" with Reject and Keep, its removed lines in `danger` and added lines in `success`; a change is one hunk as 027 records it.
 3. **Given** Keep on a change, **When** the user presses it, **Then** the change leaves the review: its block collapses to "Kept" with Undo, the file is not touched, and the editor no longer marks the hunk.
 4. **Given** Reject on a change, **When** the user presses it, **Then** 027's reject runs for that hunk and the block collapses to "Rejected" with Undo; a hunk that no longer applies stays undecided with 027's message.
 5. **Given** Undo on a kept change, **When** pressed, **Then** the change is undecided again.
@@ -118,6 +124,8 @@ The developer opens one diff of everything the agent changed and decides change 
 - The Changes diff of a folder used by several sessions without worktrees: no comment button; there is no single session to send to.
 - Reject all with some hunks that no longer apply: the others are rejected; the rest stay undecided with the message.
 - A file rejected whole (created by the agent and deleted on Reject): Undo creates it again with the agent's text.
+- The agent writes a file again during the turn after the user decided some of its changes: a change whose lines are the same as before keeps its decision; only new or different changes are undecided.
+- Two turns changed the same lines: both changes are listed; rejecting the older one says it no longer applies, and the newer one can be kept or rejected.
 
 ## Requirements *(mandatory)*
 
@@ -167,7 +175,7 @@ The developer opens one diff of everything the agent changed and decides change 
 
 | Where | Design | Spec | Why |
 |---|---|---|---|
-| Review diff keys (card 4) | Ctrl Y / Ctrl N | Pending the second clarification; recommended ⌘Y / ⌘N on macOS, Ctrl Shift Y / Ctrl Shift N on Linux, as 027's editor bar | Ctrl N is New Session; Ctrl Y is Redo outside macOS |
+| Review diff keys (card 4) | Ctrl Y / Ctrl N | ⌘Y / ⌥⌘N on macOS, Ctrl Shift Y / Ctrl Alt N on Linux, the keys of 027's editor bar | Ctrl N is New Session; Ctrl Y is Redo outside macOS |
 | Discard (card 3) | Discards at once | Asks first with the destructive dialog | The drafts are the user's typed text |
 
 ## Success Criteria *(mandatory)*
@@ -187,3 +195,4 @@ The developer opens one diff of everything the agent changed and decides change 
 - File locations come from the tool calls the agent sends (ACP `locations`, a path and optionally a line); agents that report none are not followed, and Coris does not guess locations from output.
 - "Ends with the turn" means the bar and the moving editor stop when the turn ends; the session's on or off state carries over to the next turn ("remembered per session").
 - Sample files, lines and messages on the board are illustrative.
+- The comment button shows in the unified mode of a diff; comments already written show in both modes.
