@@ -8,9 +8,9 @@
 
 **Input**: User description: "Language server editing: code actions and quick fixes, rename symbol, format document and selection; also completion placeholders, automatic imports and signature help, which `019-lsp` left to a later spec"
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`
+**Design reference**: `corisdev/coris-design` @ `0084a46`
 
-**Screens**: `screens/MenuBar.dc.html` (File › Save without Formatting; Edit › Format Document, Format Selection). No screen shows the quick fix menu, the rename field or the signature popover; see Deviations.
+**Screens**: `screens/CodeEdits.dc.html` (every state of this feature), `screens/SettingsGeneral.dc.html` and `screens/SettingsGeneralWorkspace.dc.html` ("Format on save"), `screens/MenuBar.dc.html` (File › Save without Formatting; Edit › Format Document, Format Selection)
 
 **Depends on**: `019-lsp` (servers per folder, trust, diagnostics, completion). Changing several files with one Undo follows the same rules as `072-replace-in-files`.
 
@@ -154,7 +154,7 @@ While typing a call, the developer sees its parameters, with the current one mar
 - **FR-002**: An answer MUST be dropped when the text it was made for has changed.
 - **FR-003**: A change over several files MUST be made in all of them or in none. Every file MUST be checked before the first is written.
 - **FR-004**: Files MUST be changed and saved as in `072` (its FR-007 and FR-008): written atomically with their format kept, unsaved tabs left unsaved. A quick fix or format that changes only the file it was asked in MUST leave that file unsaved.
-- **FR-005**: A change over several files MUST be undone as a whole from its message or the palette, by the rules of `072` (its FR-013 and FR-014); in each open tab it MUST be one undo step.
+- **FR-005**: A change over several files MUST be undone as a whole from its message or the palette, by the rules of `072` (its FR-013 and FR-014); in each open tab it MUST be one undo step. The palette command is "Undo Last Change in Files".
 - **FR-006**: A change MUST be refused whole if it touches a file outside the workspace folders or under `.git`, or creates, renames or deletes a file. Coris MUST tell servers that it does not support those.
 - **FR-007**: None of these actions MUST start a server, trust a folder, or run anything but the server already running (constitution III).
 
@@ -167,7 +167,7 @@ While typing a call, the developer sees its parameters, with the current one mar
 - **FR-012**: Save without Formatting MUST always save, and be enabled when Save is.
 - **FR-013**: Completion MUST add an item's extra edits and support placeholders as in User Story 4; this replaces "insert as plain text" in `019` FR-025.
 - **FR-014**: Parameter hints MUST work as in User Story 5.
-- **FR-015**: A request that takes over one second MUST show that it is running and can be cancelled; after 10 seconds it MUST end with a message (`019` FR-016).
+- **FR-015**: A request that takes over one second MUST show that it is running in the status bar, with Cancel; after 10 seconds it MUST end with a message (`019` FR-016).
 - **FR-016**: The menu, the rename field, the notes and the popover MUST work by keyboard alone and give names to screen readers.
 
 **Design of the change**
@@ -200,8 +200,7 @@ They act when a file editor has the focus, and are listed in Settings › Keymap
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| Quick fix menu, light bulb, rename field, parameter popover | Not drawn | The existing menu, popover and field styles; codicon `lightbulb` | A screen is to be requested in `../coris-design` |
-| "Format on save" | Not drawn | A row under Auto save in Settings › General | Save without Formatting has no meaning without it |
+| "Quick Fix…" on a PROBLEMS row | On `CodeEdits.dc.html`, not in `Main.dc.html` | On the row under the mouse or selected, when the problem has a fix | `Main` shows the panel at rest |
 
 ## Success Criteria *(mandatory)*
 
