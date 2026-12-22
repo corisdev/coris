@@ -9543,6 +9543,38 @@ pub(crate) mod window_tests {
         assert!(present(cx, o.window, &row(&second)));
     }
 
+    #[gpui_kit::test]
+    fn collapse_all_folds_every_group_to_its_selected_session_and_expand_all_opens_them(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let first = start(cx, &o, "");
+        wait_idle(cx, &o, &first);
+        let second = start(cx, &o, "");
+        wait_idle(cx, &o, &second);
+        let row = |id: &SessionId| format!("session-{}", id.0);
+        assert!(!present(cx, o.window, "sessions-expand"));
+        click(cx, o.window, "sessions-collapse");
+        // Each group folds as with its own header: the selected one stays.
+        assert!(present(cx, o.window, &row(&second)));
+        assert!(!present(cx, o.window, &row(&first)));
+        assert!(!present(cx, o.window, "sessions-collapse"));
+        let shell = o.shell.clone();
+        let saved = cx.update(|cx| {
+            let s = shell.read(cx);
+            let key = s.workspace.key().expect("a folder workspace");
+            s.state
+                .load_layout(&key)
+                .unwrap()
+                .unwrap()
+                .collapsed_sessions
+        });
+        assert!(!saved.is_empty(), "the folds are saved with the layout");
+        click(cx, o.window, "sessions-expand");
+        assert!(present(cx, o.window, &row(&first)));
+        assert!(present(cx, o.window, &row(&second)));
+    }
+
     /// `027` US8: Mark as done moves a session to the folded Done group,
     /// the flag survives a restart, and a new message brings it back.
     #[gpui_kit::test]

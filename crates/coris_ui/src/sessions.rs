@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use crate::Shell;
 use crate::agent_sessions::elapsed;
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip, dot, heading, icon};
 use gpui_kit::assets::IconName;
@@ -130,6 +131,8 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         (d.folder_root().cloned(), d.row_detail())
     });
     let draft_shown = shell.draft_shown(cx);
+    let keys: Vec<String> = (0..groups.len()).map(|i| group_key(&roots, i)).collect();
+    let fold_all = fold_all_button(shell, keys, cx);
     let mut rows: Vec<AnyElement> = Vec::new();
     for (index, (name, sessions)) in groups.iter().enumerate() {
         let key = group_key(&roots, index);
@@ -264,6 +267,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 .child(heading("SESSIONS"))
                 .children(header_counts(shell, cx))
                 .child(div().flex_1())
+                .child(fold_all)
                 .child(crate::history::button(shell, cx))
                 .child(
                     div()
@@ -292,6 +296,41 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             cx,
         ))
         .test_support()
+}
+
+/// Collapse All while any folder group is open, else Expand All. A
+/// collapsed group still shows its selected and waiting sessions.
+fn fold_all_button(shell: &Shell, keys: Vec<String>, cx: &mut Context<Shell>) -> AnyElement {
+    let any_open = keys.iter().any(|k| !shell.collapsed_sessions.contains(k));
+    let (id, label, glyph) = if any_open {
+        ("sessions-collapse", "Collapse All", Codicon::CollapseAll)
+    } else {
+        ("sessions-expand", "Expand All", Codicon::ExpandAll)
+    };
+    div()
+        .id(id)
+        .size(size(theme::SESSIONS_ICON_BUTTON))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .cursor_pointer()
+        .hover(|b| b.bg(color(theme::ELEVATED)))
+        .child(codicon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED))
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            for key in &keys {
+                if any_open {
+                    this.collapsed_sessions.insert(key.clone());
+                } else {
+                    this.collapsed_sessions.remove(key);
+                }
+            }
+            this.save_layout(cx);
+            cx.notify();
+        }))
+        .test_support()
+        .into_any_element()
 }
 
 /// After "SESSIONS": the running count and the "N needs you" pill, each
