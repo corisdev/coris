@@ -226,6 +226,10 @@ const COMMANDS: &[PaletteCommand] = &[
 const INSTALL_COMMAND: &str = "app.install_command";
 const UNINSTALL_COMMAND: &str = "app.uninstall_command";
 
+fn is_link_command(key: &ItemKey) -> bool {
+    matches!(key, ItemKey::Command(id) if id == INSTALL_COMMAND || id == UNINSTALL_COMMAND)
+}
+
 /// Add server's step 1 (`051` US3.2): the type, its description and icon.
 const ADD_KINDS: &[(AddKind, &str, &str, IconName)] = &[
     (
@@ -507,6 +511,8 @@ pub struct Palette {
     placeholder_for: Option<Mode>,
     sessions: Arc<Vec<Candidate>>,
     commands: Arc<Vec<Candidate>>,
+    /// Those of the `coris` command, each listed when it applies (`058`).
+    link_commands: Vec<Candidate>,
     symbols: Arc<Vec<Candidate>>,
     symbols_off: Option<String>,
     /// Rows of sessions, commands and symbols; file rows are made from
@@ -599,7 +605,18 @@ impl Palette {
             )
         };
         let sessions = split(sources.sessions);
-        let commands = split(sources.commands);
+        let (link_commands, commands): (Vec<_>, Vec<_>) = sources
+            .commands
+            .into_iter()
+            .partition(|(c, _)| is_link_command(&c.key));
+        let link_commands = split(link_commands).to_vec();
+        let commands = split(commands);
+        cx.observe_global::<crate::command_link::CommandLink>(|this, cx| {
+            if this.sync_link_commands(cx) {
+                this.refresh(cx);
+            }
+        })
+        .detach();
         let symbols = split(sources.symbols);
         let mut palette = Self {
             query,
@@ -613,6 +630,7 @@ impl Palette {
             placeholder_for: None,
             sessions,
             commands,
+            link_commands,
             symbols,
             symbols_off: sources.symbols_off,
             rows,
@@ -630,9 +648,31 @@ impl Palette {
             cancel: Arc::new(AtomicBool::new(false)),
             _subscription: subscription,
         };
+        palette.sync_link_commands(cx);
         palette.sync_placeholder(window, cx);
         palette.refresh(cx);
         palette
+    }
+
+    /// Lists Install or Uninstall by the state of the link; whether the list
+    /// changed.
+    fn sync_link_commands(&mut self, cx: &App) -> bool {
+        let applies = |c: &&Candidate| {
+            if c.key == ItemKey::Command(INSTALL_COMMAND.into()) {
+                !crate::command_link::is_installed(cx)
+            } else {
+                crate::command_link::can_uninstall(cx)
+            }
+        };
+        let wanted: Vec<_> = self.link_commands.iter().filter(applies).cloned().collect();
+        let listed = self.commands.iter().filter(|c| is_link_command(&c.key));
+        if listed.map(|c| &c.key).eq(wanted.iter().map(|c| &c.key)) {
+            return false;
+        }
+        let commands = Arc::make_mut(&mut self.commands);
+        commands.retain(|c| !is_link_command(&c.key));
+        commands.extend(wanted);
+        true
     }
 
     fn text(&self, cx: &App) -> String {
@@ -2148,11 +2188,6 @@ impl Shell {
             .collect();
         let mut commands: Vec<(Candidate, Row)> = COMMANDS
             .iter()
-            .filter(|c| match c.id {
-                INSTALL_COMMAND => !crate::command_link::is_installed(cx),
-                UNINSTALL_COMMAND => crate::command_link::can_uninstall(cx),
-                _ => true,
-            })
             .map(|c| {
                 (
                     Candidate {
@@ -2278,6 +2313,7 @@ impl Shell {
     }
 
     fn open_palette(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        crate::command_link::refresh(cx);
         let restore = window.focused(cx).or_else(|| Some(self.focus.clone()));
         let sources = self.palette_sources(window, cx);
         let palette = cx.new(|cx| Palette::new(initial, sources, restore, window, cx));
@@ -3416,8 +3452,7 @@ pub(crate) mod tests {
     fn command_rows() -> Vec<String> {
         COMMANDS
             .iter()
-            // Only while the command is installed (`058`).
-            .filter(|c| c.id != UNINSTALL_COMMAND)
+            .filter(|c| c.id != INSTALL_COMMAND && c.id != UNINSTALL_COMMAND)
             .map(PaletteCommand::title)
             .chain(
                 coris_workspace::menu::palette_entries()
@@ -3428,6 +3463,8 @@ pub(crate) mod tests {
                 ["turn on", "turn off", "restart"]
                     .map(|verb| format!("Language servers: {verb} for proj")),
             )
+            // The one that applies comes last (`058`).
+            .chain(["Shell Command: Install 'coris' command in PATH".to_owned()])
             .collect()
     }
 

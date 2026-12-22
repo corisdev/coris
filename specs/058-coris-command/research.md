@@ -252,3 +252,28 @@ nothing here was run on macOS, so what depends on it is listed in R14.
    system's own dialog for another account.
 4. On Debian (not a Mac): that `/etc/profile` replaces `PATH` (R10). Ubuntu
    24.04 was tested and keeps it.
+
+## R15. What was run, and what was not
+
+Run on 2026-12-22 on Ubuntu 24.04, X11 (Xvfb with openbox), with an optimised
+build outside its source tree:
+
+| Quickstart | Result |
+|---|---|
+| 5, open | As specified: cold start, open folder, other folder, `nowhere` |
+| 6, SC-003 | 100 of 100: one Coris, both folders open |
+| 7, install on Linux | Install, not in `PATH`, another copy, copy gone, a plain file in the place |
+| 9, options | `-n -r -a -d -w -v -h`, two folders, a file at a line, wrong usage |
+| 10, git | `git commit`, `git rebase -i`, Ctrl C (130), Coris killed (1, "Coris closed unexpectedly") |
+| 11, own terminal | A file and `-a` act on the terminal's window, with nothing installed |
+| 12, SC-002 on X11 | 100 of 100 within 1 s, 0.04 s at most, run from a script with another Coris window in front |
+
+Not run, and open until someone does:
+
+- Everything on macOS: R14 1 to 3 (T018), the Install dialog and password, the
+  disk image, SC-002 and SC-004 there.
+- Wayland: whether the window comes forward or is only marked.
+- Step 8, after the install script and after an update: needs a release tarball
+  and containers. The states are covered by tests of `link`.
+- Step 11 with a real agent, or with another copy on `PATH`: window tests only.
+- R14 4, Debian.
