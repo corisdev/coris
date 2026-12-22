@@ -24,6 +24,7 @@ pub use fetch::{
 pub use install::{
     AnnounceReason, InstallKind, InstallProbe, Os, PACKAGE_MARKER, classify, is_source_build,
 };
+pub(crate) use install::{bundle_of, linux_app_of};
 pub use offer::{AssetRef, CheckContext, DISMISS_MS, Offer, UpdateRecord, UpdateState};
 pub use verify::{PUBLIC_KEY, Verified, VerifyError, sha256_file, verify};
 
