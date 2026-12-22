@@ -32,6 +32,7 @@ pub const USER_ONLY: &[&str] = &[
     "agents",
     "notifications",
     "updates",
+    "chat.installed_claude_code",
     "lsp.auto_download",
     "lsp.folders",
 ];
@@ -102,12 +103,16 @@ impl From<f64> for FontSize {
 pub struct ChatSettings {
     /// Messages; the composer's text is one pixel larger.
     pub font_size: FontSize,
+    /// The built-in Claude Code chats with the `claude` on the login `PATH`
+    /// instead of the one its adapter brings (`062`). User only.
+    pub installed_claude_code: bool,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
         Self {
             font_size: FontSize::new(14),
+            installed_claude_code: false,
         }
     }
 }

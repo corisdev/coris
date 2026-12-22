@@ -8,6 +8,7 @@ use std::path::Path;
 
 use coris_agent::adapters::{AdapterInfo, AdapterSource};
 use coris_agent::{AgentEntry, redact};
+use coris_settings::Scope;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -381,7 +382,7 @@ impl Shell {
         }
         if crate::windows::Windows::agents(cx)
             .iter()
-            .any(|a| a.read(cx).runs_older_adapter(id))
+            .any(|a| a.read(cx).is_outdated(id))
         {
             parts.push("Used from the next session".to_owned());
         }
@@ -439,6 +440,7 @@ impl Shell {
                         .children(update)
                         .children(pinned),
                 )
+                .children((id == "claude-code").then(|| self.installed_claude_line(cx)))
                 .children(error.map(|error| {
                     div()
                         .id(ElementId::Name(format!("adapter-{id}-error").into()))
@@ -450,6 +452,68 @@ impl Shell {
                 }))
                 .into_any_element(),
         )
+    }
+}
+
+impl Shell {
+    /// The switch of `chat.installed_claude_code` and what it does (`062`).
+    fn installed_claude_line(&self, cx: &mut Context<Self>) -> Div {
+        let on = self
+            .settings
+            .resolve_at(Scope::User)
+            .chat
+            .installed_claude_code;
+        let text = match (on, self.agents.read(cx).installed_claude("claude-code")) {
+            (false, _) => "Off: chat uses the one that comes with the adapter".to_owned(),
+            (true, Some(path)) => path.to_owned(),
+            (true, None) => "claude not found on your search path; using the one that comes \
+                             with the adapter"
+                .to_owned(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_8))
+            .child(
+                crate::lsp_settings_view::switch(on)
+                    .id("installed-claude")
+                    .aria_label(if on { "On" } else { "Off" })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_installed_claude(!on, window, cx)
+                    }))
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .text_color(color(theme::FOREGROUND))
+                    .child("Use the Claude Code installed on this computer"),
+            )
+            .child(
+                div()
+                    .id("installed-claude-text")
+                    .aria_label(text.clone())
+                    .child(text)
+                    .test_support(),
+            )
+    }
+
+    fn set_installed_claude(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let key = "chat.installed_claude_code";
+        let result = self.settings.write(Scope::User, key, on.into());
+        self.after_general_write(result, window, cx);
+    }
+
+    /// "Use the adapter's Claude Code" on a session that failed: the option
+    /// goes off and the session starts again (`062` US2).
+    pub(crate) fn use_adapters_claude(
+        &mut self,
+        session: &coris_agent::SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_installed_claude(false, window, cx);
+        self.session_menu_action(session, crate::sessions::MenuAction::Reconnect, window, cx);
     }
 }
 
