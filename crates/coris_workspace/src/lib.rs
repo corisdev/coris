@@ -9,6 +9,7 @@
 //! Opening a workspace reads files and nothing else; nothing from a folder
 //! is run.
 
+pub mod command;
 mod file;
 pub mod groups;
 pub mod local_history;
