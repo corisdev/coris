@@ -8,9 +8,9 @@
 
 **Input**: User description: "Peek Definition and References without leaving the diff under review; Call Hierarchy, to know what an agent's change affects; and 'ask the agent to fix' in the Quick Fix menu"
 
-**Design reference**: `corisdev/coris-design` @ `0084a46`
+**Design reference**: `corisdev/coris-design` @ `4de9ee5`
 
-**Screens**: `screens/CodeEdits.dc.html` (the Quick Fix menu), `screens/Search.dc.html` (the result list, reused for callers), `screens/MenuBar.dc.html` (Go menu). No screen shows the peek panel; to be requested in `../coris-design` before the plan.
+**Screens**: `screens/PeekCalls.dc.html` (this feature), `screens/MenuBar.dc.html` (Go menu), `screens/CodeEdits.dc.html` (the Quick Fix menu), `screens/Search.dc.html` (the result list, reused for callers)
 
 **Depends on**: `019-lsp` (definitions, references, the Search tab list, places visited), `021-source-control-review` and `030-agent-review` (diffs). User Story 4 depends on `075-lsp-code-edits` (the Quick Fix menu).
 
@@ -130,7 +130,7 @@ The server offers no good fix. In the same menu the developer picks "Ask the age
 
 **Peek**
 
-- **FR-001**: Peek Definition and Peek References MUST work as in User Stories 1 and 2, in files and in diffs whose new side is the file as it is now. In any other diff they MUST be disabled with the reason.
+- **FR-001**: Peek Definition and Peek References MUST work as in User Stories 1 and 2, in files and in diffs whose new side is the file as it is now. In any other diff, and on removed lines, they MUST be disabled with "Only the file as it is now can be looked up".
 - **FR-002**: Opening and closing the panel MUST NOT change the text, the undo history, line numbers, the matching of lines in a split diff, or the places visited.
 - **FR-003**: The panel's code MUST be read only, with the highlighting of the editor, and MUST show unsaved edits of an open file.
 - **FR-004**: The panel MUST work by keyboard alone, take the focus when it opens, and be named to screen readers with the symbol, file and line.
@@ -172,10 +172,7 @@ They act when a file or a diff has the focus, and are listed in Settings › Key
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| Peek panel | Not drawn | Below the line, `primary` line above and below | To be drawn before the plan |
-| Callers | Not drawn | The result rows of `Search.dc.html` | As references are |
-| Quick Fix menu's last group | "MORE ACTIONS" | A group "AGENT" after it | This entry leaves the server's own fixes together |
-| Go menu | Without these three | Three more items | A command needs a place to be found |
+| Quick Fix menu in `CodeEdits.dc.html` | Ends with "MORE ACTIONS" | A group "AGENT" after it, as in `PeekCalls.dc.html` | This entry leaves the server's own fixes together |
 
 ## Success Criteria *(mandatory)*
 

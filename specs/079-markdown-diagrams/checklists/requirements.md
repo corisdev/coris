@@ -34,4 +34,4 @@
 - Crate names and the quality gates (SC-001) appear on purpose: the repository's spec convention requires naming where core logic lives.
 - The choices under Clarifications were made by the author of the spec, not by the user; review them before `/speckit-plan`.
 - Mermaid is named because it is the format agents and users write. `merman` stands under Assumptions only, as something for the plan to check.
-- Diagrams have no design yet; draw them before `/speckit-plan`.
+- The screens are drawn: `screens/Diagrams.dc.html` of `../coris-design`, commit `4de9ee5`.
