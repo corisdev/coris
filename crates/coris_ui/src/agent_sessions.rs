@@ -4290,7 +4290,8 @@ impl crate::Shell {
     }
 
     /// The label of the Terminal bar's button that opens the selected chat
-    /// session's CLI, while it has no CLI tab.
+    /// session's CLI, while it has no CLI tab: the Terminal tab itself only
+    /// shows terminals.
     pub(crate) fn session_cli_reopen(&self, cx: &gpui_kit::App) -> Option<gpui_kit::SharedString> {
         let info = &self.agents.read(cx).selected()?.info;
         if info.run_mode != RunMode::Chat || info.read_only {
@@ -4301,7 +4302,7 @@ impl crate::Shell {
             .tabs
             .iter()
             .any(|t| t.bound && t.session.as_ref() == Some(&info.id));
-        (!open).then(|| format!("Open {} CLI again", info.agent_name).into())
+        (!open).then(|| format!("Open {} CLI", info.agent_name).into())
     }
 
     /// The agent's CLI in a terminal tab, in the session's directory; the
@@ -7252,7 +7253,15 @@ pub(crate) mod window_tests {
         let id = start(cx, &o, "task");
         wait_idle(cx, &o, &id);
 
+        // Selecting the tab only shows a terminal (user feedback).
         click(cx, o.window, "center-tab-Terminal");
+        assert!(
+            cx.update(|cx| o.shell.read(cx).terminals.tabs.iter().all(|t| !t.bound)),
+            "the tab does not open the CLI"
+        );
+        assert!(!in_terminal(cx, &o, &id));
+        assert_eq!(label(cx, o.window, "terminal-reopen"), "Open Fake CLI");
+        click(cx, o.window, "terminal-reopen");
         let (bound, session) = cx.update(|cx| {
             let tab = &o.shell.read(cx).terminals.tabs[0];
             (tab.bound, tab.session.clone())
@@ -7274,6 +7283,12 @@ pub(crate) mod window_tests {
         click(cx, o.window, "center-tab-Chat");
         assert_eq!(label(cx, o.window, "composer-hint"), CONTINUING_IN_TERMINAL);
         assert!(present(cx, o.window, "composer-show-terminal"));
+        click(cx, o.window, "composer-show-terminal");
+        let (center, active) = cx.update(|cx| {
+            let s = o.shell.read(cx);
+            (s.center, s.terminals.active_tab().map(|t| t.bound))
+        });
+        assert_eq!((center, active), (crate::CenterTab::Terminal, Some(true)));
 
         // The CLI ends: the chat adds the turns made there.
         let tab = cx.update(|cx| o.shell.read(cx).terminals.tabs[0].id);
@@ -7292,15 +7307,16 @@ pub(crate) mod window_tests {
         let o = open_resumable(cx, Script::new().supports_load(true, vec![]));
         let id = start(cx, &o, "");
         wait_idle(cx, &o, &id);
-        click(cx, o.window, "center-tab-Terminal");
+        cx.update(|cx| {
+            o.shell
+                .update(cx, |s, cx| s.select_center(crate::CenterTab::Terminal, cx))
+        });
+        click(cx, o.window, "terminal-reopen");
         let tab = cx.update(|cx| o.shell.read(cx).terminals.tabs[0].id);
         cx.update(|cx| o.shell.update(cx, |s, cx| s.remove_terminal(tab, cx)));
         cx.run_until_parked();
         assert!(cx.update(|cx| o.shell.read(cx).terminals.tabs.is_empty()));
-        assert_eq!(
-            label(cx, o.window, "terminal-reopen"),
-            "Open Fake CLI again"
-        );
+        assert_eq!(label(cx, o.window, "terminal-reopen"), "Open Fake CLI");
         click(cx, o.window, "terminal-reopen");
         assert_eq!(cx.update(|cx| o.shell.read(cx).terminals.tabs.len()), 1);
     }
@@ -7311,6 +7327,7 @@ pub(crate) mod window_tests {
         let id = start(cx, &o, "");
         wait_idle(cx, &o, &id);
         click(cx, o.window, "center-tab-Terminal");
+        click(cx, o.window, "terminal-reopen");
         let bound = cx.update(|cx| o.shell.read(cx).terminals.tabs[0].bound);
         assert!(bound);
         assert_eq!(

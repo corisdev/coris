@@ -1216,7 +1216,7 @@ pub fn render(
                                     .cursor_pointer()
                                     .child("Show Terminal")
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.show_terminal(window, cx)
+                                        this.show_session_cli(window, cx)
                                     }))
                                     .test_support(),
                             )

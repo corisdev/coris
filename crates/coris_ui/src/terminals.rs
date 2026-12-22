@@ -177,13 +177,19 @@ fn add_command_environment(command: &mut SpawnCommand, window: &Window) {
 impl Shell {
     pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.select_center(CenterTab::Terminal, cx);
-        if self.open_session_cli(window, cx) {
-            return;
-        }
         if self.terminals.tabs.is_empty() && !self.terminals.started_once {
             self.new_terminal(window, cx);
         } else if let Some(tab) = self.terminals.active_tab() {
             TerminalPane::focus_pane(&tab.pane.clone(), window, cx);
+        }
+    }
+
+    /// The Terminal tab on the selected chat session's CLI, opened when it
+    /// has none; only when asked, never by selecting the tab (`012` US1).
+    pub(crate) fn show_session_cli(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_center(CenterTab::Terminal, cx);
+        if !self.open_session_cli(window, cx) {
+            self.show_terminal(window, cx);
         }
     }
 
@@ -443,7 +449,7 @@ impl Shell {
 }
 
 /// The Terminal tab: the bar, then the active terminal or the empty state.
-/// `reopen` labels the button that opens the selected session's CLI again.
+/// `reopen` labels the button that opens the selected session's CLI.
 pub fn render(
     list: &TerminalList,
     reopen: Option<SharedString>,
@@ -530,7 +536,9 @@ pub fn render(
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child(label)
                 .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.show_terminal(window, cx)),
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.show_session_cli(window, cx)
+                    }),
                 )
                 .test_support()
         }))
