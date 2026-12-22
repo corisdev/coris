@@ -8,7 +8,7 @@
 
 **Input**: User description: "Render diagrams: draw Mermaid diagrams in agent messages, in plans and in the Markdown preview, which `050-media-preview` left out"
 
-**Design reference**: `corisdev/coris-design` @ `4de9ee5`
+**Design reference**: `corisdev/coris-design` @ `2392c37`
 
 **Screens**: `screens/Diagrams.dc.html` (this feature), `screens/PlanReview.dc.html` (the plan in the chat and in its tab)
 
@@ -147,7 +147,7 @@ The agent made a mistake in the diagram. The developer still sees what it wrote.
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| Kinds of diagram | Flowchart, sequence and class drawn | Also state, entity relationship and Gantt (FR-002) | They take the same colours, lines and fonts |
+| Kinds of diagram | Flowchart, sequence and class, as samples | Also state, entity relationship and Gantt (FR-002) | Not drawn on purpose: the drawing library lays out every kind, in the colours of FR-009 |
 
 ## Success Criteria *(mandatory)*
 

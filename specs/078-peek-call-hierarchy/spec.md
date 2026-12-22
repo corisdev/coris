@@ -8,7 +8,7 @@
 
 **Input**: User description: "Peek Definition and References without leaving the diff under review; Call Hierarchy, to know what an agent's change affects; and 'ask the agent to fix' in the Quick Fix menu"
 
-**Design reference**: `corisdev/coris-design` @ `4de9ee5`
+**Design reference**: `corisdev/coris-design` @ `2392c37`
 
 **Screens**: `screens/PeekCalls.dc.html` (this feature), `screens/MenuBar.dc.html` (Go menu), `screens/CodeEdits.dc.html` (the Quick Fix menu), `screens/Search.dc.html` (the result list, reused for callers)
 
