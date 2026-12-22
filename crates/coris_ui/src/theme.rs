@@ -465,6 +465,9 @@ pub fn size(token: f32) -> Pixels {
 pub const BANNER_HEIGHT: f32 = 34.;
 pub const BANNER_WARNING: u32 = WARNING_TINT;
 pub const BANNER_INFO: u32 = PRIMARY_TINT;
+/// The bar of a tab a command waits for (`058`).
+pub const WAITING_BAR: u32 = 0x2c3440;
+pub const WAITING_BAR_HEIGHT: f32 = 30.;
 pub const BANNER_ICON: f32 = 16.;
 /// The outline of a panel banner.
 pub const BANNER_WARNING_BORDER: u32 = 0x6b5f3c;

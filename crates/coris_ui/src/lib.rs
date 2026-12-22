@@ -16,6 +16,8 @@ mod banner;
 mod blame_view;
 mod branch_picker;
 mod chat;
+mod command_link;
+mod commanding;
 mod composer;
 mod context_panel;
 mod dialog;
@@ -94,15 +96,16 @@ use std::sync::Arc;
 
 use coris_project::{FsEvent, Watcher};
 use coris_settings::SettingsStore;
+use coris_workspace::command::Start;
 use coris_workspace::{StateStore, WindowMode, WindowPlacement, Workspace};
 use futures::StreamExt as _;
 
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, DisplayId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, TaskExt as _,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, DisplayId, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point,
 };
 
 use crate::diff_view::{DiffId, Diffs};
@@ -171,10 +174,20 @@ pub(crate) fn init_shell_keys(cx: &mut App) {
     ]);
 }
 
-/// Starts the application and blocks until it quits. `path` is a folder or a
-/// workspace file to open. `after_update`: started by the update helper,
-/// which reopens the last session's windows (`045` FR-007).
-pub fn run(path: Option<PathBuf>, after_update: bool) {
+/// What the application starts with.
+pub struct Launch {
+    /// A folder or a workspace file to open.
+    pub path: Option<PathBuf>,
+    /// After an update the last session's windows come back (`045` FR-007).
+    pub start: Start,
+    /// What the `coris` command reaches this process through (`058`).
+    #[cfg(unix)]
+    pub owner: Option<coris_workspace::command::channel::Owner>,
+}
+
+/// Starts the application and blocks until it quits.
+pub fn run(launch: Launch) {
+    let after_update = launch.start == Start::AfterUpdate;
     let app = gpui_kit::application().with_assets(assets::Assets);
     app.on_reopen(windows::reopen);
     app.run(move |cx| {
@@ -193,6 +206,7 @@ pub fn run(path: Option<PathBuf>, after_update: bool) {
         palette::init(cx);
         init_shell_keys(cx);
         menus::init(cx);
+        commanding::init(cx);
         keymap_view::init(cx);
         merge_view::init(cx);
         cx.set_global(windows::AppState::open());
@@ -204,15 +218,27 @@ pub fn run(path: Option<PathBuf>, after_update: bool) {
             !coris_workspace::updates::is_source_build(&exe, cfg!(debug_assertions)),
             cx,
         );
-        let boots = Boot::open_all(path, after_update, cx.global::<windows::AppState>());
-        let focused = boots.iter().position(|(_, focused)| *focused);
-        for (boot, _) in boots {
-            open_main_window(boot, cx);
-        }
-        // The window focused at quit comes to the front (`036` FR-008).
-        if let Some(index) = focused {
-            cx.defer(move |cx| windows::Windows::activate_nth(index, cx));
-        }
+        let opening = if launch.start == Start::ForCommand {
+            commanding::wait_for_the_first(cx);
+            Vec::new()
+        } else {
+            open_start_windows(launch.path, after_update, cx)
+        };
+        cx.spawn(async move |cx| {
+            for window in opening {
+                let _ = window.await;
+            }
+            cx.update(command_link::start);
+            // Commands choose among the windows, so these come first.
+            #[cfg(unix)]
+            if let Some(owner) = launch.owner {
+                let requests = cx.update(commanding::sender);
+                owner.serve(Default::default(), move |incoming| {
+                    let _ = requests.unbounded_send(incoming.into());
+                });
+            }
+        })
+        .detach();
         // An update kept from the last run is verified again (`045`).
         cx.defer(move |cx| {
             let settings = update_model::user_update_settings(cx).unwrap_or_default();
@@ -228,6 +254,25 @@ pub fn run(path: Option<PathBuf>, after_update: bool) {
             }
         });
     });
+}
+
+/// The windows of an ordinary start (`Boot::open_all`).
+fn open_start_windows(
+    path: Option<PathBuf>,
+    after_update: bool,
+    cx: &mut App,
+) -> Vec<OpeningWindow> {
+    let boots = Boot::open_all(path, after_update, cx.global::<windows::AppState>());
+    let focused = boots.iter().position(|(_, focused)| *focused);
+    let opening = boots
+        .into_iter()
+        .map(|(boot, _)| open_main_window(boot, cx))
+        .collect();
+    // The window focused at quit comes to the front (`036` FR-008).
+    if let Some(index) = focused {
+        cx.defer(move |cx| windows::Windows::activate_nth(index, cx));
+    }
+    opening
 }
 
 /// Points the component library's theme at the design tokens, so the parts
@@ -352,7 +397,8 @@ fn new_window_bounds(boot: &Boot, cx: &mut App) -> (WindowBounds, Option<Display
     (WindowBounds::Windowed(centred), None)
 }
 
-pub(crate) fn open_main_window(boot: Boot, cx: &mut App) {
+/// A window over `boot`; it is there once the task is done.
+pub(crate) fn open_main_window(boot: Boot, cx: &mut App) -> OpeningWindow {
     let (bounds, display_id) = new_window_bounds(&boot, cx);
     let options = WindowOptions {
         window_bounds: Some(bounds),
@@ -377,8 +423,9 @@ pub(crate) fn open_main_window(boot: Boot, cx: &mut App) {
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| Shell::new(boot, window, cx))
     })
-    .detach_and_log_err(cx);
 }
+
+pub(crate) type OpeningWindow = Task<gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)>>;
 
 /// Root view of a workspace window.
 pub struct Shell {
@@ -526,7 +573,7 @@ impl Shell {
         let agents = cx.new(|_| {
             agent_sessions::AgentSessions::new(
                 boot.settings.agents(),
-                Self::initial_agent_env(),
+                Self::initial_agent_env(window),
                 boot.agents_dir.clone(),
             )
         });
@@ -574,7 +621,11 @@ impl Shell {
         )
         .detach();
         let diffs = cx.new(|_| Diffs::new());
-        cx.observe(&diffs, |_, _, cx| cx.notify()).detach();
+        cx.observe(&diffs, |this, _, cx| {
+            commanding::tabs_changed(this, cx);
+            cx.notify()
+        })
+        .detach();
         if let Some(updates) = update_model::UpdateModel::global(cx) {
             cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         }
@@ -599,6 +650,7 @@ impl Shell {
                     this.blame_prune(cx);
                     this.groups_follow(cx);
                     this.save_layout(cx);
+                    commanding::tabs_changed(this, cx);
                     cx.notify();
                 }
                 EditorsEvent::Edited(id) => {
@@ -619,9 +671,11 @@ impl Shell {
         cx.observe(&editors, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                windows::Windows::activated(window.window_handle(), cx);
                 // Trust given in another window, or a worktree made outside,
                 // while this one was behind.
                 this.refresh_trust(window, cx);
+                command_link::refresh(cx);
                 // The menus are this window's now (`036` FR-010).
                 this.sync_menus(window, cx);
                 // Changes made outside while the window was in the background.
@@ -976,6 +1030,9 @@ impl Shell {
             // Leaving a file: its place keeps the line the caret was on.
             self.nav_sync(cx);
             self.previous = self.center;
+        }
+        if tab == CenterTab::Settings {
+            command_link::refresh(cx);
         }
         self.center = tab;
         self.recent.retain(|t| *t != tab);
@@ -1518,6 +1575,7 @@ pub(crate) mod tests {
             palette::init(cx);
             init_shell_keys(cx);
             menus::init(cx);
+            commanding::init(cx);
             keymap_view::init(cx);
             merge_view::init(cx);
         });

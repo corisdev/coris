@@ -45,23 +45,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // What a folder opened alone has now goes with the window too, should
-        // this make it an Untitled workspace.
-        let old = self.workspace.key();
-        if self.workspace.file.is_none() {
-            self.save_layout(cx);
-            self.flush_sessions(cx);
-        }
-        match self.workspace.add_folder(folder.clone()) {
-            Ok(id) => {
-                if let Some(project) = self.workspace.projects.iter().find(|p| p.id == id)
-                    && project.available
-                {
-                    self.settings.add_project(&project.root);
-                }
-                self.keep_folders(old, window, cx);
-                self.sync_files(window, cx);
-            }
+        match self.try_add_folder(folder, window, cx) {
+            Ok(()) => {}
             Err(WorkspaceError::DuplicateFolder(path)) => {
                 let name = path.file_name().map_or_else(
                     || path.display().to_string(),
@@ -75,6 +60,31 @@ impl Shell {
             }
             Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
         }
+    }
+
+    /// Adds `folder` to the workspace.
+    pub(crate) fn try_add_folder(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WorkspaceError> {
+        // What a folder opened alone has now goes with the window too, should
+        // this make it an Untitled workspace.
+        let old = self.workspace.key();
+        if self.workspace.file.is_none() {
+            self.save_layout(cx);
+            self.flush_sessions(cx);
+        }
+        let id = self.workspace.add_folder(folder)?;
+        if let Some(project) = self.workspace.projects.iter().find(|p| p.id == id)
+            && project.available
+        {
+            self.settings.add_project(&project.root);
+        }
+        self.keep_folders(old, window, cx);
+        self.sync_files(window, cx);
+        Ok(())
     }
 
     /// Writes a change of the folders to the workspace's file; several
@@ -585,11 +595,23 @@ impl Shell {
                 return;
             }
         }
+        self.replace_workspace(opened, Rc::new(|_, _, _| {}), window, cx);
+    }
+
+    /// Opens `opened` in place of the current workspace after the questions
+    /// about unsaved files and running sessions, then runs `then`.
+    pub(crate) fn replace_workspace(
+        &mut self,
+        opened: Result<Workspace, String>,
+        then: Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let docs = self.editors.read(cx).docs().iter().map(|d| d.id).collect();
         self.resolve_unsaved(
             docs,
             Rc::new(move |this, window, cx| match opened.clone() {
-                Ok(workspace) => this.confirm_agents_then_open(workspace, window, cx),
+                Ok(workspace) => this.confirm_agents_then_open(workspace, then.clone(), window, cx),
                 Err(message) => crate::toast::show(crate::toast::Toast::error(message), window, cx),
             }),
             window,
@@ -602,6 +624,7 @@ impl Shell {
     fn confirm_agents_then_open(
         &mut self,
         workspace: Workspace,
+        then: Done,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -609,6 +632,7 @@ impl Shell {
         let name = workspace.name();
         let open: Done = Rc::new(move |this, window, cx| {
             this.open_workspace(workspace.clone(), window, cx);
+            then(this, window, cx);
         });
         if live == 0 {
             self.resolve_untitled(open, window, cx);

@@ -59,6 +59,8 @@ pub struct Toast {
     kind: Kind,
     text: SharedString,
     detail: Option<SharedString>,
+    /// The texts take the lines they need.
+    wrap: bool,
     icon: IconName,
     /// The icon's color.
     tint: u32,
@@ -81,6 +83,7 @@ impl Toast {
             kind,
             text: text.into(),
             detail: None,
+            wrap: false,
             icon,
             tint,
             action: None,
@@ -105,6 +108,11 @@ impl Toast {
         Self::new(Kind::Event, IconName::Info, theme::PRIMARY, text)
     }
 
+    /// Something the user should put right.
+    pub fn warning(text: impl Into<SharedString>) -> Self {
+        Self::new(Kind::Event, IconName::TriangleAlert, theme::WARNING, text)
+    }
+
     /// What failed; `detail` says why or where.
     pub fn error(text: impl Into<SharedString>) -> Self {
         Self::new(Kind::Error, IconName::CircleX, theme::DANGER, text)
@@ -113,6 +121,12 @@ impl Toast {
     /// A second line.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Shows long texts whole instead of cutting them.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
         self
     }
 
@@ -372,13 +386,13 @@ impl Toasts {
                     .min_w_0()
                     .child(
                         div()
-                            .truncate()
+                            .when(!toast.wrap, |el| el.truncate())
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .child(toast.text.clone()),
                     )
                     .children(toast.detail.clone().map(|detail| {
                         div()
-                            .truncate()
+                            .when(!toast.wrap, |el| el.truncate())
                             .text_size(size(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(detail)

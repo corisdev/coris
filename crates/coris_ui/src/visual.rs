@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission>|toasts|banners|timeline[=file]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -999,6 +999,21 @@ fn sample_dialog(name: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::A
                 dont_ask: true,
                 on_confirm: std::rc::Rc::new(|_, _, _| {}),
             },
+            window,
+            cx,
+        ),
+        // The two of `CommandLine.dc.html` (`058`).
+        "install-command" => dialog::install_command(
+            "/usr/local/bin/coris".into(),
+            std::rc::Rc::new(|_, _, _| {}),
+            window,
+            cx,
+        ),
+        "replace-command" => dialog::replace_command(
+            "/usr/local/bin/coris".into(),
+            "~/Downloads/Coris.app".into(),
+            "/Applications/Coris.app".into(),
+            std::rc::Rc::new(|_, _, _| {}),
             window,
             cx,
         ),
