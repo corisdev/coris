@@ -312,9 +312,22 @@ To see all tasks and more detail, run gradle tasks --all
 
         use super::super::*;
 
+        /// The script is written by a child process: a file this process has
+        /// open for writing is inherited by whatever another test starts at
+        /// that moment, and Linux refuses to run it (`ETXTBSY`).
         fn stub(dir: &Path, name: &str, script: &str) -> PathBuf {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let written = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\"",
+                    "sh",
+                    script,
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(written.success());
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         }
