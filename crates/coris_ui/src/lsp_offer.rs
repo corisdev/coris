@@ -941,7 +941,10 @@ mod tests {
         wait(cx, "removed from the card", |cx| {
             !present(cx, o.window, "lsp-installed-taplo-row")
         });
-        assert_eq!(taplo(cx, o), coris_lsp::ServerState::NotInstalled);
+        // It looks for another copy first, starting for a moment.
+        wait(cx, "not installed", |cx| {
+            taplo(cx, o) == coris_lsp::ServerState::NotInstalled
+        });
         assert!(!coris_lsp::install::package_dir(f._data.path(), Package::Taplo).exists());
 
         write(&o.proj(), "c.toml", "c = 3\n");
