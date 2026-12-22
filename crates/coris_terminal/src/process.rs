@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -14,6 +15,10 @@ use crate::screen::Palette;
 use crate::{ExitState, TerminalSize};
 
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// How long an exit waits for the last output. A program left in the
+/// background may keep the terminal open for as long as it runs.
+const LAST_OUTPUT: Duration = Duration::from_millis(500);
 
 /// Receives what the emulator cannot handle by itself.
 #[derive(Clone)]
@@ -62,11 +67,13 @@ impl EventListener for Listener {
     }
 }
 
-/// Reads the PTY, feeds the emulator, and tells the view.
+/// Reads the PTY, feeds the emulator, and tells the view. `_reading` closes
+/// when all output is read.
 pub(crate) fn reader(
     mut source: Box<dyn Read + Send>,
     term: Arc<FairMutex<Term<Listener>>>,
     notify: Notify,
+    _reading: Sender<()>,
 ) {
     let mut parser: Processor = Processor::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -95,11 +102,13 @@ pub(crate) fn writer(mut sink: Box<dyn Write + Send>, queue: Receiver<Vec<u8>>) 
     }
 }
 
-/// Waits for the child and records how it ended.
+/// Waits for the child and records how it ended, once `reading` closes:
+/// whoever sees the exit finds the last output on the screen.
 pub(crate) fn waiter(
     mut child: Box<dyn Child + Send + Sync>,
     exit: Arc<Mutex<Option<ExitState>>>,
     notify: Notify,
+    reading: Receiver<()>,
 ) {
     let state = match child.wait() {
         Ok(status) => match status.signal() {
@@ -108,6 +117,52 @@ pub(crate) fn waiter(
         },
         Err(_) => ExitState::Code(-1),
     };
+    let _ = reading.recv_timeout(LAST_OUTPUT);
     *exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
     notify();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// Runs `waiter` on a program that ends at once.
+    fn wait_for_true(reading: Receiver<()>) -> Receiver<ExitState> {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let exit = Arc::new(Mutex::new(None));
+        let (tx, rx) = mpsc::channel();
+        let seen = exit.clone();
+        let notify: Notify = Arc::new(move || {
+            let _ = tx.send(seen.lock().unwrap().clone().unwrap());
+        });
+        std::thread::spawn(move || waiter(Box::new(child), exit, notify, reading));
+        rx
+    }
+
+    #[test]
+    fn an_exit_is_told_after_the_last_output() {
+        let (reading, rx) = mpsc::channel();
+        let exit = wait_for_true(rx);
+        assert!(exit.recv_timeout(LAST_OUTPUT / 2).is_err(), "still reading");
+        drop(reading);
+        assert_eq!(
+            exit.recv_timeout(Duration::from_secs(5)),
+            Ok(ExitState::Code(0))
+        );
+    }
+
+    #[test]
+    fn an_exit_is_told_while_a_background_program_keeps_the_terminal() {
+        let (_reading, rx) = mpsc::channel();
+        let started = Instant::now();
+        let exit = wait_for_true(rx);
+        assert_eq!(
+            exit.recv_timeout(Duration::from_secs(5)),
+            Ok(ExitState::Code(0))
+        );
+        assert!(started.elapsed() >= LAST_OUTPUT);
+    }
 }
