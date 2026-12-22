@@ -453,6 +453,21 @@ impl Shell {
 
     /// What the center shows for `tab`.
     fn tab_body(&mut self, tab: CenterTab, cx: &mut Context<Self>) -> AnyElement {
+        let body = self.tab_content(tab, cx);
+        let Some(bar) = self.waiting_bar(tab, cx) else {
+            return body;
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn tab_content(&mut self, tab: CenterTab, cx: &mut Context<Self>) -> AnyElement {
         let body = match tab {
             CenterTab::Rebase => self.rebase_body(),
             CenterTab::Graph => Some(self.graph_parts(cx).body),

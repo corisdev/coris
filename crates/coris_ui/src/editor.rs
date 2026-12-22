@@ -93,7 +93,7 @@ pub struct OpenDoc {
     pub read_only: bool,
     pub notice: Option<Notice>,
     /// Applied the first time the tab is shown.
-    pending_line: Option<u32>,
+    pending: Option<Position>,
     save_failed: bool,
     autosave: Option<Task<()>>,
     /// The matches of the last search opened in this file.
@@ -210,6 +210,12 @@ pub fn offset_of(text: &str, line: u32, column: u32) -> usize {
         .char_indices()
         .nth(column as usize)
         .map_or(end, |(at, _)| start + at)
+}
+
+/// The line and column of the byte `offset`.
+fn position_of(text: &str, offset: usize) -> Position {
+    let line = text[..offset].rsplit('\n').next().unwrap_or_default();
+    Position::new(row_of(text, offset) as u32, line.chars().count() as u32)
 }
 
 /// Where `new` differs from `old`: the start, and the end in each, as byte
@@ -614,7 +620,7 @@ impl Editors {
             pinned: false,
             read_only: false,
             notice: None,
-            pending_line: None,
+            pending: None,
             save_failed: false,
             autosave: None,
             found: None,
@@ -773,18 +779,27 @@ impl Editors {
     /// Puts the cursor on `line` when the tab is first shown.
     pub fn set_pending_line(&mut self, id: DocId, line: u32) {
         if let Some(doc) = self.doc_mut(id) {
-            doc.pending_line = Some(line);
+            doc.pending = Some(Position::new(line, 0));
         }
+    }
+
+    /// Puts the cursor on `line` and `column`, clamped to the text, when the
+    /// tab is next shown, as text rather than rendered.
+    pub fn set_pending(&mut self, id: DocId, line: u32, column: u32, cx: &gpui_kit::App) {
+        let Some(doc) = self.doc_mut(id) else { return };
+        let text = doc.state.read(cx).value();
+        doc.pending = Some(position_of(&text, offset_of(&text, line, column)));
+        doc.preview = false;
     }
 
     /// The tab is about to be shown: apply what waited for a window.
     pub fn show(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_word_wrap(window, cx);
         let Some(doc) = self.doc_mut(id) else { return };
-        let line = doc.pending_line.take();
+        let place = doc.pending.take();
         let state = doc.state.clone();
-        state.update(cx, |state, cx| match line {
-            Some(line) => state.set_cursor_position(Position::new(line, 0), window, cx),
+        state.update(cx, |state, cx| match place {
+            Some(place) => state.set_cursor_position(place, window, cx),
             None => state.focus(window, cx),
         });
     }
@@ -837,15 +852,9 @@ impl Editors {
         };
         if let Some(doc) = self.doc_mut(id) {
             doc.found = Some(found);
-            doc.pending_line = None;
+            doc.pending = None;
         }
-        let position = Position::new(
-            row_of(&text, offset) as u32,
-            text[..offset]
-                .rsplit('\n')
-                .next()
-                .map_or(0, |l| l.chars().count()) as u32,
-        );
+        let position = position_of(&text, offset);
         state.update(cx, |state, cx| {
             state.set_cursor_position(position, window, cx)
         });

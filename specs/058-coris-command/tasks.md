@@ -44,12 +44,12 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 - [X] T009 [US1] Implement the lock, the listener (accept thread, one reader thread per connection, a callback per message) and the command's end in `crates/coris_workspace/src/command/channel.rs` under `cfg(unix)`; JSON types stay private (research R3 to R5, contracts/channel.md; depends on T008)
 - [X] T010 [US1] Implement starting the app in `crates/coris_workspace/src/command/channel.rs`: Linux spawns the running program with `process_group(0)`, null input and output and without `CORIS_WINDOW`, `CORIS_AGENT` and `CORIS_EXE` (G5); macOS runs `/usr/bin/open -n -a <bundle> --args …`; no desktop session gives the text of contracts/cli.md; the socket gets 30 s to appear (research R2, R5)
 - [X] T011 [US1] Implement `command::run` in `crates/coris_workspace/src/command.rs`: parse, print help or version without looking for a Coris, connect or start the app, print and return the exit code of contracts/cli.md. When no Coris runs, a request without targets starts it with `--app`, an ordinary start, and one with targets with `--app-for-command` (G1; depends on T004, T009, T010)
-- [ ] T012 [US1] Choose the role in `crates/coris/src/main.rs` by the table of research R1, as a pure function of the arguments, the program's path and the system, with a table test; the app role calls `wait_for_swap`, then takes the lock (up to 5 s, else asks the owner to come forward and exits 0); a source build becomes the app itself; `--update-helper`, `--after-update` and `--version` behave as today; other systems start the app as today
-- [ ] T013 [US1] Extend `run` in `crates/coris_ui/src/lib.rs` to take the listener and the kind of start: `--app` and `--after-update` open windows through `Boot::open_all(None, …)`; `--app-for-command` opens none until its first request, and after 10 s without one goes on as `--app`. Test that a bare start reopens the last windows as Settings say (G1; research R5)
-- [ ] T014 [US1] Remember the activation order (from `observe_window_activation` in `crates/coris_ui/src/lib.rs`) and "a quit is being asked" in `crates/coris_ui/src/windows.rs`; clear the latter on every way out of `quit_flow`, `quit_step`, `quit_after_files` and `finish_quit` that does not quit (G2), handling the held requests then. Window tests: Cancel, a dialog already open, a failed save of "Don't ask again", a helper that does not start (research R5, R6)
-- [ ] T015 [US1] Tests first in `crates/coris_ui/src/commanding.rs`: `Front`, `OpenIn`, `OpenNew` for folders and workspace files; no window at all (macOS); requests in order; a folder opened this way is not trusted and starts nothing (FR-007); a request while the quit questions are up
-- [ ] T016 [US1] Implement `crates/coris_ui/src/commanding.rs`: the foreground task over a `futures` channel, `WindowInfo` from `Windows` in activation order, the steps `Front`, `OpenIn` and `OpenNew` through the existing open actions, and the answers; steps of later stories answer `failed` until they are built (research R4, R6; depends on T006, T009, T013, T014, T015)
-- [ ] T017 [US1] Bring the window forward in `crates/coris_ui/src/commanding.rs` with `activate_window()` and, on macOS, `cx.activate(true)` (research R7)
+- [X] T012 [US1] Choose the role in `crates/coris/src/main.rs` by the table of research R1, as a pure function of the arguments, the program's path and the system, with a table test; the app role calls `wait_for_swap`, then takes the lock (up to 5 s, else asks the owner to come forward and exits 0); a source build becomes the app itself; `--update-helper`, `--after-update` and `--version` behave as today; other systems start the app as today
+- [X] T013 [US1] Extend `run` in `crates/coris_ui/src/lib.rs` to take the listener and the kind of start: `--app` and `--after-update` open windows through `Boot::open_all(None, …)`; `--app-for-command` opens none until its first request, and after 10 s without one goes on as `--app`. Test that a bare start reopens the last windows as Settings say (G1; research R5)
+- [X] T014 [US1] Remember the activation order (from `observe_window_activation` in `crates/coris_ui/src/lib.rs`) and "a quit is being asked" in `crates/coris_ui/src/windows.rs`; clear the latter on every way out of `quit_flow`, `quit_step`, `quit_after_files` and `finish_quit` that does not quit (G2), handling the held requests then. Window tests: Cancel, a dialog already open, a failed save of "Don't ask again", a helper that does not start (research R5, R6)
+- [X] T015 [US1] Tests first in `crates/coris_ui/src/commanding.rs`: `Front`, `OpenIn`, `OpenNew` for folders and workspace files; no window at all (macOS); requests in order; a folder opened this way is not trusted and starts nothing (FR-007); a request while the quit questions are up
+- [X] T016 [US1] Implement `crates/coris_ui/src/commanding.rs`: the foreground task over a `futures` channel, `WindowInfo` from `Windows` in activation order, the steps `Front`, `OpenIn` and `OpenNew` through the existing open actions, and the answers; steps of later stories answer `failed` until they are built (research R4, R6; depends on T006, T009, T013, T014, T015)
+- [X] T017 [US1] Bring the window forward in `crates/coris_ui/src/commanding.rs` with `activate_window()` and, on macOS, `cx.activate(true)` (research R7)
 - [ ] T018 [US1] On a Mac, run checks 1 to 3 of research R14 before Phase 4 and record the results in `specs/058-coris-command/research.md`; if macOS refuses the activation, use the `open -a` fallback named there
 
 **Checkpoint**: quickstart.md steps 5 and 6 pass; `scripts/check-install.sh` still passes with `056`'s link. Can be released: files and options answer with a clear failure.
@@ -63,10 +63,10 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 - [X] T019 [P] [US2] Tests first in `crates/coris_workspace/src/command/link.rs`: a table of link targets and their `LinkState` for macOS and Linux with every row of data-model.md, relative links, links in links, both macOS links with either folder first on `PATH`, and each `Refusal`; install and uninstall in a temporary home change only the link in every state (SC-005), including a state that changed after the dialog
 - [X] T020 [US2] Implement `LinkState`, `Refusal`, install and uninstall without a password in `crates/coris_workspace/src/command/link.rs`, over an injected view of the files, reusing `PACKAGE_MARKER` and `is_source_build` of `updates::install` (research R8, contracts/command-link.md; depends on T019)
 - [X] T021 [US2] Add the `osascript` form for macOS in `crates/coris_workspace/src/command/link.rs`, only when the folder is not writable; the path is an argument, `-128` is "cancelled", any other failure carries the system's text; test the arguments built for a path with `'` and spaces (contracts/command-link.md)
-- [ ] T022 [P] [US2] Add "Install Command Line Tool…" after "Check for Updates…" to the macOS Coris menu in `crates/coris_workspace/src/menu.rs`, with its test
-- [ ] T023 [P] [US2] Add the "Install the 'coris' command?" dialog of card 2 to `crates/coris_ui/src/dialog.rs`; Escape is Cancel (contracts/ui.md)
-- [ ] T024 [US2] Implement the global actions `InstallCommand` and `UninstallCommand` in `crates/coris_ui/src/commanding.rs`, off the main thread, with the state computed again after the dialog; show the notifications of card 3, and on Linux the warning with "Copy line" when `login_environment` lacks the folder; a cancelled password shows nothing. Window tests for each result (FR-010, FR-013; depends on T020, T021, T023)
-- [ ] T025 [US2] Offer the commands in `crates/coris_ui/src/palette.rs` and enable the menu item in `crates/coris_ui/src/menus.rs` by `LinkState` (contracts/ui.md); test that "shell" lists the one that applies, and that a first start offers nothing (US2.8; depends on T022, T024)
+- [X] T022 [P] [US2] Add "Install Command Line Tool…" after "Check for Updates…" to the macOS Coris menu in `crates/coris_workspace/src/menu.rs`, with its test
+- [X] T023 [P] [US2] Add the "Install the 'coris' command?" dialog of card 2 to `crates/coris_ui/src/dialog.rs`; Escape is Cancel (contracts/ui.md)
+- [X] T024 [US2] Implement the global actions `InstallCommand` and `UninstallCommand` in `crates/coris_ui/src/commanding.rs`, off the main thread, with the state computed again after the dialog; show the notifications of card 3, and on Linux the warning with "Copy line" when `login_environment` lacks the folder; a cancelled password shows nothing. Window tests for each result (FR-010, FR-013; depends on T020, T021, T023)
+- [X] T025 [US2] Offer the commands in `crates/coris_ui/src/palette.rs` and enable the menu item in `crates/coris_ui/src/menus.rs` by `LinkState` (contracts/ui.md); test that "shell" lists the one that applies, and that a first start offers nothing (US2.8; depends on T022, T024)
 
 **Checkpoint**: quickstart.md step 7 passes except its second-copy cases.
 
@@ -76,8 +76,8 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 
 **Independent Test**: the row, hint and button match before and after an install.
 
-- [ ] T026 [US3] Tests first in `crates/coris_ui/src/general_view.rs`: the section follows UPDATES AND PRIVACY, is locked at the Workspace and folder scopes, and shows the hint and button of each `LinkState` in data-model.md
-- [ ] T027 [US3] Add "COMMAND LINE · USER ONLY" (id `command-line`) to `crates/coris_ui/src/general_view.rs`, its state read off the main thread when the page is shown and when its window is activated; no "Details" link (contracts/ui.md; depends on T024, T026)
+- [X] T026 [US3] Tests first in `crates/coris_ui/src/general_view.rs`: the section follows UPDATES AND PRIVACY, is locked at the Workspace and folder scopes, and shows the hint and button of each `LinkState` in data-model.md
+- [X] T027 [US3] Add "COMMAND LINE · USER ONLY" (id `command-line`) to `crates/coris_ui/src/general_view.rs`, its state read off the main thread when the page is shown and when its window is activated; no "Details" link (contracts/ui.md; depends on T024, T026)
 
 **Checkpoint**: quickstart.md step 8 passes.
 
@@ -87,10 +87,10 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 
 **Independent Test**: with two copies, Install shows both places; with the first deleted, the second offers Reinstall once.
 
-- [ ] T028 [P] [US4] Add table `command_link_notice` with schema 8 → 9 to `crates/coris_workspace/src/state.rs`, following data-model.md `command_link_notice.id` and `command_link_notice.target`; tests for the migration from 8 and for reading and writing it
-- [ ] T029 [P] [US4] Add the "'coris' already points to another copy" dialog of card 5 to `crates/coris_ui/src/dialog.rs`, with both places, Cancel and Replace
-- [ ] T030 [US4] Use it for `OtherCopy` in `crates/coris_ui/src/commanding.rs`, going straight to the password on macOS, and show the error naming the path for `SomethingElse`; window tests for Cancel and Replace (contracts/command-link.md; depends on T024, T029)
-- [ ] T031 [US4] Check the link after start, off the main thread, in `crates/coris_ui/src/commanding.rs`, and show the "copy that is gone" notification with Not now and Reinstall once per target; tests: shown once, shown again for another target, nothing for a link that works (FR-015; depends on T028, T030)
+- [X] T028 [P] [US4] Add table `command_link_notice` with schema 8 → 9 to `crates/coris_workspace/src/state.rs`, following data-model.md `command_link_notice.id` and `command_link_notice.target`; tests for the migration from 8 and for reading and writing it
+- [X] T029 [P] [US4] Add the "'coris' already points to another copy" dialog of card 5 to `crates/coris_ui/src/dialog.rs`, with both places, Cancel and Replace
+- [X] T030 [US4] Use it for `OtherCopy` in `crates/coris_ui/src/commanding.rs`, going straight to the password on macOS, and show the error naming the path for `SomethingElse`; window tests for Cancel and Replace (contracts/command-link.md; depends on T024, T029)
+- [X] T031 [US4] Check the link after start, off the main thread, in `crates/coris_ui/src/commanding.rs`, and show the "copy that is gone" notification with Not now and Reinstall once per target; tests: shown once, shown again for another target, nothing for a link that works (FR-015; depends on T028, T030)
 
 **Checkpoint**: quickstart.md step 7 passes in full.
 
@@ -100,10 +100,10 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 
 **Independent Test**: run each line of `coris --help` against a running Coris and compare with FR-006.
 
-- [ ] T032 [US5] Open a file with the cursor at a line and column, the last line when beyond the end, and report a refused file to the caller, in `crates/coris_ui/src/editor.rs` and `crates/coris_ui/src/editing.rs`; window tests
-- [ ] T033 [US5] Open several folders as one workspace, in order, in `crates/coris_ui/src/startup.rs`; test
-- [ ] T034 [US5] Implement the steps `File`, `Add` (answering "Added <folder> to <workspace>.") and `Replace` in `crates/coris_ui/src/commanding.rs`; `Replace` asks the window's usual questions and answers `accepted` when they are shown. Window tests for US5.1 to US5.7 (depends on T032, T033)
-- [ ] T035 [US5] Implement the step `Diff` in `crates/coris_ui/src/commanding.rs` with `DiffKey::Texts`, reading both files with the editor's limits, an unreadable one being `failed`; window test for US5.8 (research R12)
+- [X] T032 [US5] Open a file with the cursor at a line and column, the last line when beyond the end, and report a refused file to the caller, in `crates/coris_ui/src/editor.rs` and `crates/coris_ui/src/editing.rs`; window tests
+- [X] T033 [US5] Open several folders as one workspace, in order, in `crates/coris_ui/src/startup.rs`; test
+- [X] T034 [US5] Implement the steps `File`, `Add` (answering "Added <folder> to <workspace>.") and `Replace` in `crates/coris_ui/src/commanding.rs`; `Replace` asks the window's usual questions and answers `accepted` when they are shown. Window tests for US5.1 to US5.7 (depends on T032, T033)
+- [X] T035 [US5] Implement the step `Diff` in `crates/coris_ui/src/commanding.rs` with `DiffKey::Texts`, reading both files with the editor's limits, an unreadable one being `failed`; window test for US5.8 (research R12)
 
 **Checkpoint**: quickstart.md step 9 passes.
 
@@ -113,11 +113,11 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 
 **Independent Test**: with `core.editor "coris --wait"`, write a message, save, close the tab; the commit has that message.
 
-- [ ] T036 [US6] Tests first in `crates/coris_ui/src/commanding.rs`: the answer comes on closing the tab, on the last of several, on "Close and continue", on closing the window (G3), on opening another workspace in it, on closing a `-d` tab (G4) and on a normal quit; not when a tab only moves; the bar goes when the command does, and stays while a second command waits; a failed save keeps the tab and the command; a refused file is `failed`
+- [X] T036 [US6] Tests first in `crates/coris_ui/src/commanding.rs`: the answer comes on closing the tab, on the last of several, on "Close and continue", on closing the window (G3), on opening another workspace in it, on closing a `-d` tab (G4) and on a normal quit; not when a tab only moves; the bar goes when the command does, and stays while a second command waits; a failed save keeps the tab and the command; a refused file is `failed`
 - [X] T037 [US6] Keep the connection open after `accepted`, and answer `done`, or exit 1 when Coris ends first, in `crates/coris_workspace/src/command/channel.rs`; tests for both ends going away (contracts/channel.md)
-- [ ] T038 [US6] Emit an event for each closed tab from `crates/coris_ui/src/editor.rs` and `crates/coris_ui/src/diff_view.rs`, and treat the end of a window as the end of its tabs; implement the global `Waiting` over both kinds of tab in `crates/coris_ui/src/commanding.rs` (research R11, G3, G4; depends on T036, T037)
-- [ ] T039 [US6] Answer every waiting command in `finish_quit` in `crates/coris_ui/src/windows.rs`, before `cx.quit()` (US6.5)
-- [ ] T040 [US6] Draw the bar `waiting-bar` of card 8 under the tab bar for waited tabs in `crates/coris_ui/src/editing.rs`, with git's names by file (research R11) and "Close and continue", which closes only after a save that worked (contracts/ui.md; depends on T038)
+- [X] T038 [US6] Emit an event for each closed tab from `crates/coris_ui/src/editor.rs` and `crates/coris_ui/src/diff_view.rs`, and treat the end of a window as the end of its tabs; implement the global `Waiting` over both kinds of tab in `crates/coris_ui/src/commanding.rs` (research R11, G3, G4; depends on T036, T037)
+- [X] T039 [US6] Answer every waiting command in `finish_quit` in `crates/coris_ui/src/windows.rs`, before `cx.quit()` (US6.5)
+- [X] T040 [US6] Draw the bar `waiting-bar` of card 8 under the tab bar for waited tabs in `crates/coris_ui/src/editing.rs`, with git's names by file (research R11) and "Close and continue", which closes only after a save that worked (contracts/ui.md; depends on T038)
 
 **Checkpoint**: quickstart.md step 10 passes.
 
@@ -129,8 +129,8 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 
 - [X] T041 [US7] Build `PATH`, `CORIS_EXE`, `CORIS_WINDOW` and `CORIS_AGENT` in a function of `crates/coris_workspace/src/command.rs`; tests: the program's folder in front once only, and data-model.md `Origin.process`, `Origin.window` and `Origin.agent` read back from the result (research R10)
 - [X] T042 [US7] Hand over with `exec` to `CORIS_EXE` in `crates/coris_workspace/src/command.rs` when it is another program that exists, before anything is printed and never twice; test the decision as a table (US7.1)
-- [ ] T043 [US7] Tests first in `crates/coris_ui/src/commanding.rs`: a file, `-a` and `-r` act on the origin's window; a folder follows User Story 1; an agent's file opens without moving the focus or the window (US7.2 to US7.4)
-- [ ] T044 [US7] Set the variables for terminals in `crates/coris_ui/src/terminals.rs`, with `CORIS_AGENT` removed (G5), and for agents in `crates/coris_ui/src/agent_sessions.rs`; honour data-model.md `Origin.agent` in `crates/coris_ui/src/commanding.rs` (depends on T041, T043)
+- [X] T043 [US7] Tests first in `crates/coris_ui/src/commanding.rs`: a file, `-a` and `-r` act on the origin's window; a folder follows User Story 1; an agent's file opens without moving the focus or the window (US7.2 to US7.4)
+- [X] T044 [US7] Set the variables for terminals in `crates/coris_ui/src/terminals.rs`, with `CORIS_AGENT` removed (G5), and for agents in `crates/coris_ui/src/agent_sessions.rs`; honour data-model.md `Origin.agent` in `crates/coris_ui/src/commanding.rs` (depends on T041, T043)
 
 **Checkpoint**: quickstart.md step 11 passes.
 

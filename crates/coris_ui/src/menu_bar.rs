@@ -30,7 +30,7 @@ impl Shell {
         if !self.in_window_menus {
             return None;
         }
-        let menus = crate::menus::build(Platform::Other, &self.menu_state(), cx);
+        let menus = crate::menus::build(Platform::Other, &self.menu_state(cx), cx);
         let context = KeyContext::parse(crate::editing::CONTEXT).ok();
         let mut bar = div()
             .id("menu-bar")

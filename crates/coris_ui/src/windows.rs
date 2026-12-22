@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
 use coris_agent::QuotaPool;
@@ -15,7 +15,7 @@ use coris_workspace::{OpenWindow, StateStore, Workspace, WorkspaceKey, user_data
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, EntityId, Global, PathPromptOptions, SharedString,
-    WeakEntity, Window,
+    TaskExt as _, WeakEntity, Window,
 };
 
 use crate::Shell;
@@ -23,7 +23,8 @@ use crate::agent_sessions::AgentSessions;
 use crate::dialog;
 use crate::editing::Done;
 use crate::menus::{
-    MenusSent, NewWindow, OpenFolder, OpenRecentEntry, OpenSettingsPage, OpenWorkspace, Quit,
+    InstallCommand, MenusSent, NewWindow, OpenFolder, OpenRecentEntry, OpenSettingsPage,
+    OpenWorkspace, Quit, UninstallCommand,
 };
 use crate::settings_view::{OpenSettings, SettingsSection};
 use crate::startup::Boot;
@@ -92,6 +93,14 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &OpenSettings, cx| {
         new_window_then(cx, |shell, _, cx| shell.open_settings(cx))
     });
+    cx.on_action(|_: &InstallCommand, cx| {
+        new_window_then(cx, |_, window, cx| crate::command_link::install(window, cx))
+    });
+    cx.on_action(|_: &UninstallCommand, cx| {
+        new_window_then(cx, |_, window, cx| {
+            crate::command_link::uninstall(window, cx)
+        })
+    });
     cx.on_action(|page: &OpenSettingsPage, cx| {
         let Some(section) = SettingsSection::ALL.get(page.index).copied() else {
             return;
@@ -116,14 +125,15 @@ fn new_window_then(
     cx: &mut App,
     then: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
 ) {
-    new_window(cx);
-    if let Some((handle, shell)) = Windows::newest(cx) {
-        handle
-            .update(cx, |_, window, cx| {
-                shell.update(cx, |s, cx| then(s, window, cx))
-            })
-            .ok();
-    }
+    let boot = Boot::welcome(cx.global::<AppState>());
+    let opening = crate::open_main_window(boot, cx);
+    cx.spawn(async move |cx| {
+        let (handle, shell) = opening.await?;
+        handle.update(cx, |_, window, cx| {
+            shell.update(cx, |s, cx| then(s, window, cx))
+        })
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Opens `path` in a new window, or brings forward the window that already
@@ -136,7 +146,13 @@ pub(crate) fn open_in_new_window(path: PathBuf, cx: &mut App) {
         return;
     }
     let boot = Boot::open(path, cx.global::<AppState>());
-    crate::open_main_window(boot, cx);
+    crate::open_main_window(boot, cx).detach_and_log_err(cx);
+}
+
+/// Opens `workspace` in a new window.
+pub(crate) fn open_workspace_window(workspace: Workspace, cx: &mut App) -> crate::OpeningWindow {
+    let boot = Boot::over(workspace, cx.global::<AppState>());
+    crate::open_main_window(boot, cx)
 }
 
 /// The system dialog for a folder or a workspace file, then a new window.
@@ -160,7 +176,7 @@ fn pick_and_open(directories: bool, cx: &mut App) {
 /// File › New Window: a window on the welcome screen, in front.
 pub(crate) fn new_window(cx: &mut App) {
     let boot = Boot::welcome(cx.global::<AppState>());
-    crate::open_main_window(boot, cx);
+    crate::open_main_window(boot, cx).detach_and_log_err(cx);
 }
 
 /// Quit (⌘Q, Coris › Quit Coris, File › Exit): asks about the unsaved files
@@ -184,6 +200,38 @@ pub(crate) fn restart_for_update(cx: &mut App) {
     }
 }
 
+/// A quit that is being asked about. Whatever ends the questions without
+/// quitting (Cancel, a dialog in the way, a setting that cannot be saved, a
+/// helper that does not start) drops it, and the commands that came
+/// meanwhile are answered then (`058` research R5).
+pub(crate) struct Asking(futures::channel::mpsc::UnboundedSender<crate::commanding::Event>);
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let _ = self.0.unbounded_send(crate::commanding::Event::Resume);
+    }
+}
+
+/// The quit being asked about, if any.
+#[derive(Default)]
+struct AskedQuit(Weak<Asking>);
+
+impl Global for AskedQuit {}
+
+/// The user is being asked whether to quit.
+pub(crate) fn quit_is_asked(cx: &App) -> bool {
+    cx.try_global::<AskedQuit>()
+        .is_some_and(|asked| asked.0.strong_count() > 0)
+}
+
+#[derive(Clone)]
+struct Quitting {
+    /// The version a Restart installs.
+    restart: Option<SharedString>,
+    /// Kept by the questions' continuations.
+    _asking: Rc<Asking>,
+}
+
 /// `restart` is the version a Restart installs.
 fn quit_flow(restart: Option<SharedString>, cx: &mut App) {
     let windows = Windows::shells(cx);
@@ -193,6 +241,17 @@ fn quit_flow(restart: Option<SharedString>, cx: &mut App) {
         }
         return;
     }
+    // Asked again while its questions are up: still the same quit.
+    let asked = cx.default_global::<AskedQuit>().0.upgrade();
+    let asking = asked.unwrap_or_else(|| {
+        let asking = Rc::new(Asking(crate::commanding::sender(cx)));
+        cx.set_global(AskedQuit(Rc::downgrade(&asking)));
+        asking
+    });
+    let quitting = Quitting {
+        restart,
+        _asking: asking,
+    };
     // A window with a dialog open comes forward first; quitting waits for
     // it, so no dialog is hidden by another (spec Edge Cases).
     for (handle, _) in &windows {
@@ -206,7 +265,7 @@ fn quit_flow(restart: Option<SharedString>, cx: &mut App) {
             return;
         }
     }
-    quit_step(Rc::new(windows), 0, restart, cx);
+    quit_step(Rc::new(windows), 0, quitting, cx);
 }
 
 /// Starts the helper as Coris quits: mode `restart` for "Restart to
@@ -232,17 +291,17 @@ fn start_update(restart: bool, cx: &mut App) -> Result<(), String> {
 fn quit_step(
     windows: Rc<Vec<(AnyWindowHandle, Entity<Shell>)>>,
     index: usize,
-    restart: Option<SharedString>,
+    quitting: Quitting,
     cx: &mut App,
 ) {
     let Some((handle, shell)) = windows.get(index).cloned() else {
-        return quit_after_files(restart, cx);
+        return quit_after_files(quitting, cx);
     };
     let next = windows.clone();
     let done: Done = Rc::new(move |_, _, cx| {
-        let (next, restart) = (next.clone(), restart.clone());
+        let (next, quitting) = (next.clone(), quitting.clone());
         // Not inside the window that was just asked.
-        cx.defer(move |cx| quit_step(next, index + 1, restart, cx));
+        cx.defer(move |cx| quit_step(next, index + 1, quitting, cx));
     });
     handle
         .update(cx, |_, window, cx| {
@@ -256,9 +315,9 @@ fn quit_step(
 /// Every window's files are settled: one question, which names what still
 /// runs (`036` FR-007). With nothing running, "Don't ask again" may have
 /// turned it off; a Restart does not ask then, whatever it says.
-fn quit_after_files(restart: Option<SharedString>, cx: &mut App) {
+fn quit_after_files(quitting: Quitting, cx: &mut App) {
     let (mut agents, mut terminals) = (0, 0);
-    let mut ask = restart.is_none();
+    let mut ask = quitting.restart.is_none();
     for (_, shell) in Windows::shells(cx) {
         let shell = shell.read(cx);
         agents += shell.agents.read(cx).live_count();
@@ -266,21 +325,21 @@ fn quit_after_files(restart: Option<SharedString>, cx: &mut App) {
         ask &= shell.settings.resolve(None).startup.confirm_quit;
     }
     if !ask && agents == 0 && terminals == 0 {
-        return finish_quit(restart, cx);
+        return finish_quit(quitting, cx);
     }
     let Some((handle, shell)) = Windows::shells(cx)
         .into_iter()
         .find(|(handle, _)| Some(*handle) == cx.active_window())
         .or_else(|| Windows::shells(cx).into_iter().next())
     else {
-        return finish_quit(restart, cx);
+        return finish_quit(quitting, cx);
     };
     handle
         .update(cx, |_, window, cx| {
             dialog::quit(
                 agents,
                 terminals,
-                restart.clone(),
+                quitting.restart.clone(),
                 Rc::new(move |dont_ask, window, cx| {
                     if dont_ask {
                         let written = shell.update(cx, |shell, _| {
@@ -303,8 +362,8 @@ fn quit_after_files(restart: Option<SharedString>, cx: &mut App) {
                             return;
                         }
                     }
-                    let restart = restart.clone();
-                    cx.defer(move |cx| finish_quit(restart, cx))
+                    let quitting = quitting.clone();
+                    cx.defer(move |cx| finish_quit(quitting, cx))
                 }),
                 window,
                 cx,
@@ -316,8 +375,8 @@ fn quit_after_files(restart: Option<SharedString>, cx: &mut App) {
 /// Remembers the windows to reopen, saves and stops every window's
 /// sessions, and quits (research R6 step 1, R9). A Restart whose helper
 /// cannot start says why and keeps everything running.
-fn finish_quit(restart: Option<SharedString>, cx: &mut App) {
-    if let Err(error) = start_update(restart.is_some(), cx) {
+fn finish_quit(quitting: Quitting, cx: &mut App) {
+    if let Err(error) = start_update(quitting.restart.is_some(), cx) {
         if let Some((handle, _)) = Windows::shells(cx).into_iter().next() {
             handle
                 .update(cx, |_, window, cx| {
@@ -345,6 +404,10 @@ fn finish_quit(restart: Option<SharedString>, cx: &mut App) {
             }
         });
     }
+    // Their tabs close with Coris (`058` US6.5). The quit stays asked, so
+    // that no other command is taken: those start Coris again.
+    crate::commanding::release_waiting(cx);
+    std::mem::forget(quitting);
     cx.quit();
 }
 
@@ -365,7 +428,12 @@ impl AgentQuota {
 /// (research R5). A window's `Shell` announces its workspace when it
 /// changes, so nothing here reads a `Shell` that may be mid-update.
 #[derive(Default)]
-pub(crate) struct Windows(Vec<Entry>);
+pub(crate) struct Windows {
+    open: Vec<Entry>,
+    /// Last active first: the platform does not always know
+    /// (`058` research R6).
+    recent: Vec<AnyWindowHandle>,
+}
 
 impl Global for Windows {}
 
@@ -396,7 +464,8 @@ impl Windows {
         cx: &mut App,
     ) {
         let windows = cx.default_global::<Self>();
-        windows.0.push(Entry {
+        windows.recent.insert(0, handle);
+        windows.open.push(Entry {
             handle,
             shell,
             agents: agents.downgrade(),
@@ -404,11 +473,37 @@ impl Windows {
         });
     }
 
+    /// `handle` became the active window.
+    pub fn activated(handle: AnyWindowHandle, cx: &mut App) {
+        let recent = &mut cx.default_global::<Self>().recent;
+        recent.retain(|h| *h != handle);
+        recent.insert(0, handle);
+    }
+
+    /// The open windows with their shells, last active first.
+    pub fn by_activity(cx: &App) -> Vec<(AnyWindowHandle, Entity<Shell>)> {
+        let Some(windows) = cx.try_global::<Self>() else {
+            return Vec::new();
+        };
+        let live: Vec<&Entry> = windows.live(cx).collect();
+        let shown = windows.recent.iter().filter_map(|handle| {
+            let entry = live.iter().find(|e| e.handle == *handle)?;
+            Some((*handle, entry.shell.upgrade()?))
+        });
+        shown.collect()
+    }
+
+    /// The window of `shell` is open.
+    pub fn is_open(shell: EntityId, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|w| w.live(cx).any(|e| e.shell.entity_id() == shell))
+    }
+
     /// The window of `shell` shows `workspace` from now on.
     pub fn announce(shell: EntityId, workspace: &Workspace, cx: &mut App) {
         if let Some(entry) = cx
             .default_global::<Self>()
-            .0
+            .open
             .iter_mut()
             .find(|e| e.shell.entity_id() == shell)
         {
@@ -418,7 +513,7 @@ impl Windows {
 
     fn live<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Entry> {
         let open = cx.windows();
-        self.0.iter().filter(move |e| open.contains(&e.handle))
+        self.open.iter().filter(move |e| open.contains(&e.handle))
     }
 
     /// The window showing `key`, other than the one of `except`.
@@ -473,13 +568,6 @@ impl Windows {
                 Some((handle, entry.shell.upgrade()?))
             })
             .collect()
-    }
-
-    /// The window opened last, with its shell.
-    fn newest(cx: &App) -> Option<(AnyWindowHandle, Entity<Shell>)> {
-        let windows = cx.try_global::<Self>()?;
-        let entry = windows.live(cx).last()?;
-        Some((entry.handle, entry.shell.upgrade()?))
     }
 
     /// Brings the `index`th window in opening order to the front.

@@ -262,15 +262,80 @@ pub fn info(d: Info, window: &mut Window, cx: &mut App) {
     );
 }
 
+/// "Install the 'coris' command?" (`058`, macOS): `path` is the link's.
+pub fn install_command(path: String, on_confirm: Confirmed, window: &mut Window, cx: &mut App) {
+    let path = [path.into()];
+    confirm_with(
+        "Install the 'coris' command?".into(),
+        move |cx| {
+            named_text(
+                "Coris will create ",
+                &path,
+                ", a link to this copy of Coris. macOS asks for your password next.",
+                cx,
+            )
+            .into_any_element()
+        },
+        "Continue".into(),
+        false,
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// "'coris' already points to another copy" (`058` US4.1).
+pub fn replace_command(
+    link: String,
+    target: String,
+    this: String,
+    on_confirm: Confirmed,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (link, target, this) = ([link.into()], [target.into()], [this.into()]);
+    confirm_with(
+        "'coris' already points to another copy".into(),
+        move |cx| {
+            div()
+                .flex()
+                .flex_col()
+                .child(named_text("", &link, " \u{2192}", cx))
+                .child(named_text("", &target, "", cx))
+                .child(named_text("This copy: ", &this, "", cx))
+                .into_any_element()
+        },
+        "Replace".into(),
+        false,
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
 /// A choice with a side effect the user may not expect.
 pub fn confirm(d: Confirm, window: &mut Window, cx: &mut App) {
-    let Confirm {
-        title,
-        body,
-        confirm,
-        dont_ask,
-        on_confirm,
-    } = d;
+    let body = d.body;
+    confirm_with(
+        d.title,
+        move |_| div().child(body.clone()).into_any_element(),
+        d.confirm,
+        d.dont_ask,
+        d.on_confirm,
+        window,
+        cx,
+    );
+}
+
+fn confirm_with(
+    title: SharedString,
+    body: impl Fn(&App) -> AnyElement + 'static,
+    confirm: SharedString,
+    dont_ask: bool,
+    on_confirm: Confirmed,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let flag = Rc::new(Cell::new(false));
     let [cancel_focus, confirm_focus] = handles(cx);
     let box_focus = cx.focus_handle().tab_stop(true);
@@ -278,7 +343,7 @@ pub fn confirm(d: Confirm, window: &mut Window, cx: &mut App) {
         &confirm_focus.clone(),
         window,
         cx,
-        move |dialog, window, _| {
+        move |dialog, window, cx| {
             let (click, enter) = (on_confirm.clone(), on_confirm.clone());
             let (clicked, entered) = (flag.clone(), flag.clone());
             let footer = vec![
@@ -299,7 +364,7 @@ pub fn confirm(d: Confirm, window: &mut Window, cx: &mut App) {
                     width: theme::DIALOG_WIDTH,
                     level: Level::Confirm,
                     title: title.clone(),
-                    body: div().child(body.clone()).into_any_element(),
+                    body: body(cx),
                     footer_left: dont_ask.then(|| check_box(&flag, &box_focus)),
                     footer,
                 },

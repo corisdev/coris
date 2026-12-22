@@ -152,6 +152,28 @@ pub fn start_folder(roots: &[PathBuf], active_file: Option<&Path>) -> Option<Pat
         .cloned()
 }
 
+/// `coris` in the terminal reaches this Coris and `window`, with nothing
+/// installed (`058` research R10).
+fn add_command_environment(command: &mut SpawnCommand, window: &Window) {
+    let path = command.env.get("PATH").map(Into::into);
+    let vars = coris_workspace::command::environment(
+        window.window_handle().window_id().as_u64(),
+        false,
+        path.or_else(|| std::env::var_os("PATH")),
+    );
+    for (key, value) in vars {
+        let (Ok(key), Ok(value)) = (key.into_string(), value.into_string()) else {
+            continue;
+        };
+        if key == "PATH" {
+            command.env.insert(key, value);
+        } else {
+            // An agent's CLI has its own.
+            command.env.entry(key).or_insert(value);
+        }
+    }
+}
+
 impl Shell {
     pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.select_center(CenterTab::Terminal, cx);
@@ -258,6 +280,8 @@ impl Shell {
     ) -> Option<Entity<TerminalPane>> {
         self.select_center(CenterTab::Terminal, cx);
         self.terminals.started_once = true;
+        let mut command = command;
+        add_command_environment(&mut command, window);
         let factory = self.terminals.factory.clone();
         let pane = match TerminalPane::start(&factory, command, window, cx) {
             Ok(pane) => pane,
@@ -1138,5 +1162,51 @@ mod tests {
                 "{key} is released to the program"
             );
         }
+    }
+
+    /// `coris` works in a terminal and for an agent, with nothing installed
+    /// (`058` US7.1); only an agent's is marked as one.
+    #[gpui_kit::test]
+    fn terminals_and_agents_know_their_window(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let kept = seen.clone();
+        cx.update(|cx| {
+            o.shell.update(cx, |s, _| {
+                let cat = program_factory("cat", &[]);
+                s.terminals.factory = std::rc::Rc::new(move |command, size, palette, notify| {
+                    kept.borrow_mut().push(command.env.clone());
+                    cat(command, size, palette, notify)
+                });
+            })
+        });
+        with(cx, o.window, |window, cx| {
+            o.shell.update(cx, |s, cx| s.new_terminal(window, cx))
+        });
+        let id = gpui_kit::AnyWindowHandle::from(o.window)
+            .window_id()
+            .as_u64();
+        let window = format!("{}-{id}", std::process::id());
+        let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let folder = exe.parent().unwrap();
+        let env = &seen.borrow()[0];
+        assert_eq!(env["CORIS_EXE"], exe.to_str().unwrap());
+        assert_eq!(env["CORIS_WINDOW"], window);
+        assert_eq!(env["CORIS_AGENT"], "");
+        let in_front = |path: &std::ffi::OsStr| std::env::split_paths(path).any(|p| p == folder);
+        // Not set when Coris's own has the folder already.
+        assert!(in_front(
+            env.get("PATH")
+                .map(Into::into)
+                .unwrap_or(std::env::var_os("PATH").unwrap())
+                .as_os_str()
+        ));
+
+        let agents = cx.update(|cx| o.shell.read(cx).agents.read(cx).env().to_vec());
+        let get = |key: &str| agents.iter().find(|(k, _)| k == key).unwrap().1.clone();
+        assert_eq!(get("CORIS_EXE"), exe);
+        assert_eq!(get("CORIS_WINDOW"), *window);
+        assert_eq!(get("CORIS_AGENT"), "1");
+        assert!(in_front(&get("PATH")));
     }
 }

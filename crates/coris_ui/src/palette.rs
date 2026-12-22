@@ -204,7 +204,27 @@ const COMMANDS: &[PaletteCommand] = &[
         available: always,
         run: |shell, window, cx| shell.open_add_mcp(window, cx),
     },
+    PaletteCommand {
+        id: INSTALL_COMMAND,
+        category: "Shell Command",
+        name: "Install 'coris' command in PATH",
+        action: None,
+        available: always,
+        run: |_, window, cx| crate::command_link::install(window, cx),
+    },
+    PaletteCommand {
+        id: UNINSTALL_COMMAND,
+        category: "Shell Command",
+        name: "Uninstall 'coris' command from PATH",
+        action: None,
+        available: always,
+        run: |_, window, cx| crate::command_link::uninstall(window, cx),
+    },
 ];
+
+/// Listed one at a time, or neither, by the state of the link (`058`).
+const INSTALL_COMMAND: &str = "app.install_command";
+const UNINSTALL_COMMAND: &str = "app.uninstall_command";
 
 /// Add server's step 1 (`051` US3.2): the type, its description and icon.
 const ADD_KINDS: &[(AddKind, &str, &str, IconName)] = &[
@@ -2128,6 +2148,11 @@ impl Shell {
             .collect();
         let mut commands: Vec<(Candidate, Row)> = COMMANDS
             .iter()
+            .filter(|c| match c.id {
+                INSTALL_COMMAND => !crate::command_link::is_installed(cx),
+                UNINSTALL_COMMAND => crate::command_link::can_uninstall(cx),
+                _ => true,
+            })
             .map(|c| {
                 (
                     Candidate {
@@ -2611,7 +2636,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use coris_agent::testing::Script;
@@ -3391,6 +3416,8 @@ mod tests {
     fn command_rows() -> Vec<String> {
         COMMANDS
             .iter()
+            // Only while the command is installed (`058`).
+            .filter(|c| c.id != UNINSTALL_COMMAND)
             .map(PaletteCommand::title)
             .chain(
                 coris_workspace::menu::palette_entries()
@@ -3402,6 +3429,19 @@ mod tests {
                     .map(|verb| format!("Language servers: {verb} for proj")),
             )
             .collect()
+    }
+
+    /// The commands `query` lists in the palette.
+    pub(crate) fn command_rows_for(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        query: &str,
+    ) -> Vec<String> {
+        press(cx, o, FILES_KEY);
+        type_query(cx, o, &format!(">{query}"));
+        let found = rows(cx, o);
+        press(cx, o, "escape");
+        found
     }
 
     #[gpui_kit::test]

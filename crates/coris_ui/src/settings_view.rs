@@ -113,6 +113,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.settings_section = section;
+        if section == SettingsSection::General {
+            crate::command_link::refresh(cx);
+        }
         if section == SettingsSection::Git {
             self.read_git_page(window, cx);
         }
@@ -386,7 +389,7 @@ fn agent_row(entry: &AgentEntry, mono: gpui_kit::SharedString) -> impl IntoEleme
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -443,7 +446,7 @@ mod tests {
         (o, started)
     }
 
-    fn bounds(
+    pub(crate) fn bounds(
         cx: &mut TestAppContext,
         window: WindowHandle<Root>,
         id: &str,
