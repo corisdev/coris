@@ -309,10 +309,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// Apart per system: `Coris.app` and `coris.app` are one folder on a
+    /// case-insensitive disk, as macOS has by default.
     fn app(dir: &Path, name: &str, os: Os) -> PathBuf {
         let exe = match os {
-            Os::MacOs => dir.join(name).join("Coris.app/Contents/MacOS/coris"),
-            _ => dir.join(name).join("coris.app/bin/coris"),
+            Os::MacOs => dir.join(name).join("macos/Coris.app/Contents/MacOS/coris"),
+            _ => dir.join(name).join("linux/coris.app/bin/coris"),
         };
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, "").unwrap();

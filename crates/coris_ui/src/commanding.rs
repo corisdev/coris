@@ -508,8 +508,9 @@ impl Shell {
             || folder.display().to_string(),
             |n| n.to_string_lossy().into(),
         );
-        let added = self.try_add_folder(folder, window, cx);
+        // Named as it was: a second folder makes it Untitled (`060`).
         let workspace = self.workspace.name();
+        let added = self.try_add_folder(folder, window, cx);
         match added {
             Ok(()) => Ok(format!("Added {name} to {workspace}.")),
             Err(DuplicateFolder(_)) => Ok(format!("{name} is already in {workspace}.")),
@@ -1067,7 +1068,7 @@ mod tests {
             window,
             ..folders(&[path])
         };
-        for message in ["Added infra to proj.", "infra is already in proj."] {
+        for message in ["Added infra to proj.", "infra is already in Untitled."] {
             let told = ask(cx, add(&infra, WindowChoice::Add));
             let message = Some(message.to_owned());
             assert_eq!(told.all(), [Answer::Accepted { message }]);
@@ -1317,6 +1318,8 @@ mod tests {
         assert_eq!(roots(cx, &o1.shell), [o1.proj(), dir.join("infra")]);
         ask(cx, folders(&[&o2.proj()]));
         ask(cx, in_first("other", WindowChoice::Reuse));
+        // Two folders made it Untitled: asked before it is replaced (`060`).
+        click(cx, o1.window, "dialog-discard");
         assert_eq!(roots(cx, &o1.shell), [dir.join("other")]);
         assert_eq!(roots(cx, &o2.shell), [o2.proj()]);
         // A folder follows User Story 1 (US7.3).
