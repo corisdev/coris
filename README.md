@@ -18,11 +18,39 @@ Built on [GPUI](https://github.com/zed-industries/gpui) through
   <img src="assets/brand/coris-social-preview.png" alt="Coris: run agents in parallel, review what they changed, merge it.">
 </p>
 
-**Status:** early alpha. The app opens the main window shell with placeholder
-data; features arrive by milestone, see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Builds for macOS and Linux are on
-the [Releases](https://github.com/corisdev/coris/releases) page (see
-[Install](#install)). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+**Status:** early alpha. Coris works with Claude Code and Codex on macOS and
+Linux; expect bugs and changes between versions. Builds are on the
+[Releases](https://github.com/corisdev/coris/releases) page (see
+[Install](#install)), changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Features
+
+- **Agents side by side.** Run several sessions at once, each in your folder
+  or in its own git worktree, and see which ones need you. Give the same task
+  to more than one agent, compare the results and keep one.
+- **You decide what runs.** The mode and rules you set for each folder say
+  what an agent may do alone; for the rest it asks, and you allow or deny.
+- **Review what changed.** Keep or reject the agent's changes by hunk, file or
+  turn, and comment on lines to send them back.
+- **Checkpoints.** In a git repository, go back to the code as it was before a
+  message, or fork a session from there. With an agent that supports it, the
+  conversation goes back too.
+- **Git built in.** Stage by hunk, commit, resolve conflicts, and work from a
+  commit graph with interactive rebase, stashes and tags. An agent can draft
+  the commit message or pull request.
+- **Editor, search and terminal.** Tabs, splits, search across folders, and
+  language servers that you turn on per folder.
+- **MCP servers.** Add them in Settings, sign in from the chat and choose which
+  tools an agent gets. Secrets stay in the system keychain.
+- **Your own agents and logins.** Add any agent that speaks the
+  [Agent Client Protocol](https://agentclientprotocol.com). Each agent signs in
+  with its own CLI; Coris stores no API keys for them.
+
+<p align="center">
+  <img src="assets/readme/main-window.png" alt="The main window: sessions on the left, a chat with a permission request in the middle, files on the right.">
+</p>
+
+<p align="center"><sub>The design of the main window, with sample data. Details differ in the app.</sub></p>
 
 ## Install
 
