@@ -2599,6 +2599,23 @@ pub const NEW_SESSION: &str = "New session";
 /// Why a session handed to its CLI takes no message (`012` US1).
 pub const CONTINUING_IN_TERMINAL: &str = "Continuing in Terminal";
 
+/// `env` with what makes `coris` reach `window` from an agent (`058` R10).
+fn with_command(
+    mut env: Vec<(OsString, OsString)>,
+    window: gpui_kit::AnyWindowHandle,
+) -> Vec<(OsString, OsString)> {
+    let path = env
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone());
+    let window = window.window_id().as_u64();
+    for (key, value) in coris_workspace::command::environment(window, true, path) {
+        env.retain(|(k, _)| *k != key);
+        env.push((key, value));
+    }
+    env
+}
+
 /// A user `agents.<id>` entry as an agent definition.
 fn user_definition(id: &str, agent: &AgentSettings) -> AgentDefinition {
     let command = |c: &coris_settings::CommandSettings| Command {
@@ -2770,8 +2787,9 @@ impl crate::Shell {
                 .background_executor()
                 .spawn(async { coris_terminal::login_environment().to_vec() });
             let agents = agents.downgrade();
+            let window = window.window_handle();
             cx.spawn(async move |_, cx| {
-                let env = task.await;
+                let env = with_command(task.await, window);
                 agents
                     .update(cx, |agents, cx| {
                         agents.set_env(env);
@@ -2823,12 +2841,13 @@ impl crate::Shell {
 
     /// The environment agents are looked up in before the login shell has
     /// answered; in tests, an empty `PATH` so no real agent is found.
-    pub(crate) fn initial_agent_env() -> Vec<(OsString, OsString)> {
-        if cfg!(test) {
+    pub(crate) fn initial_agent_env(window: &gpui_kit::Window) -> Vec<(OsString, OsString)> {
+        let env = if cfg!(test) {
             vec![("PATH".into(), "".into())]
         } else {
             std::env::vars_os().collect()
-        }
+        };
+        with_command(env, window.window_handle())
     }
 
     /// Lists the saved sessions of the open workspace, not connected; not

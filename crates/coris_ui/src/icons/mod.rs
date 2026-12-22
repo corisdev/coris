@@ -74,6 +74,7 @@ pub enum Codicon {
     Sync,
     Tag,
     Unfold,
+    Watch,
     WholeWord,
     Worktree,
 }
@@ -150,6 +151,7 @@ codicons! {
     Sync => "sync",
     Tag => "tag",
     Unfold => "unfold",
+    Watch => "watch",
     WholeWord => "whole-word",
     Worktree => "worktree",
 }

@@ -9,7 +9,7 @@ use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -75,6 +75,11 @@ CREATE TABLE IF NOT EXISTS task_cache (
 CREATE TABLE IF NOT EXISTS mcp_trust (
   key        TEXT PRIMARY KEY,
   trusted_at INTEGER NOT NULL
+);
+-- Version 9: the target of the `coris` link last shown as gone (058).
+CREATE TABLE IF NOT EXISTS command_link_notice (
+  id     INTEGER PRIMARY KEY CHECK (id = 0),
+  target TEXT NOT NULL
 );
 ";
 
@@ -344,6 +349,21 @@ impl StateStore {
         Ok(())
     }
 
+    /// The link target last shown as gone (`058`).
+    pub fn command_link_notice(&self) -> Option<String> {
+        self.conn
+            .query_row("SELECT target FROM command_link_notice", [], |r| r.get(0))
+            .ok()
+    }
+
+    pub fn save_command_link_notice(&self, target: &str) -> Result<(), StateError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO command_link_notice (id, target) VALUES (0, ?1)",
+            params![target],
+        )?;
+        Ok(())
+    }
+
     /// Forgets the trust of the MCP server with this key.
     pub fn forget_mcp(&self, key: &str) -> Result<(), StateError> {
         self.conn
@@ -578,7 +598,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         for table in [
             "recent",
             "layout",
@@ -590,6 +610,7 @@ mod tests {
             "update_state",
             "task_cache",
             "mcp_trust",
+            "command_link_notice",
         ] {
             store
                 .conn
@@ -827,6 +848,29 @@ mod tests {
         assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
         store.trust_mcp("k", 1).unwrap();
         assert!(store.is_mcp_trusted("k").unwrap());
+    }
+
+    /// A database of `051`: version 8, without the link's notice (`058`).
+    #[test]
+    fn version_8_gains_the_command_link_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE trusted_folder (path TEXT PRIMARY KEY);
+                 INSERT INTO trusted_folder VALUES ('/kept');
+                 PRAGMA user_version = 8;",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(!store.is_read_only());
+        assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
+        assert_eq!(store.command_link_notice(), None);
+        for target in ["/a/Coris.app", "/b/Coris.app"] {
+            store.save_command_link_notice(target).unwrap();
+            assert_eq!(store.command_link_notice().as_deref(), Some(target));
+        }
     }
 
     #[test]

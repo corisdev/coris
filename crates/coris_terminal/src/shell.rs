@@ -148,17 +148,36 @@ pub(crate) fn terminal_env_from(get: impl Fn(&str) -> Option<String>) -> BTreeMa
 pub fn login_environment() -> &'static [(OsString, OsString)] {
     static ENV: OnceLock<Vec<(OsString, OsString)>> = OnceLock::new();
     ENV.get_or_init(|| {
-        let (shell, _) = resolve_shell(None, &[], &ShellProbe::system());
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
-        login_environment_from(
-            &shell,
-            &home,
-            std::env::vars_os().collect(),
-            Duration::from_secs(2),
-        )
+        login_environment_from(login_shell(), &home(), std::env::vars_os().collect())
     })
+}
+
+/// The folders of the login shell's own `PATH`, which a new terminal has:
+/// without the user bin directories [`login_environment`] adds. Coris's own
+/// `PATH` when the shell fails. Slow the first time, as it runs the shell.
+pub fn login_path() -> Vec<PathBuf> {
+    let found = login_shell()
+        .iter()
+        .flatten()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, path)| path.clone());
+    let path = found.or_else(|| std::env::var_os("PATH"));
+    path.iter().flat_map(std::env::split_paths).collect()
+}
+
+/// What the login shell answered, asked once.
+fn login_shell() -> &'static Option<Vec<(OsString, OsString)>> {
+    static FOUND: OnceLock<Option<Vec<(OsString, OsString)>>> = OnceLock::new();
+    FOUND.get_or_init(|| {
+        let (shell, _) = resolve_shell(None, &[], &ShellProbe::system());
+        run_login_shell(&shell, &home(), Duration::from_secs(2))
+    })
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// The user bin directories appended to `PATH` when they exist (Athas's
@@ -173,22 +192,19 @@ const USER_BIN_DIRS: &[&str] = &[
 ];
 
 pub(crate) fn login_environment_from(
-    shell: &Path,
+    found: &Option<Vec<(OsString, OsString)>>,
     home: &Path,
     base: Vec<(OsString, OsString)>,
-    timeout: Duration,
 ) -> Vec<(OsString, OsString)> {
     let mut env = base;
     let set = |env: &mut Vec<(OsString, OsString)>, key: OsString, value: OsString| {
         env.retain(|(k, _)| *k != key);
         env.push((key, value));
     };
-    if let Some(found) = run_login_shell(shell, home, timeout) {
-        for (key, value) in found {
-            let name = key.to_string_lossy();
-            if name == "PATH" || name == "LANG" || name.starts_with("LC_") {
-                set(&mut env, key, value);
-            }
+    for (key, value) in found.iter().flatten() {
+        let name = key.to_string_lossy();
+        if name == "PATH" || name == "LANG" || name.starts_with("LC_") {
+            set(&mut env, key.clone(), value.clone());
         }
     }
     let mut path: Vec<PathBuf> = env
@@ -306,7 +322,11 @@ mod tests {
             ("PATH".into(), "/usr/bin".into()),
             ("HOME".into(), home.clone().into_os_string()),
         ];
-        let env = login_environment_from(&shell, &home, base, Duration::from_secs(2));
+        let env = login_environment_from(
+            &run_login_shell(&shell, &home, Duration::from_secs(2)),
+            &home,
+            base,
+        );
         let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
         let path: Vec<PathBuf> = std::env::split_paths(&get("PATH").unwrap()).collect();
         assert_eq!(path[0], PathBuf::from("/login/bin"));
@@ -333,12 +353,19 @@ mod tests {
         let base = vec![("PATH".into(), "/usr/bin".into())];
         let slow = fake_shell(tmp.path(), "sleep 5");
         let start = Instant::now();
-        let env =
-            login_environment_from(&slow, tmp.path(), base.clone(), Duration::from_millis(200));
+        let env = login_environment_from(
+            &run_login_shell(&slow, tmp.path(), Duration::from_millis(200)),
+            tmp.path(),
+            base.clone(),
+        );
         assert!(start.elapsed() < Duration::from_secs(2));
         assert_eq!(first_path(&env), PathBuf::from("/usr/bin"));
         let failing = fake_shell(tmp.path(), "exit 1");
-        let env = login_environment_from(&failing, tmp.path(), base, Duration::from_secs(2));
+        let env = login_environment_from(
+            &run_login_shell(&failing, tmp.path(), Duration::from_secs(2)),
+            tmp.path(),
+            base,
+        );
         assert_eq!(first_path(&env), PathBuf::from("/usr/bin"));
     }
 

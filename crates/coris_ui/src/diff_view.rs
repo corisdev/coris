@@ -938,6 +938,37 @@ impl Shell {
         self.select_center(CenterTab::Diff(id), cx);
     }
 
+    /// `coris -d a b` (`058` US5.8): `a` on the left, `b` on the right, read
+    /// as the editor reads files.
+    pub(crate) fn open_comparison(
+        &mut self,
+        a: &Path,
+        b: &Path,
+        select: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<DiffId, String> {
+        let read = |path| coris_project::doc::read_text(path).map_err(|e| e.to_string());
+        let (old, new) = (read(a)?.text, read(b)?.text);
+        let name = |path: &Path| {
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        let key = DiffKey::Texts {
+            root: b.parent().unwrap_or(b).to_path_buf(),
+            path: name(b).into(),
+            title: format!("{} \u{2194} {}", name(a), name(b)),
+            old: Some(old),
+            new: Some(new),
+        };
+        let id = self.diffs.update(cx, |d, cx| d.open_texts(key, cx));
+        if select {
+            self.select_center(CenterTab::Diff(id), cx);
+        }
+        Ok(id)
+    }
+
     pub(crate) fn close_diff(&mut self, id: DiffId, cx: &mut Context<Self>) {
         let was_active = self.center == CenterTab::Diff(id);
         self.diffs.update(cx, |diffs, cx| diffs.close(id, cx));

@@ -30,7 +30,7 @@ pub use input::{
 pub use screen::{
     Cell, CellFlags, CursorShapeView, CursorView, Modes, MouseMode, Palette, Point, Rgb, Screen,
 };
-pub use shell::{ShellProbe, login_environment, resolve_shell, terminal_env};
+pub use shell::{ShellProbe, login_environment, login_path, resolve_shell, terminal_env};
 
 use process::{Listener, Notify};
 

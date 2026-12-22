@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_settings::{SettingsStore, StartupOpen};
 use coris_workspace::local_history::LocalHistory;
-use coris_workspace::{RecentWorkspace, StateStore, Workspace, user_config_dir};
+use coris_workspace::{RecentWorkspace, StateStore, Workspace, WorkspaceError, user_config_dir};
 
 use crate::windows::AppState;
 
@@ -76,8 +76,15 @@ impl Boot {
 
     /// A start on the welcome screen, for File › New Window (`036`).
     pub fn welcome(app: &AppState) -> Self {
+        Self::over(Workspace::default(), app)
+    }
+
+    /// A start over `workspace`, opened already.
+    pub fn over(workspace: Workspace, app: &AppState) -> Self {
         let settings = SettingsStore::new(user_settings_file());
-        Self::start(Workspace::default(), settings, Vec::new(), app)
+        // What went wrong while starting, when a command opens the first window.
+        let notices = std::mem::take(&mut *app.notices.borrow_mut());
+        Self::start(workspace, settings, notices, app)
     }
 
     fn start(
@@ -186,6 +193,22 @@ pub fn open_path(path: &Path) -> Result<Workspace, String> {
     } else {
         Workspace::open_file(path).map_err(|e| e.to_string())
     }
+}
+
+/// One folder or workspace file as [`open_path`] does; several folders
+/// together, in order, as an unsaved workspace (`058` FR-005).
+pub fn open_paths(paths: &[PathBuf]) -> Result<Workspace, String> {
+    let [first, rest @ ..] = paths else {
+        return Ok(Workspace::default());
+    };
+    let mut workspace = open_path(first)?;
+    for folder in rest {
+        match workspace.add_folder(folder.clone()) {
+            Ok(_) | Err(WorkspaceError::DuplicateFolder(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(workspace)
 }
 
 /// The most recent workspace that still opens; ones that no longer do are
@@ -414,5 +437,17 @@ mod tests {
         std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
         assert_eq!(open_path(&file).unwrap().projects.len(), 1);
         assert!(open_path(&dir.path().join("missing.coris-workspace")).is_err());
+    }
+
+    #[test]
+    fn several_folders_open_as_one_workspace_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [folder(dir.path(), "web"), folder(dir.path(), "api")];
+        let twice = [paths.as_slice(), &paths].concat();
+        let workspace = open_paths(&twice).unwrap();
+        let names: Vec<_> = workspace.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["web", "api"]);
+        assert_eq!(workspace.key(), None);
+        assert!(open_paths(&[paths[0].clone(), dir.path().join("gone")]).is_err());
     }
 }

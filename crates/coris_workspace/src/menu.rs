@@ -144,6 +144,8 @@ const NEW_SESSION: Item = act("New Session", "agent::NewSession", SESSIONS);
 const QUIT: &str = "menu::Quit";
 const ABOUT: &str = "menu::About";
 const CHECK_FOR_UPDATES: &str = "menu::CheckForUpdates";
+/// Only in the macOS Coris menu (`058`); disabled while installed.
+pub const INSTALL_COMMAND: &str = "menu::InstallCommand";
 
 const FILE: Menu = Menu {
     name: "File",
@@ -502,6 +504,11 @@ pub const CORIS: Menu = Menu {
             CHECK_FOR_UPDATES,
             "014-settings-general",
         ),
+        act(
+            "Install Command Line Tool\u{2026}",
+            INSTALL_COMMAND,
+            "058-coris-command",
+        ),
         SEP,
         act("Quit Coris", QUIT, MENU_SPEC),
     ],
@@ -765,6 +772,7 @@ mod tests {
                 "---",
                 "Settings\u{2026}",
                 "Check for Updates\u{2026}",
+                "Install Command Line Tool\u{2026}",
                 "---",
                 "Quit Coris"
             ]

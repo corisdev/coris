@@ -822,6 +822,12 @@ impl Shell {
             ],
             cx,
         );
+        let command_line = self.general_section(
+            "command-line",
+            "COMMAND LINE \u{b7} USER ONLY",
+            vec![self.command_row(cx)],
+            cx,
+        );
 
         let note = match &scope {
             GeneralScope::User => "Your defaults. A workspace or folder can override the settings \
@@ -882,7 +888,7 @@ impl Shell {
                     .items_start()
                     .gap(size(theme::GENERAL_COLUMN_GAP))
                     .child(column([startup, files, notifications]))
-                    .child(column([sessions, fonts, updates])),
+                    .child(column([sessions, fonts, updates, command_line])),
             )
             .test_support()
             .into_any_element()
@@ -1492,6 +1498,55 @@ impl Shell {
     /// Update channel: the running version or the check's result, the
     /// state's actions (`045` User Story 4), Stable / Preview, and "Check
     /// now".
+    /// The state of the `coris` command and what can be done about it
+    /// (`058` User Story 3).
+    fn command_row(&self, cx: &mut Context<Self>) -> RowSpec {
+        use crate::command_link;
+        let link = command_link::link(cx);
+        let (hint, state) = link.map(command_link::row_texts).unwrap_or_default();
+        let button = if command_link::can_uninstall(cx) {
+            Some((
+                "Uninstall",
+                command_link::uninstall as fn(&mut Window, &mut gpui_kit::App),
+            ))
+        } else {
+            let install = link.is_some() && !command_link::is_installed(cx);
+            install.then_some(("Install", command_link::install as _))
+        };
+        let enabled = self.general.scope == GeneralScope::User;
+        let control = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(size(theme::SPACE_10))
+            .children(state.map(|text| {
+                div()
+                    .id("general-command-state")
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::SUCCESS))
+                    .aria_label(text)
+                    .child(text)
+                    .test_support()
+            }))
+            .children(button.map(|(label, run)| {
+                chip()
+                    .id("general-command-button")
+                    .h(size(theme::FIELD_HEIGHT))
+                    .px(size(theme::SPACE_10))
+                    .rounded(size(theme::RADIUS_BUTTON))
+                    .text_size(size(theme::TEXT_SM))
+                    .aria_label(label)
+                    .child(label)
+                    .when(enabled, |c| {
+                        c.cursor_pointer()
+                            .on_click(move |_: &ClickEvent, window, cx| run(window, cx))
+                    })
+                    .test_support()
+            }))
+            .into_any_element();
+        RowSpec::new("command", "coris command in PATH", hint, None, control)
+    }
+
     fn channel_row(&self, s: &Settings, cx: &mut Context<Self>) -> RowSpec {
         let (text, link, state) = match UpdateModel::global(cx) {
             Some(model) => {
@@ -1969,7 +2024,7 @@ pub(crate) mod tests {
         open_page(cx, &o);
         assert!(!present(cx, o.window, "general-lock-startup"));
         click(cx, o.window, "general-scope-workspace");
-        for id in ["startup", "notifications", "updates"] {
+        for id in ["startup", "notifications", "updates", "command-line"] {
             assert!(present(cx, o.window, &format!("general-lock-{id}")), "{id}");
         }
         assert!(!present(cx, o.window, "general-lock-files"));
@@ -1986,6 +2041,85 @@ pub(crate) mod tests {
             "Your defaults. A workspace or folder can override the settings that are not \
              marked “user only”."
         );
+    }
+
+    /// `058` User Story 3.
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn the_command_row_says_what_coris_starts(cx: &mut TestAppContext) {
+        use crate::command_link::tests::{computer, point};
+        use crate::settings_view::tests::bounds;
+        use coris_workspace::updates::{Os, PACKAGE_MARKER};
+        let o = open_two(cx, "", json!({}), "");
+        let probe = computer(&o, Os::Linux);
+        cx.update(|cx| crate::command_link::set_probe(probe.clone(), cx));
+        // Read again each time the page is shown (US3.5).
+        let row = |cx: &mut TestAppContext| {
+            open_page(cx, &o);
+            cx.run_until_parked();
+            let button = present(cx, o.window, "general-command-button")
+                .then(|| label(cx, o.window, "general-command-button"));
+            (label(cx, o.window, "general-row-command"), button)
+        };
+        let place = short_path(&probe.place);
+        let install = Some("Install".to_owned());
+        assert_eq!(
+            row(cx),
+            (
+                "Open folders from a terminal with coris .".into(),
+                install.clone()
+            )
+        );
+        let updates = bounds(cx, o.window, "general-section-updates");
+        let command = bounds(cx, o.window, "general-section-command-line");
+        assert!(command.top() > updates.bottom());
+
+        let other = o.dir.path().join("other.app/coris.app/bin/coris");
+        point(&probe, &other);
+        let app = short_path(&o.dir.path().join("other.app/coris.app"));
+        let hint = format!("Points to a copy that is gone \u{b7} {app}");
+        assert_eq!(row(cx), (hint, install.clone()));
+
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, "").unwrap();
+        let app = short_path(
+            &o.dir
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("other.app/coris.app"),
+        );
+        let hint = format!("Points to another copy \u{b7} {app}");
+        assert_eq!(row(cx), (hint, install.clone()));
+
+        std::fs::remove_file(&probe.place).unwrap();
+        std::fs::write(&probe.place, "").unwrap();
+        assert_eq!(row(cx), (format!("Something else is at {place}"), install));
+
+        point(&probe, &probe.exe);
+        let uninstall = Some("Uninstall".to_owned());
+        assert_eq!(row(cx), (format!("Installed at {place}"), uninstall));
+        assert_eq!(label(cx, o.window, "general-command-state"), "Installed");
+        // Locked at a wider scope.
+        click(cx, o.window, "general-scope-workspace");
+        scroll_page(cx, &o, -2000.);
+        click(cx, o.window, "general-command-button");
+        cx.run_until_parked();
+        scroll_page(cx, &o, 2000.);
+        assert!(probe.place.exists());
+        click(cx, o.window, "general-scope-user");
+        scroll_page(cx, &o, -2000.);
+        click(cx, o.window, "general-command-button");
+        cx.run_until_parked();
+        assert!(!probe.place.exists());
+        assert_eq!(label(cx, o.window, "general-command-button"), "Install");
+
+        std::fs::write(probe.exe.with_file_name(PACKAGE_MARKER), "").unwrap();
+        let hint = format!(
+            "Installed by the installer \u{b7} {}",
+            short_path(&probe.exe)
+        );
+        assert_eq!(row(cx), (hint, None));
     }
 
     #[gpui_kit::test]

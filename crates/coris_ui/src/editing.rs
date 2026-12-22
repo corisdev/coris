@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use coris_project::media::MediaKind;
 use coris_settings::EditorSettings;
+use coris_workspace::command::FileTarget;
 use coris_workspace::groups::Groups;
 use coris_workspace::{Layout, OpenTab};
 use gpui_kit::{App, Context, Focusable as _, KeyBinding, Window, actions};
@@ -113,17 +114,47 @@ impl Shell {
     }
 
     pub(crate) fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.editors.read(cx).docs_of(&path);
+        let file = FileTarget {
+            path,
+            line: None,
+            column: None,
+        };
+        let _ = self.open_file_at(&file, true, window, cx);
+    }
+
+    /// Opens a file with the cursor where `file` says; one the editor
+    /// refuses is shown and returned. Without `select` its tab opens behind
+    /// what the center shows, and the focus stays (`058` US7.4).
+    pub(crate) fn open_file_at(
+        &mut self,
+        file: &FileTarget,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<DocId, String> {
+        let open = self.editors.read(cx).docs_of(&file.path);
         let opened = self
             .editors
-            .update(cx, |editors, cx| editors.open(&path, window, cx));
-        match opened {
-            Ok(id) => {
-                let id = self.doc_here(id, &open, window, cx);
-                self.select_doc(id, window, cx)
-            }
-            Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
+            .update(cx, |editors, cx| editors.open(&file.path, window, cx));
+        let mut id = opened.map_err(|e| {
+            crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx);
+            e.to_string()
+        })?;
+        if select {
+            id = self.doc_here(id, &open, window, cx);
         }
+        if let Some(line) = file.line {
+            let column = file.column.unwrap_or(1).saturating_sub(1);
+            self.editors.update(cx, |editors, cx| {
+                editors.set_pending(id, line.saturating_sub(1), column, cx)
+            });
+        }
+        if select {
+            self.select_doc(id, window, cx);
+        } else {
+            self.sync_doc_watches(cx);
+        }
+        Ok(id)
     }
 
     /// Opened from outside the tab bars, a file shows in the focused group:

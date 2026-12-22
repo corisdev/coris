@@ -259,6 +259,14 @@ fn last_target(link: &Path) -> PathBuf {
     path
 }
 
+/// The app `exe` is the program of, as a user knows it; `exe` itself when it
+/// is in none.
+pub fn copy_of(exe: &Path) -> PathBuf {
+    bundle_of(exe)
+        .or_else(|| linux_app_of(exe))
+        .unwrap_or_else(|| exe.into())
+}
+
 fn is_coris(target: &Path) -> bool {
     target.file_name().is_some_and(|name| name == "coris")
         && (bundle_of(target).is_some()

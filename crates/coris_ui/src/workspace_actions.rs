@@ -12,6 +12,7 @@ use coris_workspace::{
 use gpui_kit::{Context, PathPromptOptions, SharedString, Window};
 
 use crate::dialog;
+use crate::editing::Done;
 use crate::git_panel::unique_names;
 use crate::startup::{self, open_path};
 use crate::{CenterTab, RightTab, Shell};
@@ -44,15 +45,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.workspace.add_folder(folder.clone()) {
-            Ok(id) => {
-                if let Some(project) = self.workspace.projects.iter().find(|p| p.id == id)
-                    && project.available
-                {
-                    self.settings.add_project(&project.root);
-                }
-                self.sync_files(window, cx);
-            }
+        match self.try_add_folder(folder, window, cx) {
+            Ok(()) => {}
             Err(WorkspaceError::DuplicateFolder(path)) => {
                 let name = path.file_name().map_or_else(
                     || path.display().to_string(),
@@ -66,6 +60,23 @@ impl Shell {
             }
             Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
         }
+    }
+
+    /// Adds `folder` to the workspace.
+    pub(crate) fn try_add_folder(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WorkspaceError> {
+        let id = self.workspace.add_folder(folder)?;
+        if let Some(project) = self.workspace.projects.iter().find(|p| p.id == id)
+            && project.available
+        {
+            self.settings.add_project(&project.root);
+        }
+        self.sync_files(window, cx);
+        Ok(())
     }
 
     /// Removes a folder after asking about its changed files.
@@ -483,11 +494,23 @@ impl Shell {
                 return;
             }
         }
+        self.replace_workspace(opened, Rc::new(|_, _, _| {}), window, cx);
+    }
+
+    /// Opens `opened` in place of the current workspace after the questions
+    /// about unsaved files and running sessions, then runs `then`.
+    pub(crate) fn replace_workspace(
+        &mut self,
+        opened: Result<Workspace, String>,
+        then: Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let docs = self.editors.read(cx).docs().iter().map(|d| d.id).collect();
         self.resolve_unsaved(
             docs,
             Rc::new(move |this, window, cx| match opened.clone() {
-                Ok(workspace) => this.confirm_agents_then_open(workspace, window, cx),
+                Ok(workspace) => this.confirm_agents_then_open(workspace, then.clone(), window, cx),
                 Err(message) => crate::toast::show(crate::toast::Toast::error(message), window, cx),
             }),
             window,
@@ -500,12 +523,14 @@ impl Shell {
     fn confirm_agents_then_open(
         &mut self,
         workspace: Workspace,
+        then: Done,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let live = self.agents.read(cx).live_count();
         if live == 0 {
             self.open_workspace(workspace, window, cx);
+            then(self, window, cx);
             return;
         }
         let name = workspace.name();
@@ -516,7 +541,10 @@ impl Shell {
             Rc::new(move |window, cx| {
                 let workspace = workspace.clone();
                 shell
-                    .update(cx, |this, cx| this.open_workspace(workspace, window, cx))
+                    .update(cx, |this, cx| {
+                        this.open_workspace(workspace, window, cx);
+                        then(this, window, cx);
+                    })
                     .ok();
             }),
             window,

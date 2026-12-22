@@ -60,6 +60,7 @@ actions!(
         GoToReferences,
         GoToSession,
         GoToSymbolInWorkspace,
+        InstallCommand,
         KeyboardShortcuts,
         KillTerminal,
         LastEditLocation,
@@ -121,6 +122,7 @@ actions!(
         ToggleMinimap,
         ToggleRenderWhitespace,
         ToggleStatusBar,
+        UninstallCommand,
         ViewLogs,
         Welcome,
     ]
@@ -239,6 +241,8 @@ pub(crate) struct MenuState {
     pub recent: Vec<(String, PathBuf)>,
     /// The workspace folders' names.
     pub folders: Vec<String>,
+    /// There is nothing to install for the `coris` command (`058`).
+    pub command_installed: bool,
 }
 
 /// The GPUI menus of `platform`'s layout with `state` filled in.
@@ -285,7 +289,7 @@ fn menu_item(item: &Item, state: &MenuState, cx: &App) -> Option<MenuItem> {
                 action: built,
                 os_action,
                 checked: state.checks.contains(&action),
-                disabled: false,
+                disabled: action == menu::INSTALL_COMMAND && state.command_installed,
             })
         }
         Item::Submenu {
@@ -391,6 +395,7 @@ pub(crate) fn init_window_menus(cx: &mut App) {
         };
         let state = MenuState {
             recent: recent_entries(&app.state, None),
+            command_installed: crate::command_link::is_installed(cx),
             ..Default::default()
         };
         send_menus(state, cx);
@@ -400,7 +405,7 @@ pub(crate) fn init_window_menus(cx: &mut App) {
 
 impl Shell {
     /// What the menus show now.
-    pub(crate) fn menu_state(&self) -> MenuState {
+    pub(crate) fn menu_state(&self, cx: &App) -> MenuState {
         let mut checks = Vec::new();
         if self.editor_settings().word_wrap {
             checks.push("editor::ToggleWordWrap");
@@ -427,6 +432,7 @@ impl Shell {
                 .iter()
                 .map(|p| p.name.clone())
                 .collect(),
+            command_installed: crate::command_link::is_installed(cx),
         }
     }
 
@@ -437,7 +443,7 @@ impl Shell {
         if !window.is_window_active() {
             return;
         }
-        let state = self.menu_state();
+        let state = self.menu_state(cx);
         send_menus(state, cx);
     }
 
@@ -511,6 +517,14 @@ impl Shell {
             this.open_settings(cx);
             this.select_settings_section(SettingsSection::General, window, cx);
             this.check_for_updates(cx);
+        }))
+        .on_action(
+            cx.listener(|_, _: &InstallCommand, window, cx| {
+                crate::command_link::install(window, cx)
+            }),
+        )
+        .on_action(cx.listener(|_, _: &UninstallCommand, window, cx| {
+            crate::command_link::uninstall(window, cx)
         }))
         .on_action(cx.listener(|_, _: &Documentation, _, cx| cx.open_url(DOCUMENTATION_URL)))
         .on_action(cx.listener(|_, _: &ReleaseNotes, _, cx| cx.open_url(&release_notes_url())))
@@ -927,7 +941,7 @@ mod tests {
         }
         let index_of = |cx: &mut TestAppContext, menu: usize, label: &str| {
             cx.update(|cx| {
-                let state = o.shell.read(cx).menu_state();
+                let state = o.shell.read(cx).menu_state(cx);
                 build(Platform::Other, &state, cx)[menu]
                     .items
                     .iter()
