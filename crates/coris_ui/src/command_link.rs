@@ -26,7 +26,7 @@ pub(crate) struct Link {
 }
 
 #[derive(Default)]
-struct CommandLink {
+pub(crate) struct CommandLink {
     /// `None` until the app has started; tests set their own.
     probe: Option<Probe>,
     link: Option<Link>,
@@ -496,8 +496,8 @@ pub(crate) mod tests {
         };
         set(cx, &probe);
         assert_eq!(rows(cx), [INSTALL]);
+        // Changed outside, with the window still in front (FR-014).
         point(&probe, &probe.exe);
-        set(cx, &probe);
         assert_eq!(rows(cx), [UNINSTALL]);
         // The installer's is not Coris's to remove.
         std::fs::write(

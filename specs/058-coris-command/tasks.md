@@ -139,8 +139,8 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 - [X] T045 [P] Describe the command, its channel, the lock and the debug data folder in `docs/ARCHITECTURE.md` (FR-018)
 - [X] T046 [P] Show `coris .`, installing it on macOS, `core.editor "coris --wait"` and removing the install script's link in `README.md` (FR-018, research R8)
 - [X] T047 [P] Note this spec in FR-006 of `specs/035-menu-bar/spec.md`, and that `036` FR-008 is for a Coris that is starting in `specs/036-multi-window/spec.md`
-- [ ] T048 Compare the General page, both dialogs, the notifications and the bar with `screens/CommandLine.dc.html` @ `6b4f3c2` (CLAUDE.md, visual work), and fix differences in `crates/coris_ui/src/`
-- [ ] T049 Run the three quality gates and all of `specs/058-coris-command/quickstart.md`, with SC-002 and SC-003 measured over 100 runs; record what could not be run
+- [X] T048 Compare the General page, both dialogs, the notifications and the bar with `screens/CommandLine.dc.html` @ `6b4f3c2` (CLAUDE.md, visual work), and fix differences in `crates/coris_ui/src/`
+- [X] T049 Run the three quality gates and all of `specs/058-coris-command/quickstart.md`, with SC-002 and SC-003 measured over 100 runs; record what could not be run
 
 ## Dependencies & Execution Order
 

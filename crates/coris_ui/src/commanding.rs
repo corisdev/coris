@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use coris_workspace::command::route::{Place, Step, WindowInfo, route};
-use coris_workspace::command::{Answer, Incoming, OpenRequest, Reply};
+use coris_workspace::command::{Answer, Incoming, OpenRequest, Reply, WindowChoice};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -186,6 +186,7 @@ async fn handle(id: u64, request: OpenRequest, reply: Reply, cx: &mut AsyncApp) 
     let run = Run {
         id,
         wait: request.wait,
+        add: request.window == WindowChoice::Add,
         agent: request
             .origin
             .is_some_and(|o| o.agent && o.process == process),
@@ -211,6 +212,8 @@ async fn handle(id: u64, request: OpenRequest, reply: Reply, cx: &mut AsyncApp) 
 struct Run {
     id: u64,
     wait: bool,
+    /// `--add`, which alone says what it added.
+    add: bool,
     /// An agent asks: tabs open behind what the user is doing.
     agent: bool,
     /// `None` once it has its answer.
@@ -283,7 +286,8 @@ impl Run {
                 let (handle, message) = act(window, cx, |shell, window, cx| {
                     shell.add_folder_for_command(folder, window, cx)
                 })?;
-                self.message = Some(message?);
+                let message = message?;
+                self.message = self.add.then_some(message);
                 self.show(handle);
             }
             Step::File(place, file) => {
@@ -531,7 +535,11 @@ impl Shell {
             .bg(color(theme::WAITING_BAR))
             .text_size(size(theme::TEXT_SM))
             .text_color(color(theme::FOREGROUND_BRIGHT))
-            .child(codicon(Codicon::Watch, theme::BANNER_ICON, theme::PRIMARY))
+            .child(codicon(
+                Codicon::Watch,
+                theme::WAITING_BAR_ICON,
+                theme::PRIMARY,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -580,7 +588,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use coris_agent::testing::Script;
-    use coris_workspace::command::{FileTarget, Origin, Target, WindowChoice};
+    use coris_workspace::command::{FileTarget, Origin, Target};
     use gpui_kit::component::Root;
     use gpui_kit::{AppContext as _, TestAppContext, WindowHandle};
 
@@ -1037,7 +1045,8 @@ mod tests {
         let mut request = folders(&[&api, &o.proj()]);
         let file = api.join("x.rs");
         request.targets.extend(files(&[&file], false).targets);
-        ask(cx, request);
+        // Only `--add` says what it added.
+        assert_eq!(ask(cx, request).all(), [accepted()]);
         assert_eq!(count(cx), 2);
         assert_eq!(roots(cx, &o.shell), [o.proj(), api]);
         assert_eq!(open_files(cx, &o), ["x.rs"]);
