@@ -465,9 +465,7 @@ impl Shell {
     fn trust_and_start(&mut self, server: Server, cx: &mut Context<Self>) {
         let key = trust_key(&server);
         if let Err(e) = self.state.trust_mcp(&key, coris_agent::now_millis() as i64) {
-            self.notices
-                .push(format!("Could not save the trusted server: {e}"));
-            cx.notify();
+            self.error_toast(format!("Could not save the trusted server: {e}"), cx);
             return;
         }
         self.mcp_page.selected = Some(key);

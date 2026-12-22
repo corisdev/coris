@@ -4430,7 +4430,7 @@ impl crate::Shell {
         let (saved, removed) = self.agents.update(cx, |a, _| a.take_dirty());
         for (id, position, json) in saved {
             if let Err(e) = self.state.save_session(&key, &id, position, &json) {
-                self.notices.push(format!("Could not save a session: {e}"));
+                self.error_toast(format!("Could not save a session: {e}"), cx);
             }
         }
         for id in removed {

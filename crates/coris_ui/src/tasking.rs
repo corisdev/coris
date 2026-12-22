@@ -140,8 +140,13 @@ impl Shell {
                         for root in &untrusted {
                             // Saved in the user's data, never in the folder.
                             if let Err(e) = this.state.set_trusted(root, true) {
-                                this.notices
-                                    .push(format!("Could not save the trusted folder: {e}"));
+                                crate::toast::show(
+                                    crate::toast::Toast::error(format!(
+                                        "Could not save the trusted folder: {e}"
+                                    )),
+                                    window,
+                                    cx,
+                                );
                             }
                         }
                         this.sync_git(window, cx);
@@ -198,7 +203,7 @@ impl Shell {
                 .await;
             this.update(cx, |this, cx| {
                 for answer in answers {
-                    this.task_tool_answered(answer);
+                    this.task_tool_answered(answer, cx);
                 }
                 this.sync_tasks(cx);
             })
@@ -206,7 +211,7 @@ impl Shell {
         }));
     }
 
-    fn task_tool_answered(&mut self, answer: Refreshed) {
+    fn task_tool_answered(&mut self, answer: Refreshed, cx: &mut Context<Self>) {
         match answer {
             Refreshed::ComposeUp(file, Some(up)) => {
                 self.tasks.compose_up.insert(file, up);
@@ -229,7 +234,7 @@ impl Shell {
                         .collect(),
                 };
                 if let Err(e) = self.state.save_task_cache(&root, &cache) {
-                    self.notices.push(format!("Could not save the tasks: {e}"));
+                    self.error_toast(format!("Could not save the tasks: {e}"), cx);
                 }
             }
             // What was listed before stays, under what went wrong.
@@ -410,8 +415,13 @@ impl Shell {
                     .update(cx, |this, cx| {
                         // Saved in the user's data, never in the folder.
                         if let Err(e) = this.state.set_trusted(&owner, true) {
-                            this.notices
-                                .push(format!("Could not save the trusted folder: {e}"));
+                            crate::toast::show(
+                                crate::toast::Toast::error(format!(
+                                    "Could not save the trusted folder: {e}"
+                                )),
+                                window,
+                                cx,
+                            );
                         }
                         this.sync_git(window, cx);
                         this.confirm_task(&key, run_in, window, cx);
@@ -577,7 +587,7 @@ impl Shell {
             .agents
             .update(cx, |agents, cx| agents.send(&session, message, cx));
         if let Err(error) = sent {
-            self.notices.push(error);
+            self.error_toast(error, cx);
         }
     }
 
