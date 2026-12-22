@@ -27,6 +27,7 @@ use gpui_kit::{
     Window, div,
 };
 
+use crate::adapter_updates::AdapterUpdates;
 use crate::composer::{
     CloseCommands, CommandDown, CommandUp, CompleteCommand, PickCommand, commands_menu,
     commands_popup, skill_text, styled_input,
@@ -803,12 +804,17 @@ impl NewSession {
         let Some(shell) = self.shell.upgrade() else {
             return;
         };
-        let job = shell.read(cx).agents.read(cx).install_job(&id);
-        let Some(job) = job else {
+        let agents = shell.read(cx).agents.clone();
+        let pin = agents.read(cx).adapter(&id).map(|a| a.pin.clone());
+        let task = AdapterUpdates::global(cx)
+            .zip(pin)
+            .and_then(|(model, pin)| {
+                model.update(cx, |m, cx| m.install(&id, pin, None, &agents, cx))
+            });
+        let Some(task) = task else {
             self.installing = None;
             return;
         };
-        let task = cx.background_executor().spawn(job);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, _, cx| {
@@ -816,13 +822,7 @@ impl NewSession {
                 match result {
                     Ok(()) => {
                         if let Some(shell) = this.shell.upgrade() {
-                            let cards = shell.update(cx, |shell, cx| {
-                                shell
-                                    .agents
-                                    .update(cx, |agents, _| agents.rebuild_registry());
-                                agent_cards(shell.agents.read(cx))
-                            });
-                            this.cards = cards;
+                            this.cards = agent_cards(shell.read(cx).agents.read(cx));
                             if this.agent.is_none() {
                                 this.pick_agent(&id, cx);
                             }
@@ -1190,6 +1190,18 @@ impl NewSession {
                             this.pick_agent(&id, cx)
                         }))
                     });
+                    if card.found && AdapterUpdates::has_offer(&card.id, cx) {
+                        item = item.child(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("draft-agent-{}-update", card.id).into(),
+                                ))
+                                .text_size(size(theme::TEXT_SM))
+                                .text_color(color(theme::PRIMARY))
+                                .child("Update available")
+                                .test_support(),
+                        );
+                    }
                     if card.installable && !card.found && !installing {
                         let id = card.id.clone();
                         item = item.child(

@@ -2214,6 +2214,26 @@ fn acp_option_kind(kind: PermissionOptionKind) -> AcpOptionKind {
     }
 }
 
+/// What `npm install` of `version` of a built-in's adapter leaves in the
+/// npm prefix `dir` (`061`). The program does nothing.
+#[cfg(unix)]
+pub fn fake_adapter(dir: &std::path::Path, recipe: &crate::InstallRecipe, version: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let modules = dir.join("node_modules");
+    let package = modules.join(&recipe.npm_package);
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        serde_json::json!({ "name": recipe.npm_package, "version": version }).to_string(),
+    )
+    .unwrap();
+    let bin = modules.join(".bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = bin.join(&recipe.bin);
+    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
 

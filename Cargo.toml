@@ -55,8 +55,9 @@ saphyr = "0.4.1"
 # The Explorer's Delete moves entries to the system Trash, only inside
 # `coris_project`: NSFileManager on macOS, the freedesktop Trash on Linux.
 trash = "5.4"
-# Version order for the update check (`014`), inside `coris_workspace::updates`.
-semver = "1"
+# Version order for the update check (`014`), inside `coris_workspace::updates`,
+# and of the agents' adapters (`061`), inside `coris_agent::adapters`.
+semver = { version = "1", features = ["serde"] }
 # Automatic updates (`045`), inside `coris_workspace::updates`: the minisign
 # (ed25519) signature of a release's SHA256SUMS.txt, and the hash of its asset.
 minisign-verify = "0.3"

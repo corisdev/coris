@@ -9,6 +9,7 @@
 │       ├── .bin/<bin>               # what Coris starts
 │       └── <npm_package>/package.json   # "name" and "version" checked
 ├── .<version>.part/                 # an install in progress or cut off; never started
+├── .<version>.old/                  # taken out of use, being deleted; never started
 └── node_modules/                    # layout before 061; read, never written; removed by cleanup
 ```
 
@@ -18,7 +19,7 @@
   above passed. If `<version>` already exists, the install is a no-op.
 - Only the active version stays: the others are deleted after a successful install, except one a
   running adapter was started from, which goes when that process exits (data-model, Cleanup).
-- `.part` folders are deleted at start, and by the install that made them when it fails.
+- `.part` and `.old` folders are deleted at start (not by a build from source), and a `.part` by the install that made it when it fails.
 
 ## Registry request
 

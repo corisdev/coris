@@ -1359,6 +1359,7 @@ dependencies = [
  "coris_git",
  "futures",
  "nix",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

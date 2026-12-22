@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use coris_agent::adapters::{self, AdapterInfo, Version};
 use coris_agent::permissions::Policy;
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Change, Command, CommandLookup, Conversation, Entry,
@@ -79,8 +80,9 @@ pub enum Starter {
     Fake(Rc<dyn Fn(&AgentDefinition) -> coris_agent::testing::Script>),
 }
 
-/// The pinned `npm install` of a built-in; replaced in tests.
-pub type Installer = Rc<dyn Fn(&coris_agent::InstallRecipe, &Path, &str) -> Command>;
+/// The `npm install` of a version of a built-in's adapter into a folder;
+/// replaced in tests.
+pub type Installer = Rc<dyn Fn(&coris_agent::InstallRecipe, &Version, &Path) -> Command>;
 
 /// What the New session dialog asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,6 +497,14 @@ pub struct AgentSessions {
     env: Vec<(OsString, OsString)>,
     agents_dir: PathBuf,
     pub(crate) processes: HashMap<String, (AgentProcess, u64)>,
+    /// The program each agent's process was last started from (`061`).
+    programs: HashMap<String, PathBuf>,
+    /// The built-ins' adapters, read when the registry is built.
+    adapters: BTreeMap<String, AdapterInfo>,
+    /// The adapter versions the user went back from, by agent.
+    declined: BTreeMap<String, Version>,
+    /// `npm` is on the login `PATH`.
+    npm: bool,
     /// A session opened while a draft is shown, only to read the commands
     /// and skills its agent offers in the folder; no prompt goes to it
     /// (`043`).
@@ -556,6 +566,10 @@ impl AgentSessions {
             env,
             agents_dir,
             processes: HashMap::new(),
+            programs: HashMap::new(),
+            adapters: BTreeMap::new(),
+            declined: BTreeMap::new(),
+            npm: false,
             warm: None,
             warm_commands: HashMap::new(),
             mention_files: HashMap::new(),
@@ -563,7 +577,7 @@ impl AgentSessions {
             generation: 0,
             still_starting: BTreeSet::new(),
             starter: Starter::Real,
-            installer: Rc::new(coris_agent::install_command),
+            installer: Rc::new(adapters::install_command),
             sessions: Vec::new(),
             selected: None,
             dirty: BTreeSet::new(),
@@ -586,13 +600,19 @@ impl AgentSessions {
     /// Looks the agents up again: after a settings reload, an install, or
     /// once the login environment is known. File checks only (FR-002).
     pub fn rebuild_registry(&mut self) {
-        let lookup = CommandLookup::new(&self.env, self.agents_dir.clone());
+        let lookup = self.command_lookup();
         let user = self
             .user_agents
             .iter()
             .map(|(id, a)| user_definition(id, a))
             .collect();
         let (registry, errors) = Registry::new(builtin_agents(), user, &lookup);
+        self.adapters = registry
+            .entries()
+            .iter()
+            .filter_map(|e| Some((e.definition.id.clone(), AdapterInfo::of(e, &lookup)?)))
+            .collect();
+        self.npm = lookup.find("npm").is_some();
         self.registry = registry;
         self.registry_errors = errors.iter().map(|e| e.to_string()).collect();
     }
@@ -620,6 +640,46 @@ impl AgentSessions {
     pub fn set_env(&mut self, env: Vec<(OsString, OsString)>) {
         self.env = env;
         self.rebuild_registry();
+    }
+
+    /// Sets the adapter versions the user went back from and looks the
+    /// agents up again (`061`).
+    pub fn set_declined(&mut self, declined: BTreeMap<String, Version>) {
+        self.declined = declined;
+        self.rebuild_registry();
+    }
+
+    /// The built-ins' adapters by agent; not those a user's agent replaces.
+    pub fn adapters(&self) -> &BTreeMap<String, AdapterInfo> {
+        &self.adapters
+    }
+
+    pub fn adapter(&self, id: &str) -> Option<&AdapterInfo> {
+        self.adapters.get(id)
+    }
+
+    /// Whether `npm` was found, which installs adapters.
+    pub fn has_npm(&self) -> bool {
+        self.npm
+    }
+
+    /// The program `id`'s process runs from.
+    fn running_program(&self, id: &str) -> Option<&PathBuf> {
+        self.programs.get(id).filter(|_| self.is_running(id))
+    }
+
+    /// The folder of the adapter Coris installed that `id`'s process runs
+    /// from.
+    pub fn managed_in_use(&self, id: &str) -> Option<PathBuf> {
+        adapters::managed_dir(&self.agents_dir, self.running_program(id)?)
+    }
+
+    /// `id`'s process runs from another adapter than the next one will.
+    pub fn runs_older_adapter(&self, id: &str) -> bool {
+        let next = self.registry.get(id).and_then(|e| e.acp());
+        self.running_program(id)
+            .zip(next)
+            .is_some_and(|(running, next)| *running != next.program)
     }
 
     pub fn registry(&self) -> &Registry {
@@ -657,7 +717,7 @@ impl AgentSessions {
 
     /// How commands are found on the login `PATH`.
     pub fn command_lookup(&self) -> CommandLookup {
-        CommandLookup::new(&self.env, self.agents_dir.clone())
+        CommandLookup::new(&self.env, self.agents_dir.clone()).with_declined(self.declined.clone())
     }
 
     /// Hands the session its folder's servers before it is opened, and
@@ -1043,6 +1103,7 @@ impl AgentSessions {
             .registry
             .get(agent_id)
             .ok_or_else(|| format!("unknown agent: {agent_id}"))?;
+        let program = entry.acp().map(|acp| acp.program.clone());
         let (process, events) = match &self.starter {
             Starter::Real => {
                 let command = entry
@@ -1065,6 +1126,12 @@ impl AgentSessions {
         let generation = self.generation;
         self.processes
             .insert(agent_id.to_owned(), (process, generation));
+        match program {
+            Some(program) => self.programs.insert(agent_id.to_owned(), program),
+            None => self.programs.remove(agent_id),
+        };
+        // The process this one replaces may have run an older adapter.
+        crate::adapter_updates::sweep_later(cx);
         self.pump(agent_id.to_owned(), generation, events, cx);
         Ok(())
     }
@@ -1126,6 +1193,7 @@ impl AgentSessions {
                     ProcessEvent::Stopped { .. } | ProcessEvent::Crashed { .. } => {
                         self.still_starting.remove(agent);
                         self.processes.remove(agent);
+                        crate::adapter_updates::sweep_later(cx);
                     }
                 }
             }
@@ -2456,6 +2524,7 @@ impl AgentSessions {
                 session.info.connected = false;
             }
         }
+        crate::adapter_updates::sweep_later(cx);
         cx.notify();
     }
 
@@ -2547,42 +2616,18 @@ impl AgentSessions {
         errors
     }
 
-    /// The pinned install of a built-in, to run on the background
-    /// executor: `Err` holds the last lines of npm's output.
+    /// The install of `version` of a built-in's adapter, to run on a
+    /// background thread: `Err` holds the last lines of npm's output.
     pub fn install_job(
         &self,
         id: &str,
-    ) -> Option<impl std::future::Future<Output = Result<(), String>> + Send + 'static> {
+        version: &Version,
+    ) -> Option<impl FnOnce() -> Result<(), String> + Send + 'static> {
         let recipe = self.registry.get(id)?.definition.install.clone()?;
-        let command = (self.installer)(&recipe, &self.agents_dir, id);
-        let env = self.env.clone();
-        let dir = self.agents_dir.join(id);
-        Some(async move {
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let output = std::process::Command::new(&command.program)
-                .args(&command.args)
-                .env_clear()
-                .envs(env)
-                .current_dir(&dir)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map_err(|e| format!("{}: {e}", command.program))?;
-            if output.status.success() {
-                return Ok(());
-            }
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-            let tail = lines[lines.len().saturating_sub(6)..].join("\n");
-            Err(if tail.is_empty() {
-                format!("npm exited with {}", output.status)
-            } else {
-                tail
-            })
-        })
+        let (id, version) = (id.to_owned(), version.clone());
+        let (dir, env) = (self.agents_dir.clone(), self.env.clone());
+        let command = (self.installer)(&recipe, &version, &adapters::part_dir(&dir, &id, &version));
+        Some(move || adapters::install(&dir, &id, &recipe, &version, &env, &command))
     }
 
     pub(crate) fn mark_dirty(&mut self, id: &SessionId) {
@@ -4237,6 +4282,7 @@ impl crate::Shell {
         self.agents.update(cx, |a, _| a.mark_all_dirty());
         self.flush_sessions(cx);
         self.agents.update(cx, |a, _| a.shutdown_all());
+        crate::adapter_updates::sweep_later(cx);
     }
 }
 

@@ -570,6 +570,15 @@ impl Windows {
             .collect()
     }
 
+    /// The agents of every open window.
+    pub(crate) fn agents(cx: &App) -> Vec<Entity<AgentSessions>> {
+        cx.try_global::<Self>()
+            .into_iter()
+            .flat_map(|windows| windows.live(cx))
+            .filter_map(|e| e.agents.upgrade())
+            .collect()
+    }
+
     /// Brings the `index`th window in opening order to the front.
     pub fn activate_nth(index: usize, cx: &mut App) {
         let handle = cx

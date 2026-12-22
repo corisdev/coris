@@ -35,7 +35,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`). | no |
 
 ## Dependencies
 
@@ -62,7 +62,7 @@ added by the milestone that first uses it.
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
-| Updates | `semver` 1, `minisign-verify` 0.3 and `sha2` 0.10, only inside `coris_workspace::updates`: release order, the minisign (ed25519) signature of a release's `SHA256SUMS.txt` against the key built in from `assets/update/coris.pub`, the asset's SHA-256. Requests and downloads are the `curl` CLI, so no HTTP or TLS stack is built in; with "Check for updates automatically" on, the release list is read 10 s after start and every 6 hours; a download starts only from the user's Update (`045`, `047`) | in use |
+| Updates | `semver` 1 (also in `coris_agent::adapters`, `061`), `minisign-verify` 0.3 and `sha2` 0.10, only inside `coris_workspace::updates`: release order, the minisign (ed25519) signature of a release's `SHA256SUMS.txt` against the key built in from `assets/update/coris.pub`, the asset's SHA-256. Requests and downloads are the `curl` CLI, so no HTTP or TLS stack is built in; with "Check for updates automatically" on, the release list is read 10 s after start and every 6 hours; a download starts only from the user's Update (`045`, `047`) | in use |
 
 `gpui-kit` needs a recent stable Rust; the toolchain is pinned in
 `rust-toolchain.toml`.
@@ -80,7 +80,7 @@ the agents' quota. The `open_window` table keeps the windows to reopen at start-
 (workspace key, path, which one was focused); it is written when the last window
 closes and on Quit. A window's size, position and state (`WindowPlacement`,
 `044-window-placement`) are kept in its workspace's layout, and the window
-closed last in the `last_window` table (schema 5). The `update_state` table (schema 6, `045`) keeps the skipped, dismissed and failed update versions and the time of the last check. The `task_cache` table (schema 7, `033`) keeps, per folder and build tool, the tasks that tool listed on Refresh and the build file's modification time; `coris_ui` opens a window
+closed last in the `last_window` table (schema 5). The `update_state` table (schema 6, `045`) keeps the skipped, dismissed and failed update versions and the time of the last check. The `adapter_state` table (schema 10, `061`) keeps, per built-in agent, the last adapter check, the newest release it found and the version the user went back from. The `task_cache` table (schema 7, `033`) keeps, per folder and build tool, the tasks that tool listed on Refresh and the build file's modification time; `coris_ui` opens a window
 there when a display still holds it. Local history (`034`) is a separate file, `local-history.sqlite3`, beside
 `state.sqlite3`, with its own connection used off the UI thread. A window is one workspace: an ordered list of folders (projects), as in a
 VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
@@ -397,8 +397,19 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   Claude Code and Codex are built in (`coris_agent::builtin_agents`) with a
   pinned npm adapter each; users add others under `[agents]` in the user
   settings only. Commands are found by file checks: Coris's own install
-  under `<data>/agents/<id>`, then the login `PATH`, then the pinned package
-  through `npx`. Install runs the pinned `npm install` on the user's click.
+  under `<data>/agents/<id>/<version>`, then the login `PATH`, then the pinned
+  package through `npx`. Install runs the pinned `npm install` on the user's
+  click.
+- **Adapter updates (`061`).** The pin is the minimum and the way back, not the
+  only version. `coris_agent::adapters` reads the `latest` tag of the npm
+  registry with `curl`, and `coris_ui::adapter_updates`, one model for the whole
+  app, asks once a day behind "Check for updates automatically" or on "Check
+  now". A newer release is installed only after the user confirms its version:
+  into a `.part` folder, switched in by a rename, used from the agent's next
+  start. Only the active version is kept; one that a running process of any
+  window started from is deleted when that process ends. "Use pinned version"
+  installs the pin and declines the newer release. An adapter on `PATH` is
+  shown with its version and never changed.
 - **Login environment.** `coris_terminal::login_environment` asks the login
   shell once (in the home directory, 2 s limit) for `PATH` and the locale,
   so agents started from the Dock find `node` and their CLIs.
