@@ -332,8 +332,6 @@ pub const GRAPH_ROW_PADDING: f32 = 8.;
 pub const GRAPH_TOOLBAR_HEIGHT: f32 = 38.;
 /// The details row that opens under a clicked commit.
 pub const GRAPH_DETAILS_HEIGHT: f32 = 178.;
-/// The width at the left of the details row where the lanes go on.
-pub const GRAPH_DETAILS_LANES: f32 = 72.;
 pub const GRAPH_COMMIT_MENU_WIDTH: f32 = 290.;
 /// Where the first level of the details row's file tree starts.
 pub const GRAPH_TREE_INSET: f32 = 8.;
