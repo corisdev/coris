@@ -181,12 +181,12 @@ The developer prefers fish, nushell or a shell with arguments.
 - **FR-009**: Closing a terminal with a program other than the shell in the foreground MUST ask first; closing one at the shell prompt MUST NOT. Quitting or closing the window MUST ask once when any terminal has such a program.
 - **FR-010**: A shell that exits with 0 MUST close its terminal; any other exit MUST keep the output and say how it ended.
 - **FR-011**: The shell MUST come from `[terminal] shell` and `args` in the user settings layer only; workspace and project layers MUST NOT set them (constitution III).
-- **FR-012**: Starting a folder, workspace or the app MUST NOT start a terminal; a terminal starts only when the user selects the Terminal tab with none running, presses "+" or "New terminal" (constitution III).
+- **FR-012**: Starting a folder, workspace or the app MUST NOT start a terminal; a terminal starts only when the user selects the Terminal tab with none running (or none of the selected session's, `012` US1), presses "+" or "New terminal" (constitution III).
 - **FR-013**: Terminal output and input MUST NOT be logged or sent anywhere (constitution IV).
 - **FR-014**: The pseudo-terminal, the screen state and the exit handling MUST live in `coris_terminal`, with no GPUI dependency, and the terminal library's types MUST NOT appear in its public API (constitution I, V).
 - **FR-015**: Sizes, colours, spacing and labels MUST come from `corisdev/coris-design` @ `fc62caf`; where the design has no value (close mark on a chip, the exit line, "No terminal", the close dialog), the existing chip, `muted` text and `013-dialogs` styles MUST be reused.
 - **FR-016**: Terminals MUST NOT be restored when a workspace is reopened. Nothing about terminals is saved in the layout.
-- **FR-017**: A new terminal MUST start in the folder that holds the active editor tab's file, else the workspace's first folder, else the home directory.
+- **FR-017**: A new terminal MUST start in the selected session's folder or worktree (`012` US1); with no session, or its directory gone, in the folder that holds the active editor tab's file, else the workspace's first folder, else the home directory.
 - **FR-018**: With no `[terminal] shell` setting, a terminal MUST run the user's own shell, in the order of User Story 6 scenario 1, and MUST NOT fall back to `/bin/sh` while zsh, bash or fish is installed.
 
 ### Key Entities

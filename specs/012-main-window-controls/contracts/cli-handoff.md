@@ -30,7 +30,7 @@ The `resume` list is optional. Without it, "Open <agent> CLI" on the Terminal ta
 
 1. A chat session is selected, and it has no bound tab. The user presses "Open <agent> CLI"
    (`terminal-reopen`) on the Terminal tab's bar; selecting the tab alone only shows the
-   terminals (user feedback, 2026-12-22).
+   session's terminal, or a new shell in its directory (user feedback, 2026-12-22).
 2. If the session has a running turn, Coris waits. The bar reads "Waiting for the chat's turn to
    end"; the user can stop the turn from Chat.
 3. Coris sets `in_terminal = true` and closes the agent session: `session/close` when the agent

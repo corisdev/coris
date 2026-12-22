@@ -88,6 +88,9 @@ pub struct TerminalTab {
     pub session: Option<coris_agent::SessionId>,
     /// A chat session's own CLI, opened from its Terminal tab (`012` US1).
     pub bound: bool,
+    /// The session selected when this shell was opened: the shell started in
+    /// its directory, and its Terminal tab comes back to it (`012` US1).
+    pub opened_for: Option<coris_agent::SessionId>,
     /// What the right of the bar says while this tab is active.
     pub note: Option<SharedString>,
     /// A name kept over the foreground program's ("Run", `065`).
@@ -97,6 +100,8 @@ pub struct TerminalTab {
 pub struct TerminalList {
     pub tabs: Vec<TerminalTab>,
     pub active: Option<TerminalId>,
+    /// The terminals in the order they were last shown, the latest at the end.
+    recent: Vec<TerminalId>,
     /// A terminal was started in this window; after the last one closes, only
     /// the user starts the next.
     pub started_once: bool,
@@ -117,6 +122,7 @@ impl TerminalList {
         Self {
             tabs: Vec::new(),
             active: None,
+            recent: Vec::new(),
             started_once: false,
             bar_scroll: ScrollHandle::new(),
             poll: None,
@@ -127,6 +133,23 @@ impl TerminalList {
 
     pub fn active_tab(&self) -> Option<&TerminalTab> {
         self.tabs.iter().find(|t| Some(t.id) == self.active)
+    }
+
+    fn activate(&mut self, id: TerminalId) {
+        self.active = Some(id);
+        self.recent.retain(|t| *t != id);
+        self.recent.push(id);
+    }
+
+    /// The terminal of `session` that was shown last.
+    fn latest_of(&self, session: &coris_agent::SessionId) -> Option<TerminalId> {
+        self.recent.iter().rev().copied().find(|id| {
+            self.tabs.iter().any(|t| {
+                t.id == *id
+                    && (t.session.as_ref() == Some(session)
+                        || t.opened_for.as_ref() == Some(session))
+            })
+        })
     }
 
     fn index(&self, id: TerminalId) -> Option<usize> {
@@ -177,8 +200,26 @@ fn add_command_environment(command: &mut SpawnCommand, window: &Window) {
 }
 
 impl Shell {
+    /// The Terminal tab on the selected session's latest terminal, or a new
+    /// shell in its directory when it has none (`012` US1). With no session,
+    /// or its directory gone, the terminal that was active.
     pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.select_center(CenterTab::Terminal, cx);
+        let session = self
+            .agents
+            .read(cx)
+            .selected()
+            .map(|s| (s.info.id.clone(), s.info.workdir.dir().is_dir()));
+        if let Some((session, has_dir)) = session {
+            if let Some(id) = self.terminals.latest_of(&session) {
+                self.select_terminal(id, window, cx);
+                return;
+            }
+            if has_dir {
+                self.new_terminal(window, cx);
+                return;
+            }
+        }
         if self.terminals.tabs.is_empty() && !self.terminals.started_once {
             self.new_terminal(window, cx);
         } else if let Some(tab) = self.terminals.active_tab() {
@@ -218,16 +259,21 @@ impl Shell {
             .terminal;
         let mut command = spawn_command(&settings, &roots, active_file.as_deref());
         // In the selected session's directory (`012` US1).
-        let session_dir = self
+        let session = self
             .agents
             .read(cx)
             .selected()
-            .map(|s| s.info.workdir.dir().to_path_buf())
-            .filter(|dir| dir.is_dir());
-        if session_dir.is_some() {
-            command.cwd = session_dir;
+            .map(|s| (s.info.id.clone(), s.info.workdir.dir().to_path_buf()))
+            .filter(|(_, dir)| dir.is_dir());
+        let (opened_for, dir) = session.unzip();
+        if dir.is_some() {
+            command.cwd = dir;
         }
-        self.open_terminal_with(command, window, cx);
+        if self.open_terminal_with(command, window, cx).is_some()
+            && let Some(tab) = self.terminals.tabs.last_mut()
+        {
+            tab.opened_for = opened_for;
+        }
     }
 
     /// The Explorer's Open in Integrated Terminal: a new terminal starting
@@ -347,11 +393,12 @@ impl Shell {
             busy: false,
             session: None,
             bound: false,
+            opened_for: None,
             note: None,
             fixed_label: false,
         });
         self.terminals.notice = None;
-        self.terminals.active = Some(id);
+        self.terminals.activate(id);
         self.terminals
             .bar_scroll
             .scroll_to_item(self.terminals.tabs.len() - 1);
@@ -367,7 +414,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(index) = self.terminals.index(id) {
-            self.terminals.active = Some(id);
+            self.terminals.activate(id);
             self.terminals.bar_scroll.scroll_to_item(index);
             let pane = self.terminals.tabs[index].pane.clone();
             TerminalPane::focus_pane(&pane, window, cx);
@@ -410,6 +457,7 @@ impl Shell {
             return;
         };
         let tab = self.terminals.tabs.remove(index);
+        self.terminals.recent.retain(|t| *t != id);
         // Closing a session's CLI gives the session back to the chat.
         if tab.bound
             && let Some(session) = tab.session
