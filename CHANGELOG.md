@@ -5,6 +5,46 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.18] - 2026-12-22
+
+### Features
+
+- **ui:** Graph branch ticks, multi-line commit, chat fixes (057) ([`5b93d84`](https://github.com/corisdev/coris/commit/5b93d8464f7b4565e8dcbf7a0310212eb26ac818))
+- **ui:** Timeline view of a file's history (034) ([`409f65b`](https://github.com/corisdev/coris/commit/409f65bbf55b87acddfe581be6da883edc5005ff))
+- **ui:** Save the workspace as its folders change (060) ([`85c993f`](https://github.com/corisdev/coris/commit/85c993fa7e4df24cd54bc5d208b8ee456cde7435))
+- **workspace:** The coris command, its channel and its link (058) ([`80dfd9d`](https://github.com/corisdev/coris/commit/80dfd9d2f068287b3b3cae5218b150bae8ff7ee8))
+- **ui:** Open folders and files with the coris command (058) ([`03f86e7`](https://github.com/corisdev/coris/commit/03f86e7d772fa088045e6b7cdc8d4ec5461efa4a))
+- **agent:** Update the built-in agents' adapters (061) ([`ac1008c`](https://github.com/corisdev/coris/commit/ac1008cb52bea2c9077b1a393f6c5ef229e3fb5d))
+- **agent:** Chat with the installed claude code (062) ([`1113bb6`](https://github.com/corisdev/coris/commit/1113bb6c9c96a6133a38d7737ba8689081fdb80a))
+
+### Bug fixes
+
+- **ui:** Count folders in the recent list as they change (060) ([`94d4c46`](https://github.com/corisdev/coris/commit/94d4c46cf743babccc2ed4d8e431668c4c7bd6e9))
+- **ui:** Keep the install command in step with its link (058) ([`737f464`](https://github.com/corisdev/coris/commit/737f464b3aa599991a1a3e566d75fc8ea307e149))
+- **ui:** Keep the coris command in step with workspace autosave (058) ([`0726518`](https://github.com/corisdev/coris/commit/072651873c91ace3883901a09ebe74a48838114f))
+
+### Specifications
+
+- **spec:** Specify the workbench feedback round (057) ([`f8f55c3`](https://github.com/corisdev/coris/commit/f8f55c3701a05016f7a9bea062aa9f59dbbc14bd))
+- **spec:** Specify workspace autosave (060) ([`8d0b9ab`](https://github.com/corisdev/coris/commit/8d0b9abb75f6e9813c1cb91aa1f34c3286cbd5b6))
+- **spec:** Specify the coris command (058) ([`b1e8ea9`](https://github.com/corisdev/coris/commit/b1e8ea9ce5c32fdfd422606bccb89f6e91246efe))
+- **spec:** Plan the coris command (058) ([`3f98e08`](https://github.com/corisdev/coris/commit/3f98e08e1fcb2db0326e30af5b55b331c773629e))
+- **spec:** Limit the path reset finding to debian (058) ([`c07a1bd`](https://github.com/corisdev/coris/commit/c07a1bd7858d731a4c64ab84a3a076b43b7a23cf))
+- **spec:** List the tasks of the coris command (058) ([`b7a0fe8`](https://github.com/corisdev/coris/commit/b7a0fe81a8adf13e3fc6be25a0215cbf00784140))
+- **spec:** Close five gaps in the coris command plan (058) ([`bfdf196`](https://github.com/corisdev/coris/commit/bfdf1967f3a677bd8fcef4ecd5498f00b01d38cf))
+- **spec:** Specify adapter updates (061) ([`3def9c8`](https://github.com/corisdev/coris/commit/3def9c8bf76758a3a306cb92e6a6f59042bd4b28))
+
+### Documentation
+
+- Describe the coris command and what was built (058) ([`c5bcbf9`](https://github.com/corisdev/coris/commit/c5bcbf9b30dd06d7136147ee4cab05fb4a29ff78))
+
+### Tests
+
+- **ui:** Trust the folder in the adapter process test (062) ([`ac1a55c`](https://github.com/corisdev/coris/commit/ac1a55c6c8e4ae69452289ece0b4cd58623dbaee))
+
+### Miscellaneous
+
+- **design:** Add the app icon and screenshot for awesome-gpui ([`0d95868`](https://github.com/corisdev/coris/commit/0d95868e870e0b13464c0e26475e9941e6a27206))
 ## [0.1.0-alpha.17] - 2026-12-21
 
 ### Bug fixes
