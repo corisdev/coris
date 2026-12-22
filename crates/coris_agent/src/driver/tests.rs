@@ -2736,6 +2736,36 @@ fn children_replayed_unseen_still_find_their_root() {
     );
 }
 
+#[test]
+fn a_resumed_session_does_not_add_its_old_children_again() {
+    // After a load the agent reports the children it knows, ended ones
+    // too, with no title: their calls are in the saved transcript already.
+    let ended = |id: &str| {
+        Step::Notify(serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": id,
+            "title": null,
+            "description": null,
+            "capabilities": null,
+            "state": { "state": "idle", "stopReason": "end_turn" },
+        }))
+    };
+    let script = Script::new()
+        .supports_load(true, vec![])
+        .on_prompt("*", vec![ended("old"), Step::say("", &["ok"])]);
+    let (mut h, id) = resume(script);
+    h.turn(&id, "go");
+    assert!(subagent(&h, &id, "old").is_none());
+    // A child with news is still added.
+    let running = Script::new().supports_load(true, vec![]).on_prompt(
+        "*",
+        vec![Step::child("new", "Find callers", "Explore", running())],
+    );
+    let (mut h, id) = resume(running);
+    h.turn(&id, "go");
+    assert!(subagent(&h, &id, "new").is_some());
+}
+
 /// Three servers, one over each transport, with a turned-off tool (`051`).
 fn mcp_launch() -> crate::mcp::McpLaunch {
     use crate::mcp::{Launch, LaunchServer, McpLaunch};
