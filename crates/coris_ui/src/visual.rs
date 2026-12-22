@@ -2,13 +2,15 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
 //! and `toasts` shows the three toasts of `Notifications.dc.html`, with the
 //! design's sample content (`013`). `banners` ignores the folder: a 400 wide
 //! column with a window, a region and a panel banner.
+//!
+//! `agents` shows Settings › Agents with a newer adapter to install (`061`).
 //!
 //! `welcome` ignores the folder: no workspace, with the sample rows of
 //! `009` R9.
@@ -204,6 +206,18 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)),
             |window, cx| {
                 let boot = Boot::for_test(workspace, &user_dir);
+                if view == "agents" {
+                    let state = r#"{ "checked_at": 1, "latest": "99.0.0" }"#;
+                    for id in ["claude-code", "codex"] {
+                        let _ = boot.state.save_adapter_state(id, state);
+                    }
+                    crate::adapter_updates::AdapterUpdates::install_global(
+                        boot.state.clone(),
+                        boot.agents_dir.clone(),
+                        false,
+                        cx,
+                    );
+                }
                 let view = cx.new(|cx| Shell::new(boot, window, cx));
                 shell = Some(view.clone());
                 cx.new(|cx| Root::new(view, window, cx))
@@ -237,6 +251,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     }
     if view == "settings" {
         cx.update(|cx| shell.update(cx, |shell, cx| shell.open_settings(cx)));
+    }
+    if view == "agents" {
+        cx.update(|cx| shell.update(cx, |shell, cx| shell.open_agent_settings(cx)));
     }
     if view == "welcome" {
         cx.update(|cx| {

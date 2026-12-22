@@ -6,15 +6,17 @@
 
 use std::path::Path;
 
+use coris_agent::adapters::{AdapterInfo, AdapterSource};
 use coris_agent::{AgentEntry, redact};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, FontWeight, InteractiveElement as _,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, KeyBinding, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, actions, div,
 };
 
+use crate::adapter_updates::{AdapterUpdates, Install, ask_install};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip};
 use crate::{CenterTab, Shell};
@@ -132,10 +134,7 @@ impl Shell {
     pub(crate) fn settings_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.settings_section;
         let page = match current {
-            SettingsSection::Agents => {
-                let entries = self.agents.read(cx).registry().entries().to_vec();
-                agents_section(&entries, cx).into_any_element()
-            }
+            SettingsSection::Agents => self.agents_section(cx).into_any_element(),
             SettingsSection::Keymap => self.keymap_page(cx),
             SettingsSection::General => self.general_page(cx),
             SettingsSection::Git => self.git_page(cx),
@@ -250,9 +249,27 @@ fn placeholder(section: SettingsSection) -> impl IntoElement {
         .test_support()
 }
 
-fn agents_section(entries: &[AgentEntry], cx: &mut Context<Shell>) -> impl IntoElement {
-    let mono = Fonts::mono(cx);
-    div()
+impl Shell {
+    fn agents_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mono = Fonts::mono(cx);
+        let entries = self.agents.read(cx).registry().entries().to_vec();
+        let rows: Vec<AnyElement> = entries
+            .iter()
+            .map(|entry| {
+                let row = agent_row(entry, mono.clone());
+                match self.adapter_line(&entry.definition.id, cx) {
+                    // The line belongs to the row: the border goes under both.
+                    Some(line) => div()
+                        .border_b_1()
+                        .border_color(color(theme::BORDER))
+                        .child(row.border_b_0().test_support())
+                        .child(line)
+                        .into_any_element(),
+                    None => row.test_support().into_any_element(),
+                }
+            })
+            .collect();
+        div()
         .id("settings-agents")
         .flex()
         .flex_col()
@@ -268,8 +285,9 @@ fn agents_section(entries: &[AgentEntry], cx: &mut Context<Shell>) -> impl IntoE
                 .border_color(color(theme::BORDER_STRONG))
                 .bg(color(theme::PANEL))
                 .overflow_hidden()
-                .children(entries.iter().map(|entry| agent_row(entry, mono.clone()))),
+                .children(rows),
         )
+        .children(self.adapter_check(cx))
         .child(
             div()
                 .id("settings-add-agent")
@@ -291,6 +309,148 @@ fn agents_section(entries: &[AgentEntry], cx: &mut Context<Shell>) -> impl IntoE
                 .test_support(),
         )
         .test_support()
+    }
+
+    /// "Check now" for the adapters, and why the last one failed.
+    fn adapter_check(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let model = AdapterUpdates::global(cx)?;
+        let (checking, error) = {
+            let model = model.read(cx);
+            (model.checking, model.check_error.clone())
+        };
+        Some(
+            div()
+                .mt(size(theme::SPACE_10))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .child(
+                    chip()
+                        .id("adapters-check")
+                        .cursor_pointer()
+                        .child(if checking {
+                            "Checking\u{2026}"
+                        } else {
+                            "Check now"
+                        })
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            model.update(cx, |m, cx| m.check(true, cx))
+                        }))
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child("for newer adapters of Claude Code and Codex"),
+                )
+                .children(error.map(|error| {
+                    let text = format!("Could not check: {error}");
+                    div()
+                        .id("adapters-check-error")
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::DANGER))
+                        .aria_label(text.clone())
+                        .child(text)
+                        .test_support()
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Under a built-in's row: its adapter, a newer release with Update, the
+    /// install at work or why it failed, and the way back to the pin.
+    fn adapter_line(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let agents = self.agents.read(cx);
+        let info = agents.adapter(id)?;
+        let npm = agents.has_npm();
+        let model = AdapterUpdates::global(cx)?;
+        let model = model.read(cx);
+        let install = model.install_of(id).cloned();
+        let running = matches!(install, Some(Install::Running(_)));
+        let offer = model.offer(id, info).filter(|_| !running);
+        let mut parts = vec![source_text(info)];
+        if let Some(Install::Running(version)) = &install {
+            parts.push(format!("Installing {version}\u{2026}"));
+        }
+        if let Some(version) = &offer {
+            parts.push(format!("{version} available"));
+            if !npm {
+                parts.push("npm not found".to_owned());
+            }
+        }
+        if crate::windows::Windows::agents(cx)
+            .iter()
+            .any(|a| a.read(cx).runs_older_adapter(id))
+        {
+            parts.push("Used from the next session".to_owned());
+        }
+        let back = info
+            .above_pin()
+            .filter(|_| !running)
+            .map(|_| info.pin.clone());
+        let text = parts.join(" \u{b7} ");
+        let button = |what: &str, label: String, version, back: bool| {
+            let id = id.to_owned();
+            chip()
+                .id(ElementId::Name(format!("adapter-{id}-{what}").into()))
+                .child(label)
+                .when(!npm, |c| c.text_color(color(theme::SUBTLE)))
+                .when(npm, |c| {
+                    c.cursor_pointer().on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            let agents = this.agents.clone();
+                            let version = coris_agent::adapters::Version::clone(&version);
+                            ask_install(&id, version, back, &agents, window, cx);
+                        },
+                    ))
+                })
+                .test_support()
+        };
+        let update = offer.map(|v| button("update", "Update".to_owned(), v, false));
+        let pinned = back.map(|v| button("pinned", format!("Use pinned version ({v})"), v, true));
+        let error = match install {
+            Some(Install::Failed { version, error }) => {
+                Some(format!("Could not install {version}:\n{error}"))
+            }
+            _ => None,
+        };
+        Some(
+            div()
+                .px(size(theme::SPACE_14))
+                .pb(size(theme::SPACE_10))
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_6))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(size(theme::SPACE_8))
+                        .child(
+                            div()
+                                .id(ElementId::Name(format!("adapter-{id}").into()))
+                                .aria_label(text.clone())
+                                .child(text)
+                                .test_support(),
+                        )
+                        .children(update)
+                        .children(pinned),
+                )
+                .children(error.map(|error| {
+                    div()
+                        .id(ElementId::Name(format!("adapter-{id}-error").into()))
+                        .font_family(Fonts::mono(cx))
+                        .text_color(color(theme::DANGER))
+                        .aria_label(error.clone())
+                        .child(error)
+                        .test_support()
+                }))
+                .into_any_element(),
+        )
+    }
 }
 
 /// The chat command as shown: the resolved adapter, else the configured
@@ -311,7 +471,24 @@ fn chat_command(entry: &AgentEntry) -> Option<String> {
     Some(redact(&line, &secrets))
 }
 
-fn agent_row(entry: &AgentEntry, mono: gpui_kit::SharedString) -> impl IntoElement {
+/// Where the adapter comes from and its version (`061` US4).
+fn source_text(info: &AdapterInfo) -> String {
+    match &info.source {
+        AdapterSource::Managed(version) => format!("Installed by Coris \u{b7} {version}"),
+        AdapterSource::Path(None) => "On your search path".to_owned(),
+        AdapterSource::Path(Some(version)) if *version < info.pin => format!(
+            "On your search path \u{b7} {version} \u{b7} Older than the version Coris pins ({})",
+            info.pin
+        ),
+        AdapterSource::Path(Some(version)) => {
+            format!("On your search path \u{b7} {version}")
+        }
+        AdapterSource::Npx => format!("Fetched with npx \u{b7} {}", info.pin),
+        AdapterSource::Missing => "The adapter is not installed".to_owned(),
+    }
+}
+
+fn agent_row(entry: &AgentEntry, mono: gpui_kit::SharedString) -> gpui_kit::Stateful<Div> {
     let id = &entry.definition.id;
     let chat = chat_command(entry).unwrap_or_else(|| "\u{2014}".into());
     let cli = entry
@@ -385,7 +562,6 @@ fn agent_row(entry: &AgentEntry, mono: gpui_kit::SharedString) -> impl IntoEleme
                 .child("Edit")
                 .test_support(),
         )
-        .test_support()
 }
 
 #[cfg(test)]

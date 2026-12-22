@@ -27,7 +27,7 @@ same version as the folder name (the old layout has no version in its name).
 | `latest: Option<Version>` | `latest` dist-tag at that check, final releases only |
 | `declined: Option<Version>` | set by "Use pinned version"; cleared when an install of a newer version succeeds |
 
-Table `adapter_state (agent_id TEXT PRIMARY KEY, json TEXT NOT NULL)`, schema version 9.
+Table `adapter_state (agent_id TEXT PRIMARY KEY, json TEXT NOT NULL)`, schema version 10.
 
 ## AdapterSource (what the Settings row says, FR-010 / US4)
 
@@ -36,12 +36,12 @@ Table `adapter_state (agent_id TEXT PRIMARY KEY, json TEXT NOT NULL)`, schema ve
 | `Managed { version }` | "Installed by Coris · <version>" |
 | `Path { version: Option<Version> }` | "On your search path · <version>" or "On your search path"; plus "Older than the version Coris pins (<pin>)" when known and older |
 | `Npx` | "Fetched with npx · <pin>" |
-| `Missing` | as today ("Not found" / "Install") |
+| `Missing` | "The adapter is not installed" |
 
 ## Offer (derived, never stored)
 
-`offer(pin, active, state) -> Option<Version>`: `state.latest` when the source is `Managed`,
-`latest > active`, and `latest > declined` (if any). Pure function; core tests cover newer,
+`AdapterInfo::offer(state) -> Option<Version>`: `state.latest` when the source is `Managed` or
+`Npx`, `latest` is above the version in use (the pin for `Npx`), and `latest > declined` (if any). Pure function; core tests cover newer,
 equal, older, declined same, declined older, pre-release, no check yet.
 
 ## Active managed version (derived)
@@ -61,15 +61,15 @@ Idle ──Check now──▶ Checking ──▶ Idle (state saved) | CheckFaile
 
 ## Cleanup
 
-`cleanup(id, active, in_use)`, for one built-in: delete every version folder other than the active
-one, and the old `<id>/node_modules` once a versioned folder is active, except folders in `in_use`.
+`retire(id, declined, in_use)`, for one built-in: rename to `.<version>.old`, and return for
+deletion in the background, every version folder other than the active one, and the old `<id>/node_modules` once a versioned folder is active, except folders in `in_use`.
 `in_use` is the set of adapter folders that running processes of any window were started from.
 
 | When | `in_use` | Also |
 |---|---|---|
 | an install or "Use pinned version" succeeded | the running processes' folders | |
 | an adapter process of that agent exits | the folders of those still running | |
-| app start, before any adapter starts | empty | deletes `.*.part` |
+| app start, before any adapter starts | empty | deletes `.*.part` and `.*.old` (`leftovers`); not in a build from source |
 
-With no active managed version nothing is deleted but `.part` folders. Errors are logged and
-ignored (the next cleanup tries again).
+With no active managed version nothing is deleted but the leftovers. Errors are ignored (the next
+cleanup tries again).

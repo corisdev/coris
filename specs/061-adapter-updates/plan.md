@@ -11,7 +11,7 @@
 ## Summary
 
 Coris reads the `latest` dist-tag of each built-in adapter from the npm registry with `curl`.
-When the tag is newer than the managed install, Coris offers it in Settings › Agents and the
+When the tag is newer than the managed install, or than the pin `npx` runs, Coris offers it in Settings › Agents and the
 Agent picker. It installs only after the user confirms. Each version goes into its own folder
 under `<data>/agents/<id>/<version>/` and is switched in by a rename, so an install never touches
 the adapter a running session uses. The pin in code stays the minimum. "Use pinned version"
@@ -28,13 +28,13 @@ offer, cleanup, version on `PATH`) lives in `coris_agent::adapters`. The state r
 already pinned in `[workspace.dependencies]` for `045` (R2). The `curl` CLI (as in `045`) and the
 user's `npm` (as in `027`) are already in use.
 
-**Storage**: the state database gets schema version 9 with one table, `adapter_state` (R4).
+**Storage**: the state database gets schema version 10 with one table, `adapter_state` (R4).
 Adapter folders live in `<data>/agents/<id>/<version>/` (R3, contract).
 
 **Testing**: `cargo test`. Core: unit tests in `coris_agent::adapters` with temporary folders,
 fake `package.json` files and executables, and the registry reply as a string. The install runs
 through the existing `installer` closure, so no test runs `npm` or uses the network. State: a
-round trip, and the migration from schema 8. UI: GPUI window tests for the Agents rows (each
+round trip, and the migration from schema 9. UI: GPUI window tests for the Agents rows (each
 source, offer, installing, failed), the confirm dialog, the picker's "Update available", the
 "Use pinned version" path and the gate.
 
@@ -90,17 +90,16 @@ crates/coris_agent/
 ├── Cargo.toml                       # + semver
 ├── src/lib.rs                       # `pub mod adapters`; pins unchanged (they become the minimum)
 ├── src/adapters.rs                  # new: installed versions, active(), offer(), parse dist-tags,
-│                                    #      version on PATH, staging/rename, cleanup, AdapterState
+│                                    #      version on PATH, staging/rename, retire, AdapterState
 └── src/registry.rs                  # managed() uses adapters::active(); CommandLookup takes the
-                                     # declined versions; install_command takes a version and a target folder
-crates/coris_workspace/src/state.rs  # schema 9: adapter_state, get/put by agent id
+                                     # declined versions; install_command moves to adapters
+crates/coris_workspace/src/state.rs  # schema 10: adapter_state, get/put by agent id
 crates/coris_ui/src/
 ├── adapter_updates.rs               # new: app-wide model (schedule, check, install, states)
 ├── agent_sessions.rs                # install_job(version) stages then renames; registry rebuild
-├── settings_view.rs                 # Agents rows: source/version line, offer, Update, menu, Check now
+├── settings_view.rs                 # Agents rows: source/version line, offer, Update, Use pinned version, Check now
 ├── new_session.rs                   # Agent picker: "Update available"
 ├── chat.rs                          # failed start: "Use pinned version" beside Retry when above the pin
-├── dialog.rs                        # confirm form for an adapter install (package, new, replaced)
 └── lib.rs / windows.rs              # install the global; cleanup at start and when an adapter exits
 docs/ARCHITECTURE.md                 # Registry paragraph: versioned folders, the check, the pin as minimum
 ```
@@ -114,7 +113,7 @@ call for the registry is a dozen lines in `adapters.rs`. It is not shared with
 ## Design notes
 
 **Check.** `AdapterUpdates` starts with the first window. After 10 s, then on each 6-hour tick,
-it checks each built-in that has a managed install and whose state's `checked_at` is older than
+it checks each built-in that is managed or run through `npx` and whose state's `checked_at` is older than
 24 h, but only when the `045` switch is On and the build is not from source. "Check now" checks
 every built-in. A check runs `adapters::fetch_latest(pkg)` (curl) on the background executor,
 then `adapters::parse_latest` and saves `AdapterState`. The views read `offer(...)` from the
@@ -122,7 +121,7 @@ model.
 
 **Install.** Update opens the confirm dialog. Install calls `AgentSessions::install_job(id,
 version)`. That job runs `npm install --prefix <id>/.<v>.part`, verifies the result, renames it
-to `<id>/<v>` and clears `declined` when `v` is newer. The model keeps one job per agent for the
+to `<id>/<v>`; the model then clears `declined` unless `v` is older than it. The model keeps one job per agent for the
 whole app, and on success every window rebuilds its registry. A failure keeps the last six output
 lines, as today.
 
@@ -131,9 +130,10 @@ lines, as today.
 registries.
 
 **Cleanup.** After either of these succeeds, the model collects the adapter folders that running
-processes of all windows use and calls `adapters::cleanup`, which deletes every other version but
-the active one (R3). When an adapter process exits, the cleanup runs again for that agent, so a
-folder held by a running session goes as soon as it is free. It also runs once at app start.
+processes of all windows use and calls `adapters::retire`, which takes every other version but
+the active one out of use; the model deletes them in the background (R3). When an adapter process exits, the cleanup runs again for that agent, so a
+folder held by a running session goes as soon as it is free. It also runs once at app start, except in a build
+from source, which may share the data folder with an installed Coris at work.
 
 **Lookup.** `CommandLookup::managed` becomes `adapters::active(installed(<id>), pin, declined)`.
 The order stays managed, then `PATH`, then pinned `npx` (FR-006).
@@ -143,3 +143,13 @@ The order stays managed, then `PATH`, then pinned `npx` (FR-006).
 Applied to `spec.md` in this change: FR-008 now says that the *declined* version and the check
 times are kept in the state database, and that the active version is read from the installed
 folders (R4), instead of storing "the version the user chose". The behavior is the same.
+
+## Adjustments found while building
+
+- A built-in run through `npx` is offered updates too (FR-005). With the managed-only rule, a user
+  who never pressed Install, the usual case when `npx` is present, would never see one.
+- "Use pinned version" is a button on the row, not a row menu: the row has no menu today, and one
+  for a single item would hide the way back.
+- A version taken out of use is renamed to `.<version>.old` before it is deleted (R3).
+- The switch of `045` is called "Check for updates automatically" since `047`.
+- The confirmation is the existing `dialog::confirm` unchanged, so `dialog.rs` is not touched.

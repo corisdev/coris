@@ -3,10 +3,12 @@
 //! Detection runs nothing: it only checks files, in the order Coris's own
 //! install, the login `PATH`, then the pinned `npx` package (FR-002).
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::{AgentDefinition, Command, InstallRecipe};
+use crate::adapters::{self, InstalledAdapter, Version};
+use crate::{AgentDefinition, InstallRecipe};
 
 /// How a command was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +88,8 @@ pub enum RegistryError {
 pub struct CommandLookup {
     path: Vec<PathBuf>,
     agents_dir: PathBuf,
+    /// By agent id, the version the user went back from (`061`).
+    declined: BTreeMap<String, Version>,
 }
 
 impl CommandLookup {
@@ -95,7 +99,16 @@ impl CommandLookup {
             .find(|(k, _)| k == "PATH")
             .map(|(_, v)| std::env::split_paths(v).collect())
             .unwrap_or_default();
-        CommandLookup { path, agents_dir }
+        CommandLookup {
+            path,
+            agents_dir,
+            declined: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_declined(mut self, declined: BTreeMap<String, Version>) -> Self {
+        self.declined = declined;
+        self
     }
 
     pub fn agents_dir(&self) -> &Path {
@@ -118,22 +131,19 @@ impl CommandLookup {
     }
 
     /// Coris's own install of a built-in's adapter.
-    pub fn managed(&self, id: &str, recipe: &InstallRecipe) -> Option<PathBuf> {
-        let bin = self.agents_dir.join(id).join("node_modules").join(".bin");
-        candidates(&recipe.bin)
-            .into_iter()
-            .map(|name| bin.join(name))
-            .find(|p| is_executable(p))
+    pub fn managed(&self, id: &str, recipe: &InstallRecipe) -> Option<InstalledAdapter> {
+        let installed = adapters::installed(&self.agents_dir, id, recipe);
+        adapters::active(&installed, &recipe.pin(), self.declined.get(id)).cloned()
     }
 
     /// The adapter command, in the order managed → `PATH` → pinned `npx`.
     pub fn resolve_acp(&self, def: &AgentDefinition) -> Option<ResolvedCommand> {
         let acp = def.acp.as_ref()?;
         if let Some(recipe) = &def.install
-            && let Some(program) = self.managed(&def.id, recipe)
+            && let Some(adapter) = self.managed(&def.id, recipe)
         {
             return Some(ResolvedCommand {
-                program,
+                program: adapter.program,
                 args: acp.args.clone(),
                 via: Via::Managed,
             });
@@ -179,7 +189,7 @@ impl CommandLookup {
 }
 
 /// The names to look for: on Windows, with the usual extensions.
-fn candidates(program: &str) -> Vec<String> {
+pub(crate) fn candidates(program: &str) -> Vec<String> {
     if cfg!(windows) {
         ["", ".exe", ".cmd", ".bat"]
             .iter()
@@ -190,7 +200,7 @@ fn candidates(program: &str) -> Vec<String> {
     }
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -283,26 +293,10 @@ impl Registry {
     }
 }
 
-/// The pinned install of a built-in: run by the UI, on the user's click only.
-pub fn install_command(recipe: &InstallRecipe, agents_dir: &Path, id: &str) -> Command {
-    Command {
-        program: "npm".into(),
-        args: vec![
-            "install".into(),
-            "--prefix".into(),
-            agents_dir.join(id).display().to_string(),
-            format!("{}@{}", recipe.npm_package, recipe.version),
-            "--no-audit".into(),
-            "--no-fund".into(),
-        ],
-        resume: None,
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::builtin_agents;
+    use crate::{Command, builtin_agents};
     use std::os::unix::fs::PermissionsExt as _;
 
     /// An executable that would fail the test if anything ran it.
@@ -346,10 +340,8 @@ mod tests {
         fake_exe(&bin, "claude-agent-acp");
         assert_eq!(lookup.resolve_acp(&claude()).unwrap().via, Via::Path);
 
-        fake_exe(
-            &agents.join("claude-code/node_modules/.bin"),
-            "claude-agent-acp",
-        );
+        let recipe = claude().install.unwrap();
+        crate::testing::fake_adapter(&agents.join("claude-code"), &recipe, &recipe.version);
         let managed = lookup.resolve_acp(&claude()).unwrap();
         assert_eq!(managed.via, Via::Managed);
         assert!(managed.program.starts_with(&agents));
@@ -451,14 +443,29 @@ mod tests {
     }
 
     #[test]
-    fn install_runs_npm_with_the_pinned_package() {
+    fn a_managed_version_is_chosen_by_pin_and_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        let agents = tmp.path().join("agents");
+        fake_exe(&bin, "npx");
         let recipe = claude().install.unwrap();
-        let cmd = install_command(&recipe, Path::new("/data/agents"), "claude-code");
-        assert_eq!(cmd.program, "npm");
-        assert!(cmd.args.contains(&format!(
-            "@agentclientprotocol/claude-agent-acp@{}",
-            crate::CLAUDE_AGENT_ACP_VERSION
-        )));
-        assert!(cmd.args.iter().any(|a| a.ends_with("claude-code")));
+        let put = |version: &str| {
+            crate::testing::fake_adapter(
+                &agents.join("claude-code").join(version),
+                &recipe,
+                version,
+            )
+        };
+        let lookup = CommandLookup::new(&env(&bin), agents.clone());
+        // Below the pin: not used.
+        put("0.0.1");
+        assert_eq!(lookup.resolve_acp(&claude()).unwrap().via, Via::Npx);
+        put(&recipe.version);
+        put("99.0.0");
+        let used = |lookup: &CommandLookup| lookup.resolve_acp(&claude()).unwrap().program;
+        assert!(used(&lookup).starts_with(agents.join("claude-code/99.0.0")));
+        let declined = BTreeMap::from([("claude-code".to_owned(), Version::new(99, 0, 0))]);
+        let lookup = lookup.with_declined(declined);
+        assert!(used(&lookup).starts_with(agents.join("claude-code").join(&recipe.version)));
     }
 }

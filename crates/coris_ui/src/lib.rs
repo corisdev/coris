@@ -9,6 +9,7 @@
 //! and a status bar. Until the features behind them exist, the regions show
 //! the placeholder data in [`sample`]; only tab selection works.
 
+mod adapter_updates;
 mod agent_sessions;
 mod agent_usage;
 mod assets;
@@ -212,10 +213,17 @@ pub fn run(launch: Launch) {
         cx.set_global(windows::AppState::open());
         // The automatic checks run only for a release build (`045` US3).
         let exe = std::env::current_exe().unwrap_or_default();
+        let automatic = !coris_workspace::updates::is_source_build(&exe, cfg!(debug_assertions));
         update_model::UpdateModel::install(
             cx.global::<windows::AppState>().state.clone(),
             coris_workspace::updates::UpdateDir::new(&coris_workspace::user_data_dir()),
-            !coris_workspace::updates::is_source_build(&exe, cfg!(debug_assertions)),
+            automatic,
+            cx,
+        );
+        adapter_updates::AdapterUpdates::install_global(
+            cx.global::<windows::AppState>().state.clone(),
+            cx.global::<windows::AppState>().agents_dir.clone(),
+            automatic,
             cx,
         );
         let opening = if launch.start == Start::ForCommand {
@@ -577,6 +585,11 @@ impl Shell {
                 boot.agents_dir.clone(),
             )
         });
+        if let Some(adapters) = adapter_updates::AdapterUpdates::global(cx) {
+            let declined = adapters.read(cx).declined();
+            agents.update(cx, |a, _| a.set_declined(declined));
+            cx.observe(&adapters, |_, _, cx| cx.notify()).detach();
+        }
         Self::init_agents(&agents, window, cx);
         cx.observe(&agents, |this, _, cx| {
             this.agent_lines_follow(cx);
@@ -1625,6 +1638,12 @@ pub(crate) mod tests {
                 crate::update_model::UpdateModel::global(cx)
                     .unwrap()
                     .update(cx, |m, _| m.settings_file = file);
+                crate::adapter_updates::AdapterUpdates::install_global(
+                    boot.state.clone(),
+                    boot.agents_dir.clone(),
+                    false,
+                    cx,
+                );
             }
         });
         // A terminal's threads wake the window from outside the test's own.

@@ -13,6 +13,7 @@
 //! crate exports is Coris's own.
 
 mod acp;
+pub mod adapters;
 pub mod compose;
 mod conversation;
 mod driver;
@@ -60,7 +61,7 @@ pub use question::{
 pub use queue::{Busy, MessageQueue, QueueKind, QueuedMessage, TurnOutcome};
 pub use registry::{
     AgentEntry, AgentSource, CommandLookup, Installed, Registry, RegistryError, ResolvedCommand,
-    Via, install_command,
+    Via,
 };
 pub use review::{
     ChangeSource, FileEdit, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore,
@@ -108,10 +109,20 @@ impl Command {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallRecipe {
     pub npm_package: String,
-    /// Pinned: every user gets the adapter Coris was tested with.
+    /// Pinned: the adapter Coris was tested with. It is what a first
+    /// install gets, the oldest that is used, and the way back from a
+    /// newer one (`061`).
     pub version: String,
     /// The package's executable under `node_modules/.bin`.
     pub bin: String,
+}
+
+impl InstallRecipe {
+    pub fn pin(&self) -> adapters::Version {
+        self.version
+            .parse()
+            .expect("a built-in pins a semantic version")
+    }
 }
 
 /// How to launch one agent. Users add their own in settings.
@@ -134,7 +145,8 @@ pub struct AgentDefinition {
 }
 
 /// The adapter versions the built-ins pin, checked against npm on 2026-12-12.
-/// Updating them is a code change, reviewed like any dependency bump.
+/// Updating them is a code change, reviewed like any dependency bump; the
+/// user can install a newer release on their own (`061`).
 pub const CLAUDE_AGENT_ACP_VERSION: &str = "0.117.1";
 /// See [`CLAUDE_AGENT_ACP_VERSION`].
 pub const CODEX_ACP_VERSION: &str = "2.14.1";

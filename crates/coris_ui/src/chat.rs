@@ -620,6 +620,8 @@ struct Item {
     review: Vec<FileReview>,
     outcome: Option<String>,
     workdir: PathBuf,
+    /// The agent runs a newer adapter than the one Coris pins (`061`).
+    above_pin: bool,
     /// On the timeline: whether the entries before and after are too.
     timeline: Option<(bool, bool)>,
     /// For a tool call: its place in its group.
@@ -1177,6 +1179,9 @@ fn chat_view(
                 review,
                 outcome,
                 workdir: s.info.workdir.dir().to_path_buf(),
+                above_pin: a
+                    .adapter(&s.info.agent_id)
+                    .is_some_and(|info| info.above_pin().is_some()),
                 timeline,
                 group,
                 waiting: s.info.state == SessionState::NeedsApproval,
@@ -3637,7 +3642,7 @@ fn notice_element(
             reason,
             stderr_hint,
         } => {
-            let (retry, term) = (sid.clone(), sid.clone());
+            let (retry, term, back) = (sid.clone(), sid.clone(), sid.clone());
             boxed(theme::DANGER)
                 .child(div().text_color(color(theme::DANGER)).child(reason.clone()))
                 .children(
@@ -3659,6 +3664,15 @@ fn notice_element(
                                 }))
                                 .test_support(),
                         )
+                        .when(item.above_pin, |actions| {
+                            actions.child(
+                                link(eid("notice-pinned", ix), "Use pinned version")
+                                    .on_click(act(shell, move |this, window, cx| {
+                                        this.use_pinned_adapter(&back, window, cx)
+                                    }))
+                                    .test_support(),
+                            )
+                        })
                         .child(
                             link(eid("notice-terminal", ix), "Open in terminal")
                                 .on_click(act(shell, move |this, window, cx| {

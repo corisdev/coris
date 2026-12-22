@@ -376,7 +376,7 @@ The developer sees, before typing, whether the next message will still use the a
 **Registry and detection**
 
 - **FR-001**: The agent registry MUST hold the built-in agents (Claude Code, Codex) and the agents of the user settings; user entries override built-in ones with the same id.
-- **FR-002**: Whether an agent is installed MUST be decided by looking for its adapter in Coris's data folder and its commands on the search path, without running anything (constitution III). Installing an adapter MUST happen only on the user's click, at a version pinned by Coris.
+- **FR-002**: Whether an agent is installed MUST be decided by looking for its adapter in Coris's data folder and its commands on the search path, without running anything (constitution III). Installing an adapter MUST happen only on the user's click, at a version pinned by Coris. *(Changed by `061`: the click may also install a newer release the user confirmed; the pin is the minimum.)*
 
 **Sessions**
 

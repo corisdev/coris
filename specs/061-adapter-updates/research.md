@@ -54,8 +54,11 @@ used and is removed at the next start.
 after an install succeeds (and after "Use pinned version"), Coris removes every other version
 folder of that agent, the pin's included, and the layout of today. A folder that a running
 adapter process of any window was started from is left alone and removed when the last such
-process exits. The same cleanup runs at app start, before any adapter starts, and also removes
-`.part` folders and whatever a crash or a failed delete left behind. An install that fails
+process exits. One version takes about 420 MB (`claude-agent-acp` 0.119.0 on macOS), so deleting
+is slow: a folder is first renamed to `.<version>.old`, which no lookup reads, then deleted on a
+background thread. The same cleanup runs at app start, before any adapter starts, and also
+removes the `.part` and `.old` folders a crash or a failed delete left behind. A build from source
+skips the one at start: it may share the data folder with an installed Coris that is running. An install that fails
 removes only its own `.part` folder.
 
 The price is that going back to the pin downloads it again (R4); npm's own cache usually has it.
@@ -77,7 +80,7 @@ command and removed by the cleanup of R3. A version is offered only when it is n
 the declined one, so the same release is not offered again (spec US2 scenario 2), while a later
 release is.
 
-The state is one JSON row per built-in in a new table `adapter_state` (schema 9), next to
+The state is one JSON row per built-in in a new table `adapter_state` (schema 10), next to
 `update_state` of `045`: `{ checked_at, latest, declined }`. It is a fact about this machine, never
 a settings layer (FR-008). Which version is active is read from the folders, not stored, so the
 database and the disk cannot disagree.
@@ -97,14 +100,14 @@ built-in's package, and read its `version`. Not found means "version unknown". N
 ## R6. When checks run: an app-wide model gated by the `045` switch
 
 **Decision.** A new app-wide GPUI model in `coris_ui` (`AdapterUpdates`, beside `UpdateModel`)
-starts after the first window opens. 10 s later, if "Install updates automatically" is On, it
-checks each built-in that has a managed install and whose `checked_at` is older than 24 hours, on
+starts after the first window opens. 10 s later, if "Check for updates automatically" is On, it
+checks each built-in that is managed or run through `npx` and whose `checked_at` is older than 24 hours, on
 the background executor, then again on the same 6-hour tick as `UpdateModel` (each tick still
 respects the 24 hours). "Check now" in Settings › Agents checks every built-in at once,
 whatever the switch. A build from source follows `045`: no automatic check.
 
-Built-ins with no managed install (search path or `npx`) are checked only by "Check now", since
-there is nothing Coris could update (FR-005); their row can still say how they compare.
+Built-ins on the search path, or missing, are checked only by "Check now", since there is nothing
+Coris could update (FR-005).
 
 **Alternatives.** A separate switch: the spec chose to reuse `045`'s, so one place controls every
 request Coris makes on its own. Folding into `UpdateModel`: that model is about Coris's own release
@@ -122,7 +125,7 @@ window still runs a process of that agent from an older folder.
 ## R8. Confirmation and the way back in the UI
 
 **Decision.** "Update" opens the existing confirm dialog (`dialog.rs`) with the package, the new
-version and the version it replaces, "Install" and "Cancel". The row menu holds "Use pinned
+version and the version it replaces, "Install" and "Cancel". The row has a button "Use pinned
 version (<pin>)" when the active version is above the pin. A session that fails to start with a
 managed version above the pin adds "Use pinned version" beside "Retry". None of this is drawn in
 `Settings.dc.html` @ `f57d32b` (spec Deviations).

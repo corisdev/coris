@@ -9,7 +9,7 @@ use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -80,6 +80,12 @@ CREATE TABLE IF NOT EXISTS mcp_trust (
 CREATE TABLE IF NOT EXISTS command_link_notice (
   id     INTEGER PRIMARY KEY CHECK (id = 0),
   target TEXT NOT NULL
+);
+-- Version 10: per built-in agent, the last check of its adapter and the
+-- version the user went back from (061 research R4).
+CREATE TABLE IF NOT EXISTS adapter_state (
+  agent_id TEXT PRIMARY KEY,
+  json     TEXT NOT NULL
 );
 ";
 
@@ -510,6 +516,31 @@ impl StateStore {
         Ok(())
     }
 
+    /// What is known of one built-in agent's adapter (`061`); the JSON is
+    /// opaque here. A missing row or table (a newer database) reads as none.
+    pub fn adapter_state(&self, agent_id: &str) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT json FROM adapter_state WHERE agent_id = ?1",
+                params![agent_id],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    /// Saves it; a read-only store saves nothing.
+    pub fn save_adapter_state(&self, agent_id: &str, json: &str) -> Result<(), StateError> {
+        if self.read_only {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO adapter_state (agent_id, json) VALUES (?1, ?2)
+             ON CONFLICT(agent_id) DO UPDATE SET json = excluded.json",
+            params![agent_id, json],
+        )?;
+        Ok(())
+    }
+
     /// Saves one agent session of a workspace; the JSON is opaque here.
     pub fn save_session(
         &self,
@@ -640,7 +671,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         for table in [
             "recent",
             "layout",
@@ -937,6 +968,27 @@ mod tests {
             store.task_cache(folder).unwrap(),
             [gradle_cache(1, &["build"])]
         );
+    }
+
+    #[test]
+    fn a_version_9_database_gains_the_adapter_state() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch("PRAGMA user_version = 9;").unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert_eq!(store.adapter_state("codex"), None);
+        store.save_adapter_state("codex", "1").unwrap();
+        store.save_adapter_state("codex", "2").unwrap();
+        store.save_adapter_state("claude-code", "3").unwrap();
+        assert_eq!(store.adapter_state("codex").unwrap(), "2");
+        // A newer database is read, not written.
+        store.conn.pragma_update(None, "user_version", 99).unwrap();
+        drop(store);
+        let store = StateStore::open(dir.path()).unwrap();
+        store.save_adapter_state("codex", "4").unwrap();
+        assert_eq!(store.adapter_state("codex").unwrap(), "2");
     }
 
     #[test]
