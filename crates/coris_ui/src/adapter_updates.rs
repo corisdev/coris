@@ -852,6 +852,7 @@ mod tests {
                     run_mode: coris_agent::RunMode::Chat,
                     task: task.to_owned(),
                     attachments: Vec::new(),
+                    setup: None,
                 };
                 agents
                     .update(cx, |a, cx| a.start(start, composer, cx))

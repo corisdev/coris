@@ -517,13 +517,19 @@ impl Shell {
             .iter()
             .map(|view| view.info.clone())
             .collect();
+        // Every candidate is checked: a merged one offers Archive (`065`
+        // US3.1); only those whose folder asks for it are removed.
+        let reopened = self.agents.read(cx).reopened.clone();
         let candidates: Vec<_> = coris_agent::worktrees_to_check(&infos)
             .into_iter()
-            .filter(|c| {
-                self.settings
-                    .resolve(Some(&c.folder))
-                    .sessions
-                    .remove_after_merge
+            .map(|c| {
+                let remove = !reopened.contains(&c.id)
+                    && self
+                        .settings
+                        .resolve(Some(&c.folder))
+                        .sessions
+                        .remove_after_merge;
+                (c, remove)
             })
             .collect();
         if candidates.is_empty() {
@@ -531,20 +537,28 @@ impl Shell {
         }
         self.general.sweeping = true;
         let task = cx.background_executor().spawn(async move {
-            candidates
-                .into_iter()
-                .filter(|c| {
-                    coris_git::GitRepository::open(&c.project).is_ok_and(|repo| {
-                        repo.is_merged(&c.branch, &c.base).unwrap_or(false)
-                            && repo.remove_worktree(&c.worktree).is_ok()
-                    })
-                })
-                .collect::<Vec<_>>()
+            let mut merged = Vec::new();
+            let mut removed = Vec::new();
+            for (c, remove) in candidates {
+                let Ok(repo) = coris_git::GitRepository::open(&c.project) else {
+                    continue;
+                };
+                if !repo.is_merged(&c.branch, &c.base).unwrap_or(false) {
+                    continue;
+                }
+                merged.push(c.id.clone());
+                if remove && repo.remove_worktree(&c.worktree).is_ok() {
+                    removed.push(c);
+                }
+            }
+            (merged, removed)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let removed = task.await;
+            let (merged, removed) = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.general.sweeping = false;
+                this.agents
+                    .update(cx, |a, _| a.merged.extend(merged.iter().cloned()));
                 for c in removed {
                     let folder = c
                         .folder

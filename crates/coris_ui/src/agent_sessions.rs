@@ -98,7 +98,6 @@ pub enum Starter {
 pub type Installer = Rc<dyn Fn(&coris_agent::InstallRecipe, &Version, &Path) -> Command>;
 
 /// What the New session dialog asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartSession {
     pub agent_id: String,
     pub folder: PathBuf,
@@ -107,6 +106,8 @@ pub struct StartSession {
     pub task: String,
     /// Pasted into the draft; sent with the task (`043`).
     pub attachments: Vec<coris_agent::Attachment>,
+    /// The worktree's setup: the task waits for it (`065` US1).
+    pub setup: Option<crate::worktree_run::SetupView>,
 }
 
 /// One session as the window shows it.
@@ -247,6 +248,9 @@ pub struct SessionView {
     /// when the session is first shown (`064` R9): shown as plain time,
     /// without Restore code or Fork.
     pub missing_checkpoints: Option<HashSet<String>>,
+    /// The worktree being set up, or set up with its commands skipped
+    /// (`065` US1).
+    pub setup: Option<crate::worktree_run::SetupView>,
 }
 
 /// The menu a right-click on a selection opens (US3).
@@ -314,6 +318,7 @@ impl SessionView {
             cut_waiting: None,
             missing_checkpoints: None,
             fork_context: None,
+            setup: None,
         }
     }
 
@@ -581,6 +586,18 @@ pub struct AgentSessions {
     generation: u64,
     /// Agents whose process has been starting for more than 20 s.
     pub still_starting: BTreeSet<String>,
+    /// `[run]` commands running from session headers (`065` US2).
+    pub runs: Vec<crate::worktree_run::RunningCommand>,
+    /// The ports given to them, kept per working copy and command.
+    pub ports: coris_project::worktree_config::Ports,
+    /// Worktree sessions whose branch is merged into its base (`065` US3.1).
+    pub merged: BTreeSet<SessionId>,
+    /// The session whose Run menu is open.
+    pub run_menu: Option<SessionId>,
+    /// Worktrees the user reopened after a merge: not removed again.
+    pub reopened: BTreeSet<SessionId>,
+    /// Each folder's `.coris/worktree.toml`, read again when it changes.
+    pub(crate) worktree_configs: crate::worktree_run::ConfigCache,
     pub starter: Starter,
     pub installer: Installer,
     sessions: Vec<SessionView>,
@@ -645,6 +662,12 @@ impl AgentSessions {
             mention_walking: BTreeSet::new(),
             generation: 0,
             still_starting: BTreeSet::new(),
+            runs: Vec::new(),
+            ports: Default::default(),
+            merged: BTreeSet::new(),
+            run_menu: None,
+            reopened: BTreeSet::new(),
+            worktree_configs: Default::default(),
             starter: Starter::Real,
             installer: Rc::new(adapters::install_command),
             sessions: Vec::new(),
@@ -849,6 +872,11 @@ impl AgentSessions {
         for session in self.sessions.iter_mut().filter(|s| s.info.agent_id == id) {
             session.info.connected = false;
         }
+    }
+
+    /// The login environment agents and setup commands get.
+    pub(crate) fn login_env(&self) -> &[(OsString, OsString)] {
+        &self.env
     }
 
     pub fn registry(&self) -> &Registry {
@@ -1193,8 +1221,10 @@ impl AgentSessions {
             self.replace_outdated(&entry.definition.id, cx);
             self.ensure_process(&entry.definition.id, start.workdir.dir(), cx)?;
         }
-        self.sessions
-            .push(SessionView::new(info, Vec::new(), composer));
+        let mut view = SessionView::new(info, Vec::new(), composer);
+        view.setup = start.setup;
+        let holds = view.setup.as_ref().is_some_and(|s| !s.setup.is_done());
+        self.sessions.push(view);
         self.selected = Some(id.clone());
         if start.run_mode == RunMode::Chat {
             self.send_mcp(&id);
@@ -1214,7 +1244,14 @@ impl AgentSessions {
                     attachments,
                     ..OutgoingMessage::text(task)
                 };
-                process.prompt(&id, message);
+                if holds {
+                    // Sent once the worktree is set up (`065` FR-003).
+                    if let Some(setup) = self.session_mut(&id).and_then(|s| s.setup.as_mut()) {
+                        setup.held.push(message);
+                    }
+                } else {
+                    process.prompt(&id, message);
+                }
             }
         }
         self.dirty.insert(id.clone());
@@ -1688,6 +1725,12 @@ impl AgentSessions {
         };
         if session.info.in_terminal {
             return Err(CONTINUING_IN_TERMINAL.into());
+        }
+        // While the worktree is set up, messages wait (`065` FR-003).
+        if let Some(setup) = session.setup.as_mut().filter(|s| !s.setup.is_done()) {
+            setup.held.push(message);
+            cx.notify();
+            return Ok(());
         }
         if session.info.state.is_live_turn() {
             if steer && session.info.caps.steering && session.info.connected {
@@ -3749,7 +3792,10 @@ impl crate::Shell {
         match action {
             MenuAction::OpenInTerminal => self.open_cli_terminal(id, None, window, cx),
             MenuAction::ShowLog => self.show_acp_log(id, window, cx),
-            MenuAction::End => self.agents.update(cx, |a, cx| a.end(id, cx)),
+            MenuAction::End => {
+                self.stop_session_runs(id, cx);
+                self.agents.update(cx, |a, cx| a.end(id, cx))
+            }
             MenuAction::Reconnect => {
                 let result = self.agents.update(cx, |a, cx| a.reconnect(id, true, cx));
                 if let Err(message) = result {
@@ -4214,6 +4260,7 @@ impl crate::Shell {
                 request.task.clone()
             },
             attachments: request.attachments.clone(),
+            setup: self.plan_setup(&request.folder, &workdir),
         };
         let result = self
             .agents
@@ -4221,6 +4268,7 @@ impl crate::Shell {
         match result {
             Ok(id) => {
                 self.draft = None;
+                self.begin_setup(&id, window, cx);
                 // The session has its own now; the agent process stays.
                 self.agents.update(cx, |a, _| a.cool_down());
                 self.select_center(crate::CenterTab::Chat, cx);
@@ -4241,7 +4289,19 @@ impl crate::Shell {
                 }
                 if run_mode == RunMode::Terminal {
                     let task = request.task.trim().to_owned();
-                    self.open_cli_terminal(&id, (!task.is_empty()).then_some(task), window, cx);
+                    let task = (!task.is_empty()).then_some(task);
+                    // The CLI waits for the worktree's setup, as a chat's
+                    // first message does (`065` R5).
+                    let waiting = self.agents.update(cx, |a, _| {
+                        a.session_mut(&id)
+                            .and_then(|s| s.setup.as_mut())
+                            .filter(|s| !s.setup.is_done())
+                            .map(|s| s.cli = Some(task.clone()))
+                            .is_some()
+                    });
+                    if !waiting {
+                        self.open_cli_terminal(&id, task, window, cx);
+                    }
                 }
             }
             Err(message) => {
@@ -4531,6 +4591,7 @@ impl crate::Shell {
 
     /// Saves every session, then gives each agent the stop sequence.
     pub(crate) fn stop_agents(&mut self, cx: &mut Context<Self>) {
+        self.stop_all_runs(cx);
         self.agents.update(cx, |a, _| a.mark_all_dirty());
         self.flush_sessions(cx);
         self.agents.update(cx, |a, _| a.shutdown_all());

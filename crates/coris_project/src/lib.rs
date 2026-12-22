@@ -4,9 +4,11 @@
 //! in a [`FileTree`] (which knows nothing about the screen), and learns about
 //! changes on disk from a [`Watcher`]. New files and folders are made by
 //! [`create_entry`]; [`rename_entry`], [`trash_entry`] and [`reveal`] serve
-//! the Explorer's context menu. Nothing here runs anything from the folder;
-//! the only process started is the system's file manager, by [`reveal`], on
-//! the user's request.
+//! the Explorer's context menu. Nothing here runs anything from the folder
+//! on its own: the processes started are the system's file manager, by
+//! [`reveal`], and a worktree's setup commands, by [`worktree_setup`], each
+//! on the user's request (setup only once the user trusted the folder and
+//! approved its commands).
 
 mod create;
 pub mod doc;
@@ -19,6 +21,8 @@ pub mod search;
 pub mod tasks;
 mod tree;
 mod watch;
+pub mod worktree_config;
+pub mod worktree_setup;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

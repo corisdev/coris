@@ -25,6 +25,7 @@ mod rules;
 mod status;
 mod tree;
 mod worktree;
+pub use worktree::changed_files;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -623,11 +624,30 @@ pub trait Repository: Send + Sync {
     /// `git worktree remove`, refused while the worktree has changes. The
     /// branch is kept (FR-014).
     fn remove_worktree(&self, path: &Path) -> Result<(), GitError>;
+    /// `git worktree add <path> <branch>`: a worktree again for a branch
+    /// that exists (`065` Reopen).
+    fn attach_worktree(&self, path: &Path, branch: &str) -> Result<(), GitError> {
+        let _ = (path, branch);
+        Err(GitError::Unsupported)
+    }
+    /// `git worktree remove --force`: the worktree goes with its changes,
+    /// once the user said so (`065` US3.4). The branch is kept.
+    fn discard_worktree(&self, path: &Path) -> Result<(), GitError> {
+        let _ = path;
+        Err(GitError::Unsupported)
+    }
     /// Whether `branch` is merged into `into` (a branch or a remote-tracking
     /// name such as `origin/main`): the tips differ and `into`'s tip descends
     /// from `branch`'s. A fresh branch still at `into`'s tip is not merged;
     /// a name that does not resolve gives `false` (`014` R10).
     fn is_merged(&self, branch: &str, into: &str) -> Result<bool, GitError>;
+    /// When `branch` came into `into`: the time, in seconds since the epoch,
+    /// of the oldest commit on `into`'s first-parent line that holds
+    /// `branch`'s tip. `None` when it is not merged (`065` US3).
+    fn merged_at(&self, branch: &str, into: &str) -> Result<Option<i64>, GitError> {
+        let _ = (branch, into);
+        Err(GitError::Unsupported)
+    }
     /// Which commit last changed each line of `path` (relative to the
     /// root); with `buffer`, of that unsaved text (`018` US8).
     fn blame(&self, path: &Path, buffer: Option<&str>) -> Result<Blame, GitError> {

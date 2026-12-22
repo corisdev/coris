@@ -87,6 +87,7 @@ mod widgets;
 mod windows;
 mod workspace_actions;
 mod workspace_menu;
+mod worktree_run;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};

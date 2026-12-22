@@ -184,6 +184,7 @@ impl Shell {
     /// on that session: a closed one keeps its conversation, a deleted one
     /// reads "This session was removed." (Edge Cases).
     pub(crate) fn remove_session(&mut self, id: &SessionId, delete: bool, cx: &mut Context<Self>) {
+        self.stop_session_runs(id, cx);
         let keep = self.split.is_some() && self.agents.read(cx).selected_id() == Some(id);
         self.agents.update(cx, |a, cx| {
             if delete {

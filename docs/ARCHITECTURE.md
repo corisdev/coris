@@ -31,7 +31,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`). | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
@@ -622,6 +622,24 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   (`transcript::fork_summary`, `OutgoingMessage.context`). Forks keep
   `SessionInfo.parent` and are listed under it. The UI flow lives in
   `agent_sessions/checkpoints.rs`; deleting a session deletes its ref.
+- **Worktree setup, Run and Archive (`065`).** `coris_project::worktree_config`
+  reads a folder's `.coris/worktree.toml` (`[setup].copy`, `[setup].run`,
+  `[run]`), copies paths that stay inside the folder, and gives `[run]`
+  commands ports (from 8080, free and unique among running commands, kept
+  per working copy and command). `coris_project::worktree_setup` holds the
+  steps and runs a command through `/bin/sh -c` (`cmd /C` on Windows) with
+  the login environment. Commands run only in a trusted folder and after
+  the user approved that exact list, kept in the state database's
+  `worktree_commands` table (never a settings layer); a changed list asks
+  again. A session on a new worktree (or a fork's) holds its messages while
+  `coris_ui::worktree_run` runs the steps off the UI thread and draws a card
+  with Retry, Skip and Stop. Run starts a command in a task terminal named
+  "Run" with `PORT` set; runs stop when the session ends, closes, is
+  archived, or the window quits. The merge sweep records merged sessions,
+  which offer Archive (stop runs, `git worktree remove`, `--force` only when
+  the user ticks losing changes, `git branch -d`, then done). Reopen attaches
+  a worktree to the session's branch again (`git worktree add <path>
+  <branch>`) and sets it up; a reopened worktree is not swept again.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only. The one exception
   (constitution 1.1.0) is an MCP server's secret, allowed only in the OS

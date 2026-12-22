@@ -860,12 +860,26 @@ impl Shell {
                 Ok(()) => {
                     this.sync_git(window, cx);
                     let composer = this.new_composer(&plan.agent, window, cx);
+                    // The fork's worktree is set up as any new one (`065`).
+                    let folder = match &plan.workdir {
+                        SessionWorkdir::Worktree { project, .. } => project.clone(),
+                        SessionWorkdir::Project(dir) => dir.clone(),
+                    };
+                    let setup = this.plan_setup(&folder, &plan.workdir);
                     let started = this
                         .agents
                         .update(cx, |a, cx| a.start_fork(plan, composer, cx));
                     match started {
-                        Ok(_) => {
+                        Ok(id) => {
                             this.select_center(crate::CenterTab::Chat, cx);
+                            if setup.is_some() {
+                                this.agents.update(cx, |a, _| {
+                                    if let Some(view) = a.session_mut(&id) {
+                                        view.setup = setup;
+                                    }
+                                });
+                                this.begin_setup(&id, window, cx);
+                            }
                         }
                         Err(reason) => {
                             crate::toast::show(crate::toast::Toast::error(reason), window, cx)

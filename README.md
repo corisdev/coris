@@ -158,6 +158,28 @@ git config --global core.editor "coris --wait"
 **Uninstall** in the same places removes the link Coris made. The install
 script's link is removed with `rm ~/.local/bin/coris`.
 
+### Worktree setup and Run
+
+A folder can tell Coris how to prepare each new worktree an agent session
+gets, and how to run the project, in `.coris/worktree.toml` in its main
+checkout:
+
+```toml
+[setup]
+copy = [".env", "web/.env.local"]          # ignored files, copied from the folder
+run = ["pnpm install --frozen-lockfile"]   # run in order in the new worktree
+
+[run]
+api = "cargo run -p api -- --port $PORT"   # Run in the session header
+web = "pnpm --dir web dev --port $PORT"
+```
+
+Copied paths must stay inside the folder. Setup finishes before the agent
+gets its first message. Each `[run]` command runs in a **Run** terminal tab
+with `PORT` set to a port of its own for that worktree. Commands from this
+file run only in a folder you trust, and only after you approve them; Coris
+asks again whenever they change. Coris never writes this file.
+
 ## Build
 
 Requires Rust 1.100.1, installed through [rustup](https://rustup.rs):

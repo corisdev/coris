@@ -2014,6 +2014,242 @@ pub fn restore_checkpoint(d: RestoreCheckpoint, window: &mut Window, cx: &mut Ap
     );
 }
 
+/// "Run these commands from .coris/worktree.toml?" (`065` US1.6): the
+/// commands in the code font; Skip is the default and goes on without
+/// them.
+pub fn approve_commands(
+    commands: Vec<SharedString>,
+    on_run: Action,
+    on_skip: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let [skip_focus, run_focus] = handles(cx);
+    open(
+        &skip_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let mono = cx.global::<Fonts>().mono.clone();
+            let (run, skip) = (on_run.clone(), on_skip.clone());
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_6))
+                .child(
+                    "They come from the repository and run on this computer, in each new \
+                 worktree and from Run. You are asked again when they change.",
+                )
+                .child(
+                    div()
+                        .id("dialog-commands")
+                        .flex()
+                        .flex_col()
+                        .p(size(theme::SPACE_8))
+                        .rounded(size(theme::RADIUS_BUTTON))
+                        .bg(color(theme::SUNKEN))
+                        .font_family(mono)
+                        .text_size(size(theme::TEXT_SM))
+                        .children(commands.iter().map(|c| div().child(c.clone())))
+                        .test_support(),
+                );
+            let footer = vec![
+                (
+                    skip_focus.clone(),
+                    button("dialog-skip", "Skip".into(), theme::ELEVATED)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .border_color(color(theme::BORDER_STRONG))
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            skip(window, cx);
+                        }),
+                ),
+                (
+                    run_focus.clone(),
+                    button("dialog-confirm", "Run".into(), theme::PRIMARY).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            run(window, cx);
+                        },
+                    ),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH_WIDE,
+                    level: Level::Warning,
+                    title: "Run these commands from .coris/worktree.toml?".into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+        },
+    );
+}
+
+/// What Archive does, as ticked (`065` US3.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArchiveChoice {
+    pub remove_worktree: bool,
+    pub delete_branch: bool,
+    /// The running commands to stop, by index in [`ArchiveSession::runs`].
+    pub stop: Vec<usize>,
+}
+
+pub type ArchiveAction = Rc<dyn Fn(ArchiveChoice, &mut Window, &mut App)>;
+
+pub struct ArchiveSession {
+    pub title: SharedString,
+    pub branch: SharedString,
+    pub base: SharedString,
+    /// "2 hours ago" when merged; `None` when not merged.
+    pub merged: Option<SharedString>,
+    /// The worktree's path and size, when it is still there.
+    pub worktree: Option<(SharedString, SharedString)>,
+    /// Files with changes in the worktree, lost when it is removed.
+    pub changed: usize,
+    /// "api :8081" for each running command.
+    pub runs: Vec<SharedString>,
+    pub on_archive: ArchiveAction,
+}
+
+/// "Archive “<title>”?" (`065` US3.2–3.4).
+pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
+    let ArchiveSession {
+        title,
+        branch,
+        base,
+        merged,
+        worktree,
+        changed,
+        runs,
+        on_archive,
+    } = d;
+    // Uncommitted changes are kept unless the user ticks their loss.
+    let remove = Rc::new(Cell::new(worktree.is_some() && changed == 0));
+    let delete = Rc::new(Cell::new(merged.is_some()));
+    let stops: Vec<Rc<Cell<bool>>> = runs.iter().map(|_| Rc::new(Cell::new(true))).collect();
+    let [cancel_focus, confirm_focus] = handles(cx);
+    open(
+        &confirm_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let choice = ArchiveChoice {
+                remove_worktree: worktree.is_some() && remove.get(),
+                delete_branch: merged.is_some() && delete.get(),
+                stop: stops
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.get())
+                    .map(|(i, _)| i)
+                    .collect(),
+            };
+            let mono = cx.global::<Fonts>().mono.clone();
+            let code = |text: &SharedString| {
+                div()
+                    .font_family(mono.clone())
+                    .text_color(color(theme::FOREGROUND_BRIGHT))
+                    .child(text.clone())
+            };
+            let line = match &merged {
+                Some(when) => div()
+                    .id("dialog-archive-merged")
+                    .flex()
+                    .flex_wrap()
+                    .gap(size(theme::SPACE_4))
+                    .child(code(&branch))
+                    .child("was merged into")
+                    .child(code(&base))
+                    .child(format!("{when}."))
+                    .test_support(),
+                None => div()
+                    .id("dialog-archive-not-merged")
+                    .flex()
+                    .flex_wrap()
+                    .gap(size(theme::SPACE_4))
+                    .text_color(color(theme::WARNING))
+                    .child(code(&branch))
+                    .child("is not merged into")
+                    .child(code(&base))
+                    .child(". The branch is kept.")
+                    .test_support(),
+            };
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_10))
+                .child(line);
+            if let Some((path, size_text)) = &worktree {
+                let note = if changed > 0 {
+                    format!(
+                        "{path} \u{b7} {size_text} \u{b7} {changed} file{} with changes would be lost",
+                        if changed == 1 { "" } else { "s" }
+                    )
+                } else {
+                    format!("{path} \u{b7} {size_text}")
+                };
+                body = body.child(tick(
+                    "dialog-archive-worktree",
+                    "Remove the worktree",
+                    div().child(note).into_any_element(),
+                    &remove,
+                ));
+            }
+            if merged.is_some() {
+                body = body.child(tick(
+                    "dialog-archive-branch",
+                    "Delete the branch",
+                    div().child("Merged, so nothing is lost").into_any_element(),
+                    &delete,
+                ));
+            }
+            for (i, (run, flag)) in runs.iter().zip(&stops).enumerate() {
+                body = body.child(tick(
+                    ElementId::Name(format!("dialog-archive-stop-{i}").into()),
+                    format!("Stop {run}"),
+                    div().into_any_element(),
+                    flag,
+                ));
+            }
+            let (click, enter) = (on_archive.clone(), on_archive.clone());
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", "Archive".into(), theme::PRIMARY).on_click({
+                        let choice = choice.clone();
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            click(choice.clone(), window, cx);
+                        }
+                    }),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH_WIDE,
+                    level: Level::Confirm,
+                    title: format!("Archive \u{201c}{title}\u{201d}?").into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            .on_ok(move |_, window, cx| {
+                close(window, cx);
+                enter(choice.clone(), window, cx);
+                false
+            })
+        },
+    );
+}
+
 /// "payments.rs +38 · orders.rs +13 · refund.rs new".
 fn file_list(files: &[RestoreFile], tint: u32, mono: &SharedString) -> AnyElement {
     div()
