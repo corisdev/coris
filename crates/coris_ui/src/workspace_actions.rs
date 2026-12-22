@@ -87,7 +87,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let kept = if self.workspace.file.is_some() {
-            self.workspace.write_folders().map_err(|e| e.to_string())
+            self.workspace
+                .write_folders()
+                .map_err(|e| e.to_string())
+                // The recent list says how many folders there are.
+                .and_then(|()| startup::touch_recent(&self.state, &self.workspace))
         } else if self.workspace.is_unsaved() {
             self.become_untitled(old)
         } else {
@@ -1208,9 +1212,15 @@ mod tests {
         let other = folder(o.dir.path(), "other");
         with_shell(cx, &o, |s, w, cx| s.add_folder(other.clone(), w, cx));
         assert_eq!(paths(&file), ["proj", "other"]);
+        // The recent list counts them too.
+        let counted = |cx: &mut TestAppContext| {
+            cx.update(|cx| o.shell.read(cx).state.recent(1).unwrap()[0].folder_count)
+        };
+        assert_eq!(counted(cx), 2);
         let id = cx.update(|cx| o.shell.read(cx).workspace.projects[0].id);
         with_shell(cx, &o, |s, w, cx| s.remove_folder(id, w, cx));
         assert_eq!(paths(&file), ["other"]);
+        assert_eq!(counted(cx), 1);
         assert_eq!(json(&file)["settings"]["files"]["hide_ignored"], false);
         assert_eq!(json(&file)["x"], 1);
 
