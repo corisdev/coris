@@ -8,9 +8,9 @@
 
 **Input**: User description: "Test Explorer: list the tests of a folder, run one or many, show the result beside the code, and send failing tests to the agent"
 
-**Design reference**: `corisdev/coris-design` @ `4de9ee5`
+**Design reference**: `corisdev/coris-design` @ `2392c37`
 
-**Screens**: `screens/Tests.dc.html` (this feature), `screens/MenuBar.dc.html` (View › Tests), `screens/Tasks.dc.html` (runs under RUNNING AND RECENT)
+**Screens**: `screens/Tests.dc.html` (this feature), `screens/MenuBar.dc.html` (View › Tests), `screens/Tasks.dc.html` (runs under RUNNING AND RECENT), `screens/Main.dc.html` (the `beaker` icon after Tasks in the icon bar)
 
 **Depends on**: `033-tasks` (terminals, trust, worktrees, the target session) and `076-task-problems` (compile errors from a run).
 
@@ -185,7 +185,6 @@ Keys can be set in Settings › Keymap (`017`).
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| Icon bar in the other screens | Without Tests | The `beaker` icon after Tasks in all of them | `Tests.dc.html` says where it goes; the screens were not all redrawn |
 | Stop | In the row under RUNNING AND RECENT only | Also on the running rows of the tree | User Story 2, scenario 7 |
 
 ## Success Criteria *(mandatory)*
