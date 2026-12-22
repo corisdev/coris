@@ -63,8 +63,8 @@ impl Shell {
             .editor
     }
 
-    /// The editor settings, and the text sizes of the terminals and the chat,
-    /// which follow the same settings changes.
+    /// The editor settings, and the text sizes of the terminals and the chat
+    /// and the Claude Code it uses, which follow the same settings changes.
     pub(crate) fn sync_editor_settings(&mut self, cx: &mut Context<Self>) {
         let all = self
             .settings
@@ -81,7 +81,10 @@ impl Shell {
                 .update(cx, |pane, cx| pane.set_font_size(terminal, cx));
         }
         let chat = f32::from(all.chat.font_size.px());
-        self.agents.update(cx, |a, _| a.set_chat_font_size(chat));
+        self.agents.update(cx, |a, _| {
+            a.set_chat_font_size(chat);
+            a.set_installed_claude(all.chat.installed_claude_code);
+        });
     }
 
     /// View › Word Wrap (Alt Z): flips `editor.word_wrap` in the user's

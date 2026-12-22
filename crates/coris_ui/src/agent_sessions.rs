@@ -497,8 +497,11 @@ pub struct AgentSessions {
     env: Vec<(OsString, OsString)>,
     agents_dir: PathBuf,
     pub(crate) processes: HashMap<String, (AgentProcess, u64)>,
-    /// The program each agent's process was last started from (`061`).
-    programs: HashMap<String, PathBuf>,
+    /// The program and `env` each agent's process was last started with
+    /// (`061`, `062`).
+    programs: HashMap<String, (PathBuf, BTreeMap<String, String>)>,
+    /// `chat.installed_claude_code` (`062`).
+    installed_claude: bool,
     /// The built-ins' adapters, read when the registry is built.
     adapters: BTreeMap<String, AdapterInfo>,
     /// The adapter versions the user went back from, by agent.
@@ -567,6 +570,7 @@ impl AgentSessions {
             agents_dir,
             processes: HashMap::new(),
             programs: HashMap::new(),
+            installed_claude: false,
             adapters: BTreeMap::new(),
             declined: BTreeMap::new(),
             npm: false,
@@ -606,7 +610,11 @@ impl AgentSessions {
             .iter()
             .map(|(id, a)| user_definition(id, a))
             .collect();
-        let (registry, errors) = Registry::new(builtin_agents(), user, &lookup);
+        let mut builtin = builtin_agents();
+        if self.installed_claude {
+            coris_agent::use_installed_claude(&mut builtin, &lookup);
+        }
+        let (registry, errors) = Registry::new(builtin, user, &lookup);
         self.adapters = registry
             .entries()
             .iter()
@@ -649,6 +657,22 @@ impl AgentSessions {
         self.rebuild_registry();
     }
 
+    /// Turns `chat.installed_claude_code` on or off, from the next process.
+    pub fn set_installed_claude(&mut self, on: bool) {
+        if on != self.installed_claude {
+            self.installed_claude = on;
+            self.rebuild_registry();
+        }
+    }
+
+    /// The installed `claude` the built-in agent `id` chats with, when it
+    /// does (`062`).
+    pub fn installed_claude(&self, id: &str) -> Option<&str> {
+        self.adapters.get(id)?;
+        let env = &self.registry.get(id)?.definition.env;
+        env.get(coris_agent::CLAUDE_EXECUTABLE).map(String::as_str)
+    }
+
     /// The built-ins' adapters by agent; not those a user's agent replaces.
     pub fn adapters(&self) -> &BTreeMap<String, AdapterInfo> {
         &self.adapters
@@ -663,23 +687,57 @@ impl AgentSessions {
         self.npm
     }
 
-    /// The program `id`'s process runs from.
-    fn running_program(&self, id: &str) -> Option<&PathBuf> {
+    /// The program and `env` `id`'s process runs with.
+    fn running_program(&self, id: &str) -> Option<&(PathBuf, BTreeMap<String, String>)> {
         self.programs.get(id).filter(|_| self.is_running(id))
     }
 
     /// The folder of the adapter Coris installed that `id`'s process runs
     /// from.
     pub fn managed_in_use(&self, id: &str) -> Option<PathBuf> {
-        adapters::managed_dir(&self.agents_dir, self.running_program(id)?)
+        adapters::managed_dir(&self.agents_dir, &self.running_program(id)?.0)
     }
 
-    /// `id`'s process runs from another adapter than the next one will.
-    pub fn runs_older_adapter(&self, id: &str) -> bool {
-        let next = self.registry.get(id).and_then(|e| e.acp());
+    /// `id`'s process runs with another adapter or `env` than the next one
+    /// will.
+    pub fn is_outdated(&self, id: &str) -> bool {
+        let next = self.registry.get(id);
+        let next = next.and_then(|e| Some((e.acp()?, &e.definition.env)));
         self.running_program(id)
             .zip(next)
-            .is_some_and(|(running, next)| *running != next.program)
+            .is_some_and(|((program, env), (acp, next))| *program != acp.program || env != next)
+    }
+
+    /// Stops `id`'s process when it [is outdated](Self::is_outdated) and not
+    /// at work, so the session about to open gets a new one (`062` FR-006);
+    /// the others reconnect on their next message, as after the idle stop.
+    fn replace_outdated(&mut self, id: &str, cx: &mut Context<Self>) {
+        let at_work = |s: &SessionView| {
+            let state = &s.info.state;
+            s.info.agent_id == id
+                && s.info.connected
+                && (*state == SessionState::Starting || state.is_live_turn())
+        };
+        // The forks of side chats and resolvers live in the process only.
+        let forks = self.side.values().map(|s| &s.view);
+        let mut forks = forks.chain(self.resolvers.values().map(|r| &r.view));
+        if !self.is_outdated(id)
+            || self.sessions.iter().any(at_work)
+            || forks.any(|v| v.info.agent_id == id)
+            || self.processes[id].0.idle_for().is_zero()
+        {
+            return;
+        }
+        if let Some((process, _)) = self.processes.remove(id) {
+            // Waits for the process to end.
+            cx.background_executor()
+                .spawn(async move { process.stop_idle() })
+                .detach();
+        }
+        self.warm.take_if(|w| w.agent_id == id);
+        for session in self.sessions.iter_mut().filter(|s| s.info.agent_id == id) {
+            session.info.connected = false;
+        }
     }
 
     pub fn registry(&self) -> &Registry {
@@ -961,6 +1019,7 @@ impl AgentSessions {
             commands: Vec::new(),
         };
         if start.run_mode == RunMode::Chat {
+            self.replace_outdated(&entry.definition.id, cx);
             self.ensure_process(&entry.definition.id, start.workdir.dir(), cx)?;
         }
         self.sessions
@@ -1054,6 +1113,7 @@ impl AgentSessions {
             return;
         }
         self.cool_down();
+        self.replace_outdated(agent_id, cx);
         if self.ensure_process(agent_id, folder, cx).is_err() {
             return;
         }
@@ -1103,7 +1163,9 @@ impl AgentSessions {
             .registry
             .get(agent_id)
             .ok_or_else(|| format!("unknown agent: {agent_id}"))?;
-        let program = entry.acp().map(|acp| acp.program.clone());
+        let program = entry
+            .acp()
+            .map(|acp| (acp.program.clone(), entry.definition.env.clone()));
         let (process, events) = match &self.starter {
             Starter::Real => {
                 let command = entry
@@ -1198,6 +1260,15 @@ impl AgentSessions {
                 }
             }
             AgentEvent::Session { session, event } => {
+                // A replaced process lets go of a session that may be open
+                // in the new one.
+                let replaced = self
+                    .processes
+                    .get(agent)
+                    .is_some_and(|(_, g)| *g != generation);
+                if replaced && matches!(event, SessionEvent::Connected(false)) {
+                    return;
+                }
                 self.on_session_event(agent, &session, event, cx)
             }
             AgentEvent::Listed { cwd, sessions } => {
@@ -1745,6 +1816,7 @@ impl AgentSessions {
             || session.info.state.is_ended()
             || !self.processes.contains_key(&agent);
         if needs_open {
+            self.replace_outdated(&agent, cx);
             self.ensure_process(&agent, &dir, cx)?;
             let session = self.session_mut(id).expect("looked up above");
             session.rebase();

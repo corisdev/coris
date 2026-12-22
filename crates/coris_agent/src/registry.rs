@@ -188,6 +188,22 @@ impl CommandLookup {
     }
 }
 
+/// Names the Claude Code the adapter runs, in place of the one it brings.
+pub const CLAUDE_EXECUTABLE: &str = "CLAUDE_CODE_EXECUTABLE";
+
+/// Makes the built-in Claude Code chat with the `claude` on `PATH` (`062`).
+/// The path is the one found, not what it links to, so an update in place
+/// is followed. Without one the adapter's own stays. Nothing is run.
+pub fn use_installed_claude(builtin: &mut [AgentDefinition], lookup: &CommandLookup) {
+    if let Some(claude) = builtin.iter_mut().find(|a| a.id == "claude-code")
+        && let Some(program) = claude.cli.as_ref().and_then(|c| lookup.find(&c.program))
+    {
+        claude
+            .env
+            .insert(CLAUDE_EXECUTABLE.into(), program.display().to_string());
+    }
+}
+
 /// The names to look for: on Windows, with the usual extensions.
 pub(crate) fn candidates(program: &str) -> Vec<String> {
     if cfg!(windows) {
@@ -351,6 +367,26 @@ mod tests {
             .unwrap()
             .any(|e| e.unwrap().path().extension().is_some_and(|x| x == "ran"));
         assert!(!ran);
+    }
+
+    #[test]
+    fn the_installed_claude_is_named_by_its_path_on_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        let lookup = CommandLookup::new(&env(&bin), tmp.path().join("agents"));
+        let mut agents = builtin_agents();
+        use_installed_claude(&mut agents, &lookup);
+        assert_eq!(agents, builtin_agents(), "no claude: the adapter's own");
+
+        let version = fake_exe(&tmp.path().join("versions"), "2.1.353");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&version, bin.join("claude")).unwrap();
+        fake_exe(&bin, "codex");
+        use_installed_claude(&mut agents, &lookup);
+        let link = bin.join("claude").display().to_string();
+        assert_eq!(agents[0].env[CLAUDE_EXECUTABLE], link);
+        assert_eq!(agents[1..], builtin_agents()[1..], "Claude Code only");
+        assert!(!version.with_file_name("2.1.353.ran").exists());
     }
 
     #[test]

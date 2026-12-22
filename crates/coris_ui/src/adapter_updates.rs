@@ -837,9 +837,8 @@ mod tests {
         assert!(o.adapter_dir(NEW).exists());
     }
 
-    #[gpui_kit::test]
-    fn a_failed_start_offers_the_way_back(cx: &mut TestAppContext) {
-        let o = open(cx, &[NEW], Ok(NEW));
+    /// Opens a session of Claude Code in the window's folder.
+    fn start_session(cx: &mut TestAppContext, o: &Opened, task: &str) -> coris_agent::SessionId {
         let folder = o.dir.join("project");
         let agents = agents(cx, &o.shell);
         let id = cx
@@ -851,7 +850,7 @@ mod tests {
                     folder: folder.clone(),
                     workdir: coris_agent::SessionWorkdir::Project(folder),
                     run_mode: coris_agent::RunMode::Chat,
-                    task: String::new(),
+                    task: task.to_owned(),
                     attachments: Vec::new(),
                 };
                 agents
@@ -859,6 +858,13 @@ mod tests {
                     .unwrap()
             })
             .unwrap();
+        cx.run_until_parked();
+        id
+    }
+
+    /// The session shows that it could not start.
+    fn fail(cx: &mut TestAppContext, o: &Opened, id: coris_agent::SessionId) {
+        let agents = agents(cx, &o.shell);
         let notice = coris_agent::Entry::Notice(coris_agent::Notice::Failed {
             reason: "exited".into(),
             stderr_hint: None,
@@ -875,12 +881,136 @@ mod tests {
             cx.notify();
         });
         click(cx, o.window, "center-tab-Chat");
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_start_offers_the_way_back(cx: &mut TestAppContext) {
+        let o = open(cx, &[NEW], Ok(NEW));
+        let id = start_session(cx, &o, "");
+        fail(cx, &o, id);
         click(cx, o.window, "notice-pinned-0");
         click(cx, o.window, "dialog-confirm");
         cx.run_until_parked();
         assert_eq!(in_use_next(cx, &o.shell), Some(pin()));
-        // At the pin there is nothing to go back to.
+        // At the pin there is nothing to go back to, nor with the option of
+        // `062` off.
+        assert!(!present(cx, o.window, "notice-own-claude-0"));
         assert!(present(cx, o.window, "notice-retry-0"));
         assert!(!present(cx, o.window, "notice-pinned-0"));
+    }
+
+    const CLAUDE: &str = coris_agent::CLAUDE_EXECUTABLE;
+
+    /// Counts the processes started, by the `claude` each was given.
+    fn count_starts(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        script: Script,
+    ) -> Rc<std::cell::RefCell<Vec<Option<String>>>> {
+        let started: Rc<std::cell::RefCell<Vec<Option<String>>>> = Default::default();
+        let seen = started.clone();
+        agents(cx, &o.shell).update(cx, |a, _| {
+            a.starter = Starter::Fake(Rc::new(move |agent| {
+                seen.borrow_mut().push(agent.env.get(CLAUDE).cloned());
+                script.clone()
+            }))
+        });
+        started
+    }
+
+    fn settle(cx: &mut TestAppContext, o: &Opened, id: &coris_agent::SessionId, what: &str) {
+        let agents = agents(cx, &o.shell);
+        crate::agent_sessions::window_tests::wait_until(cx, what, |cx| {
+            cx.update(|cx| {
+                let state = &agents.read(cx).session(id).unwrap().info.state;
+                format!("{state:?}") == what
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_installed_claude_is_used_from_the_next_session(cx: &mut TestAppContext) {
+        let o = open(cx, &[&pin()], Ok(NEW));
+        exe(&o.dir.join("bin"), "claude");
+        let claude = o.dir.join("bin/claude").display().to_string();
+        let started = count_starts(cx, &o, Script::new().supports_load(true, Vec::new()));
+        let first = start_session(cx, &o, "");
+        settle(cx, &o, &first, "Idle");
+        assert_eq!(*started.borrow(), [None]);
+
+        settings(cx, &o);
+        assert_eq!(label(cx, o.window, "installed-claude"), "Off");
+        click(cx, o.window, "installed-claude");
+        assert_eq!(label(cx, o.window, "installed-claude"), "On");
+        assert_eq!(label(cx, o.window, "installed-claude-text"), claude);
+        assert!(line(cx, &o).ends_with("Used from the next session"));
+
+        // Nothing is at work: a new session gets a new process.
+        let second = start_session(cx, &o, "");
+        settle(cx, &o, &second, "Idle");
+        assert_eq!(*started.borrow(), [None, Some(claude.clone())]);
+        assert!(!line(cx, &o).contains("next session"));
+        let connected = |cx: &mut TestAppContext, id: &coris_agent::SessionId| {
+            let agents = agents(cx, &o.shell);
+            cx.update(|cx| agents.read(cx).session(id).unwrap().info.connected)
+        };
+        assert!(connected(cx, &second));
+        assert!(!connected(cx, &first));
+        // The other one opens again in the same process.
+        let all = agents(cx, &o.shell);
+        all.update(cx, |a, cx| a.reconnect(&first, false, cx).unwrap());
+        settle(cx, &o, &first, "Idle");
+        assert!(connected(cx, &first));
+        assert_eq!(started.borrow().len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn a_turn_at_work_keeps_its_process(cx: &mut TestAppContext) {
+        use coris_agent::testing::Step;
+        let o = open(cx, &[&pin()], Ok(NEW));
+        exe(&o.dir.join("bin"), "claude");
+        let script = Script::new().on_prompt("*", vec![Step::ask_command("t1", "ls")]);
+        let started = count_starts(cx, &o, script);
+        let first = start_session(cx, &o, "go");
+        settle(cx, &o, &first, "NeedsApproval");
+        settings(cx, &o);
+        click(cx, o.window, "installed-claude");
+        let second = start_session(cx, &o, "");
+        settle(cx, &o, &second, "Idle");
+        assert_eq!(*started.borrow(), [None]);
+        settle(cx, &o, &first, "NeedsApproval");
+        assert!(line(cx, &o).ends_with("Used from the next session"));
+    }
+
+    #[gpui_kit::test]
+    fn without_claude_the_adapters_own_is_used(cx: &mut TestAppContext) {
+        let o = open(cx, &[&pin()], Ok(NEW));
+        let started = count_starts(cx, &o, Script::new());
+        settings(cx, &o);
+        click(cx, o.window, "installed-claude");
+        let text = label(cx, o.window, "installed-claude-text");
+        assert!(text.starts_with("claude not found"), "{text}");
+        let id = start_session(cx, &o, "");
+        settle(cx, &o, &id, "Idle");
+        assert_eq!(*started.borrow(), [None]);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_session_goes_back_to_the_adapters_claude(cx: &mut TestAppContext) {
+        let o = open(cx, &[&pin()], Ok(NEW));
+        exe(&o.dir.join("bin"), "claude");
+        let started = count_starts(cx, &o, Script::new());
+        settings(cx, &o);
+        click(cx, o.window, "installed-claude");
+        let id = start_session(cx, &o, "");
+        settle(cx, &o, &id, "Idle");
+        fail(cx, &o, id.clone());
+        click(cx, o.window, "notice-own-claude-0");
+        settle(cx, &o, &id, "Idle");
+        assert_eq!(started.borrow().len(), 2);
+        assert_eq!(started.borrow()[1], None);
+        assert!(!present(cx, o.window, "notice-own-claude-0"));
+        settings(cx, &o);
+        assert_eq!(label(cx, o.window, "installed-claude"), "Off");
     }
 }

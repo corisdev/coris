@@ -60,8 +60,8 @@ pub use question::{
 };
 pub use queue::{Busy, MessageQueue, QueueKind, QueuedMessage, TurnOutcome};
 pub use registry::{
-    AgentEntry, AgentSource, CommandLookup, Installed, Registry, RegistryError, ResolvedCommand,
-    Via,
+    AgentEntry, AgentSource, CLAUDE_EXECUTABLE, CommandLookup, Installed, Registry, RegistryError,
+    ResolvedCommand, Via, use_installed_claude,
 };
 pub use review::{
     ChangeSource, FileEdit, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore,

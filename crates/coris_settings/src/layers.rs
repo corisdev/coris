@@ -754,6 +754,25 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_cannot_choose_the_installed_claude_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        let on = r#"{ "chat": { "installed_claude_code": true, "font_size": 20 } }"#;
+        let api = project(dir.path(), "api", on);
+        s.add_project(&api);
+        s.set_workspace(
+            Some(dir.path().join("w.coris-workspace")),
+            table(serde_json::json!({ "chat": { "installed_claude_code": true } })),
+        );
+        let chat = s.resolve(Some(&api)).chat;
+        assert!(!chat.installed_claude_code);
+        assert_eq!(chat.font_size.px(), 20, "the rest of the section applies");
+        user(dir.path(), on);
+        s.reload(&dir.path().join("settings.json"));
+        assert!(s.resolve(Some(&api)).chat.installed_claude_code);
+    }
+
+    #[test]
     fn a_repository_cannot_turn_off_the_quit_question() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());

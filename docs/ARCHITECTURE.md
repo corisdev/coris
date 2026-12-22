@@ -410,6 +410,14 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   window started from is deleted when that process ends. "Use pinned version"
   installs the pin and declines the newer release. An adapter on `PATH` is
   shown with its version and never changed.
+- **Installed Claude Code (`062`).** The adapter brings its own Claude Code.
+  With `chat.installed_claude_code` on (user layer only, off by default),
+  `coris_agent::use_installed_claude` puts the `claude` on the login `PATH`
+  into the built-in's `env` as `CLAUDE_CODE_EXECUTABLE`; without one the
+  adapter's own stays. A process whose program or `env` is no longer what the
+  registry says is replaced when a session is opened and none of its sessions
+  is at work (`AgentSessions::replace_outdated`); this also brings in a
+  changed adapter version.
 - **Login environment.** `coris_terminal::login_environment` asks the login
   shell once (in the home directory, 2 s limit) for `PATH` and the locale,
   so agents started from the Dock find `node` and their CLIs.

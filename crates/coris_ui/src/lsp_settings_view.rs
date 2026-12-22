@@ -520,7 +520,7 @@ fn card() -> Div {
 }
 
 /// The 34 × 20 switch of the design.
-fn switch(on: bool) -> Div {
+pub(crate) fn switch(on: bool) -> Div {
     div()
         .w(size(theme::GENERAL_SWITCH_WIDTH))
         .h(size(theme::GENERAL_SWITCH_HEIGHT))

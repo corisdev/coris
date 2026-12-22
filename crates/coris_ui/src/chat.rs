@@ -622,6 +622,8 @@ struct Item {
     workdir: PathBuf,
     /// The agent runs a newer adapter than the one Coris pins (`061`).
     above_pin: bool,
+    /// The agent chats with the installed `claude` (`062`).
+    installed_claude: bool,
     /// On the timeline: whether the entries before and after are too.
     timeline: Option<(bool, bool)>,
     /// For a tool call: its place in its group.
@@ -1182,6 +1184,7 @@ fn chat_view(
                 above_pin: a
                     .adapter(&s.info.agent_id)
                     .is_some_and(|info| info.above_pin().is_some()),
+                installed_claude: a.installed_claude(&s.info.agent_id).is_some(),
                 timeline,
                 group,
                 waiting: s.info.state == SessionState::NeedsApproval,
@@ -3643,6 +3646,7 @@ fn notice_element(
             stderr_hint,
         } => {
             let (retry, term, back) = (sid.clone(), sid.clone(), sid.clone());
+            let own = sid.clone();
             boxed(theme::DANGER)
                 .child(div().text_color(color(theme::DANGER)).child(reason.clone()))
                 .children(
@@ -3671,6 +3675,18 @@ fn notice_element(
                                         this.use_pinned_adapter(&back, window, cx)
                                     }))
                                     .test_support(),
+                            )
+                        })
+                        .when(item.installed_claude, |actions| {
+                            actions.child(
+                                link(
+                                    eid("notice-own-claude", ix),
+                                    "Use the adapter\u{2019}s Claude Code",
+                                )
+                                .on_click(act(shell, move |this, window, cx| {
+                                    this.use_adapters_claude(&own, window, cx)
+                                }))
+                                .test_support(),
                             )
                         })
                         .child(
