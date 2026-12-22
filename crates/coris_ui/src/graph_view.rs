@@ -232,6 +232,8 @@ pub struct Graph {
     /// Where the file list of the details row is scrolled to.
     files_scroll: ScrollHandle,
     pub rows: Vec<GraphRow>,
+    /// The width of the Graph column: wide enough for every lane of `rows`.
+    pub lanes_width: f32,
     walker: Option<Arc<Mutex<GraphWalker>>>,
     /// Commits the walk reaches.
     pub total: usize,
@@ -308,6 +310,7 @@ impl Graph {
             folded: HashSet::new(),
             files_scroll: ScrollHandle::new(),
             rows: Vec::new(),
+            lanes_width: theme::GRAPH_CELL_WIDTH,
             walker: None,
             total: 0,
             loading: false,
@@ -445,6 +448,7 @@ impl Graph {
             }) => {
                 self.filter = filter;
                 self.total = walker.total();
+                self.lanes_width = lanes_width(&rows);
                 self.rows = rows;
                 self.list.reset(self.rows.len());
                 self.branches = branches;
@@ -461,6 +465,7 @@ impl Graph {
             }
             Err(error) => {
                 self.rows.clear();
+                self.lanes_width = theme::GRAPH_CELL_WIDTH;
                 self.walker = None;
                 self.list.reset(0);
                 self.total = 0;
@@ -521,6 +526,7 @@ impl Graph {
                 match result {
                     Ok(rows) => {
                         let old = this.rows.len();
+                        this.lanes_width = this.lanes_width.max(lanes_width(&rows));
                         this.rows.extend(rows);
                         this.list.splice(old..old, this.rows.len() - old);
                         this.refresh_matches(false, cx);
@@ -734,8 +740,22 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// The width of a Graph column that holds every lane of `rows`, never
+/// narrower than the design's column.
+pub fn lanes_width(rows: &[GraphRow]) -> f32 {
+    let last = rows
+        .iter()
+        .flat_map(|row| {
+            std::iter::once(row.lane).chain(row.segments.iter().flat_map(|s| [s.from, s.to]))
+        })
+        .max()
+        .unwrap_or(0);
+    (2. * theme::GRAPH_LANE_X + theme::GRAPH_LANE_SPACING * last as f32)
+        .max(theme::GRAPH_CELL_WIDTH)
+}
+
 /// The graph cell of a row: its lanes and its dot.
-fn cell(row: &GraphRow) -> impl IntoElement {
+fn cell(row: &GraphRow, width: f32) -> impl IntoElement {
     let segments = row.segments.clone();
     let (lane, dot_color) = (row.lane, row.color);
     let hollow = row.stash.is_some();
@@ -804,7 +824,7 @@ fn cell(row: &GraphRow) -> impl IntoElement {
             }
         },
     )
-    .w(size(theme::GRAPH_CELL_WIDTH))
+    .w(size(width))
     .h(size(theme::GRAPH_ROW_HEIGHT))
     .flex_shrink_0()
 }
@@ -863,7 +883,7 @@ fn header_cell(text: &'static str) -> gpui_kit::Div {
     div().flex_shrink_0().child(text.to_uppercase())
 }
 
-fn render_header() -> impl IntoElement {
+fn render_header(lanes_width: f32) -> impl IntoElement {
     div()
         .id("graph-header")
         .h(size(theme::GRAPH_HEADER_HEIGHT))
@@ -878,7 +898,7 @@ fn render_header() -> impl IntoElement {
         .text_size(size(theme::TEXT_GRAPH_HEADER))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
-        .child(header_cell("Graph").w(size(theme::GRAPH_CELL_WIDTH)))
+        .child(header_cell("Graph").w(size(lanes_width)))
         .child(header_cell("Description").flex_1().min_w_0())
         .child(header_cell("Date").w(size(theme::GRAPH_DATE_WIDTH)))
         .child(header_cell("Author").w(size(theme::GRAPH_AUTHOR_WIDTH)))
@@ -926,9 +946,11 @@ pub fn full_date(time: i64, offset: i32) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_row(
     at: usize,
     row: &GraphRow,
+    lanes_width: f32,
     selected: bool,
     mark: Option<bool>,
     now: i64,
@@ -972,7 +994,7 @@ fn render_row(
                     .test_support(),
             )
         })
-        .child(cell(row))
+        .child(cell(row, lanes_width))
         .child(
             div()
                 .flex_1()
@@ -1045,8 +1067,10 @@ fn render_row(
 
 /// The row that opens under a clicked commit: its lanes going on, the facts of
 /// the commit and the files it changed.
+#[allow(clippy::too_many_arguments)]
 fn render_details(
     row: &GraphRow,
+    lanes_width: f32,
     files: &[FileDiff],
     tree_view: bool,
     folded: &HashSet<String>,
@@ -1348,7 +1372,7 @@ fn render_details(
         .child(
             div()
                 .relative()
-                .w(size(theme::GRAPH_DETAILS_LANES))
+                .w(size(theme::GRAPH_ROW_PADDING + lanes_width))
                 .flex_shrink_0()
                 .children(lanes.into_iter().map(|(lane, tint)| {
                     div()
@@ -2943,10 +2967,21 @@ impl Shell {
     fn graph_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mono = Fonts::mono(cx);
         let shell = cx.entity();
-        let (rows, loading, error, menu, commit_menu, branch_menu, repo_ready, list_state) = {
+        let (
+            rows,
+            lanes_width,
+            loading,
+            error,
+            menu,
+            commit_menu,
+            branch_menu,
+            repo_ready,
+            list_state,
+        ) = {
             let graph = self.graph.read(cx);
             (
                 graph.rows.len(),
+                graph.lanes_width,
                 graph.loading,
                 graph.error.clone(),
                 graph.menu,
@@ -2965,13 +3000,24 @@ impl Shell {
             let shell = shell.clone();
             move |at, _, cx| {
                 let now = now();
-                let (row, selected, mark, diff, near_end, tree_view, folded, files_scroll) = {
+                let (
+                    row,
+                    lanes_width,
+                    selected,
+                    mark,
+                    diff,
+                    near_end,
+                    tree_view,
+                    folded,
+                    files_scroll,
+                ) = {
                     let graph = graph.read(cx);
                     let Some(row) = graph.rows.get(at).cloned() else {
                         return div().into_any_element();
                     };
                     (
                         row.clone(),
+                        graph.lanes_width,
                         graph.selected.as_ref() == Some(&row.commit.id),
                         graph.find_mark(at),
                         graph.diff,
@@ -2985,7 +3031,7 @@ impl Shell {
                     let graph = graph.clone();
                     cx.defer(move |cx| graph.update(cx, |graph, cx| graph.load_more(cx)));
                 }
-                let line = render_row(at, &row, selected, mark, now, &mono, &shell);
+                let line = render_row(at, &row, lanes_width, selected, mark, now, &mono, &shell);
                 if !selected {
                     return line;
                 }
@@ -2999,6 +3045,7 @@ impl Shell {
                     .child(line)
                     .child(render_details(
                         &row,
+                        lanes_width,
                         &files,
                         tree_view,
                         &folded,
@@ -3075,7 +3122,7 @@ impl Shell {
             .flex_col()
             .child(toolbar)
             .children(find_bar)
-            .child(render_header())
+            .child(render_header(lanes_width))
             .child(list_area)
             .children(menu)
             .children(commit_menu)
@@ -3472,7 +3519,7 @@ mod tests {
     use coris_git::Head;
     use coris_settings::GraphBranches;
 
-    use super::{filter_label, initial_filter, short_age};
+    use super::{filter_label, initial_filter, lanes_width, short_age};
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present, with};
     use crate::theme;
@@ -3488,6 +3535,49 @@ mod tests {
         assert_eq!(short_age(now - 2 * 86_400, now), "2 days");
         assert_eq!(short_age(now - 60 * 86_400, now), "2 months");
         assert_eq!(short_age(now + 5, now), "now");
+    }
+
+    fn row_on(lane: usize, through: &[usize]) -> coris_git::GraphRow {
+        coris_git::GraphRow {
+            commit: coris_git::CommitInfo {
+                id: coris_git::CommitId(format!("{lane}")),
+                short_id: String::new(),
+                parents: Vec::new(),
+                summary: String::new(),
+                author: String::new(),
+                author_email: String::new(),
+                author_kind: coris_git::AuthorKind::Other,
+                committer: String::new(),
+                committer_email: String::new(),
+                time: 0,
+                offset_minutes: 0,
+                body: String::new(),
+            },
+            refs: Vec::new(),
+            lane,
+            color: 0,
+            segments: through
+                .iter()
+                .map(|&lane| coris_git::LaneSegment {
+                    from: lane,
+                    to: lane,
+                    kind: coris_git::SegmentKind::Through,
+                    color: 0,
+                })
+                .collect(),
+            stash: None,
+        }
+    }
+
+    /// Lanes past the design's column widen it instead of running into the
+    /// Description column.
+    #[test]
+    fn graph_column_holds_every_lane() {
+        assert_eq!(lanes_width(&[]), theme::GRAPH_CELL_WIDTH);
+        assert_eq!(lanes_width(&[row_on(0, &[1])]), theme::GRAPH_CELL_WIDTH);
+        let wide = [row_on(0, &[1, 2]), row_on(1, &[0, 6])];
+        let last = theme::GRAPH_LANE_X + theme::GRAPH_LANE_SPACING * 6.;
+        assert!(lanes_width(&wide) >= last + theme::GRAPH_LANE_X);
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
