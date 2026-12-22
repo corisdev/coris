@@ -143,7 +143,23 @@ pub struct OutgoingMessage {
     /// What the mentions held when the message was sent.
     #[serde(default)]
     pub resolved: Vec<ResolvedContext>,
+    /// Coris's summary of the session a fork came from, sent before the
+    /// text to an agent that did not have the conversation (`064` R8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<SessionContext>,
 }
+
+/// A summary of another session, sent as context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContext {
+    /// The session it summarises, for the chip on the message.
+    pub title: String,
+    /// Markdown.
+    pub text: String,
+}
+
+/// Where the summary of a forked session is sent from.
+const SUMMARY_URI: &str = "coris://session-summary";
 
 /// One mention read at Send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -554,6 +570,7 @@ pub fn freeze(draft: &Draft) -> OutgoingMessage {
             })
             .collect(),
         resolved: Vec::new(),
+        context: None,
     }
 }
 
@@ -624,6 +641,19 @@ pub fn compose_prompt(
         return Err(ComposeError::Empty);
     }
     let mut parts = Vec::new();
+
+    // The summary first, so the message reads after its context (`064` R8).
+    if let Some(context) = &msg.context {
+        parts.push(if caps.embedded_context {
+            PromptPart::Embedded {
+                uri: SUMMARY_URI.to_owned(),
+                mime: Some("text/markdown".to_owned()),
+                text: context.text.clone(),
+            }
+        } else {
+            PromptPart::Text(context.text.clone())
+        });
+    }
 
     let text = prompt_text(msg);
     if !text.is_empty() {
@@ -797,6 +827,37 @@ mod tests {
             text: text.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_summary_goes_first_embedded_or_as_text() {
+        let message = OutgoingMessage {
+            context: Some(SessionContext {
+                title: "Refund".into(),
+                text: "# Refund\n".into(),
+            }),
+            ..msg("go on")
+        };
+        let parts = compose_prompt(&message, ALL).unwrap();
+        assert_eq!(
+            parts,
+            [
+                PromptPart::Embedded {
+                    uri: "coris://session-summary".into(),
+                    mime: Some("text/markdown".into()),
+                    text: "# Refund\n".into(),
+                },
+                PromptPart::Text("go on".into()),
+            ]
+        );
+        let parts = compose_prompt(&message, NONE).unwrap();
+        assert_eq!(
+            parts,
+            [
+                PromptPart::Text("# Refund\n".into()),
+                PromptPart::Text("go on".into()),
+            ]
+        );
     }
 
     #[test]

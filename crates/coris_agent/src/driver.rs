@@ -22,8 +22,8 @@ use crate::CompactionStatus;
 use crate::acp::{self, AcpError, AgentInfo, AgentUpdate, Conn, FsError, Incoming, Opened, Reply};
 use crate::compose::{OutgoingMessage, compose_prompt};
 use crate::conversation::{
-    Change, Conversation, Entry, Notice, PermissionKind, PermissionOptionKind, PermissionRequest,
-    PermissionState, ToolCallFields, ToolStatus, Update,
+    Change, CheckpointRef, Conversation, Entry, Notice, PermissionKind, PermissionOptionKind,
+    PermissionRequest, PermissionState, Restore, ToolCallFields, ToolStatus, Update,
 };
 use crate::permissions::{self, Decision, Policy};
 use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
@@ -121,6 +121,12 @@ pub enum SessionEvent {
     /// The next message the agent suggests, or `None` when it withdraws it
     /// (`059`). Never part of the conversation.
     Suggestion(Option<String>),
+    /// No checkpoint could be saved before the message just sent; it went
+    /// out anyway (`064` US1.6). A saved one reaches the conversation.
+    CheckpointFailed(String),
+    /// A cut asked with [`AgentProcess::cut`] is done, or was refused with
+    /// the agent's reason (`064`).
+    Cut(Result<(), String>),
     Ended {
         reason: Option<String>,
     },
@@ -220,6 +226,26 @@ enum AgentCommand {
         workdir: PathBuf,
         /// A side chat's fork (`029`): read only, switched to this mode.
         side: Option<Option<String>>,
+        /// The agent's session to fork instead of the source's own (an
+        /// Earlier attempt's, `064`).
+        source_acp: Option<String>,
+    },
+    SetCheckpoints {
+        session: SessionId,
+        on: bool,
+    },
+    Cut {
+        session: SessionId,
+        ix: usize,
+        restore: Box<Restore>,
+    },
+    MarkRestored {
+        session: SessionId,
+        restore: Box<Restore>,
+    },
+    Uncut {
+        session: SessionId,
+        ix: usize,
     },
     CloseSide {
         session: SessionId,
@@ -573,6 +599,67 @@ impl AgentProcess {
             cursor: Some(cursor),
             workdir,
             side: None,
+            source_acp: None,
+        });
+    }
+
+    /// Opens `session` as a fork of the agent's session `agent_session` at
+    /// its end, such as the conversation an Earlier attempt kept aside
+    /// (`064` R6); `source` is the Coris session it belonged to.
+    pub fn fork_agent_session(
+        &self,
+        source: &SessionId,
+        agent_session: String,
+        session: SessionId,
+        workdir: PathBuf,
+    ) {
+        self.send(AgentCommand::Fork {
+            source: source.clone(),
+            session,
+            cursor: None,
+            workdir,
+            side: None,
+            source_acp: Some(agent_session),
+        });
+    }
+
+    /// Saves a checkpoint of the session's working copy before each of its
+    /// prompts (`064` R2, R10).
+    pub fn set_checkpoints(&self, session: &SessionId, on: bool) {
+        self.send(AgentCommand::SetCheckpoints {
+            session: session.clone(),
+            on,
+        });
+    }
+
+    /// Cuts the conversation before the user entry `ix` of the driver's
+    /// copy (`064` US2.3, US3.4): the agent's conversation is forked aside
+    /// when it can be, then rewound at the entry's cursor, and the entries
+    /// from `ix` on become `restore`'s Earlier attempt. Answered with
+    /// [`SessionEvent::Cut`].
+    pub fn cut(&self, session: &SessionId, ix: usize, restore: Restore) {
+        self.send(AgentCommand::Cut {
+            session: session.clone(),
+            ix,
+            restore: Box::new(restore),
+        });
+    }
+
+    /// Records a restore of the code alone: its divider with Undo.
+    pub fn mark_restored(&self, session: &SessionId, restore: Restore) {
+        self.send(AgentCommand::MarkRestored {
+            session: session.clone(),
+            restore: Box::new(restore),
+        });
+    }
+
+    /// Undo of the restore at `ix` of the driver's copy: its entries come
+    /// back and, when it kept the agent's conversation aside, the session
+    /// continues that one (`064` R6).
+    pub fn uncut(&self, session: &SessionId, ix: usize) {
+        self.send(AgentCommand::Uncut {
+            session: session.clone(),
+            ix,
         });
     }
 
@@ -592,6 +679,7 @@ impl AgentProcess {
             cursor: None,
             workdir,
             side: Some(mode),
+            source_acp: None,
         });
     }
 
@@ -874,6 +962,20 @@ enum OpenHow {
 }
 
 enum Done {
+    /// The checkpoint before a prompt was saved, or failed (`064` R2).
+    Checkpointed {
+        session: SessionId,
+        turn: u32,
+        acp: String,
+        parts: Vec<crate::compose::PromptPart>,
+        result: Result<coris_git::checkpoint::Checkpoint, String>,
+    },
+    /// The agent answered a rewind; `kept` is the fork taken aside first.
+    Rewound {
+        session: SessionId,
+        kept: Option<String>,
+        result: Result<(), AcpError>,
+    },
     Hidden {
         session: SessionId,
         result: Result<acp::Prompted, AcpError>,
@@ -985,6 +1087,17 @@ struct Session {
     policy: Policy,
     /// A side chat's fork: edits, commands and writes are refused (`029` R3).
     read_only: bool,
+    /// A checkpoint is saved before each prompt (`064` R2).
+    checkpoints: bool,
+    /// A cut asked and not yet answered (`064`).
+    cut: Option<PendingCut>,
+}
+
+/// A cut on its way: where it cuts and what the restore records.
+struct PendingCut {
+    ix: usize,
+    cursor: String,
+    restore: Restore,
 }
 
 struct PendingPermission {
@@ -1179,12 +1292,7 @@ impl Driver {
         if changes.is_empty() || (session.replaying && session.tail_after.is_some()) {
             return;
         }
-        let entries = session.conversation.entries();
-        let changed = changes
-            .into_iter()
-            .map(|c| (c, entries[c.index()].clone()))
-            .collect();
-        self.emit(id, SessionEvent::Conversation(changed));
+        self.emit_changes(id, changes);
     }
 
     fn set_state(&mut self, id: &SessionId, state: SessionState) {
@@ -1255,7 +1363,25 @@ impl Driver {
                 cursor,
                 workdir,
                 side,
-            } => self.fork(&source, session, cursor, workdir, side),
+                source_acp,
+            } => self.fork(&source, session, cursor, workdir, (side, source_acp)),
+            AgentCommand::SetCheckpoints { session, on } => {
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.checkpoints = on;
+                }
+            }
+            AgentCommand::Cut {
+                session,
+                ix,
+                restore,
+            } => self.cut(&session, ix, *restore),
+            AgentCommand::MarkRestored { session, restore } => {
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    let changes = s.conversation.mark_restored(*restore);
+                    self.emit_changes(&session, changes);
+                }
+            }
+            AgentCommand::Uncut { session, ix } => self.uncut(&session, ix),
             AgentCommand::CloseSide { session } => self.close_side(&session),
             AgentCommand::SetSuggestions(on) => self.suggestions = on,
             AgentCommand::SetReadOnly { session, read_only } => {
@@ -1474,6 +1600,8 @@ impl Driver {
                 modes: SessionModes::default(),
                 policy: Policy::default(),
                 read_only: false,
+                checkpoints: false,
+                cut: None,
             },
         );
     }
@@ -1488,7 +1616,7 @@ impl Driver {
             return;
         }
         let (workdir, policy, turn) = (old.workdir.clone(), old.policy.clone(), old.turn);
-        let acp = old.acp.clone();
+        let (acp, checkpoints) = (old.acp.clone(), old.checkpoints);
         if let Some(acp) = &acp {
             self.by_acp.remove(acp);
         }
@@ -1496,6 +1624,7 @@ impl Driver {
         self.insert_session(id, &workdir, turn, false);
         if let Some(s) = self.sessions.get_mut(id) {
             s.policy = policy;
+            s.checkpoints = checkpoints;
         }
         self.emit(id, SessionEvent::Cleared);
         self.set_state(id, SessionState::Starting);
@@ -1521,13 +1650,13 @@ impl Driver {
         id: SessionId,
         cursor: Option<String>,
         workdir: PathBuf,
-        side: Option<Option<String>>,
+        (side, given): (Option<Option<String>>, Option<String>),
     ) {
         self.insert_session(&id, &workdir, 0, false);
         if let Some(s) = self.sessions.get_mut(&id) {
             s.read_only = side.is_some();
         }
-        let source_acp = self.sessions.get(source).and_then(|s| s.acp.clone());
+        let source_acp = given.or_else(|| self.sessions.get(source).and_then(|s| s.acp.clone()));
         let Some(source_acp) = source_acp.filter(|_| self.info.fork) else {
             self.apply(
                 &id,
@@ -1935,12 +2064,50 @@ impl Driver {
         session.unsent = false;
         session.cost_before = session.last_cost.clone();
         let turn = session.turn;
+        let checkpoint = session
+            .checkpoints
+            .then(|| (session.workdir.clone(), id.0.clone()));
         self.emit(id, SessionEvent::TurnStarted(turn));
         self.set_state(id, SessionState::Running);
         let session = id.clone();
+        // The checkpoint is saved first, off this thread, so the other
+        // sessions keep streaming (`064` R2).
+        if let Some((workdir, sid)) = checkpoint {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            let saving = std::thread::Builder::new()
+                .name("coris-checkpoint".into())
+                .spawn(move || {
+                    let _ = tx.send(
+                        coris_git::checkpoint::save(&workdir, &sid).map_err(|e| e.to_string()),
+                    );
+                });
+            if saving.is_ok() {
+                self.pending.push(
+                    rx.map(move |result| Done::Checkpointed {
+                        session,
+                        turn,
+                        acp,
+                        parts,
+                        result: result.unwrap_or_else(|_| Err("the save stopped".into())),
+                    })
+                    .boxed(),
+                );
+                return;
+            }
+        }
+        self.send_prompt(session, turn, &acp, parts);
+    }
+
+    fn send_prompt(
+        &mut self,
+        session: SessionId,
+        turn: u32,
+        acp: &str,
+        parts: Vec<crate::compose::PromptPart>,
+    ) {
         self.pending.push(
             self.conn
-                .prompt(&acp, parts)
+                .prompt(acp, parts)
                 .map(move |result| Done::Prompted {
                     session,
                     turn,
@@ -1948,6 +2115,216 @@ impl Driver {
                 })
                 .boxed(),
         );
+    }
+
+    /// The checkpoint before a prompt is saved, or failed: it goes on the
+    /// message, then the prompt goes out, unless the turn was stopped
+    /// meanwhile (`064` US1.6).
+    fn checkpointed(
+        &mut self,
+        id: SessionId,
+        turn: u32,
+        (acp, parts): (String, Vec<crate::compose::PromptPart>),
+        result: Result<coris_git::checkpoint::Checkpoint, String>,
+    ) {
+        match result {
+            Ok(checkpoint) => self.apply(
+                &id,
+                Update::Checkpoint(CheckpointRef {
+                    id: checkpoint.id,
+                    at: crate::now_millis(),
+                }),
+            ),
+            Err(reason) => self.emit(&id, SessionEvent::CheckpointFailed(reason)),
+        }
+        let Some(session) = self.sessions.get(&id) else {
+            return;
+        };
+        if session.turn != turn || !session.prompting {
+            return;
+        }
+        if session.cancel_requested {
+            let stopped = acp::Prompted {
+                stop: acp::StopReason::Cancelled,
+                tokens: None,
+            };
+            return self.prompted(id, turn, Ok(stopped));
+        }
+        self.send_prompt(id, turn, &acp, parts);
+    }
+
+    /// Asks the agent to cut the conversation before entry `ix` (`064`).
+    fn cut(&mut self, id: &SessionId, ix: usize, mut restore: Restore) {
+        let refuse = |this: &mut Self, reason: &str| {
+            this.emit(id, SessionEvent::Cut(Err(reason.to_owned())));
+        };
+        let Some(session) = self.sessions.get_mut(id) else {
+            return refuse(self, "the session is not open");
+        };
+        let (
+            Some(acp),
+            Some(Entry::User {
+                rewind_cursor: Some(cursor),
+                ..
+            }),
+        ) = (
+            session.acp.clone(),
+            session.conversation.entries().get(ix).cloned(),
+        )
+        else {
+            return refuse(self, "the agent cannot go back to this message");
+        };
+        if session.cut.is_some() {
+            return refuse(self, "a cut is already on its way");
+        }
+        restore.at = crate::now_millis();
+        session.cut = Some(PendingCut {
+            ix,
+            cursor: cursor.clone(),
+            restore,
+        });
+        let workdir = session.workdir.clone();
+        // The conversation as it is now is forked aside first, so Undo and
+        // Fork it can have it back (research R6).
+        let aside = self.info.fork.then(|| {
+            self.conn
+                .fork_session(acp.clone(), None, workdir, None, &self.launch(id), false)
+        });
+        let close = self.info.close;
+        let conn = self.conn.clone();
+        let session = id.clone();
+        self.pending.push(
+            async move {
+                let kept = match aside {
+                    Some(fork) => fork.await.ok().map(|o| o.session_id),
+                    None => None,
+                };
+                if let Some(kept) = kept.clone().filter(|_| close) {
+                    conn.close_and_delete(kept, true, false).await;
+                }
+                let result = conn.rewind(&acp, cursor).await;
+                Done::Rewound {
+                    session,
+                    kept,
+                    result,
+                }
+            }
+            .boxed(),
+        );
+    }
+
+    /// The agent answered the rewind: the conversation is cut, or stays.
+    fn rewound(&mut self, id: &SessionId, kept: Option<String>, result: Result<(), AcpError>) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let Some(pending) = session.cut.take() else {
+            return;
+        };
+        if let Err(error) = result {
+            return self.emit(id, SessionEvent::Cut(Err(error.message)));
+        }
+        let mut restore = pending.restore;
+        restore.agent_session = kept;
+        let ix = session
+            .conversation
+            .rewind_point(&pending.cursor)
+            .unwrap_or(pending.ix);
+        let changes = session.conversation.cut(ix, Some(&pending.cursor), restore);
+        self.emit_changes(id, changes);
+        self.emit(id, SessionEvent::Cut(Ok(())));
+    }
+
+    /// The agent rewound the session on its own (`session_rewound` outside
+    /// a cut Coris asked for): the entries after the cursor are dropped into
+    /// an Earlier attempt with nothing kept aside.
+    fn rewound_by_agent(&mut self, id: &SessionId, cursor: &str) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if session.cut.is_some() {
+            // Cut when the rewind is answered, with what Coris kept.
+            return;
+        }
+        let Some(ix) = session.conversation.rewind_point(cursor) else {
+            return;
+        };
+        let restore = Restore {
+            at: crate::now_millis(),
+            ..Restore::default()
+        };
+        let changes = session.conversation.cut(ix, Some(cursor), restore);
+        self.emit_changes(id, changes);
+    }
+
+    /// Undo of a restore (`064` R6): its entries come back, and with a
+    /// conversation kept aside the session goes on with that one.
+    fn uncut(&mut self, id: &SessionId, ix: usize) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if session.prompting || session.state.is_live_turn() {
+            return;
+        }
+        let Some((restore, changes)) = session.conversation.uncut(ix) else {
+            return;
+        };
+        let workdir = session.workdir.clone();
+        let old = session.acp.clone();
+        self.emit_changes(id, changes);
+        let Some(kept) = restore.agent_session else {
+            return;
+        };
+        if let Some(old) = &old {
+            self.by_acp.remove(old);
+        }
+        if let Some(s) = self.sessions.get_mut(id) {
+            s.acp = None;
+            s.replaying = true;
+            s.conversation.forget_cursors();
+        }
+        self.by_acp.insert(kept.clone(), id.clone());
+        self.set_state(id, SessionState::Starting);
+        let launch = self.launch(id);
+        let future = if self.info.load_session {
+            self.conn
+                .load_session(kept, workdir, &launch, self.suggestions)
+        } else {
+            self.conn
+                .resume_session(kept, workdir, &launch, self.suggestions)
+        };
+        let session = id.clone();
+        self.pending.push(
+            future
+                .map(move |result| Done::Opened {
+                    session,
+                    how: OpenHow::Load,
+                    result,
+                })
+                .boxed(),
+        );
+    }
+
+    /// Emits conversation changes made outside [`apply`](Self::apply).
+    fn emit_changes(&mut self, id: &SessionId, changes: Vec<Change>) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let entries = session.conversation.entries();
+        let changed: Vec<(Change, Entry)> = changes
+            .into_iter()
+            .map(|c| {
+                let entry = match c {
+                    // The entry that goes with a truncation is not used.
+                    Change::Truncated(_) => Entry::TurnSummary { turn: 0 },
+                    _ => entries[c.index()].clone(),
+                };
+                (c, entry)
+            })
+            .collect();
+        if !changed.is_empty() {
+            self.emit(id, SessionEvent::Conversation(changed));
+        }
     }
 
     /// The message cannot go out: it stays in the transcript, failed, and no
@@ -2424,6 +2801,18 @@ impl Driver {
                 turn,
                 result,
             } => self.prompted(session, turn, result),
+            Done::Checkpointed {
+                session,
+                turn,
+                acp,
+                parts,
+                result,
+            } => self.checkpointed(session, turn, (acp, parts), result),
+            Done::Rewound {
+                session,
+                kept,
+                result,
+            } => self.rewound(&session, kept, result),
             Done::Hidden { session, result } => self.hidden_done(&session, result),
             Done::Steered {
                 session,
@@ -2810,6 +3199,12 @@ impl Driver {
                 }
                 return;
             }
+            AgentUpdate::Rewound(cursor) => {
+                if !replaying {
+                    self.rewound_by_agent(id, &cursor);
+                }
+                return;
+            }
             update => update,
         };
         if replaying && !shown {
@@ -2920,7 +3315,8 @@ impl Driver {
             | AgentUpdate::Commands(_)
             | AgentUpdate::McpInit(_)
             | AgentUpdate::McpNotice(_)
-            | AgentUpdate::Suggestion(_) => {}
+            | AgentUpdate::Suggestion(_)
+            | AgentUpdate::Rewound(_) => {}
         }
         // The agent reports usage when a turn it ran for another client ends.
         if usage_report && !replaying {

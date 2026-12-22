@@ -10,6 +10,7 @@
 
 mod blame;
 mod branch;
+pub mod checkpoint;
 mod clone;
 mod diff;
 mod graph;

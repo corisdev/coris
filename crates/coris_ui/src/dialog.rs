@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use coris_git::{RemoteEdit, ResetMode, is_valid_branch_name, is_valid_tag_name};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::{AppContext as _, base::Disableable as _};
+use gpui_kit::{AppContext as _, ElementId, base::Disableable as _};
 
 use gpui_kit::component::FocusableExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -1848,6 +1848,518 @@ pub fn reset(d: Reset, window: &mut Window, cx: &mut App) {
             // answering `true`: the library then loses the focus to return.
             .on_ok(|_, window, cx| {
                 close(window, cx);
+                false
+            })
+        },
+    );
+}
+
+/// One file a restore changes, as the dialog lists it (`064` US3.2).
+#[derive(Clone)]
+pub struct RestoreFile {
+    pub path: SharedString,
+    /// "+38", "+5 −2", "new", "deleted".
+    pub size: SharedString,
+}
+
+/// What the user ticked in the restore dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoreChoice {
+    pub conversation: bool,
+    pub code: bool,
+    /// The files changed by hand too (US3.6).
+    pub by_hand: bool,
+}
+
+pub type RestoreAction = Rc<dyn Fn(RestoreChoice, &mut Window, &mut App)>;
+
+/// Restore checkpoint (`064` US3).
+pub struct RestoreCheckpoint {
+    /// "4:41 PM".
+    pub time: SharedString,
+    /// Offered only when the agent can cut its conversation (US3.8).
+    pub conversation: bool,
+    /// The files the agent changed after the checkpoint.
+    pub files: Vec<RestoreFile>,
+    /// The files changed otherwise, in yellow, unticked (US3.6).
+    pub by_hand: Vec<RestoreFile>,
+    /// A turn runs: it is stopped first (US3.9).
+    pub running: bool,
+    pub on_restore: RestoreAction,
+}
+
+/// "Restore to the checkpoint at <time>?": Conversation and Code ticked,
+/// the files with their sizes, the warning that commands are not undone,
+/// and a main button that follows the ticks.
+pub fn restore_checkpoint(d: RestoreCheckpoint, window: &mut Window, cx: &mut App) {
+    let RestoreCheckpoint {
+        time,
+        conversation,
+        files,
+        by_hand,
+        running,
+        on_restore,
+    } = d;
+    let has_code = !files.is_empty() || !by_hand.is_empty();
+    let conv_tick = Rc::new(Cell::new(conversation));
+    let code_tick = Rc::new(Cell::new(has_code));
+    let hand_tick = Rc::new(Cell::new(false));
+    let [cancel_focus, confirm_focus] = handles(cx);
+    open(
+        &confirm_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let choice = RestoreChoice {
+                conversation: conversation && conv_tick.get(),
+                code: has_code && code_tick.get(),
+                by_hand: has_code && code_tick.get() && hand_tick.get(),
+            };
+            let label = match (choice.conversation, choice.code) {
+                (true, true) => "Restore both",
+                (true, false) => "Restore conversation",
+                (false, true) => "Restore code",
+                (false, false) => "Restore",
+            };
+            let none = !choice.conversation && !choice.code;
+            let mono = cx.global::<Fonts>().mono.clone();
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_10))
+                .when(conversation, |b| {
+                    b.child(tick(
+                        "dialog-restore-conversation",
+                        "Conversation",
+                        div()
+                            .child(
+                                "Remove everything after this message. It stays as an earlier attempt.",
+                            )
+                            .into_any_element(),
+                        &conv_tick,
+                    ))
+                })
+                .when(has_code, |b| {
+                    let list = if files.is_empty() {
+                        div()
+                            .child("No file the agent changed")
+                            .into_any_element()
+                    } else {
+                        file_list(&files, theme::FOREGROUND_BRIGHT, &mono)
+                    };
+                    b.child(tick("dialog-restore-code", "Code", list, &code_tick))
+                })
+                .when(has_code && !by_hand.is_empty(), |b| {
+                    b.child(div().pl(size(theme::SPACE_24)).child(tick(
+                        "dialog-restore-by-hand",
+                        "Changed by hand",
+                        file_list(&by_hand, theme::WARNING, &mono),
+                        &hand_tick,
+                    )))
+                })
+                .child(
+                    div()
+                        .id("dialog-restore-warning")
+                        .flex()
+                        .items_start()
+                        .gap(size(theme::SPACE_8))
+                        .p(size(theme::SPACE_8))
+                        .rounded(size(theme::RADIUS_BUTTON))
+                        .bg(color(theme::WARNING_TINT))
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::WARNING))
+                        .child(codicon(Codicon::Warning, theme::ICON_SIZE_SMALL, theme::WARNING))
+                        .child(if running {
+                            "The running turn is stopped first. Commands the agent ran \
+                             (installs, migrations, pushes) are not undone."
+                        } else {
+                            "Commands the agent ran (installs, migrations, pushes) are not undone."
+                        })
+                        .test_support(),
+                );
+            let (click, enter) = (on_restore.clone(), on_restore.clone());
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", label.into(), theme::PRIMARY)
+                        .disabled(none)
+                        .when(none, |this| this.cursor_default())
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            click(choice, window, cx);
+                        }),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH_WIDE,
+                    level: Level::Warning,
+                    title: format!("Restore to the checkpoint at {time}?").into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            .on_ok(move |_, window, cx| {
+                if !none {
+                    close(window, cx);
+                    enter(choice, window, cx);
+                }
+                false
+            })
+        },
+    );
+}
+
+/// "payments.rs +38 · orders.rs +13 · refund.rs new".
+fn file_list(files: &[RestoreFile], tint: u32, mono: &SharedString) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x(size(theme::SPACE_6))
+        .text_size(size(theme::TEXT_SM))
+        .children(files.iter().enumerate().map(|(i, f)| {
+            div()
+                .flex()
+                .gap(size(theme::SPACE_4))
+                .when(i > 0, |b| {
+                    b.child(div().text_color(color(theme::SUBTLE)).child("·"))
+                })
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_color(color(tint))
+                        .child(f.path.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(color(if f.size.starts_with('+') {
+                            theme::SUCCESS
+                        } else {
+                            theme::MUTED
+                        }))
+                        .child(f.size.clone()),
+                )
+        }))
+        .into_any_element()
+}
+
+/// A tick with its label and a line under it; `flag` holds its state.
+fn tick(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    note: AnyElement,
+    flag: &Rc<Cell<bool>>,
+) -> AnyElement {
+    let label: SharedString = label.into();
+    let checked = flag.get();
+    let flag = flag.clone();
+    div()
+        .id(id.into())
+        .aria_label(label.clone())
+        .flex()
+        .items_start()
+        .gap(size(theme::SPACE_10))
+        .cursor_pointer()
+        .child(
+            div()
+                .mt(size(theme::SPACE_2))
+                .size(size(theme::GRAPH_CHECKBOX))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_CHECKBOX))
+                .border_1()
+                .border_color(color(if checked {
+                    theme::fill(theme::PRIMARY)
+                } else {
+                    theme::BORDER_STRONG
+                }))
+                .bg(color(if checked {
+                    theme::fill(theme::PRIMARY)
+                } else {
+                    theme::SUNKEN
+                }))
+                .when(checked, |this| {
+                    this.child(codicon(Codicon::Check, theme::SPACE_10, theme::ON_FILL))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_2))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(note),
+                ),
+        )
+        .on_click(move |_, window, _| {
+            flag.set(!flag.get());
+            window.refresh();
+        })
+        .test_support()
+        .into_any_element()
+}
+
+/// What Fork session was asked with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkChoice {
+    pub name: String,
+    pub agent: String,
+    pub branch: String,
+    /// "Bring the conversation up to here".
+    pub bring: bool,
+}
+
+pub type ForkAction = Rc<dyn Fn(ForkChoice, &mut Window, &mut App)>;
+
+/// Fork from here (`064` US4).
+pub struct ForkSession {
+    /// The session's title.
+    pub title: SharedString,
+    /// The installed agents `(id, name)`, the session's own first.
+    pub agents: Vec<(String, SharedString)>,
+    /// The session's agent can continue the conversation itself.
+    pub continues: bool,
+    /// "Checkpoint 4:52 PM · after “Use 422…”".
+    pub from: SharedString,
+    /// The suggested branch name.
+    pub branch: SharedString,
+    /// Whether a branch name is taken.
+    pub taken: Rc<dyn Fn(&str) -> bool>,
+    pub on_fork: ForkAction,
+}
+
+/// "Fork “<title>”": Name, Agent, From and Branch, the tick that brings
+/// the conversation, and Fork session, disabled while the branch is not
+/// usable.
+pub fn fork_session(d: ForkSession, window: &mut Window, cx: &mut App) {
+    let ForkSession {
+        title,
+        agents,
+        continues,
+        from,
+        branch,
+        taken,
+        on_fork,
+    } = d;
+    let name = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("Name")
+            .default_value(format!("{title} \u{b7} fork"))
+    });
+    let branch_field = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("Branch")
+            .default_value(branch.clone())
+    });
+    let agent = Rc::new(std::cell::RefCell::new(
+        agents.first().map(|a| a.0.clone()).unwrap_or_default(),
+    ));
+    let bring = Rc::new(Cell::new(true));
+    let refresh = |window: &mut Window, cx: &mut App, state: &gpui_kit::Entity<InputState>| {
+        window.subscribe(state, cx, |_, event: &InputEvent, window, _| {
+            if matches!(event, InputEvent::Change) {
+                window.refresh();
+            }
+        })
+    };
+    let typing = Rc::new((
+        refresh(window, cx, &name),
+        refresh(window, cx, &branch_field),
+    ));
+    let [cancel_focus, confirm_focus] = handles(cx);
+    let (name_field, own) = (name.clone(), agents.first().map(|a| a.0.clone()));
+    open(
+        &confirm_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let _keep = typing.clone();
+            let picked = agent.borrow().clone();
+            let picked_name = agents
+                .iter()
+                .find(|a| a.0 == picked)
+                .map(|a| a.1.clone())
+                .unwrap_or_default();
+            let same = own.as_deref() == Some(picked.as_str()) && continues;
+            let branch_text = branch_field.read(cx).value().trim().to_owned();
+            let name_text = name_field.read(cx).value().trim().to_owned();
+            let error = if branch_text.is_empty() {
+                Some("Name the branch".to_owned())
+            } else if let Err(e) = is_valid_branch_name(&branch_text) {
+                Some(e.to_string())
+            } else if taken(&branch_text) {
+                Some(format!(
+                    "A branch named \u{201c}{branch_text}\u{201d} already exists"
+                ))
+            } else {
+                None
+            };
+            let usable = error.is_none() && !name_text.is_empty();
+            let mono = cx.global::<Fonts>().mono.clone();
+            let row = |label: &'static str, field: AnyElement| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_10))
+                    .child(
+                        div()
+                            .w(size(64.))
+                            .flex_shrink_0()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child(label),
+                    )
+                    .child(div().flex_1().min_w_0().child(field))
+            };
+            let segments = div()
+                .flex()
+                .gap(size(theme::SPACE_4))
+                .children(agents.iter().map(|(id, label)| {
+                    let on = *id == picked;
+                    let (agent, id) = (agent.clone(), id.clone());
+                    div()
+                        .id(SharedString::from(format!("dialog-fork-agent-{id}")))
+                        .aria_label(label.clone())
+                        .h(size(theme::CONTROL_HEIGHT))
+                        .px(size(theme::SPACE_10))
+                        .flex()
+                        .items_center()
+                        .rounded(size(theme::RADIUS_BUTTON))
+                        .border_1()
+                        .border_color(color(if on {
+                            theme::PRIMARY
+                        } else {
+                            theme::BORDER_STRONG
+                        }))
+                        .bg(color(if on { theme::ELEVATED } else { theme::SUNKEN }))
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(if on {
+                            theme::FOREGROUND_BRIGHT
+                        } else {
+                            theme::MUTED
+                        }))
+                        .cursor_pointer()
+                        .child(label.clone())
+                        .on_click(move |_, window, _| {
+                            *agent.borrow_mut() = id.clone();
+                            window.refresh();
+                        })
+                        .test_support()
+                }));
+            let hint = if same {
+                format!("{picked_name} continues the same conversation in the fork.")
+            } else {
+                format!("{picked_name} starts fresh with a written summary of the conversation.")
+            };
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_10))
+                .child(row(
+                    "Name",
+                    Input::new(&name_field)
+                        .id("dialog-fork-name")
+                        .into_any_element(),
+                ))
+                .child(row("Agent", segments.into_any_element()))
+                .child(row(
+                    "From",
+                    div()
+                        .id("dialog-fork-from")
+                        .aria_label(from.clone())
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::FOREGROUND))
+                        .child(from.clone())
+                        .test_support()
+                        .into_any_element(),
+                ))
+                .child(row(
+                    "Branch",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(size(theme::SPACE_4))
+                        .child(
+                            Input::new(&branch_field)
+                                .id("dialog-fork-branch")
+                                .font_family(mono.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("dialog-fork-branch-note")
+                                .aria_label(error.clone().unwrap_or_default())
+                                .text_size(size(theme::TEXT_SM))
+                                .text_color(color(if error.is_some() {
+                                    theme::DANGER
+                                } else {
+                                    theme::MUTED
+                                }))
+                                .child(error.clone().unwrap_or_else(|| "new worktree".into()))
+                                .test_support(),
+                        )
+                        .into_any_element(),
+                ))
+                .child(tick(
+                    "dialog-fork-bring",
+                    "Bring the conversation up to here",
+                    div().child(hint).into_any_element(),
+                    &bring,
+                ));
+            let choice = ForkChoice {
+                name: name_text,
+                agent: picked,
+                branch: branch_text,
+                bring: bring.get(),
+            };
+            let (click, enter) = (on_fork.clone(), on_fork.clone());
+            let (clicked, entered) = (choice.clone(), choice);
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", "Fork session".into(), theme::PRIMARY)
+                        .disabled(!usable)
+                        .when(!usable, |this| this.cursor_default())
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            click(clicked.clone(), window, cx);
+                        }),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH_WIDE,
+                    level: Level::Info,
+                    title: format!("Fork \u{201c}{title}\u{201d}").into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            .on_ok(move |_, window, cx| {
+                if usable {
+                    close(window, cx);
+                    enter(entered.clone(), window, cx);
+                }
                 false
             })
         },

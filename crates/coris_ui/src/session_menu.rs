@@ -28,6 +28,7 @@ pub(crate) enum Item {
     Rename,
     Copy,
     Export,
+    Fork,
     Clear,
     Compact,
     Archive,
@@ -40,6 +41,7 @@ impl Item {
             Item::Rename => "Rename\u{2026}",
             Item::Copy => "Copy transcript",
             Item::Export => "Export as Markdown\u{2026}",
+            Item::Fork => "Fork session\u{2026}",
             Item::Clear => "Clear conversation\u{2026}",
             Item::Compact => "Compact conversation",
             Item::Archive => "Archive session",
@@ -52,6 +54,7 @@ impl Item {
             Item::Rename => "session-menu-rename",
             Item::Copy => "session-menu-copy",
             Item::Export => "session-menu-export",
+            Item::Fork => "session-menu-fork",
             Item::Clear => "session-menu-clear",
             Item::Compact => "session-menu-compact",
             Item::Archive => "session-menu-archive",
@@ -61,13 +64,18 @@ impl Item {
 }
 
 /// The items for a session: a read-only copy offers only Copy, Export and
-/// Delete; Compact only with a `compact` command (FR-016).
-pub(crate) fn items(info: &SessionInfo) -> Vec<Vec<Item>> {
+/// Delete; Compact only with a `compact` command (FR-016); Fork session…
+/// only with a checkpoint to start from (`064` US4.7).
+pub(crate) fn items(info: &SessionInfo, forkable: bool) -> Vec<Vec<Item>> {
     if info.read_only {
         return vec![vec![Item::Copy, Item::Export, Item::Delete]];
     }
     let mut groups = vec![vec![Item::Rename, Item::Copy, Item::Export]];
-    let mut conversation = vec![Item::Clear];
+    let mut conversation = Vec::new();
+    if forkable {
+        conversation.push(Item::Fork);
+    }
+    conversation.push(Item::Clear);
     if info.commands.iter().any(|c| c.name == "compact") {
         conversation.push(Item::Compact);
     }
@@ -82,6 +90,7 @@ pub(crate) fn button(
     menu: Option<ComposerMenu>,
     renaming: Option<&gpui_kit::Entity<InputState>>,
     can_clear: bool,
+    forkable: bool,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let open = menu == Some(ComposerMenu::Session);
@@ -112,7 +121,7 @@ pub(crate) fn button(
             );
             return deferred(list.test_support());
         }
-        for (n, group) in items(info).into_iter().enumerate() {
+        for (n, group) in items(info, forkable).into_iter().enumerate() {
             if n > 0 {
                 list = list.child(
                     div()
@@ -203,6 +212,25 @@ fn file_name(title: &str) -> String {
     format!("{}.md", clean.trim())
 }
 
+/// The newest user message with a checkpoint: where Fork session… starts.
+pub(crate) fn latest_checkpoint(session: &crate::agent_sessions::SessionView) -> Option<usize> {
+    let missing = |id: &String| {
+        session
+            .missing_checkpoints
+            .as_ref()
+            .is_some_and(|m| m.contains(id))
+    };
+    session.conversation.entries().iter().rposition(|e| {
+        matches!(
+            e,
+            coris_agent::Entry::User {
+                checkpoint: Some(c),
+                ..
+            } if !missing(&c.id)
+        )
+    })
+}
+
 impl Shell {
     pub(crate) fn run_session_item(
         &mut self,
@@ -222,6 +250,12 @@ impl Shell {
             Item::Export => {
                 self.close_composer_menu(id, cx);
                 self.export_transcript(id, window, cx);
+            }
+            Item::Fork => {
+                self.close_composer_menu(id, cx);
+                if let Some(ix) = self.agents.read(cx).session(id).and_then(latest_checkpoint) {
+                    self.fork_from(id, crate::agent_sessions::ForkFrom::Message(ix), window, cx);
+                }
             }
             Item::Clear => {
                 self.close_composer_menu(id, cx);

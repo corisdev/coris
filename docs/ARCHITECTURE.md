@@ -33,7 +33,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
-| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`). | no |
+| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
 | `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`). | no |
 
@@ -58,7 +58,7 @@ added by the milestone that first uses it.
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push, clone | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
-| Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, kept with the session's usage) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
+| Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_session_rewind` (cut a conversation before a message, `064`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, kept with the session's usage) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
@@ -595,6 +595,33 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   turning the setting off end it. The composer draws it as one grey line
   with a Tab key; Tab (captured `IndentInline`) or a click inserts it as one
   undoable edit, and Esc dismisses it until the next one.
+- **Checkpoints, rewind and fork (`064`).** Before each prompt of a chat
+  session of the list in a git work tree, the driver saves a checkpoint on
+  a helper thread (`coris_git::checkpoint::save`) and sends the prompt once
+  it is done; a failure is a notice and the prompt still goes. A checkpoint
+  is a commit on `refs/coris/checkpoints/<session id>` whose parents are the
+  previous checkpoint and HEAD, its tree the working copy with untracked
+  files and without ignored ones. It is written with `git2` into an index
+  held in memory (loaded from `.git/index`, never written back), so no hook,
+  filter or fsmonitor runs, and the user's index, HEAD, branch and stash
+  stay as they were: a deliberate exception to "writes go through the git
+  CLI", justified in `specs/064-checkpoints-fork/plan.md`. Restore writes
+  only the files that differ between two checkpoint trees, never
+  `git checkout`. The checkpoint's id is saved on the user entry.
+  Coris declares ACP's `session.rewind`; cursors carrying the rewind
+  capability go to `Entry::User.rewind_cursor` (not saved). Edit in place
+  and Restore › Conversation send `AgentCommand::Cut`: the driver forks the
+  conversation aside first when the agent can (kept for Undo and Fork it),
+  sends `session/rewind` and folds the entries from the message on into one
+  `Entry::Restore` (the Earlier attempt; `Change::Truncated` tells the UI).
+  The next prompt ends Undo; Undo re-attaches to the fork aside with
+  `session/load`/resume. Fork from here makes a branch and worktree at the
+  checkpoint's HEAD, writes the checkpoint's tree onto it, then forks the
+  agent's conversation at the cursor with the new cwd, or starts a new
+  session whose first message carries Coris's summary of the transcript
+  (`transcript::fork_summary`, `OutgoingMessage.context`). Forks keep
+  `SessionInfo.parent` and are listed under it. The UI flow lives in
+  `agent_sessions/checkpoints.rs`; deleting a session deletes its ref.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only. The one exception
   (constitution 1.1.0) is an MCP server's secret, allowed only in the OS

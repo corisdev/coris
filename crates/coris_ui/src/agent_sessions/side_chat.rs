@@ -146,6 +146,8 @@ impl AgentSessions {
             at: coris_agent::now_millis(),
             message_id: None,
             fork_cursor: None,
+            rewind_cursor: None,
+            checkpoint: None,
             steered: false,
             remote: false,
         });

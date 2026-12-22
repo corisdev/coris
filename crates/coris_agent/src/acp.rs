@@ -22,13 +22,13 @@ use agent_client_protocol::v1::schema::{
     PlanEntryStatus, PlanUpdateContent, PromptRequest, PromptSuggestionsCapabilities,
     PromptSuggestionsUpdate, QuotaStatusRequest, QuotaStatusUpdateNotification,
     ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResourceLink, ResumeSessionRequest, SelectedPermissionOutcome,
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-    SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
-    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate,
-    StopReason as AcpStopReason, SubagentCapabilities, TextContent, TextResourceContents,
-    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
-    WriteTextFileResponse,
+    RequestPermissionResponse, ResourceLink, ResumeSessionRequest, RewindSessionRequest,
+    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigOptionValue, SessionConfigSelectOptions, SessionCursorsCapabilities,
+    SessionModeState, SessionNotification, SessionRewindCapabilities, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate, StopReason as AcpStopReason,
+    SubagentCapabilities, TextContent, TextResourceContents, ToolCallContent, ToolCallStatus,
+    ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
@@ -255,6 +255,8 @@ pub(crate) enum AgentUpdate {
     /// `prompt_suggestions_update`: the next message the agent suggests,
     /// or `None` when it withdraws it (`059`).
     Suggestion(Option<String>),
+    /// `session_rewound`: the history after this cursor is gone (`064`).
+    Rewound(String),
 }
 
 /// How a turn ended, and the session's input and output tokens when the
@@ -533,9 +535,11 @@ impl Conn {
             .subagents(SubagentCapabilities::new())
             // Fork points and compaction come only to a client that asks (R5, R9).
             .session({
+                // Rewind at a cursor, for Edit and Restore (`064` R1).
                 let session = ClientSessionCapabilities::new()
                     .compaction(CompactionCapabilities::new())
-                    .cursors(SessionCursorsCapabilities::new());
+                    .cursors(SessionCursorsCapabilities::new())
+                    .rewind(SessionRewindCapabilities::new());
                 // Suggested next messages, text only (`059` R1, R2).
                 if suggest {
                     session.prompt_suggestions(PromptSuggestionsCapabilities::new())
@@ -786,6 +790,24 @@ impl Conn {
                 modes: r.modes.map(modes),
                 config: r.config_options.map(config),
             })
+        }
+        .boxed()
+    }
+
+    /// `session/rewind` to a cursor the agent marked for it (`064` R1). The
+    /// agent reports the cut with `session_rewound` before it answers.
+    pub fn rewind(
+        &self,
+        session: &str,
+        cursor: String,
+    ) -> BoxFuture<'static, Result<(), AcpError>> {
+        let sent = self
+            .cx
+            .send_request(RewindSessionRequest::new(session.to_owned(), cursor))
+            .block_task();
+        async move {
+            sent.await.map_err(acp_error)?;
+            Ok(())
         }
         .boxed()
     }
@@ -1234,12 +1256,18 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
         SessionUpdate::CursorUpdate(c) => AgentUpdate::Conversation(Update::Cursor {
             id: c.cursor_id.0.to_string(),
             anchor: c.anchor.and_then(cursor_anchor),
-            fork: match c.capabilities {
+            fork: match &c.capabilities {
                 MaybeUndefined::Value(caps) => Some(caps.fork.is_some()),
                 MaybeUndefined::Null => Some(false),
                 MaybeUndefined::Undefined => None,
             },
+            rewind: match &c.capabilities {
+                MaybeUndefined::Value(caps) => Some(caps.rewind.is_some()),
+                MaybeUndefined::Null => Some(false),
+                MaybeUndefined::Undefined => None,
+            },
         }),
+        SessionUpdate::SessionRewound(r) => AgentUpdate::Rewound(r.cursor_id.0.to_string()),
         SessionUpdate::CompactionUpdate(c) => AgentUpdate::Conversation(Update::Compaction {
             id: c.compaction_id.0.to_string(),
             status: match c.status {

@@ -39,9 +39,10 @@ use agent_client_protocol::v1::schema::{
     CloseSessionRequest, CloseSessionResponse, CompactionStatus as AcpCompactionStatus,
     CompactionSummaryChunk, CompactionUpdate, CursorAnchor as AcpCursorAnchor,
     CursorAnchorPosition, CursorCapabilities, CursorForkCapabilities, CursorMessageAnchor,
-    CursorUpdate, DeleteSessionRequest, DeleteSessionResponse, ForkSessionRequest,
-    ForkSessionResponse, PromptCapabilities, SessionCloseCapabilities, SessionDeleteCapabilities,
-    SessionForkCapabilities,
+    CursorRewindCapabilities, CursorUpdate, DeleteSessionRequest, DeleteSessionResponse,
+    ForkSessionRequest, ForkSessionResponse, PromptCapabilities, RewindSessionRequest,
+    RewindSessionResponse, SessionCloseCapabilities, SessionDeleteCapabilities,
+    SessionForkCapabilities, SessionRewound,
 };
 use agent_client_protocol::{Client, Lines, UntypedMessage};
 use futures::StreamExt as _;
@@ -508,6 +509,10 @@ pub struct Script {
     /// `fork` when `fork` is set.
     #[serde(default)]
     pub cursors: bool,
+    /// Its cursors also carry `rewind`, and it answers `session/rewind` by
+    /// reporting `session_rewound` first (`064`).
+    #[serde(default)]
+    pub rewind: bool,
     /// Announces MCP over HTTP and over SSE in `mcpCapabilities`.
     #[serde(default)]
     pub mcp_http: bool,
@@ -1067,7 +1072,7 @@ async fn run_fake(
 ) -> Result<(), agent_client_protocol::Error> {
     let fq = fake.clone();
     let (f11, f12, f13) = (fake.clone(), fake.clone(), fake.clone());
-    let f14 = fake.clone();
+    let (f14, f15) = (fake.clone(), fake.clone());
     let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) = (
         fake.clone(),
         fake.clone(),
@@ -1093,6 +1098,14 @@ async fn run_fake(
                     .is_some_and(|s| s.prompt_suggestions.is_some());
                 if declared {
                     f1.script.record("init:promptSuggestions".into());
+                }
+                let rewind = r
+                    .client_capabilities
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.rewind.is_some() && s.cursors.is_some());
+                if rewind {
+                    f1.script.record("init:rewind".into());
                 }
                 if let Some(version) = f1.script.protocol_version.filter(|v| *v != 1) {
                     // Past the SDK, which speaks v1 only: a raw answer.
@@ -1368,6 +1381,7 @@ async fn run_fake(
             async move |r: ForkSessionRequest, responder, _cx| {
                 let cursor = r.cursor_id.as_ref().map(|c| c.0.to_string()).unwrap_or_default();
                 f11.script.record(format!("session/fork:{}:{cursor}", r.session_id.0));
+                f11.script.record(format!("fork-cwd:{}", r.cwd.display()));
                 f11.script.record_mcp("fork", &r.mcp_servers, r.meta.as_ref());
                 if !f11.script.fork {
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
@@ -1384,6 +1398,23 @@ async fn run_fake(
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }
                 responder.respond(CloseSessionResponse::new())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: RewindSessionRequest, responder, cx| {
+                let cursor = r.cursor_id.0.to_string();
+                f15.script
+                    .record(format!("session/rewind:{}:{cursor}", r.session_id.0));
+                if !f15.script.rewind {
+                    return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                f15.notify(
+                    &cx,
+                    &r.session_id.0,
+                    SessionUpdate::SessionRewound(SessionRewound::new(cursor)),
+                );
+                responder.respond(RewindSessionResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -1513,9 +1544,15 @@ impl Fake {
         anchor: AcpCursorAnchor,
     ) {
         let mut update = CursorUpdate::new(id).anchor(anchor);
+        let mut caps = CursorCapabilities::new();
         if self.script.fork {
-            update =
-                update.capabilities(CursorCapabilities::new().fork(CursorForkCapabilities::new()));
+            caps = caps.fork(CursorForkCapabilities::new());
+        }
+        if self.script.rewind {
+            caps = caps.rewind(CursorRewindCapabilities::new());
+        }
+        if self.script.fork || self.script.rewind {
+            update = update.capabilities(caps);
         }
         self.notify(cx, session, SessionUpdate::CursorUpdate(update));
     }
