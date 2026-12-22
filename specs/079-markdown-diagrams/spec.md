@@ -8,9 +8,9 @@
 
 **Input**: User description: "Render diagrams: draw Mermaid diagrams in agent messages, in plans and in the Markdown preview, which `050-media-preview` left out"
 
-**Design reference**: `corisdev/coris-design` @ `0084a46`
+**Design reference**: `corisdev/coris-design` @ `4de9ee5`
 
-**Screens**: none shows a diagram; to be requested in `../coris-design` before the plan. Related: `screens/Main.dc.html` (agent messages), `screens/PlanReview.dc.html` (the plan in the chat and in its tab).
+**Screens**: `screens/Diagrams.dc.html` (this feature), `screens/PlanReview.dc.html` (the plan in the chat and in its tab)
 
 **Depends on**: `050-media-preview` (the Markdown preview, the image view and its zoom), `027-agent-sessions` (agent messages). It applies to plans when `069-plan-review` is built.
 
@@ -147,8 +147,7 @@ The agent made a mistake in the diagram. The developer still sees what it wrote.
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| Diagram, its actions, the line under a failed one | Not drawn | On `sunken` like a code block, actions at the top right | To be drawn before the plan |
-| Diagram tab | Not drawn | The image view of `050` | Same zoom and keys |
+| Kinds of diagram | Flowchart, sequence and class drawn | Also state, entity relationship and Gantt (FR-002) | They take the same colours, lines and fonts |
 
 ## Success Criteria *(mandatory)*
 

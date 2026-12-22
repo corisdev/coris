@@ -8,9 +8,9 @@
 
 **Input**: User description: "Test Explorer: list the tests of a folder, run one or many, show the result beside the code, and send failing tests to the agent"
 
-**Design reference**: `corisdev/coris-design` @ `0084a46`
+**Design reference**: `corisdev/coris-design` @ `4de9ee5`
 
-**Screens**: none yet for the Tests view and the marks in the code; to be requested in `../coris-design` before the plan. Related: `screens/Tasks.dc.html` (tree, runs, "Send to agent"), `screens/Main.dc.html` (the right sidebar's icon bar, the editor's line numbers).
+**Screens**: `screens/Tests.dc.html` (this feature), `screens/MenuBar.dc.html` (View › Tests), `screens/Tasks.dc.html` (runs under RUNNING AND RECENT)
 
 **Depends on**: `033-tasks` (terminals, trust, worktrees, the target session) and `076-task-problems` (compile errors from a run).
 
@@ -75,7 +75,7 @@ The right sidebar lists every test of the workspace with its last result.
 1. **Given** the right sidebar, **When** the user selects Tests, after Tasks in the icon bar, **Then** a tree shows folder, then package, then file or module, then test, with the result of each and, on each group, the worst result under it.
 2. **Given** a workspace just opened, **When** the view lists it, **Then** tests are found by reading files and nothing has run.
 3. **Given** any row, **When** the user presses Run or Enter on it, **Then** what is under it runs; the title row has Run All, Run Failed, Filter, Refresh and Collapse All.
-4. **Given** a run, **When** results arrive, **Then** rows change as each test ends, and the title row counts them: "41 passed · 2 failed · 1 skipped · 12s".
+4. **Given** a run, **When** results arrive, **Then** rows change as each test ends, and the row under the title counts them: "41 passed · 2 failed · 1 skipped · 12s".
 5. **Given** the filter "Failed", **When** it is on, **Then** only failed tests and the rows above them show.
 6. **Given** a click on a test, **When** its file can be found, **Then** the file opens at the test; for a failed one, at the line that failed.
 7. **Given** a run, **When** the user presses Stop, **Then** it ends as a task does (`033` FR-009), and tests without a result go back to what they were.
@@ -88,12 +88,12 @@ Two tests fail. The developer sends just those, with their messages, to the sess
 
 **Why this priority**: This is what a test list is for in Coris, and a short message about two tests is better than 200 lines of output.
 
-**Independent Test**: With a session on the folder and two failing tests, press "Send failures to agent": the message box holds both tests with file, line, message and the command that runs them, and nothing is sent.
+**Independent Test**: With a session on the folder and two failing tests, press "Send failures": the message box holds both tests with file, line, message and the command that runs them, and nothing is sent.
 
 **Acceptance Scenarios**:
 
 1. **Given** a failed test, **When** the user presses "Send to agent" on it, **Then** the target session (`033` FR-011) shows, with the test's name, file and line, message and the command to run it again added to its message box.
-2. **Given** a run with failures, **When** the user presses "Send failures to agent", **Then** all of them are added as one text, at most 16 KB; when it is cut, it says how many are left out.
+2. **Given** a run with failures, **When** the user presses "Send failures" beside the counts (tooltip "Send failures to agent"), **Then** all of them are added as one text, at most 16 KB; when it is cut, it says how many are left out.
 3. **Given** either, **When** the text is in the box, **Then** nothing is sent until the user sends it.
 4. **Given** no session for the folder, **When** the row renders, **Then** the button is disabled with "No session for <folder>".
 
@@ -148,7 +148,7 @@ The same for a TypeScript or JavaScript folder.
 
 **Showing**
 
-- **FR-010**: The marks in the code MUST have a place of their own: they MUST NOT cover the line number, the bar of agent lines, blame, or the light bulb of `075`.
+- **FR-010**: The marks in the code MUST have a place of their own: they MUST NOT cover the line number, the bar of agent lines, blame, or the light bulb of `075`. From left to right: blame when it is on, the agent bar, the mark, the line number, the light bulb. The place MUST be there only in files that have tests, so that a result never moves the code.
 - **FR-011**: A failure MUST show at the line that failed when that line is in the folder, and at the test's first line otherwise. It MUST NOT be counted in PROBLEMS.
 - **FR-012**: The tree and the marks MUST work by keyboard, and name the test and its state to screen readers.
 - **FR-013**: Results MUST be kept while the window is open, not saved.
@@ -185,9 +185,8 @@ Keys can be set in Settings › Keymap (`017`).
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| Tests view and its icon (codicon `beaker`) | Not drawn | After Tasks in the icon bar | To be drawn before the plan |
-| Marks, failure text, their menu | Not drawn | Beside the line number; the text as a problem's inline message | The same; the gutter now holds several marks and needs one design |
-| View › Tests | Not drawn | After Tasks | Every view has its item (`035`) |
+| Icon bar in the other screens | Without Tests | The `beaker` icon after Tasks in all of them | `Tests.dc.html` says where it goes; the screens were not all redrawn |
+| Stop | In the row under RUNNING AND RECENT only | Also on the running rows of the tree | User Story 2, scenario 7 |
 
 ## Success Criteria *(mandatory)*
 
