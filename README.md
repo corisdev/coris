@@ -38,8 +38,13 @@ Linux; expect bugs and changes between versions. Builds are on the
 - **Git built in.** Stage by hunk, commit, resolve conflicts, and work from a
   commit graph with interactive rebase, stashes and tags. An agent can draft
   the commit message or pull request.
-- **Editor, search and terminal.** Tabs, splits, search across folders, and
-  language servers that you turn on per folder.
+- **Editor, search and terminal.** Tabs, splits, search across folders,
+  previews of images and Markdown, and language servers that you turn on per
+  folder.
+- **Tasks.** Run what your project already defines (Cargo, npm scripts,
+  justfile, Makefile and more) and send a failed run's output to the agent.
+- **Timeline.** See a file's commits, agent edits and your own saves in one
+  list, compare them and restore an earlier version.
 - **MCP servers.** Add them in Settings, sign in from the chat and choose which
   tools an agent gets. Secrets stay in the system keychain.
 - **Your own agents and logins.** Add any agent that speaks the
