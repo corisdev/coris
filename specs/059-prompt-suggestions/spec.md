@@ -170,3 +170,5 @@ The agent spends a small extra request per turn on the suggestion. A developer w
 - The cost is one extra request per turn that reads the session's cached context, so it grows with the length of the session. The agent decides when to skip it.
 - Whether "off" can reach a session without reconnecting it, and how it is passed per session, is left to the plan; the scenarios above hold either way as the least that is promised.
 - Several suggestions as buttons, sending with one click and suggestions while typing are out of scope.
+- `031`'s hidden draft sessions are not built yet. Until they are, the commit-message ask of `004` (FR-014) is an ordinary turn of the selected session, and the suggestion after it is that of any turn (plan R8).
+- After the setting is turned on, suggestions come once the session is opened again in an adapter process that started with the setting on (plan R2).
