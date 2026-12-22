@@ -524,3 +524,17 @@ fn clear_leaves_a_full_screen_program_alone() {
     t.clear();
     assert!(t.screen().text().contains("full screen"));
 }
+
+/// Whoever sees the exit reads the output next (a failed task's, 033).
+#[test]
+fn all_output_is_on_the_screen_once_the_exit_is_known() {
+    for _ in 0..40 {
+        let t = sh("seq 1 3000; echo end");
+        let start = Instant::now();
+        while t.exit().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no exit");
+            std::hint::spin_loop();
+        }
+        assert_eq!(t.last_lines(1), ["end"]);
+    }
+}

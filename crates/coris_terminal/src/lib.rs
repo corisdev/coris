@@ -226,15 +226,16 @@ impl Terminal {
         )));
 
         let notify: Notify = notify;
+        let (reading, read) = mpsc::channel();
         {
             let term = term.clone();
             let notify = notify.clone();
-            std::thread::spawn(move || process::reader(reader, term, notify));
+            std::thread::spawn(move || process::reader(reader, term, notify, reading));
         }
         std::thread::spawn(move || process::writer(sink, rx));
         {
             let exit = exit.clone();
-            std::thread::spawn(move || process::waiter(child, exit, notify));
+            std::thread::spawn(move || process::waiter(child, exit, notify, read));
         }
 
         Ok(Terminal {
