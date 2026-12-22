@@ -59,12 +59,36 @@ pub(crate) fn groups<'a, T>(
             );
         }
         // A cycle of parents cannot happen, but nothing is ever dropped.
-        for t in v {
+        for t in &v {
             if !out.iter().any(|o| info(o).id == info(t).id) {
                 out.push(t);
             }
         }
-        out
+        // The attempts of one task sit together, A to D, where the first of
+        // them falls (`066` US1.5).
+        let mut grouped: Vec<&'a T> = Vec::with_capacity(out.len());
+        for t in out {
+            match &info(t).attempt {
+                None => grouped.push(t),
+                Some(a) => {
+                    let seen = grouped
+                        .iter()
+                        .any(|g| info(g).attempt.as_ref().is_some_and(|b| b.group == a.group));
+                    if !seen {
+                        let mut same: Vec<&'a T> = v
+                            .iter()
+                            .filter(|o| {
+                                info(o).attempt.as_ref().is_some_and(|b| b.group == a.group)
+                            })
+                            .copied()
+                            .collect();
+                        same.sort_by_key(|o| info(o).attempt.as_ref().map(|b| b.letter));
+                        grouped.extend(same);
+                    }
+                }
+            }
+        }
+        grouped
     };
     let mut groups: Vec<(String, Vec<&'a T>)> = roots
         .iter()
@@ -103,6 +127,48 @@ struct Row {
     live: Vec<crate::subagents::Subagent>,
     /// A fork listed under its parent: indented (`064` US4.8).
     fork: bool,
+    /// An idle attempt's state in the design's words: "Done · 4m", or its
+    /// failed tests in red (`066` US1.5).
+    attempt_note: Option<(String, bool)>,
+}
+
+/// An idle attempt's state: its last test run when tests failed, else
+/// "Done · <working time>" once a turn has ended.
+fn attempt_note(
+    shell: &Shell,
+    session: &crate::agent_sessions::SessionView,
+) -> Option<(String, bool)> {
+    use coris_agent::attempts;
+    session.info.attempt.as_ref()?;
+    if session.info.state != SessionState::Idle {
+        return None;
+    }
+    let entries = session.conversation.entries();
+    if let SessionWorkdir::Worktree { worktree, .. } = &session.info.workdir {
+        match shell.last_test(entries, worktree).map(|(_, r)| r) {
+            Some(Ok(counts)) if counts.failed > 0 => {
+                let n = counts.failed;
+                return Some((
+                    format!("{n} test{} failed", if n == 1 { "" } else { "s" }),
+                    true,
+                ));
+            }
+            Some(Err(false)) => return Some(("Tests failed".into(), true)),
+            _ => {}
+        }
+    }
+    entries
+        .iter()
+        .any(|e| matches!(e, coris_agent::Entry::TurnEnd { .. }))
+        .then(|| {
+            let secs = attempts::working_secs(entries);
+            let time = match secs {
+                0..60 => format!("{secs}s"),
+                60..3600 => format!("{}m", secs / 60),
+                _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+            };
+            (format!("Done \u{b7} {time}"), false)
+        })
 }
 
 pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
@@ -128,6 +194,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                             o.info.id == *p && !o.info.closed && o.info.folder == s.info.folder
                         })
                     }),
+                    attempt_note: attempt_note(shell, s),
                     subagents: s.conversation.subagents().len(),
                     live: s
                         .conversation
@@ -257,7 +324,34 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             if folded && !selected && session.pending == 0 {
                 continue;
             }
+            if let Some(attempt) = &session.info.attempt
+                && !rows_attempt_group_started(sessions, session, attempt)
+            {
+                rows.push(attempt_group_row(attempt, sessions, cx));
+            }
             rows.push(session_row(session, selected, &mono, cx));
+            // After a group's last attempt, those that did not start.
+            if let Some(attempt) = &session.info.attempt {
+                let next_same = sessions
+                    .iter()
+                    .skip_while(|s| s.info.id != session.info.id)
+                    .nth(1)
+                    .is_some_and(|s| {
+                        s.info
+                            .attempt
+                            .as_ref()
+                            .is_some_and(|a| a.group == attempt.group)
+                    });
+                if !next_same {
+                    for failed in shell
+                        .failed_attempts
+                        .iter()
+                        .filter(|f| f.group == attempt.group)
+                    {
+                        rows.push(failed_attempt_row(failed, &mono, cx));
+                    }
+                }
+            }
         }
     }
     if !done.is_empty() {
@@ -499,7 +593,9 @@ fn session_row(
         .gap(size(theme::SPACE_4))
         .pt(size(theme::SPACE_8))
         .pb(size(theme::SPACE_8))
-        .when(session.fork, |card| card.ml(size(theme::SPACE_16)))
+        .when(session.fork || session.info.attempt.is_some(), |card| {
+            card.ml(size(theme::SPACE_16))
+        })
         .pl(size(theme::SPACE_12))
         .pr(size(theme::SPACE_10))
         .rounded(size(theme::RADIUS_BUTTON))
@@ -549,7 +645,11 @@ fn session_row(
                         .min_w_0()
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
-                        .child(session.info.title.clone()),
+                        .child(match &session.info.attempt {
+                            // "A · Claude Code" (`066` US1.5).
+                            Some(a) => format!("{} \u{b7} {}", a.letter, session.info.agent_name),
+                            None => session.info.title.clone(),
+                        }),
                 )
                 .child(state(session)),
         )
@@ -627,6 +727,185 @@ fn session_row(
     card.into_any_element()
 }
 
+/// An attempt that did not start: "<letter> · <agent>", Failed, and why,
+/// with × to dismiss it (`066` US1.6).
+fn failed_attempt_row(
+    failed: &crate::compare_view::FailedAttempt,
+    mono: &gpui_kit::SharedString,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let key = format!("{}-{}", failed.group, failed.letter);
+    let (group, letter) = (failed.group.clone(), failed.letter);
+    div()
+        .id(ElementId::Name(format!("attempt-failed-{key}").into()))
+        .relative()
+        .ml(size(theme::SPACE_16))
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_4))
+        .py(size(theme::SPACE_8))
+        .pl(size(theme::SPACE_12))
+        .pr(size(theme::SPACE_10))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(format!("{} \u{b7} {}", failed.letter, failed.agent)),
+                )
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::DANGER))
+                        .child("Failed"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(size(theme::SPACE_4))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(div().font_family(mono.clone()).child(failed.branch.clone()))
+                .child("\u{b7}")
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("attempt-failed-reason-{key}").into(),
+                        ))
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color(theme::DANGER))
+                        .aria_label(failed.reason.clone())
+                        .child(failed.reason.clone())
+                        .test_support(),
+                ),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(
+                    format!("attempt-failed-close-{key}").into(),
+                ))
+                .absolute()
+                .top(size(theme::SPACE_6))
+                .right(size(theme::SPACE_6))
+                .size(size(theme::SESSIONS_ICON_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_ICON_BUTTON))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(theme::BORDER_STRONG)))
+                .aria_label("Dismiss")
+                .child(codicon(
+                    Codicon::Close,
+                    theme::ICON_SIZE_SMALL,
+                    theme::MUTED,
+                ))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.failed_attempts
+                        .retain(|f| !(f.group == group && f.letter == letter));
+                    cx.notify();
+                }))
+                .test_support(),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// Whether a row of `attempt`'s group came before `session` in the list:
+/// the group's header is already out.
+fn rows_attempt_group_started(
+    sessions: &[&Row],
+    session: &Row,
+    attempt: &coris_agent::attempts::AttemptOf,
+) -> bool {
+    sessions
+        .iter()
+        .take_while(|s| s.info.id != session.info.id)
+        .any(|s| {
+            s.info
+                .attempt
+                .as_ref()
+                .is_some_and(|a| a.group == attempt.group)
+        })
+}
+
+/// "▾ <title>" over a task's attempts, with Compare once two of them have
+/// changes (`066` US1.5).
+fn attempt_group_row(
+    attempt: &coris_agent::attempts::AttemptOf,
+    sessions: &[&Row],
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let members: Vec<&&Row> = sessions
+        .iter()
+        .filter(|s| {
+            s.info
+                .attempt
+                .as_ref()
+                .is_some_and(|a| a.group == attempt.group)
+        })
+        .collect();
+    let title = members
+        .first()
+        .map(|s| s.info.title.clone())
+        .unwrap_or_default();
+    let changed = members
+        .iter()
+        .filter(|s| s.info.changes.added > 0 || s.info.changes.removed > 0)
+        .count();
+    let group = attempt.group.clone();
+    div()
+        .id(ElementId::Name(format!("attempt-group-{group}").into()))
+        .h(size(theme::ROW_HEIGHT))
+        .pl(size(theme::SPACE_12))
+        .pr(size(theme::SPACE_8))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .whitespace_nowrap()
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .child(div().text_color(color(theme::MUTED)).child("\u{25be}"))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .child(title),
+        )
+        .when(changed >= 2, |row| {
+            row.child(
+                div()
+                    .id(ElementId::Name(format!("attempt-compare-{group}").into()))
+                    .px(size(theme::SPACE_6))
+                    .rounded(size(theme::RADIUS_ICON_BUTTON))
+                    .cursor_pointer()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::PRIMARY))
+                    .hover(|b| b.bg(color(theme::ELEVATED)))
+                    .child("Compare")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_compare(&group, window, cx)
+                    }))
+                    .test_support(),
+            )
+        })
+        .test_support()
+        .into_any_element()
+}
+
 fn state(session: &Row) -> AnyElement {
     let text = |label: String, token: u32| {
         div()
@@ -652,6 +931,17 @@ fn state(session: &Row) -> AnyElement {
             }))
             .text_color(color(token))
             .child(label)
+            .test_support()
+            .into_any_element();
+    }
+    if let Some((note, failed)) = &session.attempt_note {
+        return div()
+            .id(row_id("session-attempt-state", &session.info.id))
+            .flex_shrink_0()
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(if *failed { theme::DANGER } else { theme::MUTED }))
+            .aria_label(note.clone())
+            .child(note.clone())
             .test_support()
             .into_any_element();
     }
@@ -856,8 +1146,9 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
         .whitespace_nowrap()
         .text_size(size(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
-        .child(session.info.agent_name.clone())
-        .child("\u{b7}");
+        .when(session.info.attempt.is_none(), |row| {
+            row.child(session.info.agent_name.clone()).child("\u{b7}")
+        });
     row = match &session.info.workdir {
         SessionWorkdir::Worktree { branch, .. } => {
             row.child(div().font_family(mono.clone()).child(branch.clone()))

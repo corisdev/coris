@@ -150,6 +150,7 @@ pub(crate) mod tests {
             caps: Default::default(),
             mcp: Vec::new(),
             parent: Some(SessionId("s-0-0".into())),
+            attempt: None,
         }
     }
 

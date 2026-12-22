@@ -94,6 +94,11 @@ pub const TITLE_BAR_HEIGHT: f32 = 40.;
 pub const TAB_BAR_HEIGHT: f32 = 36.;
 pub const STATUS_BAR_HEIGHT: f32 = 26.;
 pub const ROW_HEIGHT: f32 = 26.;
+/// Compare attempts (`066` US2): the row labels, each attempt's column,
+/// and the least height of the three-way view.
+pub const COMPARE_LABEL_WIDTH: f32 = 80.;
+pub const COMPARE_COLUMN_WIDTH: f32 = 150.;
+pub const COMPARE_VIEW_HEIGHT: f32 = 320.;
 /// Compact rows: the change list.
 pub const ROW_HEIGHT_COMPACT: f32 = 22.;
 /// Rows of a tool-call card.

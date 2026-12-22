@@ -108,6 +108,8 @@ pub struct StartSession {
     pub attachments: Vec<coris_agent::Attachment>,
     /// The worktree's setup: the task waits for it (`065` US1).
     pub setup: Option<crate::worktree_run::SetupView>,
+    /// The attempt of a task it is (`066`).
+    pub attempt: Option<coris_agent::attempts::AttemptOf>,
 }
 
 /// One session as the window shows it.
@@ -1210,6 +1212,7 @@ impl AgentSessions {
             caps: Default::default(),
             mcp: Vec::new(),
             parent: None,
+            attempt: start.attempt.clone(),
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -2203,6 +2206,7 @@ impl AgentSessions {
             caps: Default::default(),
             mcp: Vec::new(),
             parent: None,
+            attempt: None,
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -2647,6 +2651,20 @@ impl AgentSessions {
 
     /// Mark as done: ends the session as [`Self::end`] does when it is
     /// still open, and moves it to the sidebar's Done group (`027` US8).
+    /// Makes a session an attempt of a task, or no longer one (`066`).
+    pub fn set_attempt(
+        &mut self,
+        id: &SessionId,
+        attempt: Option<coris_agent::attempts::AttemptOf>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session_mut(id) {
+            session.info.attempt = attempt;
+            self.dirty.insert(id.clone());
+            cx.notify();
+        }
+    }
+
     pub fn mark_done(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         if self.session(id).is_some_and(|s| !s.info.state.is_ended()) {
             self.end(id, cx);
@@ -3415,6 +3433,9 @@ impl crate::Shell {
         match event {
             AgentSessionsEvent::StateChanged { id, prev, next } => {
                 self.sync_composer_placeholder(id, window, cx);
+                if !next.is_live_turn() {
+                    self.compare_session_changed(id, window, cx);
+                }
                 self.notify_state_change(id, prev, next, window, cx)
             }
             AgentSessionsEvent::Read {
@@ -4176,6 +4197,90 @@ impl crate::Shell {
         .detach();
     }
 
+    /// Several attempts of one task (`066` US1.4): a worktree and branch
+    /// each, from the same base, then a session each with the same first
+    /// message. One that fails does not stop the others; its reason shows
+    /// in a toast, and only when all fail does the draft stay.
+    pub(crate) fn start_attempts(
+        &mut self,
+        requests: Vec<crate::new_session::Request>,
+        dialog: gpui_kit::WeakEntity<crate::new_session::NewSession>,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use coris_git::Repository as _;
+        let Some(folder) = requests.first().map(|r| r.folder.clone()) else {
+            return;
+        };
+        // Creating worktrees runs git in the folder (`004` FR-019).
+        if !self.state.is_trusted(&folder).unwrap_or(false) {
+            cx.defer_in(window, move |_, _, cx| {
+                dialog
+                    .update(cx, |d, cx| {
+                        d.failed("Trust the folder to create a worktree in it.".into(), cx)
+                    })
+                    .ok();
+            });
+            return;
+        }
+        let jobs: Vec<_> = requests.iter().map(|r| r.worktree.clone()).collect();
+        let task = cx.background_executor().spawn(async move {
+            jobs.into_iter()
+                .map(|job| {
+                    let (branch, base, path) =
+                        job.ok_or_else(|| coris_git::GitError::Command("no worktree".into()))?;
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| coris_git::GitError::Command(e.to_string()))?;
+                    }
+                    coris_git::GitRepository::open(&folder)?.add_worktree(&path, &branch, &base)?;
+                    // The commit the attempt starts from: Compare's base.
+                    coris_git::GitRepository::open(&path)?
+                        .head_commit()?
+                        .map(|c| c.0)
+                        .ok_or_else(|| coris_git::GitError::Command("no commit".into()))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let results = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.sync_git(window, cx);
+                let mut failures = Vec::new();
+                let mut started = false;
+                for (mut request, result) in requests.into_iter().zip(results) {
+                    let letter = request.attempt.as_ref().map_or('A', |a| a.letter);
+                    match (result, request.worktree.clone()) {
+                        (Ok(commit), Some((branch, base, worktree))) => {
+                            if let Some(attempt) = request.attempt.as_mut() {
+                                attempt.base = commit;
+                            }
+                            let workdir = SessionWorkdir::Worktree {
+                                project: request.folder.clone(),
+                                worktree,
+                                branch,
+                                base,
+                            };
+                            this.finish_start(request, workdir, dialog.clone(), window, cx);
+                            started = true;
+                        }
+                        (Err(error), _) => {
+                            failures.push(format!("Attempt {letter}: {error}"));
+                            this.attempt_failed(&request, error.to_string(), cx);
+                        }
+                        (Ok(_), None) => {}
+                    }
+                }
+                if !started {
+                    let message = failures.join("\n");
+                    dialog.update(cx, |d, cx| d.failed(message, cx)).ok();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// "Folder itself" on another branch: the working copy switches first,
     /// through the git CLI, after the trust check; a refused switch (local
     /// changes, a hook) keeps the draft with git's message.
@@ -4261,6 +4366,7 @@ impl crate::Shell {
             },
             attachments: request.attachments.clone(),
             setup: self.plan_setup(&request.folder, &workdir),
+            attempt: request.attempt.clone(),
         };
         let result = self
             .agents
@@ -4310,6 +4416,9 @@ impl crate::Shell {
                 } = workdir
                 {
                     self.remove_worktree(project, worktree, window, cx);
+                }
+                if request.attempt.is_some() {
+                    self.attempt_failed(&request, message.clone(), cx);
                 }
                 dialog.update(cx, |d, cx| d.failed(message, cx)).ok();
             }

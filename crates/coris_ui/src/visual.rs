@@ -681,6 +681,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                         task: "Tidy up the README".into(),
                         attachments: Vec::new(),
                         setup: None,
+                        attempt: None,
                     };
                     shell
                         .agents

@@ -1332,6 +1332,7 @@ pub fn center_tab_id(tab: CenterTab) -> String {
         CenterTab::Graph => "center-tab-Graph".into(),
         CenterTab::Rebase => "center-tab-Rebase".into(),
         CenterTab::Settings => "center-tab-Settings".into(),
+        CenterTab::Compare => "center-tab-Compare".into(),
         CenterTab::File(id) => format!("center-tab-file-{}", id.0),
         CenterTab::Diff(id) => format!("center-tab-diff-{}", id.0),
         CenterTab::Merge(id) => format!("center-tab-merge-{}", id.0),
