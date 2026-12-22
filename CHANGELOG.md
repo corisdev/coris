@@ -5,6 +5,30 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.20] - 2026-12-22
+
+### Features
+
+- **ui:** Codicons everywhere (063) ([`46cbc52`](https://github.com/corisdev/coris/commit/46cbc520dff730a90a87d0b21a799ec60aa7d168))
+- **agent:** Checkpoints, rewind and fork from a message (064) ([`19c9a3d`](https://github.com/corisdev/coris/commit/19c9a3d64881ce07c163accc479b55316c7307d7))
+- **ui:** Worktree setup, run commands and archive after merge (065) ([`388038c`](https://github.com/corisdev/coris/commit/388038ce80363329bf94abcdf94e4ee91fad9b9a))
+- **ui:** Several agents on one task, compare and keep (066) ([`5f9e201`](https://github.com/corisdev/coris/commit/5f9e201ad88387e2231105bccb0f50844efcfa28))
+- **agent:** Draft commit messages and pull requests (031) ([`dffb0e0`](https://github.com/corisdev/coris/commit/dffb0e0c400f03e551044ef50f4d17d2eea5a9f9))
+- **agent:** Review diff, line comments and follow the agent (030) ([`9fb2d58`](https://github.com/corisdev/coris/commit/9fb2d585ef2f3c76a178520c765d645c552c5b81))
+
+### Bug fixes
+
+- **agent:** List a resumed session's ended sub-agents once (049) ([`b1baf96`](https://github.com/corisdev/coris/commit/b1baf964c1b1d35cea32b5ad16232df3be2557d9))
+
+### Specifications
+
+- **spec:** Specify codicons everywhere (063) ([`90718d4`](https://github.com/corisdev/coris/commit/90718d4379cd73c8891b784c76434af4e96dd090))
+- **spec:** Specify checkpoints, worktree setup and attempts (064-066) ([`b6f1e80`](https://github.com/corisdev/coris/commit/b6f1e8042c116da5371c54be6fdb53fb008352f8))
+- **spec:** Plan checkpoints, rewind and fork (064) ([`ae7113c`](https://github.com/corisdev/coris/commit/ae7113c337e706e822d440bf0d288758fc8a5126))
+- **spec:** Plan worktree setup, run and archive (065) ([`5facb5c`](https://github.com/corisdev/coris/commit/5facb5c7d55d32b873341270ad311c4523f78862))
+- **spec:** Plan parallel attempts and compare (066) ([`aa7ad9d`](https://github.com/corisdev/coris/commit/aa7ad9d5e3be939e7f77e1dffdc8af7f2b77888b))
+- **spec:** Plan agent drafts (031) ([`6815a75`](https://github.com/corisdev/coris/commit/6815a75c96a16610b308340c81c6e81d05070768))
+- **spec:** Plan the agent review, comments and following (030) ([`ed497cb`](https://github.com/corisdev/coris/commit/ed497cb8cbeb37b10f74189bdc121da811bc0e48))
 ## [0.1.0-alpha.19] - 2026-12-22
 
 ### Features
