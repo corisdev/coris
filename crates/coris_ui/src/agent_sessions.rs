@@ -74,6 +74,11 @@ pub enum AgentSessionsEvent {
     ProcessReady,
     /// The session's suggestion arrived, ended or was dismissed (`059`).
     SuggestionChanged(SessionId),
+    /// The followed agent's place changed, the turn ended or the session
+    /// was selected (`030` US1), with the place to show now if one is
+    /// due. It is taken when the event is sent, so a turn that ends at once
+    /// still shows its place.
+    Follow(SessionId, Option<coris_agent::FollowTarget>),
     /// A merge resolver's answer, or why there is none (`032` US5).
     Resolved {
         tag: u64,
@@ -184,6 +189,12 @@ pub struct SessionView {
     pub info: SessionInfo,
     pub conversation: Conversation,
     pub review: ReviewStore,
+    /// Line comments on the agent's diff (`030` User Story 2), saved with
+    /// the session.
+    pub comments: coris_agent::Comments,
+    /// Following the agent in the editor while a turn runs (`030` User
+    /// Story 1); the on/off flag is `info.follow`.
+    pub follow: coris_agent::Follow,
     /// Where the driver's entry 0 sits in `conversation`: a session reopened
     /// after a restore or a crash continues after the entries it had.
     base: usize,
@@ -201,9 +212,6 @@ pub struct SessionView {
     pub skip_confirmed: bool,
     /// The composer popup that is open, if any.
     pub menu: Option<crate::composer::ComposerMenu>,
-    /// The outcome line of the latest review decision ("Kept", "Rejected 2
-    /// of 5 hunks"), per turn.
-    pub review_outcome: BTreeMap<u32, String>,
     /// The composer's row cap, from the chat's height (`COMPOSER_MAX_SHARE`).
     pub composer_rows: usize,
     /// The highlighted row of the commands menu, and its scroll.
@@ -293,6 +301,8 @@ impl SessionView {
             info,
             conversation: Conversation::from_entries(entries),
             review: ReviewStore::default(),
+            comments: coris_agent::Comments::default(),
+            follow: coris_agent::Follow::default(),
             base,
             turn,
             composer,
@@ -302,7 +312,6 @@ impl SessionView {
             running_since: None,
             skip_confirmed: false,
             menu: None,
-            review_outcome: BTreeMap::new(),
             composer_rows: crate::theme::COMPOSER_MIN_ROWS,
             command_pick: 0,
             copied: None,
@@ -350,7 +359,6 @@ impl SessionView {
         self.copied = None;
         self.attachments.clear();
         self.selection_menu = None;
-        self.review_outcome.clear();
         self.running_since = None;
     }
 
@@ -1058,13 +1066,35 @@ impl AgentSessions {
         let Some(session) = self.session_mut(id) else {
             return;
         };
+        let due = session
+            .info
+            .follow
+            .then(|| session.follow.due(std::time::Instant::now()))
+            .flatten();
         if session.info.closed {
             session.info.closed = false;
             self.dirty.insert(id.clone());
         }
         self.selected = Some(id.clone());
+        cx.emit(AgentSessionsEvent::Follow(id.clone(), due));
         self.check_checkpoints(id, cx);
         cx.notify();
+    }
+
+    /// Following on or off (`030` FR-001); returns whether it is on.
+    pub fn toggle_follow(&mut self, id: &SessionId, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.session_mut(id) else {
+            return false;
+        };
+        session.info.follow = !session.info.follow;
+        let on = session.info.follow;
+        if !on {
+            session.follow.end_turn();
+        }
+        self.dirty.insert(id.clone());
+        cx.emit(AgentSessionsEvent::Follow(id.clone(), None));
+        cx.notify();
+        on
     }
 
     /// Looks, off the UI thread, for the session's checkpoints whose commit
@@ -1223,6 +1253,7 @@ impl AgentSessions {
             read_only: false,
             done: false,
             queue: Default::default(),
+            follow: false,
             caps: Default::default(),
             mcp: Vec::new(),
             parent: None,
@@ -1495,6 +1526,7 @@ impl AgentSessions {
         // Only a listed session holds a suggestion (`059` R8).
         let suggests = self.suggest && !side && !self.resolvers.contains_key(id);
         let selected = side || self.selected.as_ref() == Some(id);
+        let chosen = self.selected.as_ref() == Some(id);
         let Some(session) = self
             .sessions
             .iter_mut()
@@ -1540,6 +1572,21 @@ impl AgentSessions {
             }
             SessionEvent::Connected(connected) => session.info.connected = connected,
             SessionEvent::Conversation(changes) => {
+                // The agent's place, for following (`030` R2).
+                let workdir = session.info.workdir.dir().to_path_buf();
+                let place = changes.iter().rev().find_map(|(_, e)| match e {
+                    Entry::Tool(call) => coris_agent::follow::target(call, &workdir),
+                    _ => None,
+                });
+                if let Some(place) = place
+                    && session.info.follow
+                {
+                    session.follow.report(place);
+                    let due = chosen
+                        .then(|| session.follow.due(std::time::Instant::now()))
+                        .flatten();
+                    cx.emit(AgentSessionsEvent::Follow(id.clone(), due));
+                }
                 let always = session.allowed_always(&changes);
                 let question = SessionView::asks_question(&changes);
                 let asked = session.mirror(changes);
@@ -1585,6 +1632,8 @@ impl AgentSessions {
             SessionEvent::TurnEnded(outcome) => {
                 // For the cache clock (`027` FR-030), however the turn ended.
                 session.info.last_turn_ended_at = Some(now_millis());
+                session.follow.end_turn();
+                cx.emit(AgentSessionsEvent::Follow(id.clone(), None));
                 let next = session.info.queue.after_turn(outcome);
                 self.dirty.insert(id.clone());
                 if let Some(row) = next {
@@ -1670,16 +1719,9 @@ impl AgentSessions {
             // Taken before this match.
             SessionEvent::McpInit(_) => {}
             SessionEvent::McpNotice(notice) => session.mcp.notices.push(notice),
-            SessionEvent::TurnStarted(turn) => {
-                // A new prompt: unreviewed changes of earlier turns are kept
-                // as they are (US3a.7).
-                for earlier in session.review.turns() {
-                    if earlier < turn {
-                        session.review.close_turn(earlier);
-                    }
-                }
-                session.turn = turn;
-            }
+            // Changes stay undecided across turns until the user decides
+            // (`030`, replacing `027` US3a.7).
+            SessionEvent::TurnStarted(turn) => session.turn = turn,
             SessionEvent::Ended { reason } => {
                 let next = match reason {
                     Some(reason) => SessionState::Failed { reason },
@@ -1730,6 +1772,12 @@ impl AgentSessions {
     /// idle session it shows at once, `Sending`, then goes out: a
     /// disconnected or restored session first reopens the agent's session
     /// (R7).
+    /// The one chat session working in `root`, which owns that folder's
+    /// diffs for line comments (`030` R13).
+    pub fn owner_of(&self, root: &Path) -> Option<SessionId> {
+        coris_agent::owner_of(root, self.sessions.iter().map(|s| &s.info))
+    }
+
     pub fn send_message(
         &mut self,
         id: &SessionId,
@@ -2220,6 +2268,7 @@ impl AgentSessions {
             read_only: false,
             done: false,
             queue: Default::default(),
+            follow: false,
             caps: Default::default(),
             mcp: Vec::new(),
             parent: None,
@@ -2884,7 +2933,8 @@ impl AgentSessions {
             .enumerate()
             .filter(|(_, s)| dirty.contains(&s.info.id))
             .map(|(position, s)| {
-                let saved = SavedSession::from_live(&s.info, &s.conversation, &s.review);
+                let mut saved = SavedSession::from_live(&s.info, &s.conversation, &s.review);
+                saved.comments = s.comments.clone();
                 (s.info.id.0.clone(), position as i64, saved.to_json())
             })
             .collect();
@@ -2930,6 +2980,7 @@ impl AgentSessions {
                 Ok(saved) => {
                     let mut view = SessionView::new(saved.info, saved.entries, composer());
                     view.review = saved.review;
+                    view.comments = saved.comments;
                     view.info.connected = false;
                     self.sessions.push(view);
                 }
@@ -3546,6 +3597,10 @@ impl crate::Shell {
             AgentSessionsEvent::DraftText { .. } | AgentSessionsEvent::DraftEnded { .. } => {
                 self.on_draft_event(event, window, cx)
             }
+            AgentSessionsEvent::Follow(id, due) => match due {
+                Some(target) => self.follow_to(id, target, window, cx),
+                None => self.follow_tick(id, window, cx),
+            },
             AgentSessionsEvent::ProcessReady => {
                 if self.history.is_some() {
                     let folders: Vec<PathBuf> = self
@@ -4752,6 +4807,8 @@ gpui_kit::actions!(
     [
         KeepAgentHunk,
         RejectAgentHunk,
+        NextAgentChange,
+        PreviousAgentChange,
         NewSession,
         NextWaitingSession,
         StopTurn,
@@ -4795,6 +4852,17 @@ pub fn init(cx: &mut gpui_kit::App) {
     cx.bind_keys([
         gpui_kit::KeyBinding::new(KEEP_KEY, KeepAgentHunk, Some(crate::editing::CONTEXT)),
         gpui_kit::KeyBinding::new(REJECT_KEY, RejectAgentHunk, Some(crate::editing::CONTEXT)),
+        // Between the undecided changes of a Review tab (`030` R11).
+        gpui_kit::KeyBinding::new(
+            "alt-down",
+            NextAgentChange,
+            Some(crate::review_diff::CONTEXT),
+        ),
+        gpui_kit::KeyBinding::new(
+            "alt-up",
+            PreviousAgentChange,
+            Some(crate::review_diff::CONTEXT),
+        ),
         gpui_kit::KeyBinding::new(NEXT_WAITING_KEY, NextWaitingSession, None),
         gpui_kit::KeyBinding::new(NEW_SESSION_KEY, NewSession, None),
     ]);
@@ -5836,8 +5904,6 @@ pub(crate) mod window_tests {
 
     #[gpui_kit::test]
     fn a_write_lands_and_reject_all_reverts_it(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let _ = dir;
         let o = open_with(cx, Script::new(), "", |proj| write(proj, "a.txt", "old\n"));
         let path = o.proj().join("a.txt");
         let script = Script::new().on_prompt(
@@ -5860,42 +5926,835 @@ pub(crate) mod window_tests {
         wait_idle(cx, &o, &id);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
         let summary = index_of(cx, &o, &id, |e| matches!(e, Entry::TurnSummary { .. }));
-        let review = cx.update(|cx| {
-            agents_entity
-                .read(cx)
-                .session(&id)
-                .unwrap()
-                .review
-                .files(1)
-                .len()
-        });
-        assert_eq!(review, 1);
-        assert!(present(cx, o.window, &format!("turn-summary-{summary}")));
+        assert!(present(cx, o.window, "changes-bar"));
+        assert_eq!(label(cx, o.window, "changes-count"), "1 file changed");
         // Under the turn, when it ended.
         let end = index_of(cx, &o, &id, |e| matches!(e, Entry::TurnEnd { .. }));
         assert_eq!(end, summary + 1);
         let time = label(cx, o.window, &format!("turn-time-{end}"));
         // Its label is the tooltip's: the date and the zone.
         assert!(time.contains(", 20") && time.contains("UTC"), "{time:?}");
-        click(cx, o.window, &format!("summary-review-{summary}"));
-        assert!(present(
-            cx,
-            o.window,
-            &format!("review-reject-{summary}-0-0")
-        ));
-        click(cx, o.window, &format!("summary-reject-{summary}"));
+        click(cx, o.window, "review-diff");
+        assert!(present(cx, o.window, "review-change-0"));
+        assert_eq!(label(cx, o.window, "review-count"), "1 change in 1 file");
+        click(cx, o.window, "review-reject-all");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
-        assert!(present(cx, o.window, &format!("summary-outcome-{summary}")));
-        let outcome = cx.update(|cx| {
+        assert_eq!(label(cx, o.window, "review-state-0"), "Rejected");
+        // Undo puts the agent's text back (US3.6).
+        click(cx, o.window, "review-undo-0");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+        assert!(present(cx, o.window, "review-keep-0"));
+        let chat = |cx: &mut TestAppContext| {
+            let shell = o.shell.clone();
+            cx.update(|cx| shell.update(cx, |s, cx| s.select_center(crate::CenterTab::Chat, cx)));
+            cx.run_until_parked();
+        };
+        chat(cx);
+        assert!(present(cx, o.window, "changes-bar"));
+        // Session › Review Changes selects the same tab (US3.1).
+        with(cx, o.window, |w, cx| {
+            w.dispatch_action(Box::new(crate::menus::ReviewChanges), cx)
+        });
+        cx.run_until_parked();
+        let reviews = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .diffs
+                .read(cx)
+                .tabs()
+                .iter()
+                .filter(|t| matches!(t.key, crate::diff_view::DiffKey::Review { .. }))
+                .count()
+        });
+        assert_eq!(reviews, 1);
+        // Once nothing is undecided the bar goes (FR-013).
+        click(cx, o.window, "review-keep-all");
+        chat(cx);
+        assert!(!present(cx, o.window, "changes-bar"));
+    }
+
+    /// `030` User Story 3, Independent Test: decide by mouse and by keys in
+    /// the Review diff; the chat's bar counts what is left.
+    #[gpui_kit::test]
+    fn the_review_diff_decides_changes_by_mouse_and_keys(cx: &mut TestAppContext) {
+        let before: String = (1..=30).map(|n| format!("{n}\n")).collect();
+        let after = before
+            .replacen("\n2\n", "\ntwo\n", 1)
+            .replacen("\n26\n", "\ntwenty-six\n", 1);
+        let initial = before.clone();
+        let o = open_with(cx, Script::new(), "", move |proj| {
+            write(proj, "a.txt", &initial);
+            write(proj, "b.txt", "b\n");
+        });
+        let (a, b) = (o.proj().join("a.txt"), o.proj().join("b.txt"));
+        let script = Script::new().on_prompt(
+            "edit",
+            vec![
+                Step::Write {
+                    path: a.clone(),
+                    text: after.clone(),
+                },
+                Step::Write {
+                    path: b.clone(),
+                    text: "B\n".into(),
+                },
+            ],
+        );
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |ag, _| {
+                ag.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "edit");
+        wait_idle(cx, &o, &id);
+        let shell = o.shell.clone();
+        let sid = id.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_review(&sid, w, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(label(cx, o.window, "review-count"), "3 changes in 2 files");
+        // Reject the first change: the file loses it; Undo brings it back.
+        click(cx, o.window, "review-reject-0");
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            before.replacen("\n26\n", "\ntwenty-six\n", 1)
+        );
+        click(cx, o.window, "review-undo-0");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), after);
+        // Keys: Alt Down to the second change, keep it, focus moves on.
+        let press = |cx: &mut TestAppContext, key: &str| {
+            let key = key.to_owned();
+            with(cx, o.window, move |w, cx| w.press(&key, cx));
+            cx.run_until_parked();
+        };
+        press(cx, "alt-down");
+        press(cx, KEEP_KEY);
+        assert_eq!(label(cx, o.window, "review-state-1"), "Kept");
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            after,
+            "Keep writes nothing"
+        );
+        // The reject key on the focused third change.
+        press(cx, REJECT_KEY);
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b\n");
+        assert_eq!(label(cx, o.window, "review-state-2"), "Rejected");
+        press(cx, "alt-up");
+        press(cx, KEEP_KEY);
+        assert_eq!(label(cx, o.window, "review-count"), "0 changes in 0 files");
+        // Decided blocks stay with their Undo (US3.12).
+        assert!(present(cx, o.window, "review-undo-0"));
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.select_center(crate::CenterTab::Chat, cx)));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "changes-bar"));
+        let pending = cx.update(|cx| {
             agents_entity
                 .read(cx)
                 .session(&id)
                 .unwrap()
-                .review_outcome
-                .get(&1)
+                .review
+                .undecided()
+        });
+        assert!(pending.files.is_empty());
+    }
+
+    /// The row of tab `tab`'s Unified rows that draws `kind`'s line `n`.
+    fn diff_row_of(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        kind: coris_git::LineKind,
+        n: u32,
+    ) -> (crate::diff_view::DiffId, usize) {
+        use crate::diff_view::{DiffMode, DisplayRow};
+        cx.update(|cx| {
+            let diffs = o.shell.read(cx).diffs.read(cx);
+            let tab = diffs.tabs().last().expect("a diff tab");
+            let at = tab
+                .data
+                .rows(DiffMode::Unified)
+                .iter()
+                .position(|r| match r {
+                    DisplayRow::Unified { file, hunk, line } => {
+                        let l = &tab.data.diffs[*file].hunks[*hunk].lines[*line];
+                        let no = match kind {
+                            coris_git::LineKind::Removed => l.old_no,
+                            _ => l.new_no,
+                        };
+                        l.kind == kind && no == Some(n)
+                    }
+                    _ => false,
+                })
+                .expect("the line is drawn");
+            (tab.id, at)
+        })
+    }
+
+    /// `030` User Story 2: comment on lines of the Review diff, edit,
+    /// delete, discard and send them as one message; during a turn the
+    /// message joins the queue.
+    #[gpui_kit::test]
+    fn line_comments_in_the_review_diff_go_out_as_one_message(cx: &mut TestAppContext) {
+        let before: String = (1..=10).map(|n| format!("{n}\n")).collect();
+        let after = before.replacen("\n3\n", "\nthree\n", 1);
+        let initial = before.clone();
+        let o = open_with(cx, Script::new(), "", move |proj| {
+            write(proj, "a.txt", &initial)
+        });
+        let a = o.proj().join("a.txt");
+        let script = Script::new()
+            .on_prompt(
+                "edit",
+                vec![Step::Write {
+                    path: a.clone(),
+                    text: after.clone(),
+                }],
+            )
+            .on_prompt("hold", vec![Step::say("h", &["one"]), Step::WaitCancel])
+            .on_prompt("*", vec![Step::say("", &["ok"])]);
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |ag, _| {
+                ag.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "edit");
+        wait_idle(cx, &o, &id);
+        click(cx, o.window, "review-diff");
+        // US2.1, US2.2: the gutter button opens the field under the line.
+        let (_, added) = diff_row_of(cx, &o, coris_git::LineKind::Added, 3);
+        assert!(present(cx, o.window, &format!("comment-add-0-{added}")));
+        click(cx, o.window, &format!("comment-add-0-{added}"));
+        assert!(present(cx, o.window, "comment-field"));
+        type_task(cx, o.window, "Keep the digit");
+        click(cx, o.window, "comment-save");
+        assert!(!present(cx, o.window, "comment-field"));
+        assert_eq!(label(cx, o.window, "comment-place-1"), "line 3");
+        assert_eq!(label(cx, o.window, "comment-text-1"), "Keep the digit");
+        assert_eq!(label(cx, o.window, "comments-count"), "1 comment in 1 file");
+        // A removed line is named as removed.
+        let (_, removed) = diff_row_of(cx, &o, coris_git::LineKind::Removed, 3);
+        click(cx, o.window, &format!("comment-add-0-{removed}"));
+        type_task(cx, o.window, "Gone?");
+        click(cx, o.window, "comment-save");
+        assert_eq!(label(cx, o.window, "comment-place-2"), "removed line 3");
+        assert_eq!(
+            label(cx, o.window, "comments-count"),
+            "2 comments in 1 file"
+        );
+        // US2.5: Edit changes the text; Delete removes the card.
+        click(cx, o.window, "comment-edit-1");
+        type_task(cx, o.window, " please");
+        click(cx, o.window, "comment-save");
+        assert_eq!(
+            label(cx, o.window, "comment-text-1"),
+            "Keep the digit please"
+        );
+        click(cx, o.window, "comment-delete-2");
+        assert!(!present(cx, o.window, "comment-2"));
+        // US2.5: Discard asks, then removes every draft.
+        click(cx, o.window, "comments-discard");
+        click(cx, o.window, "dialog-confirm");
+        assert!(!present(cx, o.window, "comment-1"));
+        assert!(!present(cx, o.window, "comments-bar"));
+        // US2.6: a new draft is sent as one ordinary message.
+        click(cx, o.window, &format!("comment-add-0-{added}"));
+        type_task(cx, o.window, "Use a digit");
+        click(cx, o.window, "comment-save");
+        click(cx, o.window, "comments-send");
+        wait_idle(cx, &o, &id);
+        let sent = user_texts(cx, &o, &id).pop().unwrap();
+        assert!(sent.contains("a.txt") && sent.contains("line 3"), "{sent}");
+        assert!(sent.contains("Use a digit"), "{sent}");
+        // Sent: greyed, no Edit; the bar goes.
+        assert!(present(cx, o.window, "comment-3"));
+        assert!(!present(cx, o.window, "comment-edit-3"));
+        assert!(!present(cx, o.window, "comments-bar"));
+        // US2.7: during a turn the comments join the queue.
+        send_message(cx, &o, &id, "hold", false);
+        wait_until(cx, "running", |cx| {
+            state(cx, &o, &id) == SessionState::Running
+        });
+        let (_, row) = diff_row_of(cx, &o, coris_git::LineKind::Context, 4);
+        click(cx, o.window, &format!("comment-add-0-{row}"));
+        type_task(cx, o.window, "And here");
+        click(cx, o.window, "comment-save");
+        click(cx, o.window, "comments-send");
+        let queued = queue_of(cx, &o, &id).0;
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].contains("And here"), "{queued:?}");
+    }
+
+    /// `030` US2.3: a drag over line numbers comments on the range.
+    #[gpui_kit::test]
+    fn a_drag_over_line_numbers_comments_on_a_range(cx: &mut TestAppContext) {
+        let before: String = (1..=10).map(|n| format!("{n}\n")).collect();
+        let after = before.replacen("\n3\n", "\nthree\n", 1);
+        let initial = before.clone();
+        let o = open_with(cx, Script::new(), "", move |proj| {
+            write(proj, "a.txt", &initial)
+        });
+        let a = o.proj().join("a.txt");
+        let script = Script::new().on_prompt(
+            "edit",
+            vec![Step::Write {
+                path: a.clone(),
+                text: after.clone(),
+            }],
+        );
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |ag, _| {
+                ag.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "edit");
+        wait_idle(cx, &o, &id);
+        click(cx, o.window, "review-diff");
+        let (_, from) = diff_row_of(cx, &o, coris_git::LineKind::Added, 3);
+        let (_, to) = diff_row_of(cx, &o, coris_git::LineKind::Context, 5);
+        let (from, to) = (
+            format!("comment-add-0-{from}"),
+            format!("comment-add-0-{to}"),
+        );
+        with(cx, o.window, move |w, cx| {
+            w.render_frame(cx);
+            let start = w.find(from).bounds().center();
+            let end = w.find(to).bounds().center();
+            w.drag(start, end, cx);
+        });
+        cx.run_until_parked();
+        type_task(cx, o.window, "These three");
+        click(cx, o.window, "comment-save");
+        assert_eq!(label(cx, o.window, "comment-place-1"), "lines 3\u{2013}5");
+        // US2.9: drafts come back with the session.
+        forget_sessions(cx, &o);
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.restore_sessions(w, cx))
+        });
+        cx.run_until_parked();
+        let shell = o.shell.clone();
+        let sid = id.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_review(&sid, w, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(label(cx, o.window, "comment-place-1"), "lines 3\u{2013}5");
+        assert_eq!(label(cx, o.window, "comments-count"), "1 comment in 1 file");
+    }
+
+    /// `030` US2.1 in a Source Control diff: the folder's one session owns
+    /// it; with a second session in the folder nobody does.
+    #[gpui_kit::test]
+    fn a_source_control_diff_takes_comments_for_the_folders_one_session(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        let o = open_with(cx, script, "", |proj| {
+            write(proj, "a.txt", "1\n2\n3\n");
+            repo(proj);
+            write(proj, "a.txt", "1\ntwo\n3\n");
+        });
+        let proj = o.proj();
+        cx.update(|cx| o.shell.read(cx).state.set_trusted(&proj, true).unwrap());
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let shell = o.shell.clone();
+        cx.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.open_diff(
+                    crate::git_panel::OpenDiff {
+                        repo: 0,
+                        path: Some("a.txt".into()),
+                        side: coris_git::DiffSide::Unstaged,
+                    },
+                    cx,
+                )
+            })
+        });
+        wait_until(cx, "the diff", |cx| {
+            cx.update(|cx| {
+                o.shell
+                    .read(cx)
+                    .diffs
+                    .read(cx)
+                    .tabs()
+                    .last()
+                    .is_some_and(|t| !t.data.diffs.is_empty())
+            })
+        });
+        let (_, row) = diff_row_of(cx, &o, coris_git::LineKind::Added, 2);
+        click(cx, o.window, &format!("comment-add-0-{row}"));
+        type_task(cx, o.window, "Why?");
+        click(cx, o.window, "comment-save");
+        assert_eq!(label(cx, o.window, "comment-place-1"), "line 2");
+        let agents_entity = agents(cx, &o);
+        let drafts = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .comments
+                .drafts()
+        });
+        assert_eq!(drafts, (1, 1));
+        // A second session in the folder: no button (edge case).
+        let other = start(cx, &o, "");
+        wait_idle(cx, &o, &other);
+        let shell = o.shell.clone();
+        cx.update(|cx| {
+            let tab = shell.read(cx).diffs.read(cx).tabs().last().unwrap().id;
+            shell.update(cx, |s, cx| s.select_center(crate::CenterTab::Diff(tab), cx))
+        });
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, &format!("comment-add-0-{row}")));
+    }
+
+    /// The doc following shows, and its marked row.
+    fn followed(cx: &mut TestAppContext, o: &Opened) -> Option<(PathBuf, Option<usize>, bool)> {
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let (_, doc) = shell.follow_doc.clone()?;
+            let editors = shell.editors.read(cx);
+            let d = editors.doc(doc)?;
+            Some((d.path.clone(), editors.follow_row(doc), d.preview_tab))
+        })
+    }
+
+    /// `030` User Story 1, Independent Test: Ctrl Enter sends and follows;
+    /// the editor shows each place marked in a preview tab right of the
+    /// chat while the composer keeps the focus; the bar pauses, resumes
+    /// and stops.
+    #[gpui_kit::test]
+    fn following_shows_each_place_the_agent_reads_or_edits(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| {
+            write(proj, "a.rs", &"a\n".repeat(20));
+            write(proj, "b.rs", &"b\n".repeat(10));
+        });
+        let (a, b) = (o.proj().join("a.rs"), o.proj().join("b.rs"));
+        let done = ToolStatus::Completed;
+        let script = Script::new()
+            .on_prompt(
+                "go",
+                vec![
+                    Step::tool("r", ToolKind::Read, "Read a.rs", done)
+                        .locations(vec![a.clone()])
+                        .line(10),
+                    Step::Sleep(400),
+                    Step::tool("e", ToolKind::Edit, "Edit b.rs", done)
+                        .locations(vec![b.clone()])
+                        .line(4),
+                    Step::WaitCancel,
+                ],
+            )
+            .on_prompt("*", vec![Step::say("", &["ok"])]);
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |ag, _| {
+                ag.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let following = |cx: &mut TestAppContext| {
+            cx.update(|cx| agents_entity.read(cx).session(&id).unwrap().info.follow)
+        };
+        assert!(!following(cx));
+        // Enter sends without changing following.
+        send(cx, &o, &id, "hello");
+        wait_idle(cx, &o, &id);
+        assert!(!following(cx));
+        // Ctrl Enter: on, then sent (US1.2).
+        focus_composer(cx, &o, &id);
+        with(cx, o.window, |w, cx| w.input("go", cx));
+        with(cx, o.window, |w, cx| w.press("ctrl-enter", cx));
+        cx.run_until_parked();
+        assert!(following(cx));
+        wait_until(cx, "a.rs", |cx| {
+            followed(cx, &o).is_some_and(|(p, row, _)| p == a && row == Some(9))
+        });
+        // The crosshair is on, and so is Session › Follow the Agent (US1.9).
+        assert_eq!(label(cx, o.window, "chat-follow"), "Following");
+        let checked = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .menu_state(cx)
+                .checks
+                .contains(&"menu::FollowAgent")
+        });
+        assert!(checked);
+        let composer = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .composer
+                .clone()
+        });
+        let composer_focused = |cx: &mut TestAppContext| {
+            let composer = composer.clone();
+            with(cx, o.window, move |w, cx| {
+                gpui_kit::Focusable::focus_handle(composer.read(cx), cx).is_focused(w)
+            })
+        };
+        assert!(composer_focused(cx), "the composer keeps the focus");
+        // The file opened right of the chat, which stays in front.
+        let (groups, center) = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            (shell.groups.len(), shell.center)
+        });
+        assert_eq!((groups, center), (2, crate::CenterTab::Chat));
+        let agent = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .info
+                .agent_name
+                .clone()
+        });
+        assert_eq!(
+            label(cx, o.window, "follow-bar"),
+            format!("Following {agent}")
+        );
+        // The next file takes the preview tab's place.
+        wait_until(cx, "b.rs", |cx| {
+            followed(cx, &o).is_some_and(|(p, row, _)| p == b && row == Some(3))
+        });
+        assert!(followed(cx, &o).unwrap().2, "a preview tab");
+        assert_eq!(label(cx, o.window, "follow-place"), "b.rs:4");
+        let a_open = cx.update(|cx| o.shell.read(cx).editors.read(cx).find(&a).is_some());
+        assert!(!a_open, "the preview tab was reused");
+        assert!(composer_focused(cx));
+        assert_eq!(
+            cx.update(|cx| o.shell.read(cx).groups.len()),
+            2,
+            "one split only"
+        );
+        // US1.6: the user's own input pauses; a click on the bar resumes.
+        let doc = cx.update(|cx| o.shell.read(cx).follow_doc.clone().unwrap().1);
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.follow_input(doc, cx)));
+        cx.run_until_parked();
+        assert_eq!(label(cx, o.window, "follow-bar"), "Paused, click to resume");
+        click(cx, o.window, "follow-bar");
+        assert_eq!(
+            label(cx, o.window, "follow-bar"),
+            format!("Following {agent}")
+        );
+        // US1.9: Stop turns following off; the tab stays.
+        click(cx, o.window, "follow-stop");
+        assert!(!following(cx));
+        assert!(!present(cx, o.window, "follow-bar"));
+        assert_eq!(followed(cx, &o), None);
+        let b_open = cx.update(|cx| o.shell.read(cx).editors.read(cx).find(&b).is_some());
+        assert!(b_open);
+        cx.update(|cx| agents_entity.read(cx).cancel(&id));
+        wait_idle(cx, &o, &id);
+    }
+
+    /// `030` US1.7: typing in the preview tab makes it a normal tab; US1.8:
+    /// the turn's end clears the mark and keeps the tab.
+    #[gpui_kit::test]
+    fn an_edit_keeps_the_preview_tab_and_the_turn_end_clears_the_mark(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| write(proj, "a.rs", "a\nb\n"));
+        let a = o.proj().join("a.rs");
+        let done = ToolStatus::Completed;
+        let script = Script::new().on_prompt(
+            "go",
+            vec![
+                Step::tool("r", ToolKind::Read, "Read a.rs", done).locations(vec![a.clone()]),
+                Step::Sleep(300),
+            ],
+        );
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |ag, _| {
+                ag.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.toggle_follow(&id, cx)));
+        send(cx, &o, &id, "go");
+        wait_until(cx, "a.rs", |cx| {
+            followed(cx, &o).is_some_and(|(_, row, _)| row == Some(0))
+        });
+        let doc = cx.update(|cx| o.shell.read(cx).follow_doc.clone().unwrap().1);
+        let state = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(doc)
+                .unwrap()
+                .state
+                .clone()
+        });
+        with(cx, o.window, |w, cx| {
+            state.update(cx, |s, cx| s.insert("x", w, cx));
+        });
+        cx.run_until_parked();
+        let preview = cx.update(|cx| {
+            o.shell
+                .read(cx)
+                .editors
+                .read(cx)
+                .doc(doc)
+                .unwrap()
+                .preview_tab
+        });
+        assert!(!preview, "an edit makes it a normal tab");
+        wait_idle(cx, &o, &id);
+        assert_eq!(followed(cx, &o), None);
+        let row = cx.update(|cx| o.shell.read(cx).editors.read(cx).follow_row(doc));
+        assert_eq!(row, None);
+        assert!(cx.update(|cx| o.shell.read(cx).editors.read(cx).doc(doc).is_some()));
+        // Following stays on for the next turn (FR-001).
+        assert!(cx.update(|cx| agents_entity.read(cx).session(&id).unwrap().info.follow));
+    }
+
+    /// `030` FR-005, SC-002, US1.10 and the missing-file edge case: the
+    /// agent receives the same calls with following on; the first place
+    /// shows at once while the user types in the composer; a file that is
+    /// not there is skipped; following comes back with the session.
+    #[gpui_kit::test]
+    fn following_sends_nothing_more_and_keeps_the_composer(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| {
+            write(proj, "a.rs", &"a\n".repeat(20))
+        });
+        let a = o.proj().join("a.rs");
+        let missing = o.proj().join("missing.rs");
+        let done = ToolStatus::Completed;
+        let script = Script::new().on_prompt(
+            "go",
+            vec![
+                Step::tool("r", ToolKind::Read, "Read a.rs", done)
+                    .locations(vec![a.clone()])
+                    .line(5),
+                Step::Sleep(300),
+                Step::tool("m", ToolKind::Read, "Read missing.rs", done)
+                    .locations(vec![missing.clone()])
+                    .line(2),
+                Step::Sleep(300),
+                Step::say("d", &["done"]),
+            ],
+        );
+        let log = script.clone();
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |ag, _| {
+                ag.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        // A turn with following off, then the same turn with it on.
+        let before = log.calls().len();
+        send(cx, &o, &id, "go");
+        wait_idle(cx, &o, &id);
+        let off: Vec<String> = log.calls()[before..].to_vec();
+        assert_eq!(followed(cx, &o), None);
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.toggle_follow(&id, cx)));
+        let before = log.calls().len();
+        let sent = std::time::Instant::now();
+        send(cx, &o, &id, "go");
+        wait_until(cx, "a.rs", |cx| {
+            followed(cx, &o).is_some_and(|(p, row, _)| p == a && row == Some(4))
+        });
+        assert!(
+            sent.elapsed() <= std::time::Duration::from_millis(300),
+            "the first place shows at once: {:?}",
+            sent.elapsed()
+        );
+        // Typing goes on in the composer while the editor follows.
+        with(cx, o.window, |w, cx| w.input("next", cx));
+        cx.run_until_parked();
+        wait_idle(cx, &o, &id);
+        let on: Vec<String> = log.calls()[before..].to_vec();
+        assert_eq!(on, off, "following changes nothing sent");
+        let typed = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .composer
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert_eq!(typed, "next");
+        // The missing file was skipped: nothing opened it.
+        let opened = cx.update(|cx| o.shell.read(cx).editors.read(cx).find(&missing).is_some());
+        assert!(!opened);
+        // US1.10: following comes back on with the session.
+        forget_sessions(cx, &o);
+        let shell = o.shell.clone();
+        with(cx, o.window, move |w, cx| {
+            shell.update(cx, |s, cx| s.restore_sessions(w, cx))
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| agents_entity.read(cx).session(&id).unwrap().info.follow));
+    }
+
+    /// `030` US1.3 and the session-switch edge case: a file open in a
+    /// normal tab of the group is shown there, at an edit's first changed
+    /// line; another session's moves wait until it is selected again.
+    #[gpui_kit::test]
+    fn following_uses_an_open_tab_and_only_the_selected_session(cx: &mut TestAppContext) {
+        let old: String = (1..=10).map(|n| format!("{n}\n")).collect();
+        let new = old.replacen("\n6\n", "\nsix\n", 1);
+        let initial = old.clone();
+        let o = open_with(cx, Script::new(), "", move |proj| {
+            write(proj, "a.rs", &"a\n".repeat(20));
+            write(proj, "b.rs", &initial);
+        });
+        let (a, b) = (o.proj().join("a.rs"), o.proj().join("b.rs"));
+        let done = ToolStatus::Completed;
+        let script = Script::new()
+            .on_prompt(
+                "first",
+                vec![
+                    Step::tool("r", ToolKind::Read, "Read a.rs", done)
+                        .locations(vec![a.clone()])
+                        .line(2),
+                ],
+            )
+            .on_prompt(
+                "edit",
+                vec![
+                    Step::tool("e", ToolKind::Edit, "Edit b.rs", done)
+                        .locations(vec![b.clone()])
+                        .diff(b.clone(), Some(&old), &new),
+                    Step::Sleep(500),
+                ],
+            )
+            .on_prompt(
+                "later",
+                vec![
+                    Step::Sleep(300),
+                    Step::tool("l", ToolKind::Read, "Read a.rs", done)
+                        .locations(vec![a.clone()])
+                        .line(7),
+                    Step::WaitCancel,
+                ],
+            )
+            .on_prompt("*", vec![Step::say("", &["ok"])]);
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |ag, _| {
+                ag.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let shell = o.shell.clone();
+        cx.update(|cx| shell.update(cx, |s, cx| s.toggle_follow(&id, cx)));
+        send(cx, &o, &id, "first");
+        wait_idle(cx, &o, &id);
+        assert_eq!(cx.update(|cx| o.shell.read(cx).groups.len()), 2);
+        // The user opens b.rs in a normal tab of the right group, then goes
+        // back to the chat.
+        let shell = o.shell.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| {
+                s.open_file(b.clone(), w, cx);
+                let doc = s.editors.read(cx).find(&b).unwrap();
+                s.drop_tab(crate::CenterTab::File(doc), 1, None, w, cx);
+                let main = s.groups.main();
+                s.focus_group(main, w, cx);
+            })
+        });
+        cx.run_until_parked();
+        let normal = cx.update(|cx| o.shell.read(cx).editors.read(cx).find(&b).unwrap());
+        send(cx, &o, &id, "edit");
+        wait_until(cx, "b.rs", |cx| {
+            followed(cx, &o).is_some_and(|(p, row, _)| p == b && row == Some(5))
+        });
+        let (doc, preview) = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let doc = shell.follow_doc.clone().unwrap().1;
+            (doc, shell.editors.read(cx).doc(doc).unwrap().preview_tab)
+        });
+        assert_eq!(doc, normal, "the open tab is used");
+        assert!(!preview);
+        wait_idle(cx, &o, &id);
+        // A move while another session is selected waits for it.
+        send(cx, &o, &id, "later");
+        let other = start(cx, &o, "");
+        wait_idle(cx, &o, &other);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+        let shown = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .follow
+                .shown()
                 .cloned()
         });
-        assert_eq!(outcome.as_deref(), Some("Rejected 1 of 1 hunks"));
+        assert!(
+            shown.is_none_or(|t| t.line != 7),
+            "not moved while unselected"
+        );
+        click(cx, o.window, &format!("session-{}", id.0));
+        wait_until(cx, "a.rs:7", |cx| {
+            followed(cx, &o).is_some_and(|(p, row, _)| p == a && row == Some(6))
+        });
+        cx.update(|cx| agents_entity.read(cx).cancel(&id));
+        wait_idle(cx, &o, &id);
+    }
+
+    /// `030`: changes stay undecided when the next turn starts; Clear
+    /// Conversation still keeps them.
+    #[gpui_kit::test]
+    fn undecided_changes_stay_undecided_across_turns(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| write(proj, "a.txt", "old\n"));
+        let path = o.proj().join("a.txt");
+        let script = Script::new()
+            .on_prompt(
+                "edit",
+                vec![Step::Write {
+                    path: path.clone(),
+                    text: "new\n".into(),
+                }],
+            )
+            .on_prompt("next", vec![Step::say("m", &["ok"])]);
+        let agents_entity = agents(cx, &o);
+        cx.update(|cx| {
+            agents_entity.update(cx, |a, _| {
+                a.starter = Starter::Fake(Rc::new(move |_| script.clone()))
+            })
+        });
+        let id = start(cx, &o, "edit");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "next");
+        wait_idle(cx, &o, &id);
+        let pending = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                agents_entity
+                    .read(cx)
+                    .session(&id)
+                    .unwrap()
+                    .review
+                    .pending(1)
+            })
+        };
+        assert_eq!(pending(cx), 1);
+        let composer = cx.update(|cx| {
+            agents_entity
+                .read(cx)
+                .session(&id)
+                .unwrap()
+                .composer
+                .clone()
+        });
+        cx.update(|cx| agents_entity.update(cx, |a, cx| a.clear(&id, composer, cx)));
+        assert_eq!(pending(cx), 0);
     }
 
     #[gpui_kit::test]

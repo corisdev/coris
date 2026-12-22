@@ -89,6 +89,9 @@ pub struct OpenDoc {
     /// Kept leftmost, shrunk to its icon and spared by the bulk close
     /// items (`018` FR-019).
     pub pinned: bool,
+    /// The tab following opened (`030` R4): the next followed file takes
+    /// its place; the user's first edit makes it a normal tab.
+    pub preview_tab: bool,
     /// Opened from a definition outside every folder: typing does nothing
     /// (`019` US5 s6).
     pub read_only: bool,
@@ -112,6 +115,9 @@ pub struct OpenDoc {
     /// The bar on the lines the selected session's agent added (`012`
     /// US2); only while there are some, as the strip takes gutter room.
     agent_lines: Option<GutterDecorationCollection>,
+    /// The row the followed agent is at (`030` R5).
+    follow_row: Rc<std::cell::Cell<Option<usize>>>,
+    _follow_mark: LineDecorationCollection,
     _subscriptions: [Subscription; 2],
 }
 
@@ -154,6 +160,22 @@ impl LineDecorationProvider for AgentRows {
 
     fn has_gutter_icons(&self) -> bool {
         true
+    }
+}
+
+/// Marks the row the followed agent is at (`030` US1).
+struct FollowRow(Rc<std::cell::Cell<Option<usize>>>);
+
+impl LineDecorationProvider for FollowRow {
+    fn line_decorations(&self, rows: Range<usize>, _: &App) -> Vec<LineDecoration> {
+        self.0
+            .get()
+            .filter(|row| rows.contains(row))
+            .map(|row| {
+                LineDecoration::new(row).with_background(color(theme::APPROVAL_BACKGROUND).into())
+            })
+            .into_iter()
+            .collect()
     }
 }
 
@@ -588,6 +610,10 @@ impl Editors {
         let problem_marks = state.update(cx, |state, cx| {
             state.create_line_decorations_collection(Rc::new(ProblemRows(problem_rows.clone())), cx)
         });
+        let follow_row = Rc::new(std::cell::Cell::new(None));
+        let follow_mark = state.update(cx, |state, cx| {
+            state.create_line_decorations_collection(Rc::new(FollowRow(follow_row.clone())), cx)
+        });
         let moves = cx.observe(&state, move |this, state, cx| {
             let cursor = state.read(cx).cursor_position();
             if let Some(doc) = this.doc_mut(id)
@@ -612,6 +638,7 @@ impl Editors {
                 .filter(|k| *k == MediaKind::Svg)
                 .map(|k| Picture::new(k, text_len)),
             pinned: false,
+            preview_tab: false,
             read_only: false,
             notice: None,
             pending: None,
@@ -624,6 +651,8 @@ impl Editors {
             problem_rows,
             _problem_marks: problem_marks,
             agent_lines: None,
+            follow_row,
+            _follow_mark: follow_mark,
             _subscriptions: [subscription, moves],
         });
         id
@@ -784,6 +813,46 @@ impl Editors {
         let text = doc.state.read(cx).value();
         doc.pending = Some(position_of(&text, offset_of(&text, line, column)));
         doc.preview = false;
+    }
+
+    /// Opens `path` for following (`030` R4): the tab it is open in, else
+    /// a new preview tab in place of the window's previous one, which is
+    /// closed unless the user changed it.
+    pub fn open_preview(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<DocId, OpenError> {
+        if let Some(id) = self.find(path) {
+            return Ok(id);
+        }
+        let id = self.open(path, window, cx)?;
+        let old: Vec<DocId> = self
+            .docs
+            .iter()
+            .filter(|d| d.preview_tab && !d.modified && d.id != id)
+            .map(|d| d.id)
+            .collect();
+        for doc in old {
+            self.close(doc, cx);
+        }
+        if let Some(doc) = self.doc_mut(id) {
+            doc.preview_tab = true;
+        }
+        Ok(id)
+    }
+
+    /// Marks `row` as the followed agent's place, or clears the mark.
+    pub fn set_follow_row(&self, id: DocId, row: Option<usize>) {
+        if let Some(doc) = self.doc(id) {
+            doc.follow_row.set(row);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn follow_row(&self, id: DocId) -> Option<usize> {
+        self.doc(id).and_then(|d| d.follow_row.get())
     }
 
     /// The tab is about to be shown: apply what waited for a window.
@@ -948,7 +1017,10 @@ impl Editors {
             return;
         };
         let modified = doc.saved.is_modified(&doc.state.read(cx).value());
-        let flipped = modified != doc.modified;
+        // The agent's writes are saved at once; a change left unsaved is
+        // the user's, and keeps the tab (`030` US1.7).
+        let kept = modified && std::mem::take(&mut doc.preview_tab);
+        let flipped = modified != doc.modified || kept;
         doc.modified = modified;
         doc.save_failed = false;
         doc.autosave = None;
@@ -1268,6 +1340,8 @@ pub struct TabInfo {
     pub label: String,
     pub modified: bool,
     pub pinned: bool,
+    /// Following's preview tab: its title is italic (`030` R4).
+    pub preview: bool,
     /// The file's git status, as the Changes tab shows it (`012` US3).
     pub change: Option<coris_git::ChangeKind>,
 }
@@ -1319,6 +1393,8 @@ pub struct FileView {
     /// The file has lines the agent added: the path bar says what the bar
     /// means (`012` FR-007).
     pub agent_legend: bool,
+    /// The followed agent's bar (`030` US1).
+    pub follow: Option<crate::follow_view::FollowBar>,
 }
 
 /// What the path bar says about the agent-line bar.
@@ -1341,6 +1417,10 @@ pub fn center_tab_id(tab: CenterTab) -> String {
 
 /// The file tabs and the path bar, notice and text of the active file.
 pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
+    let follow = view
+        .follow
+        .clone()
+        .map(|bar| crate::follow_view::follow_bar(bar, cx));
     let mono = Fonts::mono(cx);
     let id = view.id;
     let raster = view.picture.as_ref().is_some_and(|p| p.kind.is_raster());
@@ -1553,6 +1633,7 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         .flex()
         .flex_col()
         .child(crumbs)
+        .children(follow)
         .children(notice)
         .children(agent)
         .child(
@@ -1565,6 +1646,10 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 // place for Go Back (`008`, R17).
                 .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 .on_key_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
+                // The user's own scroll, click or key pauses following.
+                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
+                .on_scroll(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
+                .capture_key_down(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
                 .map(|this| match (view.preview, &view.picture) {
                     (_, Some(picture)) if raster => {
                         let focus = view.state.read(cx).focus_handle(cx);

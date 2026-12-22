@@ -193,7 +193,7 @@ Edits the agent makes are written right away, so the agent can build and test th
 4. **Given** "Review", **When** it opens, **Then** a diff tab lists the turn's files, each with its hunks and Keep / Reject per hunk and per file; an open editor tab of a changed file marks the agent's hunks and offers Keep / Reject in place.
 5. **Given** Reject on a hunk, file or turn, **When** the user presses it, **Then** exactly those changes are undone on disk and in open editors, and the session is told nothing (the agent sees the file as it is on its next read).
 6. **Given** a file the user edited after the agent did, **When** they reject the agent's hunk, **Then** only that hunk is reverted when it still applies; otherwise Coris says it no longer applies and changes nothing.
-7. **Given** changes never kept nor rejected, **When** the next turn starts, **Then** they count as kept; review stays available from each turn's summary until the session ends.
+7. **Given** changes never kept nor rejected, **When** the next turn starts, **Then** they count as kept; review stays available from each turn's summary until the session ends. *Replaced by `030-agent-review`: changes stay undecided across turns, and the Review diff and the chat's bar cover the whole session.*
 
 ---
 
@@ -463,7 +463,7 @@ The developer sees, before typing, whether the next message will still use the a
 | Settings | Errors as a separate list | `agents()` errors are reported through Layer notes | Reuses the existing banner path |
 | Saved session | Transcript only | `SavedSession` also holds the review store | Keep and Reject still work after a restart |
 | Events | As in data-model | `Notice::TurnEnded`, `SessionEvent::Connected` and `TurnStarted` added | The UI needs them for the turn summary and the elapsed timer |
-| Review | Review in a diff tab | Kept or rejected inline in the chat's turn summary, per hunk, file or turn | The diff tab for `Proposed` changes was not wired; inline covers the same choices |
+| Review | Review in a diff tab | Kept or rejected inline in the chat's turn summary, per hunk, file or turn | The diff tab for `Proposed` changes was not wired; inline covers the same choices. `030-agent-review` builds the tab (the Review diff) |
 | Show full diff | Opens a diff tab | The diff opens under the tool call's row (`33b7fe5`) | Same reason |
 | ACP log | A tab | A dialog with the redacted log | Smaller change; the log is read rarely |
 | Saving | Written in the background | Written on the main thread after an 800 ms debounce | Saves are small; SQLite access stays on one thread |

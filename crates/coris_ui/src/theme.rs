@@ -434,8 +434,6 @@ pub const NEW_MESSAGES_PILL_HEIGHT: f32 = 26.;
 pub const FADE_MS: u64 = 120;
 /// The streaming caret.
 pub const CARET_WIDTH: f32 = 7.;
-/// The review tab's hunk header.
-pub const REVIEW_HUNK_HEADER_HEIGHT: f32 = 28.;
 /// The new session draft (`NewSession.dc.html`): the heading, the toolbar
 /// of pickers on the composer, its pills and menus, and the send button.
 pub const DRAFT_HEADING_SIZE: f32 = 22.;
