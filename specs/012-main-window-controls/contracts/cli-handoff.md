@@ -14,7 +14,7 @@
 }
 ```
 
-The `resume` list is optional. Without it, the Terminal tab of a chat session opens a shell.
+The `resume` list is optional. Without it, "Open <agent> CLI" on the Terminal tab of a chat session opens a shell.
 
 ## Command line built
 
@@ -28,7 +28,9 @@ The `resume` list is optional. Without it, the Terminal tab of a chat session op
 
 ## Sequence
 
-1. The user selects the Terminal tab. A chat session is selected, and it has no bound tab.
+1. A chat session is selected, and it has no bound tab. The user presses "Open <agent> CLI"
+   (`terminal-reopen`) on the Terminal tab's bar; selecting the tab alone only shows the
+   terminals (user feedback, 2026-12-22).
 2. If the session has a running turn, Coris waits. The bar reads "Waiting for the chat's turn to
    end"; the user can stop the turn from Chat.
 3. Coris sets `in_terminal = true` and closes the agent session: `session/close` when the agent
@@ -48,11 +50,12 @@ The `resume` list is optional. Without it, the Terminal tab of a chat session op
 
 ## After exit
 
-Only the user's action of selecting the Terminal tab starts a CLI; rendering never does.
+Only the user's press of "Open <agent> CLI" starts a CLI; selecting the tab or rendering never
+does.
 
 - When the bound CLI exits while the Terminal tab is still shown, its tab is removed (clean exit)
   or kept with the exit line (failure).
-- The bar then offers "Open <agent> CLI again" (`terminal-reopen`). Pressing it repeats the
+- The bar then offers "Open <agent> CLI" (`terminal-reopen`) again. Pressing it repeats the
   Sequence from step 2.
 
 ## Unchanged

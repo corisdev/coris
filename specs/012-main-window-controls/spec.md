@@ -2,11 +2,15 @@
 
 **Feature Branch**: `feat/012-main-window-controls`
 
-**Created**: 2026-12-11 · **Updated**: 2026-12-18 (brought up to date with the code and design `7c0beff`; only what is still unbuilt is left in scope)
+**Created**: 2026-12-11 · **Updated**: 2026-12-18 (brought up to date with the code and design `7c0beff`; only what is still unbuilt is left in scope); 2026-12-22 (the Terminal tab no longer opens the CLI by itself, user feedback)
 
 **Status**: Implemented (open: the real Claude Code and Codex walkthrough, T030; the visual comparison with the design, T032)
 
 ## Clarifications
+
+### Session 2026-12-22
+
+- Q: Should selecting the Terminal tab of a chat session open its agent's CLI? → A: No (user feedback): selecting the tab shows the terminals as for any session; the CLI opens only from the bar's "Open <agent> CLI" button, or the locked composer's "Show Terminal" (US1 sc. 1, 4a, 5; FR-001, FR-002).
 
 ### Session 2026-12-18
 
@@ -49,20 +53,20 @@ The stories of the first version, and where they were built. They are not part o
 
 ### User Story 1 - See a chat session as its agent's raw CLI (Priority: P1)
 
-The developer selects the Terminal tab of a chat session and gets the agent's own CLI on the same conversation, to use something the chat does not offer, then goes back to the chat.
+The developer presses "Open <agent> CLI" on the Terminal tab of a chat session and gets the agent's own CLI on the same conversation, to use something the chat does not offer, then goes back to the chat.
 
 **Why this priority**: The terminal is the fallback when an ACP adapter lacks a feature or breaks (`docs/ARCHITECTURE.md`); the design's Terminal tab promises exactly this, and today it opens an unrelated shell.
 
-**Independent Test**: Start a Claude Code chat session, send one message, select the Terminal tab: `claude` opens on that conversation with the message visible; quit it and select Chat: the session continues.
+**Independent Test**: Start a Claude Code chat session, send one message, select the Terminal tab and press "Open Claude Code CLI": `claude` opens on that conversation with the message visible; quit it and select Chat: the session continues.
 
 **Acceptance Scenarios**:
 
-1. **Given** a chat session whose agent has a CLI that can resume its sessions (Claude Code, Codex), **When** the user selects the Terminal tab and the session has no terminal yet, **Then** the agent's CLI starts in the session's directory (its worktree when it has one), resumes the same conversation, and shows as the first chip, outlined in `primary` while active.
+1. **Given** a chat session whose agent has a CLI that can resume its sessions (Claude Code, Codex), **When** the user selects the Terminal tab, **Then** it shows the terminals as for any session and the bar offers "Open <agent> CLI"; **When** the user presses it, **Then** the agent's CLI starts in the session's directory (its worktree when it has one), resumes the same conversation, and shows as the first chip, outlined in `primary` while active.
 2. **Given** that terminal bar, **When** it renders, **Then** "Same session as Chat, shown as the raw CLI" shows on the right in `muted`.
 3. **Given** the CLI is open on the session, **When** the user returns to Chat, **Then** only one of them works on the conversation at a time: while the CLI runs, the chat shows the conversation as it was and its composer is locked with "Continuing in Terminal" and a button that selects the Terminal tab; the agent's chat connection stays closed until the CLI exits.
 4. **Given** the CLI exits, **When** the user selects Chat, **Then** the chat shows the turns made in the CLI and the next message continues from them.
-4a. **Given** the CLI exited while the Terminal tab is still shown, **When** the tab renders, **Then** no CLI starts by itself; the bar offers "Open <agent> CLI again".
-5. **Given** a session whose agent has no CLI, or whose CLI cannot resume a session, **When** the user selects the Terminal tab, **Then** a plain shell opens in the session's directory as today (`020-terminal`), and the right of the bar says the agent's CLI cannot open this session.
+4a. **Given** the CLI exited while the Terminal tab is still shown, **When** the tab renders, **Then** no CLI starts by itself; the bar offers "Open <agent> CLI".
+5. **Given** a session whose agent has no CLI, or whose CLI cannot resume a session, **When** the user presses "Open <agent> CLI", **Then** a plain shell opens in the session's directory as today (`020-terminal`), and the right of the bar says the agent's CLI cannot open this session.
 6. **Given** the bar, **When** the user presses `+`, **Then** a shell opens in the session's directory as a new chip after the CLI.
 7. **Given** a terminal session (RUN AS Terminal, `027` User Story 6), **When** its Terminal tab renders, **Then** nothing changes: the CLI is the session itself and the legend is not shown.
 
@@ -123,11 +127,11 @@ The developer opens the agent selector under the message field of a session and 
 ### Edge Cases
 
 - The CLI crashes, or the user closes its chip: this counts as the CLI exiting; the chat unlocks and loads the turns the CLI made.
-- A chat turn is still running when the user selects the Terminal tab: the CLI does not start until the turn ends or the user stops it; the bar says so.
+- A chat turn is still running when the user presses "Open <agent> CLI": the CLI does not start until the turn ends or the user stops it; the bar says so.
 
 - The session's worktree was removed: the Terminal tab says the directory is gone and offers no CLI; Chat behaves as `027` already defines.
 - The CLI was found when Coris started and removed since: starting it fails in the terminal with the shell's message; the chip stays so the user can read it.
-- The agent's conversation was never saved by the agent (no message sent yet): the Terminal tab starts the CLI with a new conversation in the session's directory and says so on the right of the bar instead of the "Same session" legend.
+- The agent's conversation was never saved by the agent (no message sent yet): "Open <agent> CLI" starts the CLI with a new conversation in the session's directory and says so on the right of the bar instead of the "Same session" legend.
 - A file the agent created entirely: every line has the bar, and the tab shows `U` or `A`.
 - A file edited by two sessions: only the selected session's lines are marked; selecting the other session marks its lines.
 - A file reloaded from disk after a change made outside Coris: bars stay only on lines whose text still matches what the agent wrote.
@@ -138,8 +142,8 @@ The developer opens the agent selector under the message field of a session and 
 
 ### Functional Requirements
 
-- **FR-001**: The Terminal tab of a chat session MUST start the agent's CLI on the same conversation in the session's directory when the agent's registry entry says how to resume a session; otherwise it MUST open a plain shell and say why.
-- **FR-002**: Starting a session, selecting it or restoring a workspace MUST NOT start its CLI; only selecting its Terminal tab does (as `020-terminal` FR-012).
+- **FR-001**: "Open <agent> CLI" on the Terminal tab of a chat session MUST start the agent's CLI on the same conversation in the session's directory when the agent's registry entry says how to resume a session; otherwise it MUST open a plain shell and say why.
+- **FR-002**: Starting a session, selecting it, selecting its Terminal tab or restoring a workspace MUST NOT start its CLI; only "Open <agent> CLI" does.
 - **FR-003**: Coris MUST pass no credential to the CLI and MUST NOT read or store any credential the CLI uses (constitution IV); the CLI runs with the user's environment as in `020-terminal`.
 - **FR-004**: After the CLI has worked on the conversation, the chat MUST show those turns before its next message is sent, and MUST NOT lose any turn made in either place.
 - **FR-005**: While a session's CLI runs, the chat MUST NOT send to the agent; it MUST lock its composer and reconnect only after the CLI exits, so that no turn of one overwrites a turn of the other.
@@ -162,7 +166,8 @@ The developer opens the agent selector under the message field of a session and 
 | Where | Design | Built | Why |
 |---|---|---|---|
 | Composer agent menu, moving a draft | The draft moves to the new session | Text, skills and attachments move; a mention moves as its "@label" text | The New session draft has no mentions; carrying them would need mentions in the draft first. |
-| Terminal tab while the chat's turn runs | — | "Waiting for the chat's turn to end"; the user then presses "Open <agent> CLI again" | The CLI is not started by itself when the turn ends. |
+| Terminal tab while the chat's turn runs | — | "Waiting for the chat's turn to end"; the user then presses "Open <agent> CLI" | The CLI is not started by itself when the turn ends. |
+| Terminal tab of a chat session | Selecting the tab shows the session as its agent's raw CLI | The tab shows the terminals; "Open <agent> CLI" on its bar opens the CLI | User feedback (2026-12-22): selecting Terminal must not switch to the agent's CLI. |
 | Codex resume | `codex resume <id>` | Built in, not yet checked against a real Codex | T030 is still open; if it does not open the ACP session, Codex's `resume` is removed. |
 
 ## Out of scope
@@ -177,7 +182,7 @@ The developer opens the agent selector under the message field of a session and 
 ### Measurable Outcomes
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- **SC-002**: With every agent that keeps a `resume` command after the walk-through (Claude Code; Codex if its session id is confirmed, otherwise recorded as a deviation), selecting the Terminal tab of a chat session shows the same conversation in the agent's CLI in under 3 seconds, and after quitting it the chat shows every turn made there, in 100% of the walk-through runs.
+- **SC-002**: With every agent that keeps a `resume` command after the walk-through (Claude Code; Codex if its session id is confirmed, otherwise recorded as a deviation), pressing "Open <agent> CLI" on the Terminal tab of a chat session shows the same conversation in the agent's CLI in under 3 seconds, and after quitting it the chat shows every turn made there, in 100% of the walk-through runs.
 - **SC-003**: In tests over recorded edits, the marked lines equal the lines the agent added and the user did not change afterwards, with no line missing and none extra.
 - **SC-004**: A file tab's status letter matches the Changes tab within 1 second of every change the Changes tab shows.
 - **SC-005**: At 1440×900 the terminal bar (30 high), the path bar legend, the bar (3 px), the tab letter and the agent menu (260 wide, rows 32) match `Main.dc.html` within 1 px.
