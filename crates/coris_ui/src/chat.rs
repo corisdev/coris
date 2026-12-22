@@ -2092,12 +2092,12 @@ fn servers_notice(
             .child(div().flex_1())
             .child(
                 link("servers-changed-reload".into(), "Reload session")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         let result = this
                             .agents
                             .update(cx, |a, cx| a.reconnect(&reload, true, cx));
                         if let Err(e) = result {
-                            this.notices.push(e);
+                            crate::toast::show(crate::toast::Toast::error(e), window, cx);
                         }
                         cx.notify();
                     }))

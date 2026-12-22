@@ -503,8 +503,9 @@ impl Shell {
 
     /// Removes the worktrees of sessions whose branch was merged into their
     /// base, when they are clean and not running and their folder has
-    /// Remove worktree after merge on; the branch is kept (R10).
-    pub(crate) fn sweep_merged_worktrees(&mut self, cx: &mut Context<Self>) {
+    /// Remove worktree after merge on; the branch is kept (R10). Each removal
+    /// is reported in a toast.
+    pub(crate) fn sweep_merged_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use coris_git::Repository as _;
         if self.general.sweeping {
             return;
@@ -540,19 +541,24 @@ impl Shell {
                 })
                 .collect::<Vec<_>>()
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let removed = task.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.general.sweeping = false;
                 for c in removed {
                     let folder = c
                         .folder
                         .file_name()
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    this.notices.push(format!(
-                        "Removed the worktree of {} in {folder}: {} was merged into {}",
-                        c.agent_name, c.branch, c.base
-                    ));
+                    crate::toast::show(
+                        crate::toast::Toast::done(format!(
+                            "Removed the worktree of {} in {folder}: {} was merged into {}",
+                            c.agent_name, c.branch, c.base
+                        ))
+                        .wrap(),
+                        window,
+                        cx,
+                    );
                 }
                 cx.notify();
             })
@@ -2901,14 +2907,17 @@ pub(crate) mod tests {
         }
 
         fn sweep(cx: &mut TestAppContext, o: &Opened) {
-            cx.update(|cx| o.shell.update(cx, |s, cx| s.sweep_merged_worktrees(cx)));
+            let shell = o.shell.clone();
+            with(cx, o.window, |window, cx| {
+                shell.update(cx, |s, cx| s.sweep_merged_worktrees(window, cx));
+            });
             wait_until(cx, "the sweep", |cx| {
                 !cx.update(|cx| o.shell.read(cx).general.sweeping)
             });
         }
 
-        fn notices(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
-            cx.update(|cx| o.shell.read(cx).notices.clone())
+        fn toasts(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+            with(cx, o.window, |window, cx| crate::toast::texts(window, cx))
         }
 
         #[gpui_kit::test]
@@ -2927,14 +2936,18 @@ pub(crate) mod tests {
                 .unwrap();
             let branches = String::from_utf8_lossy(&branches.stdout).into_owned();
             assert!(branches.lines().any(|b| b == "agent/one"), "{branches}");
-            let notices = notices(cx, &o);
+            let toasts = toasts(cx, &o);
             assert!(
-                notices.iter().any(|n| n.starts_with(
+                toasts.iter().any(|n| n.starts_with(
                     "Removed the worktree of Fake in proj: agent/one was merged into"
                 )),
-                "{notices:?}"
+                "{toasts:?}"
             );
-            assert!(!notices.iter().any(|n| n.contains("agent/two")));
+            assert!(!toasts.iter().any(|n| n.contains("agent/two")));
+            assert!(
+                cx.update(|cx| o.shell.read(cx).notices.is_empty()),
+                "no banner"
+            );
         }
 
         #[gpui_kit::test]

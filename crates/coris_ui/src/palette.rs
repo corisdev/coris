@@ -2453,8 +2453,8 @@ impl Shell {
         match self.workspace.key() {
             Some(workspace) => {
                 if let Err(e) = self.state.touch_palette_recent(&workspace, &key) {
-                    self.notices
-                        .push(format!("Could not save the recent item: {e}"));
+                    let text = format!("Could not save the recent item: {e}");
+                    crate::toast::show(crate::toast::Toast::error(text), window, cx);
                 }
             }
             None => {
@@ -2651,8 +2651,7 @@ impl Shell {
     /// (FR-013).
     fn forget_recent_workspace(&mut self, key: &WorkspaceKey, cx: &mut Context<Self>) {
         if let Err(e) = self.state.forget_recent(key) {
-            self.notices
-                .push(format!("Could not forget the recent entry: {e}"));
+            self.error_toast(format!("Could not forget the recent entry: {e}"), cx);
         }
         if let Some(palette) = self.palette.clone() {
             palette.update(cx, |p, cx| p.remove_recent(key, cx));

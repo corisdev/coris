@@ -483,7 +483,7 @@ impl Shell {
     fn save_keymap(&mut self, entries: Vec<KeymapEntry>, cx: &mut Context<Self>) {
         let path = self.keymap_file();
         if let Err(e) = keymap::write_keymap(&path, &entries) {
-            self.notices.push(format!("Keymap not saved: {e}"));
+            self.error_toast(format!("Keymap not saved: {e}"), cx);
         } else {
             self.keymap.written = Some(path);
         }
@@ -501,8 +501,8 @@ impl Shell {
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| std::fs::write(&path, "[]\n"));
             if let Err(e) = made {
-                self.notices.push(format!("Keymap not created: {e}"));
-                cx.notify();
+                let text = format!("Keymap not created: {e}");
+                crate::toast::show(crate::toast::Toast::error(text), window, cx);
                 return;
             }
         }

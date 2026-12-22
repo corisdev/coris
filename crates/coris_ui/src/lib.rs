@@ -517,7 +517,11 @@ pub struct Shell {
     /// How many times this window drew itself (`036` SC-006).
     #[cfg(test)]
     renders: std::cell::Cell<usize>,
+    /// What went wrong at start, shown one at a time in the window banner
+    /// until dismissed; what fails later shows in a toast (`error_toast`).
     notices: Vec<String>,
+    /// This window, for toasts shown where no `Window` is at hand.
+    window: AnyWindowHandle,
     /// Holds the keys when nothing inside has focus, so window-wide
     /// bindings (Ctrl K, Ctrl ,) work from the start (`008`).
     focus: gpui_kit::FocusHandle,
@@ -754,6 +758,7 @@ impl Shell {
             renders: std::cell::Cell::new(0),
             settings_watched: BTreeSet::new(),
             notices: boot.notices,
+            window: window.window_handle(),
             focus: cx.focus_handle(),
             lost_focus: std::cell::Cell::new(None),
             palette: None,
@@ -788,8 +793,7 @@ impl Shell {
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {
             // Saved in the user's data, never in the folder (FR-019).
             if let Err(e) = this.state.set_trusted(&event.0, true) {
-                this.notices
-                    .push(format!("Could not save the trusted folder: {e}"));
+                this.error_toast(format!("Could not save the trusted folder: {e}"), cx);
             }
             this.refresh_policies(cx);
         })
@@ -829,7 +833,7 @@ impl Shell {
                     this.timeline_repo_changed(&root, cx);
                 }
                 // A refresh or a fetch may have merged a session's branch.
-                this.sweep_merged_worktrees(cx);
+                this.sweep_merged_worktrees(window, cx);
             },
         )
         .detach();
@@ -904,7 +908,7 @@ impl Shell {
         shell.sync_git(window, cx);
         // Sessions first: the saved split names them.
         shell.restore_sessions(window, cx);
-        shell.sweep_merged_worktrees(cx);
+        shell.sweep_merged_worktrees(window, cx);
         shell.apply_saved_layout(window, cx);
         cx.observe_window_bounds(window, |this, window, cx| {
             this.placement = Some(placement_of(window, cx));
@@ -1536,9 +1540,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows `text` as an error toast in this window once the current update
+    /// ends, for code that has no `Window` at hand.
+    pub(crate) fn error_toast(&self, text: String, cx: &mut Context<Self>) {
+        let handle = self.window;
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    toast::show(toast::Toast::error(text), window, cx);
+                })
+                .ok();
+        });
+    }
+
     /// The banner under the title bar, if one is due: a settings file that
-    /// does not parse, else something that went wrong at start.
-    fn banner(&self, cx: &App) -> Option<banner::Banner> {
+    /// does not parse, else something that went wrong at start, which ✕
+    /// dismisses.
+    fn banner(&self, cx: &Context<Self>) -> Option<banner::Banner> {
         if let Some(error) = self.settings.errors().first() {
             let place = if error.line == 0 {
                 error.path.display().to_string()
@@ -1557,7 +1575,18 @@ impl Shell {
             ));
         }
         if let Some(text) = self.notices.first() {
-            return Some(banner::Banner::warning("banner-state", text.clone()));
+            let shell = cx.weak_entity();
+            return Some(banner::Banner {
+                dismiss: Some(Rc::new(move |_, cx| {
+                    shell
+                        .update(cx, |this, cx| {
+                            this.notices.remove(0);
+                            cx.notify();
+                        })
+                        .ok();
+                })),
+                ..banner::Banner::warning("banner-state", text.clone())
+            });
         }
         update_model::UpdateModel::global(cx)?.read(cx).banner()
     }
@@ -1882,5 +1911,41 @@ pub(crate) mod tests {
             let (bounds, _) = cx.update(|cx| new_window_bounds(boot, cx));
             assert_eq!(sized(bounds), (theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT));
         }
+    }
+
+    #[gpui_kit::test]
+    fn start_notices_are_dismissed_one_at_a_time(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join("coris-ui-test-shell");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut boot = Boot::for_test(Workspace::single(folder), &std::env::temp_dir());
+        boot.notices = vec!["first".into(), "second".into()];
+        let (window, shell) = open_boot(cx, 1440., 900., boot);
+        let notices = |cx: &mut TestAppContext| cx.update(|cx| shell.read(cx).notices.clone());
+        let shown = |cx: &mut TestAppContext| {
+            git_panel::tests::with(cx, window, |window, _| {
+                window.try_find("banner-state").is_some()
+            })
+        };
+        assert!(shown(cx));
+        git_panel::tests::click(cx, window, "banner-state-dismiss");
+        assert_eq!(notices(cx), ["second"]);
+        assert!(shown(cx));
+        git_panel::tests::click(cx, window, "banner-state-dismiss");
+        assert!(notices(cx).is_empty());
+        assert!(!shown(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_later_failure_shows_in_a_toast_not_the_banner(cx: &mut TestAppContext) {
+        let (window, shell) = open(cx, 1440., 900.);
+        cx.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.error_toast("Keymap not saved: denied".into(), cx)
+            })
+        });
+        cx.run_until_parked();
+        let toasts = git_panel::tests::with(cx, window, |window, cx| toast::texts(window, cx));
+        assert_eq!(toasts, ["Keymap not saved: denied"]);
+        assert!(cx.update(|cx| shell.read(cx).notices.is_empty()));
     }
 }
