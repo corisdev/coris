@@ -113,7 +113,7 @@ The developer updates Coris. Every session is there as before.
 
 ### Functional Requirements
 
-- **FR-001**: The interface's thread MUST NOT write sessions to the disk, wait for such a write or prepare a whole conversation for it, except while Coris closes a window or quits.
+- **FR-001**: The interface's thread MUST NOT write sessions to the disk, wait for such a write or prepare a whole conversation for it, except in the cases of FR-007.
 - **FR-002**: The amount written by a save MUST follow what changed since the last one, not the length of the session.
 - **FR-003**: While a turn runs, its changes MUST be saved no later than 5 seconds after they happen, and no more often than once per second for each session.
 - **FR-004**: Outside a turn, a change MUST be saved within 2 seconds.
