@@ -8537,6 +8537,94 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "composer-show-terminal"));
     }
 
+    /// The Terminal tab follows the selected session: its latest terminal, or
+    /// a new shell in its folder or worktree (`012` US1.1).
+    #[gpui_kit::test]
+    fn the_terminal_tab_follows_the_selected_session(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |_| {});
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let kept = seen.clone();
+        cx.update(|cx| {
+            o.shell.update(cx, |s, _| {
+                let cat = crate::terminal_view::cat_factory();
+                s.terminals.factory = std::rc::Rc::new(move |command, size, palette, notify| {
+                    kept.borrow_mut().push(command.cwd.clone().unwrap());
+                    cat(command, size, palette, notify)
+                });
+            })
+        });
+        let active = |cx: &mut TestAppContext| {
+            cx.update(|cx| o.shell.read(cx).terminals.active.expect("a terminal"))
+        };
+        let first = start(cx, &o, "");
+        wait_idle(cx, &o, &first);
+        let second = start(cx, &o, "");
+        wait_idle(cx, &o, &second);
+        let tree = tempfile::tempdir().unwrap();
+        let agents = agents(cx, &o);
+        cx.update(|cx| {
+            agents.update(cx, |a, _| {
+                a.session_mut(&second).unwrap().info.workdir = SessionWorkdir::Worktree {
+                    project: o.proj(),
+                    worktree: tree.path().to_path_buf(),
+                    branch: "agent/two".into(),
+                    base: "main".into(),
+                };
+            })
+        });
+        let row = |id: &SessionId| format!("session-{}", id.0);
+
+        click(cx, o.window, &row(&first));
+        click(cx, o.window, "center-tab-Terminal");
+        let firsts = active(cx);
+
+        // The other session's terminal is not shown for this one.
+        click(cx, o.window, &row(&second));
+        click(cx, o.window, "center-tab-Terminal");
+        let seconds = active(cx);
+        assert_ne!(firsts, seconds);
+        assert_eq!(*seen.borrow(), [o.proj(), tree.path().to_path_buf()]);
+
+        // Of several, the one shown last; nothing more is started.
+        with(cx, o.window, |w, cx| {
+            o.shell.update(cx, |s, cx| {
+                s.new_terminal(w, cx);
+                s.select_terminal(seconds, w, cx);
+            })
+        });
+        click(cx, o.window, &row(&first));
+        click(cx, o.window, "center-tab-Terminal");
+        assert_eq!(active(cx), firsts);
+        click(cx, o.window, &row(&second));
+        click(cx, o.window, "center-tab-Terminal");
+        assert_eq!(active(cx), seconds);
+        assert_eq!(seen.borrow().len(), 3);
+
+        // Its terminals closed: selecting the tab opens a shell again.
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                for id in s.terminals.tabs.iter().map(|t| t.id).collect::<Vec<_>>() {
+                    if id != firsts {
+                        s.remove_terminal(id, cx);
+                    }
+                }
+            })
+        });
+        click(cx, o.window, "center-tab-Chat");
+        click(cx, o.window, "center-tab-Terminal");
+        assert_ne!(active(cx), firsts);
+        assert_eq!(seen.borrow().last().unwrap(), tree.path());
+
+        // Its worktree gone and no terminal left: no shell elsewhere.
+        let last = active(cx);
+        cx.update(|cx| o.shell.update(cx, |s, cx| s.remove_terminal(last, cx)));
+        tree.close().unwrap();
+        click(cx, o.window, "center-tab-Chat");
+        click(cx, o.window, "center-tab-Terminal");
+        assert_eq!(active(cx), firsts);
+        assert_eq!(seen.borrow().len(), 4);
+    }
+
     #[gpui_kit::test]
     fn after_the_cli_ends_the_terminal_tab_offers_it_again(cx: &mut TestAppContext) {
         let o = open_resumable(cx, Script::new().supports_load(true, vec![]));

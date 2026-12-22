@@ -10,7 +10,8 @@
 
 ### Session 2026-12-22
 
-- Q: Should selecting the Terminal tab of a chat session open its agent's CLI? → A: No (user feedback): selecting the tab shows the terminals as for any session; the CLI opens only from the bar's "Open <agent> CLI" button, or the locked composer's "Show Terminal" (US1 sc. 1, 4a, 5; FR-001, FR-002).
+- Q: Should selecting the Terminal tab of a chat session open its agent's CLI? → A: No (user feedback): selecting the tab shows a plain terminal of the session, never the CLI by itself; the CLI opens only from the bar's "Open <agent> CLI" button, or the locked composer's "Show Terminal" (US1 sc. 1, 4a, 5; FR-001, FR-002).
+- Q: Which terminal does the Terminal tab show when another session's terminal is open? → A: The selected session's own (user feedback): the one shown last, or a new shell in the session's folder or worktree when it has none. The other terminals stay in the bar and keep running (US1 sc. 1, FR-002).
 
 ### Session 2026-12-18
 
@@ -61,7 +62,7 @@ The developer presses "Open <agent> CLI" on the Terminal tab of a chat session a
 
 **Acceptance Scenarios**:
 
-1. **Given** a chat session whose agent has a CLI that can resume its sessions (Claude Code, Codex), **When** the user selects the Terminal tab, **Then** it shows the terminals as for any session and the bar offers "Open <agent> CLI"; **When** the user presses it, **Then** the agent's CLI starts in the session's directory (its worktree when it has one), resumes the same conversation, and shows as the first chip, outlined in `primary` while active.
+1. **Given** a chat session whose agent has a CLI that can resume its sessions (Claude Code, Codex), **When** the user selects the Terminal tab, **Then** it shows the session's terminal that was shown last, or a new shell in the session's directory when it has none, with every other terminal still in the bar, and the bar offers "Open <agent> CLI"; **When** the user presses it, **Then** the agent's CLI starts in the session's directory (its worktree when it has one), resumes the same conversation, and shows as the first chip, outlined in `primary` while active.
 2. **Given** that terminal bar, **When** it renders, **Then** "Same session as Chat, shown as the raw CLI" shows on the right in `muted`.
 3. **Given** the CLI is open on the session, **When** the user returns to Chat, **Then** only one of them works on the conversation at a time: while the CLI runs, the chat shows the conversation as it was and its composer is locked with "Continuing in Terminal" and a button that selects the Terminal tab; the agent's chat connection stays closed until the CLI exits.
 4. **Given** the CLI exits, **When** the user selects Chat, **Then** the chat shows the turns made in the CLI and the next message continues from them.
@@ -167,7 +168,7 @@ The developer opens the agent selector under the message field of a session and 
 |---|---|---|---|
 | Composer agent menu, moving a draft | The draft moves to the new session | Text, skills and attachments move; a mention moves as its "@label" text | The New session draft has no mentions; carrying them would need mentions in the draft first. |
 | Terminal tab while the chat's turn runs | — | "Waiting for the chat's turn to end"; the user then presses "Open <agent> CLI" | The CLI is not started by itself when the turn ends. |
-| Terminal tab of a chat session | Selecting the tab shows the session as its agent's raw CLI | The tab shows the terminals; "Open <agent> CLI" on its bar opens the CLI | User feedback (2026-12-22): selecting Terminal must not switch to the agent's CLI. |
+| Terminal tab of a chat session | Selecting the tab shows the session as its agent's raw CLI | The tab shows the session's own terminal, a plain shell; "Open <agent> CLI" on its bar opens the CLI | User feedback (2026-12-22): selecting Terminal must not switch to the agent's CLI. |
 | Codex resume | `codex resume <id>` | Built in, not yet checked against a real Codex | T030 is still open; if it does not open the ACP session, Codex's `resume` is removed. |
 
 ## Out of scope
