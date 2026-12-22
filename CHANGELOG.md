@@ -5,6 +5,28 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.19] - 2026-12-22
+
+### Features
+
+- **agent:** Suggest the next message in the composer (059) ([`a5b6272`](https://github.com/corisdev/coris/commit/a5b62725fc165c67c6a72c99d7bdf525e2b35e38))
+- **ui:** Collapse and expand all session groups (027) ([`e8e5fb2`](https://github.com/corisdev/coris/commit/e8e5fb2ceff655c5fd196570dbeda16ba553cd32))
+
+### Bug fixes
+
+- **ui:** Widen the graph column to hold every lane (005) ([`0def57c`](https://github.com/corisdev/coris/commit/0def57ce7ca7dc7f64d9d2321175568f9317ad78))
+- **ui:** Show failures in toasts and let the start banner close (014) ([`0c0ddfe`](https://github.com/corisdev/coris/commit/0c0ddfe203ed6276ec598e0a64aa444350a81e7a))
+- **ui:** Open the session cli only on request, not with the tab (012) ([`05a5917`](https://github.com/corisdev/coris/commit/05a5917b8acf352c369088681e54517c48e5aa78))
+
+### Specifications
+
+- **spec:** Suggest the next message in the composer (059) ([`f9114b5`](https://github.com/corisdev/coris/commit/f9114b5b11e07227ccd05fa10b4703dd241632ef))
+- **spec:** Plan the suggested next message (059) ([`f3d69b7`](https://github.com/corisdev/coris/commit/f3d69b7677552189cb12f6320711649d5c6083d8))
+
+### Tests
+
+- **project:** Write tool stubs from a child process (033) ([`6069103`](https://github.com/corisdev/coris/commit/60691030516b611bc2a0119494d4367e66902dd1))
+- **ui:** Wait for the message to go out before idle (027) ([`3529e63`](https://github.com/corisdev/coris/commit/3529e639f24592bffa0f44707763461d4cfe01e7))
 ## [0.1.0-alpha.18] - 2026-12-22
 
 ### Features
