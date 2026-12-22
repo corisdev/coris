@@ -214,7 +214,7 @@ impl Shell {
                 | DiffKey::CommitFile { root, path, .. }
                 | DiffKey::Compare { root, path, .. }
                 | DiffKey::Texts { root, path, .. } => Some(root.join(path)),
-                DiffKey::Group { .. } | DiffKey::Commit { .. } => None,
+                DiffKey::Group { .. } | DiffKey::Commit { .. } | DiffKey::Review { .. } => None,
             },
             _ => None,
         }

@@ -96,6 +96,13 @@ pub enum DiffKey {
         old: Option<String>,
         new: Option<String>,
     },
+    /// Every change a session's agent made, each kept, rejected or not yet
+    /// decided (`030` User Story 3); `root` is its working directory. The
+    /// Shell fills it from the session's review store.
+    Review {
+        root: PathBuf,
+        session: coris_agent::SessionId,
+    },
 }
 
 impl DiffKey {
@@ -106,7 +113,8 @@ impl DiffKey {
             | DiffKey::Commit { root, .. }
             | DiffKey::CommitFile { root, .. }
             | DiffKey::Compare { root, .. }
-            | DiffKey::Texts { root, .. } => root,
+            | DiffKey::Texts { root, .. }
+            | DiffKey::Review { root, .. } => root,
         }
     }
 
@@ -117,6 +125,7 @@ impl DiffKey {
             | DiffKey::CommitFile { .. }
             | DiffKey::Compare { .. }
             | DiffKey::Texts { .. } => DiffSide::Commit,
+            DiffKey::Review { .. } => DiffSide::Proposed,
         }
     }
 
@@ -128,6 +137,7 @@ impl DiffKey {
                 | DiffKey::CommitFile { .. }
                 | DiffKey::Compare { .. }
                 | DiffKey::Texts { .. }
+                | DiffKey::Review { .. }
         )
     }
 }
@@ -262,7 +272,7 @@ impl DiffData {
         }
     }
 
-    fn rows(&self, mode: DiffMode) -> &[DisplayRow] {
+    pub(crate) fn rows(&self, mode: DiffMode) -> &[DisplayRow] {
         match mode {
             DiffMode::Unified => &self.unified,
             DiffMode::Split => &self.split,
@@ -282,7 +292,7 @@ pub struct DiffTab {
     /// The rows' list; rows wrap, so they differ in height.
     list: ListState,
     /// What the list was last sized for: the data, the mode and the wrap.
-    shown: Cell<Option<(usize, DiffMode, bool)>>,
+    shown: Cell<Option<(usize, DiffMode, bool, u64)>>,
     /// Narrower than Split needs, as last painted.
     narrow: bool,
     /// The gaps the user opened.
@@ -294,6 +304,24 @@ pub struct DiffTab {
     /// and hunk (`041`): what Stage Selected Ranges and the line commit act
     /// on.
     pub current: Option<(usize, usize)>,
+    /// A Review tab's changes in the order drawn (`030`).
+    pub review: Vec<ReviewItem>,
+    /// The review store's revision the rows were built from, and the
+    /// session's title for the tab label.
+    pub(crate) review_revision: Option<u64>,
+    pub(crate) review_title: String,
+    /// Takes the keys while the tab has focus (`030` R11).
+    pub(crate) focus: gpui_kit::FocusHandle,
+}
+
+/// One change of a Review tab: which hunk of which file of
+/// [`DiffData::diffs`] draws it, and its decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewItem {
+    pub at: coris_agent::ChangeRef,
+    pub file: usize,
+    pub hunk: usize,
+    pub state: coris_agent::HunkState,
 }
 
 impl DiffTab {
@@ -330,6 +358,7 @@ impl DiffTab {
                 format!("{name} (Base \u{2194} {})", side_name(*side))
             }
             DiffKey::Texts { title, .. } => title.clone(),
+            DiffKey::Review { .. } => format!("Review \u{b7} {}", self.review_title),
         }
     }
 }
@@ -414,6 +443,10 @@ impl Diffs {
                     opened: OpenGaps::new(),
                     collapsed: true,
                     current: None,
+                    review: Vec::new(),
+                    review_revision: None,
+                    review_title: String::new(),
+                    focus: cx.focus_handle(),
                 });
                 id
             }
@@ -557,6 +590,10 @@ impl Diffs {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return;
         };
+        // A Review tab's rows come from the session (`set_review`).
+        if matches!(tab.key, DiffKey::Review { .. }) {
+            return;
+        }
         tab.busy = true;
         tab.generation += 1;
         let generation = tab.generation;
@@ -587,6 +624,102 @@ impl Diffs {
                 .ok();
         })
         .detach();
+    }
+
+    /// A Review tab's changes (`030` R7): one file per turn and path, and
+    /// per change its header, with its lines while undecided. The focused
+    /// change stays focused.
+    pub(crate) fn set_review(
+        &mut self,
+        id: DiffId,
+        diffs: Vec<FileDiff>,
+        items: Vec<ReviewItem>,
+        revision: u64,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        let focused = tab.current.and_then(|c| {
+            tab.review
+                .iter()
+                .find(|i| (i.file, i.hunk) == c)
+                .map(|i| i.at.clone())
+        });
+        let mut rows = Vec::new();
+        for item in &items {
+            rows.push(DisplayRow::HunkHeader {
+                file: item.file,
+                hunk: item.hunk,
+            });
+            if item.state == coris_agent::HunkState::Pending {
+                let count = diffs[item.file].hunks[item.hunk].lines.len();
+                rows.extend((0..count).map(|line| DisplayRow::Unified {
+                    file: item.file,
+                    hunk: item.hunk,
+                    line,
+                }));
+            }
+        }
+        if rows.is_empty() {
+            rows.push(DisplayRow::Empty);
+        }
+        tab.current =
+            focused.and_then(|at| items.iter().find(|i| i.at == at).map(|i| (i.file, i.hunk)));
+        tab.review = items;
+        tab.review_revision = Some(revision);
+        tab.review_title = title;
+        tab.busy = false;
+        tab.error = None;
+        tab.generation += 1;
+        let generation = tab.generation;
+        let to_color = diffs.clone();
+        tab.data = Arc::new(DiffData {
+            gaps: vec![Vec::new(); diffs.len()],
+            diffs,
+            styles: Vec::new(),
+            unified: rows.clone(),
+            split: rows,
+            grouped: false,
+            more: 0,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let styles = cx
+                .background_executor()
+                .spawn(async move { to_color.iter().map(highlight).collect::<Vec<_>>() })
+                .await;
+            this.update(cx, |this, cx| this.apply_styles(id, generation, styles, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Focuses change `(file, hunk)` of a Review tab and scrolls to it.
+    pub(crate) fn focus_change(
+        &mut self,
+        id: DiffId,
+        file: usize,
+        hunk: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        tab.current = Some((file, hunk));
+        if let Some(row) = tab
+            .data
+            .unified
+            .iter()
+            .position(|r| *r == DisplayRow::HunkHeader { file, hunk })
+        {
+            tab.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
     }
 
     /// Takes a finished read; returns the diffs to color when it is current.
@@ -684,6 +817,7 @@ fn read_diffs(
             files.retain(|f| f.path == *path);
             Ok((files, 0))
         }
+        DiffKey::Review { .. } => Ok((Vec::new(), 0)),
         DiffKey::Group { side, .. } => {
             let wanted = match side {
                 DiffSide::Unstaged => Group::Unstaged,
@@ -881,20 +1015,30 @@ pub struct DiffTabInfo {
     pub label: String,
 }
 
+/// A Review tab's changes by file and hunk: their place in the list and
+/// their decision.
+pub(crate) type ReviewRows =
+    std::collections::HashMap<(usize, usize), (usize, coris_agent::HunkState)>;
+
 /// Everything a row needs to draw itself.
-struct RowContext {
-    tab: DiffId,
+pub(crate) struct RowContext {
+    pub(crate) tab: DiffId,
     side: DiffSide,
     grouped: bool,
-    data: Arc<DiffData>,
-    mono: SharedString,
+    pub(crate) data: Arc<DiffData>,
+    pub(crate) mono: SharedString,
     /// Long lines wrap (`editor.word_wrap`).
     wrap: bool,
     /// The current change, marked at its lines' left edge (`041`).
-    current: Option<(usize, usize)>,
+    pub(crate) current: Option<(usize, usize)>,
     /// Hunks can be staged, unstaged or discarded: not while whitespace
     /// changes are left out, as the hunks then are not Git's.
     actions: bool,
+    /// A Review tab's changes, by file and hunk: their place in the list
+    /// and their decision (`030`).
+    pub(crate) review: Option<Rc<ReviewRows>>,
+    /// The owning session's comments, when the diff takes them (`030`).
+    pub(crate) comments: Option<Rc<crate::diff_comments::CommentRows>>,
 }
 
 impl Shell {
@@ -1062,15 +1206,45 @@ impl Shell {
     /// The body of a diff tab.
     pub(crate) fn diff_body(&mut self, id: DiffId, cx: &mut Context<Self>) -> AnyElement {
         let wrap = self.editors.read(cx).word_wrap();
+        let is_review = self
+            .diffs
+            .read(cx)
+            .tab(id)
+            .is_some_and(|t| matches!(t.key, DiffKey::Review { .. }));
+        if is_review {
+            self.refresh_review(id, cx);
+        }
+        let owner = self.diff_owner(id, cx);
+        let comments = owner.as_ref().and_then(|s| self.comment_rows(id, s, cx));
+        let foot = owner.as_ref().and_then(|s| {
+            let session = self.agents.read(cx).session(s)?;
+            let drafts = session.comments.drafts();
+            (drafts.0 > 0).then(|| (s.clone(), drafts, session.info.agent_name.clone()))
+        });
+        let foot =
+            foot.map(|(s, drafts, agent)| crate::diff_comments::foot_bar(&s, drafts, &agent, cx));
         let diffs = self.diffs.read(cx);
         let Some(tab) = diffs.tab(id) else {
             return div().id("diff-view").flex_1().into_any_element();
         };
-        let mode = if tab.narrow {
+        // A Review tab draws its changes one under another (`030`).
+        let mode = if tab.narrow || is_review {
             DiffMode::Unified
         } else {
             diffs.mode
         };
+        let review = is_review.then(|| {
+            Rc::new(
+                tab.review
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, item)| ((item.file, item.hunk), (ix, item.state)))
+                    .collect::<std::collections::HashMap<_, _>>(),
+            )
+        });
+        let review_header =
+            is_review.then(|| crate::review_diff::review_header(id, &tab.review, cx));
+        let focus = tab.focus.clone();
         let (key, data, error, label) = (
             tab.key.clone(),
             tab.data.clone(),
@@ -1081,7 +1255,8 @@ impl Shell {
         let state = tab.list.clone();
         let rows = data.rows(mode).len();
         // New rows, another mode or wrap: measure again, keeping the place.
-        let shown = Some((Arc::as_ptr(&data) as usize, mode, wrap));
+        let signature = comments.as_ref().map_or(0, |c| c.signature);
+        let shown = Some((Arc::as_ptr(&data) as usize, mode, wrap, signature));
         if tab.shown.replace(shown) != shown {
             if state.item_count() == rows {
                 state.remeasure();
@@ -1101,7 +1276,7 @@ impl Shell {
             DiffKey::CommitFile { path, .. }
             | DiffKey::Compare { path, .. }
             | DiffKey::Texts { path, .. } => path_id(path),
-            DiffKey::Group { .. } | DiffKey::Commit { .. } => label,
+            DiffKey::Group { .. } | DiffKey::Commit { .. } | DiffKey::Review { .. } => label,
         };
         let compared = match &key {
             DiffKey::Commit { id, .. } | DiffKey::CommitFile { id, .. } => {
@@ -1109,6 +1284,7 @@ impl Shell {
             }
             DiffKey::Compare { side, .. } => format!("Base compared with {}", side_name(*side)),
             DiffKey::Texts { title, .. } => title.clone(),
+            DiffKey::Review { .. } => String::new(),
             _ => match side {
                 DiffSide::Unstaged => "Index compared with working tree".to_owned(),
                 _ => "HEAD compared with index".to_owned(),
@@ -1152,6 +1328,8 @@ impl Shell {
             wrap,
             current: tab_current,
             actions: !ignore_whitespace,
+            review,
+            comments,
         });
         let list = list(
             state,
@@ -1172,7 +1350,42 @@ impl Shell {
             .flex()
             .flex_col()
             .child(measure_width(id, &self.diffs))
-            .child(header)
+            .map(|this| match review_header {
+                Some(review) => this
+                    .track_focus(&focus)
+                    .key_context(crate::review_diff::CONTEXT)
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            let focus = this.diffs.read(cx).tab(id).map(|t| t.focus.clone());
+                            if let Some(focus) = focus {
+                                window.focus(&focus, cx);
+                            }
+                        }),
+                    )
+                    .on_action(cx.listener(
+                        move |this, _: &crate::agent_sessions::KeepAgentHunk, window, cx| {
+                            this.review_key(id, Some(true), window, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        move |this, _: &crate::agent_sessions::RejectAgentHunk, window, cx| {
+                            this.review_key(id, Some(false), window, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        move |this, _: &crate::agent_sessions::NextAgentChange, _, cx| {
+                            this.review_move(id, true, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        move |this, _: &crate::agent_sessions::PreviousAgentChange, _, cx| {
+                            this.review_move(id, false, cx)
+                        },
+                    ))
+                    .child(review),
+                None => this.child(header),
+            })
             .when(mode == DiffMode::Split, |this| {
                 this.child(split_headers(side, added, removed))
             })
@@ -1196,6 +1409,7 @@ impl Shell {
                     .py(size(theme::SPACE_6))
                     .child(list),
             )
+            .children(foot)
             .children(self.diff_menu(id, cx))
             .test_support()
             .into_any_element()
@@ -1272,7 +1486,7 @@ fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoEleme
 
 /// A line of the list, as wide as the view: Split's two halves share it
 /// equally and tints reach the edge.
-fn row_base(mono: &SharedString) -> Div {
+pub(crate) fn row_base(mono: &SharedString) -> Div {
     div()
         .w_full()
         .h(size(theme::LINE_HEIGHT_CODE))
@@ -1344,14 +1558,12 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
                 DiffMode::Split => split_line(c, file, Some(l), Some(l), at, rows.len()),
             }
         }
-        DisplayRow::Unified { file, hunk, line } => change_row(
-            c,
-            file,
-            hunk,
-            at,
-            unified_line(c, file, &c.data.diffs[file].hunks[hunk].lines[line], at),
-            cx,
-        ),
+        DisplayRow::Unified { file, hunk, line } => {
+            let l = &c.data.diffs[file].hunks[hunk].lines[line];
+            let gutter = crate::diff_comments::gutter(c, file, at, l, cx);
+            let row = change_row(c, file, hunk, at, unified_line(c, file, l, at), gutter, cx);
+            crate::diff_comments::under(c, file, &[l], row, cx)
+        }
         DisplayRow::Split {
             file,
             hunk,
@@ -1367,7 +1579,13 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
                 at,
                 rows.len(),
             );
-            change_row(c, file, hunk, at, line, cx)
+            let row = change_row(c, file, hunk, at, line, None, cx);
+            let shown: Vec<_> = [left, right]
+                .into_iter()
+                .flatten()
+                .map(|i| &lines[i])
+                .collect();
+            crate::diff_comments::under(c, file, &shown, row, cx)
         }
     }
 }
@@ -1380,13 +1598,16 @@ fn change_row(
     hunk: usize,
     at: usize,
     line: AnyElement,
+    gutter: Option<AnyElement>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let tab = c.tab;
     div()
         .id(element_id(format!("diff-row-{at}")))
+        .group("diff-line")
         .relative()
         .child(line)
+        .children(gutter)
         .when(c.current == Some((file, hunk)), |row| {
             row.child(
                 div()
@@ -1620,6 +1841,13 @@ fn hunk_header(
     hunk: usize,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    if let Some((ix, state)) = c
+        .review
+        .as_ref()
+        .and_then(|r| r.get(&(file, hunk)).copied())
+    {
+        return crate::review_diff::change_header(c, file, hunk, ix, state, cx);
+    }
     let header = c.data.diffs[file].hunks[hunk].header.clone();
     let suffix = if c.grouped {
         format!("{file}-{hunk}")

@@ -744,6 +744,7 @@ mod tests {
             info,
             entries,
             review: Default::default(),
+            comments: Default::default(),
         }
     }
 
@@ -938,6 +939,7 @@ mod tests {
             title: "Read".into(),
             status: ToolStatus::Completed,
             locations: vec!["src/a.rs".into()],
+            line: None,
             command: None,
             output: vec!["SECRET OUTPUT".into()],
             diffs: vec![],
@@ -1106,6 +1108,7 @@ mod tests {
             title: "Edit refund.rs".into(),
             status: ToolStatus::Completed,
             locations: vec!["src/refund.rs".into()],
+            line: None,
             command: None,
             output: vec![],
             diffs: vec![],

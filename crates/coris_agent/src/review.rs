@@ -80,6 +80,23 @@ pub struct PendingHunk {
     pub rows: Range<usize>,
 }
 
+/// Names one change of a session: a hunk of one file in one turn.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChangeRef {
+    pub turn: u32,
+    pub path: PathBuf,
+    pub hunk: usize,
+}
+
+/// One change as the Review diff lists it (`030`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewChange {
+    pub at: ChangeRef,
+    pub hunk: Hunk,
+    pub state: HunkState,
+    pub source: ChangeSource,
+}
+
 /// The file changed since the agent's write, so the hunk no longer applies
 /// (US3a.6).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -137,11 +154,33 @@ impl ReviewStore {
             hunks: Vec::new(),
             source,
         });
-        change.after = after.map(str::to_owned);
-        let count = diff_texts(path, change.before.as_deref(), change.after.as_deref())
+        // A second write in the turn keeps the decision of a kept hunk whose
+        // lines are the same as before (`030` R18). A hunk in the new diff
+        // is on disk, so it cannot stay rejected.
+        let old = diff_texts(path, change.before.as_deref(), change.after.as_deref());
+        let mut kept: Vec<Vec<(LineKind, &str)>> = old
             .hunks
-            .len();
-        change.hunks = vec![HunkState::Pending; count];
+            .iter()
+            .zip(&change.hunks)
+            .filter(|(_, s)| **s == HunkState::Kept)
+            .map(|(h, _)| changed_lines(h))
+            .collect();
+        change.after = after.map(str::to_owned);
+        let new = diff_texts(path, change.before.as_deref(), change.after.as_deref());
+        change.hunks = new
+            .hunks
+            .iter()
+            .map(|h| {
+                let lines = changed_lines(h);
+                match kept.iter().position(|k| *k == lines) {
+                    Some(i) => {
+                        kept.remove(i);
+                        HunkState::Kept
+                    }
+                    None => HunkState::Pending,
+                }
+            })
+            .collect();
         if change.hunks.is_empty() {
             files.remove(path);
         }
@@ -220,6 +259,124 @@ impl ReviewStore {
             change.hunks[i] = HunkState::Rejected;
         }
         Ok(result)
+    }
+
+    /// Undoes the decision on one hunk (`030` FR-010). A kept hunk becomes
+    /// pending and nothing is written (`Ok(None)`). A rejected hunk is put
+    /// back against `current` (`None`: the file is absent) and becomes
+    /// pending; the result is the text to write, `None` meaning delete the
+    /// file. `NoLongerApplies` leaves the states as they were.
+    #[allow(clippy::type_complexity)]
+    pub fn undo(
+        &mut self,
+        turn: u32,
+        path: &Path,
+        hunk: usize,
+        current: Option<&str>,
+    ) -> Result<Option<Option<String>>, NoLongerApplies> {
+        self.revision.0 += 1;
+        let no = || NoLongerApplies {
+            path: path.to_path_buf(),
+        };
+        let change = self.change_mut(turn, path).ok_or_else(no)?;
+        match change.hunks.get(hunk) {
+            Some(HunkState::Kept) => {
+                change.hunks[hunk] = HunkState::Pending;
+                return Ok(None);
+            }
+            Some(HunkState::Rejected) => {}
+            _ => return Ok(None),
+        }
+        let result = match (current, &change.before, &change.after) {
+            // The agent created the file and Reject deleted it.
+            (None, None, after) => after.clone(),
+            (None, Some(_), _) | (Some(_), None, _) => return Err(no()),
+            // The agent deleted the file and Reject brought it back.
+            (Some(now), Some(before), None) if now == before => None,
+            (Some(now), _, _) => {
+                let diff = diff_texts(path, change.before.as_deref(), change.after.as_deref());
+                let h = diff.hunks.get(hunk).ok_or_else(no)?;
+                Some(apply_hunk(now, &diff, h).ok_or_else(no)?)
+            }
+        };
+        if current.is_none() || result.is_none() {
+            // The whole file came back or went: every rejected hunk with it.
+            for state in &mut change.hunks {
+                if *state == HunkState::Rejected {
+                    *state = HunkState::Pending;
+                }
+            }
+        } else {
+            change.hunks[hunk] = HunkState::Pending;
+        }
+        Ok(Some(result))
+    }
+
+    /// Every hunk of the session with its decision, by path, then the
+    /// line in the agent's text, then turn: what the Review diff lists.
+    pub fn changes(&self) -> Vec<ReviewChange> {
+        let mut out: Vec<ReviewChange> = Vec::new();
+        for t in &self.turns {
+            for (path, change) in &t.files {
+                let diff = diff_texts(path, change.before.as_deref(), change.after.as_deref());
+                for (i, (hunk, state)) in diff.hunks.into_iter().zip(&change.hunks).enumerate() {
+                    out.push(ReviewChange {
+                        at: ChangeRef {
+                            turn: t.turn,
+                            path: path.clone(),
+                            hunk: i,
+                        },
+                        hunk,
+                        state: *state,
+                        source: change.source,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            (&a.at.path, a.hunk.new_start, a.at.turn).cmp(&(
+                &b.at.path,
+                b.hunk.new_start,
+                b.at.turn,
+            ))
+        });
+        out
+    }
+
+    /// The files and lines of the changes not yet decided (`030` FR-013).
+    pub fn undecided(&self) -> ChangeTally {
+        let mut tally = ChangeTally::default();
+        for change in self.changes() {
+            if change.state != HunkState::Pending {
+                continue;
+            }
+            for line in &change.hunk.lines {
+                match line.kind {
+                    LineKind::Added => tally.added += 1,
+                    LineKind::Removed => tally.removed += 1,
+                    LineKind::Context => {}
+                }
+            }
+            tally.files.insert(change.at.path);
+        }
+        tally
+    }
+
+    /// The undecided change after (or before) `from` in [`Self::changes`]
+    /// order; from the start (or end) when `from` is `None`.
+    pub fn next_undecided(&self, from: Option<&ChangeRef>, forward: bool) -> Option<ChangeRef> {
+        let mut changes = self.changes();
+        if !forward {
+            changes.reverse();
+        }
+        let start = from
+            .and_then(|f| changes.iter().position(|c| &c.at == f))
+            .map_or(0, |i| i + 1);
+        changes
+            .into_iter()
+            .skip(start)
+            .find(|c| c.state == HunkState::Pending)
+            .map(|c| c.at)
     }
 
     /// Rejects every pending hunk of a turn. `current` gives each file's
@@ -431,10 +588,33 @@ impl ReviewStore {
     }
 }
 
+/// The added and removed lines of a hunk, which name it across rewrites.
+fn changed_lines(hunk: &Hunk) -> Vec<(LineKind, &str)> {
+    hunk.lines
+        .iter()
+        .filter(|l| l.kind != LineKind::Context)
+        .map(|l| (l.kind, l.text.as_str()))
+        .collect()
+}
+
 /// `current` with `hunk` (of before → after) reversed: the hunk's new-side
 /// lines, found in `current` nearest to where the agent wrote them, replaced
 /// by its old-side lines. `None` when they are not there any more.
 fn reverse_hunk(current: &str, diff: &FileDiff, hunk: &Hunk) -> Option<String> {
+    let (old_lines, new_lines) = sides(diff, hunk);
+    swap(current, &new_lines, &old_lines, hunk.new_start)
+}
+
+/// `current` with a reversed `hunk` put back: its old-side lines, found
+/// nearest to where the agent wrote, replaced by its new-side lines (`030`
+/// Undo). `None` when they are not there any more.
+fn apply_hunk(current: &str, diff: &FileDiff, hunk: &Hunk) -> Option<String> {
+    let (old_lines, new_lines) = sides(diff, hunk);
+    swap(current, &old_lines, &new_lines, hunk.new_start)
+}
+
+/// A hunk's old-side and new-side lines, with their line endings.
+fn sides<'a>(diff: &'a FileDiff, hunk: &Hunk) -> (Vec<&'a str>, Vec<&'a str>) {
     let after = diff.new_text.as_deref().unwrap_or_default();
     let before = diff.old_text.as_deref().unwrap_or_default();
     let new_lines: Vec<&str> = hunk
@@ -449,17 +629,23 @@ fn reverse_hunk(current: &str, diff: &FileDiff, hunk: &Hunk) -> Option<String> {
         .filter(|l| l.kind != coris_git::LineKind::Added)
         .filter_map(|l| l.old_range.clone().map(|r| line_with_end(before, r)))
         .collect();
+    (old_lines, new_lines)
+}
+
+/// `current` with the lines `find`, nearest to the 1-based line `near`,
+/// replaced by `put`. `None` when `find` is not there.
+fn swap(current: &str, find: &[&str], put: &[&str], near: u32) -> Option<String> {
     let lines: Vec<&str> = current.split_inclusive('\n').collect();
     // Where the agent's text starts, 0-based.
-    let expected = (hunk.new_start as usize).saturating_sub(1);
-    let at = if new_lines.is_empty() {
+    let expected = (near as usize).saturating_sub(1);
+    let at = if find.is_empty() {
         (expected <= lines.len()).then_some(expected)?
     } else {
         let fits = |start: usize| {
-            start + new_lines.len() <= lines.len()
-                && lines[start..start + new_lines.len()]
+            start + find.len() <= lines.len()
+                && lines[start..start + find.len()]
                     .iter()
-                    .zip(&new_lines)
+                    .zip(find)
                     .all(|(a, b)| {
                         a.trim_end_matches(['\n', '\r']) == b.trim_end_matches(['\n', '\r'])
                     })
@@ -472,10 +658,10 @@ fn reverse_hunk(current: &str, diff: &FileDiff, hunk: &Hunk) -> Option<String> {
     for l in &lines[..at] {
         out.push_str(l);
     }
-    for l in &old_lines {
+    for l in put {
         out.push_str(l);
     }
-    for l in &lines[at + new_lines.len()..] {
+    for l in &lines[at + find.len()..] {
         out.push_str(l);
     }
     Some(out)
@@ -880,5 +1066,172 @@ mod tests {
                 (PathBuf::from("/w/b"), Ok(None)),
             ]
         );
+    }
+
+    fn f() -> &'static Path {
+        Path::new("/w/f")
+    }
+
+    fn at(turn: u32, path: &str, hunk: usize) -> ChangeRef {
+        ChangeRef {
+            turn,
+            path: path.into(),
+            hunk,
+        }
+    }
+
+    /// `030` SC-004: Reject then Undo leaves every byte as before.
+    #[test]
+    fn undo_of_a_reject_restores_the_agents_text_byte_for_byte() {
+        // Modified, one hunk of three.
+        let after = three_hunks();
+        let mut s = store(Some(&before()), Some(&after));
+        let rejected = s.reject(1, f(), Some(1), Some(&after)).unwrap().unwrap();
+        assert!(!rejected.contains("fourteen"));
+        let back = s.undo(1, f(), 1, Some(&rejected)).unwrap();
+        assert_eq!(back, Some(Some(after.clone())));
+        assert_eq!(s.files(1)[0].states, [HunkState::Pending; 3]);
+
+        // Created: Reject deletes, Undo creates it again.
+        let mut s = store(None, Some("new\nfile\n"));
+        assert_eq!(s.reject(1, f(), None, Some("new\nfile\n")), Ok(None));
+        assert_eq!(
+            s.undo(1, f(), 0, None),
+            Ok(Some(Some("new\nfile\n".into())))
+        );
+        assert_eq!(s.files(1)[0].states, [HunkState::Pending]);
+
+        // Deleted: Reject restores, Undo deletes again.
+        let mut s = store(Some("old\n"), None);
+        assert_eq!(s.reject(1, f(), None, None), Ok(Some("old\n".into())));
+        assert_eq!(s.undo(1, f(), 0, Some("old\n")), Ok(Some(None)));
+        assert_eq!(s.files(1)[0].states, [HunkState::Pending]);
+
+        // Line endings are kept.
+        let mut s = store(Some("a\r\nb\r\n"), Some("a\r\nB\r\n"));
+        let rejected = s
+            .reject(1, f(), Some(0), Some("a\r\nB\r\n"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rejected, "a\r\nb\r\n");
+        assert_eq!(
+            s.undo(1, f(), 0, Some(&rejected)),
+            Ok(Some(Some("a\r\nB\r\n".into())))
+        );
+    }
+
+    /// `030` US3.5 and US3.6.
+    #[test]
+    fn undo_of_a_keep_writes_nothing_and_edited_lines_no_longer_apply() {
+        let after = three_hunks();
+        let mut s = store(Some(&before()), Some(&after));
+        s.keep(1, f(), Some(0));
+        assert_eq!(s.undo(1, f(), 0, Some(&after)), Ok(None));
+        assert_eq!(s.files(1)[0].states[0], HunkState::Pending);
+
+        let rejected = s.reject(1, f(), Some(2), Some(&after)).unwrap().unwrap();
+        let edited = rejected.replace("\n26\n", "\nmine\n");
+        assert!(s.undo(1, f(), 2, Some(&edited)).is_err());
+        assert_eq!(s.files(1)[0].states[2], HunkState::Rejected);
+        // A created file the user made again is left alone.
+        let mut s = store(None, Some("new\n"));
+        s.reject(1, f(), None, Some("new\n")).unwrap();
+        assert!(s.undo(1, f(), 0, Some("mine\n")).is_err());
+    }
+
+    /// `030` R18: a second write keeps a kept hunk whose lines are the same.
+    #[test]
+    fn a_second_write_keeps_the_decisions_of_unchanged_hunks() {
+        let first = three_hunks();
+        let mut s = store(Some(&before()), Some(&first));
+        s.keep(1, f(), Some(0));
+        s.keep(1, f(), Some(1));
+        let rejected = s.reject(1, f(), Some(2), Some(&first)).unwrap().unwrap();
+        // The agent writes again over the file: hunk 1 changed, the
+        // rejected hunk is gone, hunk 0 is the same.
+        let second = rejected.replacen("\nfourteen\n", "\nFOURTEEN\n", 1);
+        s.record(1, f(), Some(&first), Some(&second), ChangeSource::FsWrite);
+        assert_eq!(s.files(1)[0].states, [HunkState::Kept, HunkState::Pending]);
+        // A hunk that is back on disk is pending, never rejected.
+        let mut s = store(Some(&before()), Some(&first));
+        s.reject(1, f(), Some(0), Some(&first)).unwrap();
+        s.record(1, f(), Some(&first), Some(&first), ChangeSource::FsWrite);
+        assert_eq!(s.files(1)[0].states, [HunkState::Pending; 3]);
+    }
+
+    /// `030` R7: every change of the session, by path, line, then turn.
+    #[test]
+    fn changes_list_the_session_by_path_line_and_turn() {
+        let mut s = ReviewStore::default();
+        s.record(
+            1,
+            Path::new("/w/b"),
+            Some("x\n"),
+            Some("X\n"),
+            ChangeSource::FsWrite,
+        );
+        s.record(
+            1,
+            f(),
+            Some(&before()),
+            Some(&three_hunks()),
+            ChangeSource::FsWrite,
+        );
+        let mut later = three_hunks();
+        later = later.replacen("\n8\n", "\neight\n", 1);
+        s.record(
+            2,
+            f(),
+            Some(&three_hunks()),
+            Some(&later),
+            ChangeSource::Snapshot,
+        );
+        s.keep(1, f(), Some(2));
+        let got: Vec<_> = s
+            .changes()
+            .into_iter()
+            .map(|c| (c.at, c.state, c.hunk.new_start))
+            .collect();
+        let starts: Vec<_> = got.iter().map(|(a, _, n)| (a.clone(), *n)).collect();
+        assert_eq!(starts.len(), 5);
+        assert_eq!(starts[0].0, at(1, "/w/b", 0));
+        assert_eq!(
+            starts[1..]
+                .iter()
+                .map(|(a, _)| (a.turn, a.hunk))
+                .collect::<Vec<_>>(),
+            [(1, 0), (2, 0), (1, 1), (1, 2)]
+        );
+        assert_eq!(got[4].1, HunkState::Kept);
+    }
+
+    /// `030` FR-013 and R11: counts and moves skip decided changes.
+    #[test]
+    fn undecided_counts_and_moves_skip_decided_changes() {
+        let after = three_hunks();
+        let mut s = store(Some(&before()), Some(&after));
+        assert_eq!(
+            (
+                s.undecided().files.len(),
+                s.undecided().added,
+                s.undecided().removed
+            ),
+            (1, 3, 3)
+        );
+        s.keep(1, f(), Some(1));
+        assert_eq!((s.undecided().added, s.undecided().removed), (2, 2));
+        let next = |s: &ReviewStore, from: Option<usize>, forward| {
+            s.next_undecided(from.map(|h| at(1, "/w/f", h)).as_ref(), forward)
+                .map(|c| c.hunk)
+        };
+        assert_eq!(next(&s, None, true), Some(0));
+        assert_eq!(next(&s, Some(0), true), Some(2));
+        assert_eq!(next(&s, Some(2), true), None);
+        assert_eq!(next(&s, None, false), Some(2));
+        assert_eq!(next(&s, Some(2), false), Some(0));
+        assert_eq!(next(&s, Some(0), false), None);
+        s.keep(1, f(), None);
+        assert!(s.undecided().files.is_empty());
+        assert_eq!(next(&s, None, true), None);
     }
 }

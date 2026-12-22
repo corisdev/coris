@@ -362,6 +362,10 @@ pub struct ToolCall {
     pub title: String,
     pub status: ToolStatus,
     pub locations: Vec<PathBuf>,
+    /// The 1-based line of the first location, when the agent gave one
+    /// (`030` following).
+    #[serde(default)]
+    pub line: Option<u32>,
     pub command: Option<String>,
     /// Text contents, one string per block.
     pub output: Vec<String>,
@@ -542,6 +546,9 @@ pub struct ToolCallFields {
     pub title: Option<String>,
     pub status: Option<ToolStatus>,
     pub locations: Option<Vec<PathBuf>>,
+    /// The line of the first location; set together with `locations`.
+    #[serde(default)]
+    pub line: Option<u32>,
     pub command: Option<String>,
     pub output: Option<Vec<String>>,
     pub diffs: Option<Vec<ProposedDiff>>,
@@ -1505,6 +1512,7 @@ impl Conversation {
                     title: String::new(),
                     status: ToolStatus::Pending,
                     locations: Vec::new(),
+                    line: None,
                     command: None,
                     output: Vec::new(),
                     diffs: Vec::new(),
@@ -1544,6 +1552,7 @@ impl Conversation {
         }
         if let Some(locations) = fields.locations {
             call.locations = locations;
+            call.line = fields.line;
         }
         if fields.command.is_some() {
             call.command = fields.command;
@@ -1812,6 +1821,7 @@ mod group_tests {
             title: String::new(),
             status,
             locations: Vec::new(),
+            line: None,
             command: None,
             output: Vec::new(),
             diffs: Vec::new(),
@@ -2275,12 +2285,41 @@ mod tests {
             title: Some("Read a.rs".into()),
             status: Some(ToolStatus::Running),
             locations: Some(vec!["/w/a.rs".into()]),
+            line: None,
             command: None,
             output: Some(vec![]),
             diffs: Some(vec![]),
             subagent: None,
             parent: None,
         }
+    }
+
+    /// The line comes and goes with the locations (`030` R1).
+    #[test]
+    fn a_tool_calls_line_follows_its_locations() {
+        let mut c = Conversation::default();
+        c.apply_at(Update::ToolCall(tool("t")), 0);
+        let line = |c: &Conversation| match &c.entries()[0] {
+            Entry::Tool(t) => t.line,
+            _ => panic!("a tool call"),
+        };
+        assert_eq!(line(&c), None);
+        let mut update = ToolCallFields {
+            id: "t".into(),
+            locations: Some(vec!["/w/a.rs".into()]),
+            line: Some(42),
+            ..ToolCallFields::default()
+        };
+        c.apply_at(Update::ToolCallUpdate(update.clone()), 1);
+        assert_eq!(line(&c), Some(42));
+        update.locations = None;
+        update.line = None;
+        c.apply_at(Update::ToolCallUpdate(update), 2);
+        assert_eq!(
+            line(&c),
+            Some(42),
+            "an update without locations keeps the line"
+        );
     }
 
     #[test]

@@ -79,6 +79,9 @@ pub enum Step {
         title: String,
         status: ToolStatus,
         locations: Vec<PathBuf>,
+        /// The line of the first location (`030`).
+        #[serde(default)]
+        line: Option<u32>,
         command: Option<String>,
         output: Vec<String>,
         /// `(path, old text, new text)`.
@@ -230,6 +233,7 @@ impl Step {
             title: title.into(),
             status,
             locations: Vec::new(),
+            line: None,
             command: None,
             output: Vec::new(),
             diff: None,
@@ -258,6 +262,14 @@ impl Step {
     pub fn locations(mut self, paths: Vec<PathBuf>) -> Step {
         if let Step::Tool { locations, .. } = &mut self {
             *locations = paths;
+        }
+        self
+    }
+
+    /// The 1-based line of a tool step's first location.
+    pub fn line(mut self, n: u32) -> Step {
+        if let Step::Tool { line, .. } = &mut self {
+            *line = Some(n);
         }
         self
     }
@@ -1971,6 +1983,7 @@ impl Fake {
                 title,
                 status,
                 locations,
+                line,
                 command,
                 output,
                 diff,
@@ -1990,7 +2003,15 @@ impl Fake {
                     .kind(acp_kind(*kind))
                     .status(acp_status(*status))
                     .content(content)
-                    .locations(locations.iter().map(ToolCallLocation::new).collect());
+                    .locations(
+                        locations
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                ToolCallLocation::new(p).line(if i == 0 { *line } else { None })
+                            })
+                            .collect(),
+                    );
                 if let Some(command) = command {
                     call = call.raw_input(serde_json::json!({ "command": command }));
                 }

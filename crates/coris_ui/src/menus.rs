@@ -423,6 +423,14 @@ impl Shell {
         if right_shown {
             checks.push("shell::ToggleRightSidebar");
         }
+        if self
+            .agents
+            .read(cx)
+            .selected()
+            .is_some_and(|s| s.info.follow)
+        {
+            checks.push("menu::FollowAgent");
+        }
         MenuState {
             checks,
             recent: recent_entries(&self.state, self.workspace.key().as_ref()),
@@ -471,6 +479,9 @@ impl Shell {
         let selected = agents.selected();
         let turn = selected.is_some_and(|s| s.info.state.is_live_turn());
         let can_mark_done = selected.is_some_and(|s| !s.info.done);
+        // Session › Review Changes: once the session changed a file (`030`).
+        let can_review = selected.is_some_and(|s| !s.review.turns().is_empty());
+        let selected_chat = selected.is_some();
         let side_chat = agents
             .selected_id()
             .is_some_and(|id| agents.offers_side_chat(id));
@@ -665,6 +676,20 @@ impl Shell {
                     }
                 }),
             )
+        })
+        .when(selected_chat, |el| {
+            el.on_action(cx.listener(|this, _: &FollowAgent, _, cx| {
+                if let Some(id) = this.agents.read(cx).selected_id().cloned() {
+                    this.toggle_follow(&id, cx);
+                }
+            }))
+        })
+        .when(can_review, |el| {
+            el.on_action(cx.listener(|this, _: &ReviewChanges, window, cx| {
+                if let Some(id) = this.agents.read(cx).selected_id().cloned() {
+                    this.open_review(&id, window, cx);
+                }
+            }))
         })
         .when(side_chat, |el| {
             el.on_action(cx.listener(|this, _: &OpenSideChat, window, cx| {

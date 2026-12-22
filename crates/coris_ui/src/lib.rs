@@ -23,11 +23,13 @@ mod compare_view;
 mod composer;
 mod context_panel;
 mod dialog;
+mod diff_comments;
 mod diff_toolbar;
 mod diff_view;
 mod editing;
 mod editor;
 mod files;
+mod follow_view;
 mod general_view;
 mod git_panel;
 mod git_settings_view;
@@ -55,6 +57,7 @@ mod problems;
 mod pull_request;
 mod question_card;
 mod rebase_view;
+mod review_diff;
 mod right_sidebar;
 mod sample;
 #[cfg(test)]
@@ -492,6 +495,14 @@ pub struct Shell {
     pub(crate) blame: blame_view::BlameState,
     /// The file tab whose right-click menu is open, and where.
     tab_menu: Option<(CenterTab, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// The line comment being written, and the drag over line numbers
+    /// (`030` US2).
+    comment_field: Option<diff_comments::CommentField>,
+    comment_drag: Option<diff_comments::CommentDrag>,
+    /// The session following moves the editor for, and its tab (`030`).
+    follow_doc: Option<(coris_agent::SessionId, editor::DocId)>,
+    /// A follow step is waiting on its timer.
+    follow_timer: bool,
     /// The zoom menu of an image tab's status bar is open (`050` US2).
     zoom_menu: bool,
     /// Session groups folded in the sidebar, by `sessions::group_key`.
@@ -752,6 +763,10 @@ impl Shell {
             done_open: false,
             draft: None,
             tab_menu: None,
+            comment_field: None,
+            comment_drag: None,
+            follow_doc: None,
+            follow_timer: false,
             zoom_menu: false,
             blame: blame_view::BlameState::default(),
             history: None,
@@ -1486,6 +1501,7 @@ impl Shell {
                 label,
                 modified: editors.is_modified(doc.id),
                 pinned: doc.pinned,
+                preview: doc.preview_tab,
                 change: self.git.read(cx).change_of(&doc.path),
             })
             .collect()
@@ -1527,6 +1543,7 @@ impl Shell {
             read_only: doc.read_only,
             symbols: self.symbol_chain(id, cx),
             agent_legend: editors.has_agent_lines(id),
+            follow: self.follow_bar_of(id, cx),
         })
     }
 

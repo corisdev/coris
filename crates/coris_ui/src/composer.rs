@@ -41,6 +41,7 @@ gpui_kit::actions!(
     [
         NextMode,
         SteerSend,
+        SendAndFollow,
         CommandUp,
         CommandDown,
         PickCommand,
@@ -59,6 +60,8 @@ pub fn init(cx: &mut gpui_kit::App) {
     cx.bind_keys([
         KeyBinding::new("shift-tab", NextMode, Some("Composer > Input")),
         KeyBinding::new("alt-enter", SteerSend, Some("Composer > Input")),
+        // Turns following on, then sends (`030` R6).
+        KeyBinding::new("ctrl-enter", SendAndFollow, Some("Composer > Input")),
         KeyBinding::new("up", CommandUp, MENU),
         KeyBinding::new("down", CommandDown, MENU),
         KeyBinding::new("enter", PickCommand, MENU),

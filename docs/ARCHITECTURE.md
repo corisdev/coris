@@ -35,7 +35,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`). | no |
 
 ## Dependencies
 
@@ -478,6 +478,30 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   bar: `ReviewStore::agent_lines` carries each turn's added rows through the
   later turns and the current text (`coris_git::diff_texts`), off the UI
   thread, and the bar's ranges follow edits until the next recompute.
+- **Review diff (`030`).** `DiffKey::Review { root, session }` is a diff
+  tab built from `ReviewStore::changes()`: every change of the session, by
+  file then line, each with Keep and Reject, or its decision and Undo
+  (`ReviewStore::undo`). Changes stay undecided across turns; only Clear
+  Conversation keeps them all. A second write in the same turn keeps the
+  Kept decision of a hunk whose lines did not change. The chat's bar under
+  the last turn counts the undecided changes and opens the tab.
+- **Line comments (`030`).** A diff takes comments when it has an owner: a
+  Review tab's session, or for a Source Control diff the one chat session
+  whose working directory is the repository (`coris_agent::owner_of`; none
+  when two sessions share it). `coris_agent::Comments` keeps them per
+  session, saved with it; "Send to <agent>" sends every draft as one
+  ordinary message (each block: path and place, the quoted lines in a
+  fence, the comment), queued during a turn. Sent comments stay greyed
+  while their lines still read as quoted.
+- **Following (`030`).** With following on (`SessionInfo::follow`, saved),
+  each tool call's ACP location (`ToolCall::line`, else the first changed
+  line) inside the working directory becomes the session's latest place
+  (`coris_agent::Follow`). At most every 250 ms the editor shows it in a
+  preview tab of the group right of the chat (split once if needed), with
+  the line marked and the focus left where it was. Only the selected
+  session moves the editor; the user's own scroll, click or key in that
+  editor pauses it, and the bar resumes or stops it. Following never
+  changes what is sent to the agent.
 - **Worktrees.** `coris_git` creates and removes worktrees through the `git`
   CLI after the folder's trust check; `coris_agent` only names the branch
   and the directory.

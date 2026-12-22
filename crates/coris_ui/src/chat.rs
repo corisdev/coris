@@ -3,9 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use coris_agent::{
-    Entry, FileReview, HunkState, Notice, PermissionKind, PermissionOptionKind, PermissionRequest,
-    PermissionState, PlanStatus, SendState, SessionId, SessionState, ToolCall, ToolGroup,
-    ToolStatus,
+    Entry, Notice, PermissionKind, PermissionOptionKind, PermissionRequest, PermissionState,
+    PlanStatus, SendState, SessionId, SessionState, ToolCall, ToolGroup, ToolStatus,
 };
 use coris_git::LineKind;
 use gpui_kit::component::input::{self, TextareaState};
@@ -404,6 +403,7 @@ fn file_tab(
                 .items_center()
                 .gap(size(theme::SPACE_8))
                 .cursor_pointer()
+                .when(tab.preview, |this| this.italic())
                 .map(|this| {
                     if tab.pinned {
                         // The label is "<name>" or "<parent>/<name>".
@@ -639,9 +639,9 @@ struct Item {
     expanded: bool,
     streaming: bool,
     agent: String,
-    /// For a turn summary: the turn's files and the outcome line.
-    review: Vec<FileReview>,
-    outcome: Option<String>,
+    /// For the last turn summary with changes: the session's undecided
+    /// changes, drawn as the chat's bar while any is left (`030` FR-013).
+    changes: Option<coris_agent::ChangeTally>,
     workdir: PathBuf,
     /// The agent runs a newer adapter than the one Coris pins (`061`).
     above_pin: bool,
@@ -1066,6 +1066,7 @@ fn chat_view(
     } else {
         Vec::new()
     };
+    let footer_shell = shell.clone();
     let body = list(list_state.clone(), move |ix, _, cx| {
         // The row after the entries is the status line, right under them.
         let footer = weak_agents.upgrade().and_then(|agents| {
@@ -1086,12 +1087,17 @@ fn chat_view(
                     .iter()
                     .filter(|e| matches!(e, Entry::Tool(_)))
                     .count();
-                (status(s), compacting, calls)
+                (status(s), compacting, calls, s.info.follow)
             })
         });
-        if let Some((status, compacting, calls)) = footer {
+        if let Some((status, compacting, calls, following)) = footer {
             return match status {
-                Some(since) => status_line(since, compacting, calls),
+                Some(since) => status_line(
+                    since,
+                    compacting,
+                    calls,
+                    follow_button(following, footer_shell.clone(), sid.clone()),
+                ),
                 None => div().into_any_element(),
             };
         }
@@ -1100,11 +1106,11 @@ fn chat_view(
             let s = a.session(&sid)?;
             let entries = s.conversation.entries();
             let entry = entries.get(ix)?.clone();
-            let (review, outcome) = match &entry {
-                Entry::TurnSummary { turn } => {
-                    (s.review.files(*turn), s.review_outcome.get(turn).cloned())
+            let changes = match &entry {
+                Entry::TurnSummary { turn } if s.review.turns().last() == Some(turn) => {
+                    Some(s.review.undecided()).filter(|t| !t.files.is_empty())
                 }
-                _ => (Vec::new(), None),
+                _ => None,
             };
             // A sub-agent's calls and requests are drawn in its block, and
             // the groups of the main agent's calls run across them (`049`).
@@ -1287,8 +1293,7 @@ fn chat_view(
                 expanded: s.expanded.contains(&ix),
                 streaming: s.info.state.is_live_turn() && ix + 1 == entries.len(),
                 agent: s.info.agent_name.clone(),
-                review,
-                outcome,
+                changes,
                 workdir: s.info.workdir.dir().to_path_buf(),
                 above_pin: a
                     .adapter(&s.info.agent_id)
@@ -1396,6 +1401,20 @@ fn chat_view(
             let composer = composer.clone();
             cx.listener(move |this, _: &composer::SteerSend, window, cx| {
                 this.steer_from(&composer, window, cx);
+            })
+        })
+        .on_action({
+            let (composer, id) = (composer.clone(), info.id.clone());
+            cx.listener(move |this, _: &composer::SendAndFollow, window, cx| {
+                let on = this
+                    .agents
+                    .read(cx)
+                    .session(&id)
+                    .is_some_and(|s| s.info.follow);
+                if !on {
+                    this.toggle_follow(&id, cx);
+                }
+                this.send_from(&composer, window, cx);
             })
         })
         .on_action({
@@ -2074,7 +2093,43 @@ fn status(s: &crate::agent_sessions::SessionView) -> Option<std::time::Instant> 
 
 /// The status line's text: compaction, else the verb. The running tool is
 /// not named; its group line already says what runs.
-fn status_line(since: std::time::Instant, compacting: bool, calls: usize) -> AnyElement {
+/// The crosshair of the status line (`030` US1.1): following on or off.
+fn follow_button(on: bool, shell: WeakEntity<Shell>, id: SessionId) -> AnyElement {
+    let tint = if on { theme::AGENT } else { theme::MUTED };
+    div()
+        .id("chat-follow")
+        .ml(size(theme::SPACE_4))
+        .p(size(theme::SPACE_2))
+        .flex()
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .border_1()
+        .map(|this| match on {
+            true => this.border_color(color(theme::AGENT)),
+            false => this.border_color(gpui_kit::transparent_black()),
+        })
+        .cursor_pointer()
+        .aria_label(if on { "Following" } else { "Not following" })
+        .child(crate::icons::codicon(
+            crate::icons::Codicon::Target,
+            theme::ICON_SIZE_SMALL,
+            tint,
+        ))
+        .tooltip(|window, cx| Tooltip::new("Follow the agent").build(window, cx))
+        .on_click(move |_, _, cx| {
+            shell
+                .update(cx, |shell, cx| shell.toggle_follow(&id, cx))
+                .ok();
+        })
+        .test_support()
+        .into_any_element()
+}
+
+fn status_line(
+    since: std::time::Instant,
+    compacting: bool,
+    calls: usize,
+    follow: AnyElement,
+) -> AnyElement {
     let ring = codicon(Codicon::Loading, theme::TIMELINE_SPINNER, theme::AGENT);
     let spinner = crate::widgets::turning(ring);
     let text = if compacting {
@@ -2125,7 +2180,8 @@ fn status_line(since: std::time::Instant, compacting: bool, calls: usize) -> Any
                         .aria_label(clock.clone())
                         .child(clock)
                         .test_support()
-                }),
+                })
+                .child(follow),
         )
         .test_support();
     div()
@@ -2621,7 +2677,7 @@ fn entry_element(
             mono,
         ),
         Entry::Notice(notice) => notice_element(ix, &notice, &item, shell, sid),
-        Entry::TurnSummary { turn } => summary_element(ix, turn, &item, shell, sid, mono),
+        Entry::TurnSummary { .. } => summary_element(ix, &item, shell, sid),
         Entry::Compaction {
             status,
             summary,
@@ -4295,25 +4351,19 @@ fn notice_element(
 
 fn summary_element(
     ix: usize,
-    turn: u32,
     item: &Item,
     shell: &WeakEntity<Shell>,
     sid: &SessionId,
-    mono: &SharedString,
 ) -> AnyElement {
-    let (mut added, mut removed) = (0, 0);
-    for file in &item.review {
-        added += file.diff.added;
-        removed += file.diff.removed;
-    }
-    let pending = item
-        .review
-        .iter()
-        .flat_map(|f| &f.states)
-        .any(|s| *s == HunkState::Pending);
-    let (s1, s2, s3) = (sid.clone(), sid.clone(), sid.clone());
-    let mut bar = div()
-        .id(eid("turn-summary", ix))
+    let out = div().id(eid("entry", ix));
+    let Some(changes) = &item.changes else {
+        return out.into_any_element();
+    };
+    let files = changes.files.len();
+    let count = format!("{files} file{} changed", if files == 1 { "" } else { "s" });
+    let sid = sid.clone();
+    let bar = div()
+        .id("changes-bar")
         .flex()
         .items_center()
         .gap(size(theme::SPACE_10))
@@ -4322,20 +4372,22 @@ fn summary_element(
         .rounded(size(theme::RADIUS_CARD))
         .bg(color(theme::ELEVATED))
         .text_size(size(theme::TEXT_BASE))
-        .child(format!(
-            "{} file{} changed",
-            item.review.len(),
-            if item.review.len() == 1 { "" } else { "s" }
-        ))
+        .child(
+            div()
+                .id("changes-count")
+                .aria_label(count.clone())
+                .child(count)
+                .test_support(),
+        )
         .child(
             div()
                 .text_color(color(theme::SUCCESS))
-                .child(format!("+{added}")),
+                .child(format!("+{}", changes.added)),
         )
         .child(
             div()
                 .text_color(color(theme::DANGER))
-                .child(format!("\u{2212}{removed}")),
+                .child(format!("\u{2212}{}", changes.removed)),
         )
         .child(div().flex_1())
         .child(
@@ -4344,156 +4396,18 @@ fn summary_element(
                     this.select_right(crate::RightTab::Changes, cx)
                 }))
                 .test_support(),
-        );
-    if pending {
-        bar = bar
-            .child(
-                link(eid("summary-review", ix), "Review")
-                    .on_click(act(shell, move |this, _, cx| {
-                        this.toggle_entry(&s1, ix, cx)
-                    }))
-                    .test_support(),
-            )
-            .child(
-                link(eid("summary-keep", ix), "Keep all")
-                    .on_click(act(shell, move |this, _, cx| {
-                        this.keep_review(&s2, turn, None, None, cx)
-                    }))
-                    .test_support(),
-            )
-            .child(
-                link(eid("summary-reject", ix), "Reject all")
-                    .on_click(act(shell, move |this, window, cx| {
-                        this.reject_review(&s3, turn, None, None, window, cx)
-                    }))
-                    .test_support(),
-            );
-    } else if let Some(outcome) = &item.outcome {
-        bar = bar.child(
-            div()
-                .id(eid("summary-outcome", ix))
-                .text_color(color(theme::MUTED))
-                .child(outcome.clone())
+        )
+        .child(div().text_color(color(theme::MUTED)).child("\u{b7}"))
+        .child(
+            link("review-diff".into(), "Review diff")
+                .on_click(act(shell, move |this, window, cx| {
+                    this.open_review(&sid, window, cx)
+                }))
                 .test_support(),
         );
-    }
-    let mut out = div()
-        .id(eid("entry", ix))
-        .flex()
-        .flex_col()
-        .gap(size(theme::SPACE_6))
-        .child(bar.test_support());
-    if item.expanded && pending {
-        // The turn's review: each file's hunks with Keep and Reject.
-        for (f, file) in item.review.iter().enumerate() {
-            let path = file.path.clone();
-            let (p1, p2, k, r) = (path.clone(), path.clone(), sid.clone(), sid.clone());
-            let mut block = div()
-                .id(ElementId::Name(format!("review-file-{ix}-{f}").into()))
-                .flex()
-                .flex_col()
-                .border_1()
-                .border_color(color(theme::BORDER))
-                .rounded(size(theme::RADIUS_CARD))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h(size(theme::REVIEW_HUNK_HEADER_HEIGHT))
-                        .px(size(theme::SPACE_10))
-                        .flex()
-                        .items_center()
-                        .gap(size(theme::SPACE_10))
-                        .bg(color(theme::PANEL))
-                        .child(
-                            div().flex_1().font_family(mono.clone()).child(
-                                path.strip_prefix(&item.workdir)
-                                    .unwrap_or(&path)
-                                    .display()
-                                    .to_string(),
-                            ),
-                        )
-                        .child(
-                            link(
-                                ElementId::Name(format!("review-keep-file-{ix}-{f}").into()),
-                                "Keep",
-                            )
-                            .on_click(act(shell, move |this, _, cx| {
-                                this.keep_review(&k, turn, Some(p1.clone()), None, cx)
-                            }))
-                            .test_support(),
-                        )
-                        .child(
-                            link(
-                                ElementId::Name(format!("review-reject-file-{ix}-{f}").into()),
-                                "Reject",
-                            )
-                            .on_click(act(shell, move |this, window, cx| {
-                                this.reject_review(&r, turn, Some(p2.clone()), None, window, cx)
-                            }))
-                            .test_support(),
-                        ),
-                );
-            for (h, hunk) in file.diff.hunks.iter().enumerate() {
-                let state = file.states.get(h).copied().unwrap_or(HunkState::Pending);
-                let (p1, p2, k, r) = (path.clone(), path.clone(), sid.clone(), sid.clone());
-                let mut header = div()
-                    .h(size(theme::REVIEW_HUNK_HEADER_HEIGHT))
-                    .px(size(theme::SPACE_10))
-                    .flex()
-                    .items_center()
-                    .gap(size(theme::SPACE_10))
-                    .border_t_1()
-                    .border_color(color(theme::BORDER))
-                    .font_family(mono.clone())
-                    .text_color(color(theme::MUTED))
-                    .child(div().flex_1().truncate().child(hunk.header.clone()));
-                header = match state {
-                    HunkState::Pending => header
-                        .child(
-                            link(
-                                ElementId::Name(format!("review-keep-{ix}-{f}-{h}").into()),
-                                "Keep",
-                            )
-                            .on_click(act(shell, move |this, _, cx| {
-                                this.keep_review(&k, turn, Some(p1.clone()), Some(h), cx)
-                            }))
-                            .test_support(),
-                        )
-                        .child(
-                            link(
-                                ElementId::Name(format!("review-reject-{ix}-{f}-{h}").into()),
-                                "Reject",
-                            )
-                            .on_click(act(shell, move |this, window, cx| {
-                                this.reject_review(&r, turn, Some(p2.clone()), Some(h), window, cx)
-                            }))
-                            .test_support(),
-                        ),
-                    HunkState::Kept => header.child("Kept"),
-                    HunkState::Rejected => header.child("Rejected"),
-                };
-                block = block.child(header);
-                for line in &hunk.lines {
-                    let (mark, bg) = match line.kind {
-                        LineKind::Added => ("+", Some(theme::ADDED_BACKGROUND)),
-                        LineKind::Removed => ("-", Some(theme::REMOVED_BACKGROUND)),
-                        LineKind::Context => (" ", None),
-                    };
-                    block = block.child(
-                        div()
-                            .px(size(theme::SPACE_10))
-                            .whitespace_nowrap()
-                            .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_SM))
-                            .when_some(bg, |d, bg| d.bg(color(bg)))
-                            .child(format!("{mark} {}", line.text)),
-                    );
-                }
-            }
-            out = out.child(block.test_support());
-        }
-    }
-    out.test_support().into_any_element()
+    out.child(bar.test_support())
+        .test_support()
+        .into_any_element()
 }
 
 impl Shell {
@@ -4731,9 +4645,6 @@ impl Shell {
                     s.review.keep(turn, &p, hunk);
                 }
                 s.info.changes = s.review.tally();
-                if s.review.pending(turn) == 0 {
-                    s.review_outcome.insert(turn, "Kept".into());
-                }
                 s.list.remeasure();
             }
             a.mark_dirty(id);
@@ -4753,13 +4664,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current = |shell: &Shell, cx: &App, p: &Path| -> Option<String> {
-            let editors = shell.editors.read(cx);
-            match editors.find(p).and_then(|d| editors.text(d, cx)) {
-                Some(text) => Some(text),
-                None => std::fs::read_to_string(p).ok(),
-            }
-        };
         let paths: Vec<PathBuf> = match &path {
             Some(p) => vec![p.clone()],
             None => self
@@ -4771,14 +4675,8 @@ impl Shell {
         };
         let texts: Vec<(PathBuf, Option<String>)> = paths
             .iter()
-            .map(|p| (p.clone(), current(self, cx, p)))
+            .map(|p| (p.clone(), self.review_text(p, cx)))
             .collect();
-        let total: usize = self
-            .agents
-            .read(cx)
-            .session(id)
-            .map(|s| s.review.files(turn).iter().map(|f| f.states.len()).sum())
-            .unwrap_or(0);
         let results = self.agents.update(cx, |a, _| {
             let Some(s) = a.session_mut(id) else {
                 return Vec::new();
@@ -4790,47 +4688,83 @@ impl Shell {
         });
         for (p, result) in results {
             match result {
-                Ok(Some(text)) => {
-                    let open = self.editors.read(cx).find(&p);
-                    let written = match open {
-                        Some(doc) => self
-                            .editors
-                            .update(cx, |e, cx| e.write_through(doc, text.clone(), window, cx)),
-                        None => std::fs::write(&p, &text).map_err(|e| e.to_string()),
-                    };
-                    if let Err(e) = written {
-                        crate::toast::show(
-                            crate::toast::Toast::error(format!(
-                                "Could not write {}: {e}",
-                                p.display()
-                            )),
-                            window,
-                            cx,
-                        );
-                    }
-                }
-                Ok(None) => {
-                    let _ = std::fs::remove_file(&p);
-                }
+                Ok(text) => self.write_review(&p, text, window, cx),
                 Err(no) => {
                     crate::toast::show(crate::toast::Toast::error(no.to_string()), window, cx)
                 }
             }
         }
+        self.review_changed(id, cx);
+    }
+
+    /// Undo on one change (`030` FR-010): a kept change is undecided again;
+    /// a rejected one is put back on disk and in open editors when its
+    /// lines are as Reject left them, else Coris says it no longer applies.
+    pub(crate) fn undo_review(
+        &mut self,
+        id: &SessionId,
+        at: &coris_agent::ChangeRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.review_text(&at.path, cx);
+        let result = self.agents.update(cx, |a, _| {
+            a.session_mut(id)
+                .map(|s| s.review.undo(at.turn, &at.path, at.hunk, text.as_deref()))
+        });
+        match result {
+            Some(Ok(Some(text))) => self.write_review(&at.path, text, window, cx),
+            Some(Err(no)) => {
+                crate::toast::show(crate::toast::Toast::error(no.to_string()), window, cx)
+            }
+            Some(Ok(None)) | None => {}
+        }
+        self.review_changed(id, cx);
+    }
+
+    /// A file's text now: the open buffer's, else the disk's.
+    fn review_text(&self, p: &Path, cx: &App) -> Option<String> {
+        let editors = self.editors.read(cx);
+        match editors.find(p).and_then(|d| editors.text(d, cx)) {
+            Some(text) => Some(text),
+            None => std::fs::read_to_string(p).ok(),
+        }
+    }
+
+    /// Writes a review result through the open buffer when there is one;
+    /// `None` deletes the file.
+    fn write_review(
+        &mut self,
+        p: &Path,
+        text: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = text else {
+            let _ = std::fs::remove_file(p);
+            return;
+        };
+        let open = self.editors.read(cx).find(p);
+        let written = match open {
+            Some(doc) => self
+                .editors
+                .update(cx, |e, cx| e.write_through(doc, text.clone(), window, cx)),
+            None => std::fs::write(p, &text).map_err(|e| e.to_string()),
+        };
+        if let Err(e) = written {
+            crate::toast::show(
+                crate::toast::Toast::error(format!("Could not write {}: {e}", p.display())),
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// After a decision: the sidebar's tally, the chat's bar, saving.
+    fn review_changed(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         self.agents.update(cx, |a, cx| {
             if let Some(s) = a.session_mut(id) {
                 s.info.changes = s.review.tally();
-                if s.review.pending(turn) == 0 {
-                    let rejected: usize = s
-                        .review
-                        .files(turn)
-                        .iter()
-                        .flat_map(|f| f.states.clone())
-                        .filter(|st| *st == HunkState::Rejected)
-                        .count();
-                    s.review_outcome
-                        .insert(turn, format!("Rejected {rejected} of {total} hunks"));
-                }
                 s.list.remeasure();
             }
             a.mark_dirty(id);
@@ -4928,6 +4862,7 @@ mod tests {
             title: "Run".into(),
             status: coris_agent::ToolStatus::Running,
             locations: Vec::new(),
+            line: None,
             command: Some(command.into()),
             output: Vec::new(),
             diffs: Vec::new(),

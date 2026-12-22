@@ -4,7 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentError, Conversation, Entry, ReviewStore, RunMode, SendState, SessionInfo, SessionState,
+    AgentError, Comments, Conversation, Entry, ReviewStore, RunMode, SendState, SessionInfo,
+    SessionState,
 };
 
 /// The version written by this build. Version 1 files still load.
@@ -18,6 +19,9 @@ pub struct SavedSession {
     pub entries: Vec<Entry>,
     #[serde(default)]
     pub review: ReviewStore,
+    /// Line comments on the agent's diff (`030`); the caller sets them.
+    #[serde(default)]
+    pub comments: Comments,
 }
 
 impl SavedSession {
@@ -58,6 +62,7 @@ impl SavedSession {
             info,
             entries,
             review: review.clone(),
+            comments: Comments::default(),
         }
     }
 
@@ -162,6 +167,7 @@ pub(crate) mod tests {
             read_only: false,
             done: false,
             queue: Default::default(),
+            follow: false,
             caps: Default::default(),
             mcp: Vec::new(),
             parent: Some(SessionId("s-0-0".into())),
@@ -209,6 +215,7 @@ pub(crate) mod tests {
                 title: title.into(),
                 status: crate::ToolStatus::Completed,
                 locations: vec![],
+                line: None,
                 command: None,
                 output: vec![],
                 diffs: vec![],
@@ -230,6 +237,7 @@ pub(crate) mod tests {
                 call("a", ""),
             ],
             review: Default::default(),
+            comments: Default::default(),
         };
         let back = SavedSession::from_json(&saved.to_json()).unwrap();
         // The first of each stays, even without a title.
@@ -292,6 +300,81 @@ pub(crate) mod tests {
         assert!(!old.contains("last_turn_ended_at"));
         let back = SavedSession::from_json(&old).unwrap();
         assert_eq!(back.info.last_turn_ended_at, None);
+    }
+
+    /// `030` R1: a tool call's line is saved, and transcripts saved before
+    /// it existed load without one.
+    #[test]
+    fn a_tool_calls_line_is_saved_and_old_files_load_without_it() {
+        let mut c = Conversation::default();
+        c.apply(Update::ToolCall(crate::conversation::ToolCallFields {
+            id: "t".into(),
+            locations: Some(vec!["/w/a.rs".into()]),
+            line: Some(7),
+            ..Default::default()
+        }));
+        let saved = SavedSession::from_live(&info(), &c, &ReviewStore::default());
+        let line = |s: &SavedSession| match &s.entries[0] {
+            Entry::Tool(t) => t.line,
+            _ => panic!("a tool call"),
+        };
+        assert_eq!(
+            line(&SavedSession::from_json(&saved.to_json()).unwrap()),
+            Some(7)
+        );
+        let old = saved.to_json().replace(",\"line\":7", "");
+        assert!(!old.contains("\"line\""));
+        assert_eq!(line(&SavedSession::from_json(&old).unwrap()), None);
+    }
+
+    /// `030` US2.9: comments are saved, and sessions saved before them load
+    /// without any.
+    #[test]
+    fn comments_are_saved_and_old_files_load_without_them() {
+        let mut saved =
+            SavedSession::from_live(&info(), &Conversation::default(), &ReviewStore::default());
+        let old = saved.to_json();
+        saved.comments.add(
+            "a.rs".into(),
+            crate::CommentSide::New,
+            1..=1,
+            "x".into(),
+            "Why?",
+        );
+        saved.comments.mark_sent();
+        saved.comments.add(
+            "a.rs".into(),
+            crate::CommentSide::New,
+            2..=2,
+            "y".into(),
+            "And this?",
+        );
+        assert_eq!(SavedSession::from_json(&saved.to_json()).unwrap(), saved);
+        let old = old.replace(",\"comments\":{\"next\":0,\"list\":[]}", "");
+        assert!(!old.contains("comments"));
+        assert_eq!(
+            SavedSession::from_json(&old).unwrap().comments,
+            Comments::default()
+        );
+    }
+
+    /// `030` FR-001: following is off for a new session, saved with it,
+    /// and off for sessions saved before it existed.
+    #[test]
+    fn following_is_saved_and_old_files_load_with_it_off() {
+        assert!(!info().follow);
+        let mut on = info();
+        on.follow = true;
+        let saved = SavedSession::from_live(&on, &Conversation::default(), &ReviewStore::default());
+        assert!(
+            SavedSession::from_json(&saved.to_json())
+                .unwrap()
+                .info
+                .follow
+        );
+        let old = saved.to_json().replace(",\"follow\":true", "");
+        assert!(!old.contains("\"follow\""));
+        assert!(!SavedSession::from_json(&old).unwrap().info.follow);
     }
 
     #[test]

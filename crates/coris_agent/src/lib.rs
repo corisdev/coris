@@ -15,10 +15,12 @@
 mod acp;
 pub mod adapters;
 pub mod attempts;
+pub mod comments;
 pub mod compose;
 mod conversation;
 pub mod drafts;
 mod driver;
+pub mod follow;
 pub mod lists;
 pub mod mcp;
 pub mod permissions;
@@ -41,6 +43,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub use comments::{Comment, CommentSide, CommentState, Comments};
 pub use compose::{
     Attachment, AttachmentSource, AttachmentState, ComposeError, Draft, DraftToken, EditorCopy,
     Mention, MentionInput, MentionKind, MentionSources, MentionTarget, OutgoingMessage, PromptCaps,
@@ -57,6 +60,7 @@ pub use conversation::{
     ToolStatus, TurnRecord, Update,
 };
 pub use driver::{AgentEvent, AgentProcess, HiddenError, ProcessEvent, SessionEvent};
+pub use follow::{FOLLOW_STEP, Follow, FollowTarget};
 pub use process::{Spawn, TrafficLog, redact};
 pub use question::{
     Answer, FieldKind, FieldValue, FoldedLine, FormDraft, FormField, FormReply, Question,
@@ -69,7 +73,8 @@ pub use registry::{
     ResolvedCommand, Via, use_installed_claude,
 };
 pub use review::{
-    ChangeSource, FileEdit, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore,
+    ChangeRef, ChangeSource, FileEdit, FileReview, HunkState, NoLongerApplies, PendingHunk,
+    ReviewChange, ReviewStore,
 };
 pub use saved::SavedSession;
 pub use suggestion::{Moment, NextMessage, one_line};
@@ -640,6 +645,25 @@ impl ConfigChoice {
     }
 }
 
+/// The one chat session working in `root`, which owns a diff of that
+/// folder for line comments (`030` R13); `None` when no session or more
+/// than one works there.
+pub fn owner_of<'a>(
+    root: &Path,
+    sessions: impl IntoIterator<Item = &'a SessionInfo>,
+) -> Option<SessionId> {
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let root = canonical(root);
+    let mut found = sessions.into_iter().filter(|s| {
+        s.run_mode == RunMode::Chat
+            && !s.read_only
+            && !s.closed
+            && canonical(s.workdir.dir()) == root
+    });
+    let first = found.next()?;
+    found.next().is_none().then(|| first.id.clone())
+}
+
 /// What the sidebar row shows and what is saved for a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
@@ -697,6 +721,10 @@ pub struct SessionInfo {
     /// Messages waiting for a turn to end (FR-004).
     #[serde(default)]
     pub queue: MessageQueue,
+    /// Following the agent in the editor (`030` FR-001): off for a new
+    /// session, saved with it.
+    #[serde(default)]
+    pub follow: bool,
     /// What the agent offers; known once the session is open.
     #[serde(skip)]
     pub caps: AgentCaps,
@@ -1020,6 +1048,44 @@ pub(crate) fn sleep(duration: Duration) -> futures::channel::oneshot::Receiver<(
 mod tests {
     use super::*;
 
+    /// `030` R13: the one session of a folder owns its diffs.
+    #[test]
+    fn a_diff_belongs_to_the_one_session_working_in_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        let session = |id: &str, workdir: SessionWorkdir| {
+            let mut info = crate::saved::tests::info();
+            info.id = SessionId(id.into());
+            info.closed = false;
+            info.workdir = workdir;
+            info
+        };
+        let worktree = session(
+            "w",
+            SessionWorkdir::Worktree {
+                project: dir.path().into(),
+                worktree: tree.clone(),
+                branch: "b".into(),
+                base: "main".into(),
+            },
+        );
+        let a = session("a", SessionWorkdir::Project(dir.path().into()));
+        let b = session("b", SessionWorkdir::Project(dir.path().into()));
+        let all = [worktree.clone(), a.clone(), b];
+        assert_eq!(owner_of(&tree, &all), Some(SessionId("w".into())));
+        // Through another spelling of the same folder.
+        let dotted = dir.path().join("tree/../tree");
+        assert_eq!(owner_of(&dotted, &all), Some(SessionId("w".into())));
+        // A folder shared by two sessions without worktrees: no owner.
+        assert_eq!(owner_of(dir.path(), &all), None);
+        assert_eq!(owner_of(dir.path(), [&a]), Some(SessionId("a".into())));
+        let mut terminal = a.clone();
+        terminal.run_mode = RunMode::Terminal;
+        assert_eq!(owner_of(dir.path(), [&terminal]), None);
+        assert_eq!(owner_of(&dir.path().join("none"), &all), None);
+    }
+
     #[test]
     fn every_builtin_has_an_install_guide() {
         for agent in builtin_agents() {
@@ -1202,6 +1268,7 @@ mod tests {
             read_only: false,
             done: false,
             queue: Default::default(),
+            follow: false,
             caps: Default::default(),
             mcp: Vec::new(),
             parent: None,
@@ -1341,6 +1408,7 @@ mod tests {
             read_only: false,
             done: false,
             queue: Default::default(),
+            follow: false,
             caps: Default::default(),
             mcp: Vec::new(),
             parent: None,

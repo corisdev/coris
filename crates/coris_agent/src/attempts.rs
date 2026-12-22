@@ -264,6 +264,7 @@ mod tests {
                 title: String::new(),
                 status,
                 locations: Vec::new(),
+                line: None,
                 command: Some(command.into()),
                 output: vec![output.into()],
                 diffs: Vec::new(),

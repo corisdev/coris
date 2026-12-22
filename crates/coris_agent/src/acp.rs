@@ -1521,6 +1521,11 @@ fn tool_fields(
             ToolCallStatus::Completed => ToolStatus::Completed,
             _ => ToolStatus::Failed,
         }),
+        line: f
+            .locations
+            .as_ref()
+            .and_then(|l| l.first())
+            .and_then(|l| l.line),
         locations: f.locations.map(|l| l.into_iter().map(|l| l.path).collect()),
         command,
         output,
@@ -1561,6 +1566,36 @@ mod tests {
 
     fn convert(json: serde_json::Value) -> Option<AgentUpdate> {
         convert_update(serde_json::from_value(json).unwrap())
+    }
+
+    /// The line of the first location is kept for following (`030` R1).
+    #[test]
+    fn the_first_locations_line_is_kept() {
+        let with = tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t1",
+            "title": "Read a.rs",
+            "kind": "read",
+            "locations": [{ "path": "/w/a.rs", "line": 10 }, { "path": "/w/b.rs", "line": 3 }],
+        }));
+        assert_eq!(
+            with.locations,
+            Some(vec!["/w/a.rs".into(), "/w/b.rs".into()])
+        );
+        assert_eq!(with.line, Some(10));
+        let without = tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t2",
+            "title": "Read a.rs",
+            "locations": [{ "path": "/w/a.rs" }],
+        }));
+        assert_eq!(without.line, None);
+        let none = tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t2",
+            "status": "completed",
+        }));
+        assert_eq!((none.locations, none.line), (None, None));
     }
 
     /// Off adds `promptSuggestions: false` beside the hidden tools (`059`).

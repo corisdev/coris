@@ -368,7 +368,7 @@ const SESSION: Menu = Menu {
         act("Compact Conversation", "menu::CompactConversation", CHAT),
         SEP,
         act("Open Side Chat", "menu::OpenSideChat", "029-side-chat"),
-        act("Follow the Agent", "menu::FollowAgent", "030-agent-review"),
+        tog("Follow the Agent", "menu::FollowAgent", "030-agent-review"),
         act("Review Changes", "menu::ReviewChanges", SESSIONS),
         SEP,
         sub("Mode", Contents::Off, SESSIONS),
