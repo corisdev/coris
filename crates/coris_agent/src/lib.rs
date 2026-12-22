@@ -38,8 +38,10 @@ mod worktree;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -1030,23 +1032,62 @@ pub fn now_millis() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// A future that completes after `duration`, without an async runtime: a
-/// short-lived thread completes a oneshot (the crate uses few timers).
+/// A timer waiting for its time, and who to tell.
+type Timer = (Instant, futures::channel::oneshot::Sender<()>);
+
+/// A future that completes after `duration`, without an async runtime: one
+/// thread serves every timer, so an abandoned one costs no thread.
 pub(crate) fn sleep(duration: Duration) -> futures::channel::oneshot::Receiver<()> {
+    static TIMERS: LazyLock<mpsc::Sender<Timer>> = LazyLock::new(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("coris-acp-timer".into())
+            .spawn(move || run_timers(&rx))
+            .expect("spawn the timer thread");
+        tx
+    });
     let (tx, rx) = futures::channel::oneshot::channel();
-    std::thread::Builder::new()
-        .name("coris-acp-timer".into())
-        .spawn(move || {
-            std::thread::sleep(duration);
-            let _ = tx.send(());
-        })
-        .expect("spawn a timer thread");
+    let _ = TIMERS.send((Instant::now() + duration, tx));
     rx
+}
+
+fn run_timers(new: &mpsc::Receiver<Timer>) {
+    let mut waiting: Vec<Timer> = Vec::new();
+    loop {
+        let received = match waiting.iter().map(|(at, _)| *at).min() {
+            Some(at) => new.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => new.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok(timer) => waiting.push(timer),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let now = Instant::now();
+        waiting.retain(|(_, tx)| !tx.is_canceled());
+        let (due, later): (Vec<Timer>, Vec<Timer>) =
+            waiting.into_iter().partition(|(at, _)| *at <= now);
+        waiting = later;
+        for (_, tx) in due {
+            let _ = tx.send(());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_timer_ends_before_a_longer_one_started_first() {
+        let started = Instant::now();
+        let mut long = sleep(Duration::from_secs(60));
+        drop(sleep(Duration::from_secs(60)));
+        futures::executor::block_on(sleep(Duration::from_millis(50))).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(long.try_recv(), Ok(None), "the long one still waits");
+    }
 
     /// `030` R13: the one session of a folder owns its diffs.
     #[test]
