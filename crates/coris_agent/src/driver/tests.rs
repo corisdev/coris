@@ -45,7 +45,7 @@ impl Harness {
     }
 
     fn with(script: Script, timeouts: Timeouts) -> Self {
-        let (process, events) = AgentProcess::in_process_with(agent(), script, timeouts);
+        let (process, events) = AgentProcess::in_process_with(agent(), script, (timeouts, true));
         Harness {
             process,
             events,
@@ -3196,4 +3196,119 @@ fn a_reload_with_nothing_new_adds_nothing() {
 fn a_reload_of_a_shorter_history_says_the_context_was_lost() {
     let (h, id) = reloaded(3);
     assert_eq!(h.entries(&id), [Entry::Notice(Notice::ContextLost)]);
+}
+
+fn suggestions(h: &Harness, id: &SessionId) -> Vec<Option<String>> {
+    h.seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                session,
+                event: SessionEvent::Suggestion(text),
+            } if session == id => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A suggestion reaches the session as its own event, never the
+/// transcript, and a withdrawal follows it (`059`).
+#[test]
+fn a_suggestion_is_an_event_of_its_own() {
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt(
+            "first",
+            vec![Step::say("m1", &["done"]), Step::suggest(&["Add a test"])],
+        )
+        .on_prompt("second", vec![Step::suggest(&[])]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "first");
+    h.turn(&id, "second");
+    assert_eq!(suggestions(&h, &id), [Some("Add a test".into()), None]);
+    assert_eq!(h.agent_text(&id), ["done"]);
+}
+
+/// Neither a replay nor a child session suggests anything (`059` R8).
+#[test]
+fn a_replay_and_a_child_session_suggest_nothing() {
+    let script = Script::new().supports_load(true, vec![Step::suggest(&["old"])]);
+    let (h, id) = resume(script);
+    assert!(suggestions(&h, &id).is_empty());
+
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::child("c1", "Find callers", "Explore", running()),
+            Step::suggest(&["from the child"]).on("c1"),
+            Step::say("", &["done"]),
+        ],
+    );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    assert!(suggestions(&h, &id).is_empty());
+}
+
+/// Whether each recorded session request of `method` turned suggestions
+/// off through Claude Code's `_meta` (`059` contract).
+fn suggestions_off(script: &Script, method: &str) -> Vec<bool> {
+    let prefix = format!("mcp:{method}:");
+    script
+        .calls()
+        .iter()
+        .filter_map(|c| c.strip_prefix(&prefix))
+        .map(|json| {
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            v["meta"]["claudeCode"]["options"]["promptSuggestions"] == serde_json::json!(false)
+        })
+        .collect()
+}
+
+/// The capability is declared only by a process started with the setting
+/// on (`059` R2).
+#[test]
+fn the_capability_follows_the_setting_at_start() {
+    for on in [true, false] {
+        let script = Script::new();
+        let (process, events) =
+            AgentProcess::in_process_with(agent(), script.clone(), (fast(), on));
+        let mut h = Harness {
+            process,
+            events,
+            seen: Vec::new(),
+            mirrors: HashMap::new(),
+            states: HashMap::new(),
+        };
+        h.ready();
+        let declared = script
+            .calls()
+            .contains(&"init:promptSuggestions".to_owned());
+        assert_eq!(declared, on);
+    }
+}
+
+/// Off: each session opened from then on tells Claude Code to make no
+/// suggestion; on again: the key is gone. A side chat's fork always
+/// carries it (`059` R2, FR-009).
+#[test]
+fn sessions_opened_while_off_and_side_chats_ask_for_none() {
+    let tmp = dir();
+    let script = side_script();
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let first = h.open(tmp.path());
+    h.process.set_suggestions(false);
+    h.open(tmp.path());
+    h.process.set_suggestions(true);
+    h.open(tmp.path());
+    assert_eq!(suggestions_off(&script, "new"), [false, true, false]);
+
+    h.turn(&first, "one");
+    side(&mut h, &first, tmp.path(), Some("plan"));
+    assert_eq!(suggestions_off(&script, "fork"), [true]);
 }

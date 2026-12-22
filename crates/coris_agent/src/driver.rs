@@ -118,6 +118,9 @@ pub enum SessionEvent {
     TurnEnded(TurnOutcome),
     /// The commands the agent offers in the session, all of them.
     Commands(Vec<SlashCommand>),
+    /// The next message the agent suggests, or `None` when it withdraws it
+    /// (`059`). Never part of the conversation.
+    Suggestion(Option<String>),
     Ended {
         reason: Option<String>,
     },
@@ -172,6 +175,8 @@ struct HiddenCapture {
 }
 
 enum AgentCommand {
+    /// See [`AgentProcess::set_suggestions`].
+    SetSuggestions(bool),
     /// One sub-agent, or (`None`) every running one.
     StopSubagent {
         session: SessionId,
@@ -366,35 +371,41 @@ impl AgentProcess {
         let traffic = TrafficLog::new(spawn.agent.env.values().cloned().collect());
         let log = traffic.clone();
         let agent = spawn.agent.clone();
-        Self::drive(agent, traffic, timeouts, move || {
-            match process::spawn(&spawn, &log) {
+        let suggestions = spawn.suggestions;
+        Self::drive(
+            agent,
+            traffic,
+            (timeouts, suggestions),
+            move || match process::spawn(&spawn, &log) {
                 Ok((child, pipes)) => Ok((Some(child), pipes)),
                 Err(e) => Err(format!(
                     "failed to start {}: {e}",
                     spawn.command.program.display()
                 )),
-            }
-        })
+            },
+        )
     }
 
-    /// The scripted fake agent in this process, through the same driver.
+    /// The scripted fake agent in this process, through the same driver;
+    /// `suggestions` as [`Spawn::suggestions`].
     #[cfg(any(test, feature = "test-support"))]
     pub fn in_process(
         agent: AgentDefinition,
         script: crate::testing::Script,
+        suggestions: bool,
     ) -> (AgentProcess, UnboundedReceiver<AgentEvent>) {
-        Self::in_process_with(agent, script, Timeouts::default())
+        Self::in_process_with(agent, script, (Timeouts::default(), suggestions))
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn in_process_with(
         agent: AgentDefinition,
         script: crate::testing::Script,
-        timeouts: Timeouts,
+        options: (Timeouts, bool),
     ) -> (AgentProcess, UnboundedReceiver<AgentEvent>) {
         let traffic = TrafficLog::new(Vec::new());
         let log = traffic.clone();
-        Self::drive(agent, traffic, timeouts, move || {
+        Self::drive(agent, traffic, options, move || {
             Ok((None, crate::testing::serve_in_process(script, log)))
         })
     }
@@ -402,7 +413,7 @@ impl AgentProcess {
     fn drive(
         agent: AgentDefinition,
         traffic: TrafficLog,
-        timeouts: Timeouts,
+        (timeouts, suggestions): (Timeouts, bool),
         connect: impl FnOnce() -> Result<(Option<AgentChild>, Pipes), String> + Send + 'static,
     ) -> (AgentProcess, UnboundedReceiver<AgentEvent>) {
         let (commands, command_rx) = mpsc::unbounded();
@@ -415,7 +426,7 @@ impl AgentProcess {
         let clock = idle.clone();
         let thread = std::thread::Builder::new()
             .name(format!("coris-acp-{}", agent.id))
-            .spawn(move || run(connect, command_rx, events, clock, timeouts))
+            .spawn(move || run(connect, command_rx, events, clock, (timeouts, suggestions)))
             .expect("spawn the driver thread");
         (
             AgentProcess {
@@ -592,6 +603,12 @@ impl AgentProcess {
         });
     }
 
+    /// Whether sessions opened from now on may get suggested next messages
+    /// (`059` R2); sessions already open keep what they were opened with.
+    pub fn set_suggestions(&self, on: bool) {
+        self.send(AgentCommand::SetSuggestions(on));
+    }
+
     /// Keep as a session lifts a side chat's read-only rule (`029` R7).
     pub fn set_read_only(&self, session: &SessionId, read_only: bool) {
         self.send(AgentCommand::SetReadOnly {
@@ -742,7 +759,7 @@ fn run(
     mut commands: UnboundedReceiver<AgentCommand>,
     events: UnboundedSender<AgentEvent>,
     idle: Arc<IdleClock>,
-    timeouts: Timeouts,
+    (timeouts, suggestions): (Timeouts, bool),
 ) {
     let _ = events.unbounded_send(AgentEvent::Process(ProcessEvent::Starting));
     let (child, pipes) = match connect() {
@@ -780,6 +797,7 @@ fn run(
                 idle,
                 child,
                 timeouts,
+                suggestions,
             };
             driver.run(&mut commands, incoming).await;
             commands
@@ -1021,6 +1039,9 @@ struct Driver {
     idle: Arc<IdleClock>,
     child: Arc<Mutex<Option<AgentChild>>>,
     timeouts: Timeouts,
+    /// `chat.suggest_next`: declared at start, then for each session opened
+    /// (`059` R2).
+    suggestions: bool,
 }
 
 impl Driver {
@@ -1062,7 +1083,8 @@ impl Driver {
         mut closed: &mut futures::future::Fuse<BoxFuture<'static, ()>>,
     ) -> Option<Vec<AgentCommand>> {
         let conn = self.conn.clone();
-        let mut init = Box::pin(async move { conn.initialize().await }.fuse());
+        let suggestions = self.suggestions;
+        let mut init = Box::pin(async move { conn.initialize(suggestions).await }.fuse());
         let mut still_starting = sleep(self.timeouts.still_starting).fuse();
         let mut queued = Vec::new();
         let result = loop {
@@ -1235,6 +1257,7 @@ impl Driver {
                 side,
             } => self.fork(&source, session, cursor, workdir, side),
             AgentCommand::CloseSide { session } => self.close_side(&session),
+            AgentCommand::SetSuggestions(on) => self.suggestions = on,
             AgentCommand::SetReadOnly { session, read_only } => {
                 if let Some(s) = self.sessions.get_mut(&session) {
                     s.read_only = read_only;
@@ -1384,18 +1407,23 @@ impl Driver {
                 }
                 (
                     OpenHow::Load,
-                    self.conn.load_session(agent_id, workdir, &launch),
+                    self.conn
+                        .load_session(agent_id, workdir, &launch, self.suggestions),
                 )
             }
             Some(agent_id) if self.info.resume_session => (
                 OpenHow::Resume,
-                self.conn.resume_session(agent_id, workdir, &launch),
+                self.conn
+                    .resume_session(agent_id, workdir, &launch, self.suggestions),
             ),
             Some(_) => (
                 OpenHow::CannotResume,
-                self.conn.new_session(workdir, &launch),
+                self.conn.new_session(workdir, &launch, self.suggestions),
             ),
-            None => (OpenHow::New, self.conn.new_session(workdir, &launch)),
+            None => (
+                OpenHow::New,
+                self.conn.new_session(workdir, &launch, self.suggestions),
+            ),
         };
         self.pending.push(
             future
@@ -1475,7 +1503,7 @@ impl Driver {
         let id = id.clone();
         self.pending.push(
             self.conn
-                .clear_session(old, workdir, &self.launch(&id))
+                .clear_session(old, workdir, &self.launch(&id), self.suggestions)
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Clear,
@@ -1525,9 +1553,18 @@ impl Driver {
             self.mcp.insert(id.clone(), launch);
         }
         let launch = self.launch(&id);
+        // A side chat never asks for suggestions (`059` FR-009).
+        let suggest = self.suggestions && side.is_none();
         self.pending.push(
             self.conn
-                .fork_session(source_acp, cursor, workdir, side.flatten(), &launch)
+                .fork_session(
+                    source_acp,
+                    cursor,
+                    workdir,
+                    side.flatten(),
+                    &launch,
+                    suggest,
+                )
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Fork,
@@ -1635,7 +1672,9 @@ impl Driver {
                     OpenHow::Load | OpenHow::Resume => {
                         // Start a new conversation with the transcript kept.
                         let workdir = session.workdir.clone();
-                        let future = self.conn.new_session(workdir, &self.launch(&id));
+                        let future =
+                            self.conn
+                                .new_session(workdir, &self.launch(&id), self.suggestions);
                         self.pending.push(
                             future
                                 .map(move |result| Done::Opened {
@@ -2764,6 +2803,13 @@ impl Driver {
                 }
                 return self.emit(id, SessionEvent::Commands(c));
             }
+            // Not part of the history, and no sign of a turn (`059`).
+            AgentUpdate::Suggestion(text) => {
+                if !replaying {
+                    self.emit(id, SessionEvent::Suggestion(text));
+                }
+                return;
+            }
             update => update,
         };
         if replaying && !shown {
@@ -2873,7 +2919,8 @@ impl Driver {
             AgentUpdate::Title(_)
             | AgentUpdate::Commands(_)
             | AgentUpdate::McpInit(_)
-            | AgentUpdate::McpNotice(_) => {}
+            | AgentUpdate::McpNotice(_)
+            | AgentUpdate::Suggestion(_) => {}
         }
         // The agent reports usage when a turn it ran for another client ends.
         if usage_report && !replaying {

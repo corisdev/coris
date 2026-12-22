@@ -26,6 +26,7 @@ pub mod queue;
 mod registry;
 mod review;
 mod saved;
+pub mod suggestion;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod transcript;
@@ -67,6 +68,7 @@ pub use review::{
     ChangeSource, FileEdit, FileReview, HunkState, NoLongerApplies, PendingHunk, ReviewStore,
 };
 pub use saved::SavedSession;
+pub use suggestion::{Moment, NextMessage, one_line};
 pub use transcript::{
     CacheClock, Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy,
     cache_clock, collapse, context_fill, context_report, entry_markdown, reopen_notice,

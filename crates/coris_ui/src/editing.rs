@@ -81,9 +81,10 @@ impl Shell {
                 .update(cx, |pane, cx| pane.set_font_size(terminal, cx));
         }
         let chat = f32::from(all.chat.font_size.px());
-        self.agents.update(cx, |a, _| {
+        self.agents.update(cx, |a, cx| {
             a.set_chat_font_size(chat);
             a.set_installed_claude(all.chat.installed_claude_code);
+            a.set_suggestions(all.chat.suggest_next, cx);
         });
     }
 

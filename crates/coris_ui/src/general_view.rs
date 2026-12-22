@@ -720,6 +720,21 @@ impl Shell {
             ],
             cx,
         );
+        // What the agent suggests costs the user's plan, so a workspace
+        // cannot turn it on (`059` US4).
+        let chat = self.general_section(
+            "chat",
+            "CHAT · USER ONLY",
+            vec![self.switch_row(
+                "suggest-next",
+                "Suggest the next message",
+                "One small extra request after each turn",
+                "chat.suggest_next",
+                s.chat.suggest_next,
+                cx,
+            )],
+            cx,
+        );
         let sessions = self.general_section(
             "sessions",
             "NEW SESSIONS",
@@ -887,7 +902,7 @@ impl Shell {
                     .flex()
                     .items_start()
                     .gap(size(theme::GENERAL_COLUMN_GAP))
-                    .child(column([startup, files, notifications]))
+                    .child(column([startup, files, notifications, chat]))
                     .child(column([sessions, fonts, updates, command_line])),
             )
             .test_support()
@@ -1838,7 +1853,14 @@ pub(crate) mod tests {
     fn the_page_has_its_sections_and_each_control_writes_its_key(cx: &mut TestAppContext) {
         let o = open_proj(cx, |_| {});
         open_page(cx, &o);
-        for id in ["startup", "files", "notifications", "sessions", "updates"] {
+        for id in [
+            "startup",
+            "files",
+            "notifications",
+            "chat",
+            "sessions",
+            "updates",
+        ] {
             assert!(
                 present(cx, o.window, &format!("general-section-{id}")),
                 "{id}"
@@ -1906,6 +1928,28 @@ pub(crate) mod tests {
                 "{id}"
             );
         }
+        // `059` US4.1: on by default, under NOTIFICATIONS, and saved at once.
+        let below = |cx: &mut TestAppContext, a: &str, b: &str| {
+            let (a, b) = (a.to_owned(), b.to_owned());
+            with(cx, o.window, move |w, _| {
+                w.find(a).bounds().bottom() <= w.find(b).bounds().top()
+            })
+        };
+        assert!(below(
+            cx,
+            "general-section-notifications",
+            "general-section-chat"
+        ));
+        assert_eq!(
+            label(cx, o.window, "general-row-suggest-next"),
+            "One small extra request after each turn"
+        );
+        scroll_page(cx, &o, -2000.);
+        assert_eq!(label(cx, o.window, "general-switch-suggest-next"), "On");
+        click(cx, o.window, "general-switch-suggest-next");
+        assert_eq!(label(cx, o.window, "general-switch-suggest-next"), "Off");
+        assert!(read(&user_file(&o)).contains("\"suggest_next\": false"));
+        scroll_page(cx, &o, 2000.);
         // Word wrap starts off.
         assert_eq!(label(cx, o.window, "general-switch-wrap"), "Off");
         click(cx, o.window, "general-switch-wrap");
@@ -2024,7 +2068,13 @@ pub(crate) mod tests {
         open_page(cx, &o);
         assert!(!present(cx, o.window, "general-lock-startup"));
         click(cx, o.window, "general-scope-workspace");
-        for id in ["startup", "notifications", "updates", "command-line"] {
+        for id in [
+            "startup",
+            "notifications",
+            "chat",
+            "updates",
+            "command-line",
+        ] {
             assert!(present(cx, o.window, &format!("general-lock-{id}")), "{id}");
         }
         assert!(!present(cx, o.window, "general-lock-files"));

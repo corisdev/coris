@@ -19,15 +19,16 @@ use agent_client_protocol::v1::schema::{
     FileSystemCapabilities, ForkSessionRequest, HttpHeader, ImageContent, InitializeRequest,
     ListSessionsRequest, LoadSessionRequest, McpServer, McpServerHttp, McpServerSse,
     McpServerStdio, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry,
-    PlanEntryStatus, PlanUpdateContent, PromptRequest, QuotaStatusRequest,
-    QuotaStatusUpdateNotification, ReadTextFileRequest, ReadTextFileResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResourceLink,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
-    SessionCursorsCapabilities, SessionModeState, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate, StopReason as AcpStopReason,
-    SubagentCapabilities, TextContent, TextResourceContents, ToolCallContent, ToolCallStatus,
-    ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
+    PlanEntryStatus, PlanUpdateContent, PromptRequest, PromptSuggestionsCapabilities,
+    PromptSuggestionsUpdate, QuotaStatusRequest, QuotaStatusUpdateNotification,
+    ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResourceLink, ResumeSessionRequest, SelectedPermissionOutcome,
+    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate,
+    StopReason as AcpStopReason, SubagentCapabilities, TextContent, TextResourceContents,
+    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
+    WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
@@ -74,10 +75,12 @@ pub(crate) struct AgentInfo {
 }
 
 /// The MCP servers a session request carries, and the `_meta` for Claude
-/// Code: the tools it hides (`051` R2) and the `system/init` messages it
-/// forwards (`052` R2).
+/// Code: the tools it hides (`051` R2), the `system/init` messages it
+/// forwards (`052` R2), and, without `suggest`, no suggested next message
+/// (`059` R2).
 fn mcp(
     launch: &McpLaunch,
+    suggest: bool,
 ) -> (
     Vec<McpServer>,
     Option<serde_json::Map<String, serde_json::Value>>,
@@ -118,9 +121,16 @@ fn mcp(
     let mut code = serde_json::json!({
         "emitRawSDKMessages": [{ "type": "system", "subtype": "init" }],
     });
+    let mut options = serde_json::Map::new();
     let disallowed = launch.disallowed();
     if !disallowed.is_empty() {
-        code["options"] = serde_json::json!({ "disallowedTools": disallowed });
+        options.insert("disallowedTools".into(), disallowed.into());
+    }
+    if !suggest {
+        options.insert("promptSuggestions".into(), false.into());
+    }
+    if !options.is_empty() {
+        code["options"] = options.into();
     }
     let mut meta = serde_json::Map::new();
     meta.insert("claudeCode".into(), code);
@@ -242,6 +252,9 @@ pub(crate) enum AgentUpdate {
         recipient: Option<String>,
         text: String,
     },
+    /// `prompt_suggestions_update`: the next message the agent suggests,
+    /// or `None` when it withdraws it (`059`).
+    Suggestion(Option<String>),
 }
 
 /// How a turn ended, and the session's input and output tokens when the
@@ -505,7 +518,7 @@ pub(crate) async fn connect<R>(
 impl Conn {
     /// `initialize`: v1 only, fs read and write, terminal login, no terminal
     /// (R4). Another protocol version is refused.
-    pub async fn initialize(&self) -> Result<AgentInfo, AgentError> {
+    pub async fn initialize(&self, suggest: bool) -> Result<AgentInfo, AgentError> {
         let mut meta = serde_json::Map::new();
         meta.insert("terminal-auth".into(), serde_json::Value::Bool(true));
         let capabilities = ClientCapabilities::new()
@@ -519,11 +532,17 @@ impl Conn {
             // Sub-agents come as child sessions only to a client that asks (`049`).
             .subagents(SubagentCapabilities::new())
             // Fork points and compaction come only to a client that asks (R5, R9).
-            .session(
-                ClientSessionCapabilities::new()
+            .session({
+                let session = ClientSessionCapabilities::new()
                     .compaction(CompactionCapabilities::new())
-                    .cursors(SessionCursorsCapabilities::new()),
-            )
+                    .cursors(SessionCursorsCapabilities::new());
+                // Suggested next messages, text only (`059` R1, R2).
+                if suggest {
+                    session.prompt_suggestions(PromptSuggestionsCapabilities::new())
+                } else {
+                    session
+                }
+            })
             .meta(meta);
         let response = self
             .cx
@@ -587,8 +606,9 @@ impl Conn {
         &self,
         cwd: PathBuf,
         launch: &McpLaunch,
+        suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
-        let (servers, meta) = mcp(launch);
+        let (servers, meta) = mcp(launch, suggest);
         let sent = self
             .cx
             .send_request(NewSessionRequest::new(cwd).mcp_servers(servers).meta(meta))
@@ -612,9 +632,10 @@ impl Conn {
         old: Option<String>,
         cwd: PathBuf,
         launch: &McpLaunch,
+        suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let cx = self.cx.clone();
-        let (servers, meta) = mcp(launch);
+        let (servers, meta) = mcp(launch, suggest);
         async move {
             if let Some(old) = old {
                 let _ = cx
@@ -648,9 +669,10 @@ impl Conn {
         cwd: PathBuf,
         mode: Option<String>,
         launch: &McpLaunch,
+        suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let cx = self.cx.clone();
-        let (servers, meta) = mcp(launch);
+        let (servers, meta) = mcp(launch, suggest);
         let mut request = ForkSessionRequest::new(session, cwd)
             .mcp_servers(servers)
             .meta(meta);
@@ -719,8 +741,9 @@ impl Conn {
         session: String,
         cwd: PathBuf,
         launch: &McpLaunch,
+        suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
-        let (servers, meta) = mcp(launch);
+        let (servers, meta) = mcp(launch, suggest);
         let sent = self
             .cx
             .send_request(
@@ -745,8 +768,9 @@ impl Conn {
         session: String,
         cwd: PathBuf,
         launch: &McpLaunch,
+        suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
-        let (servers, meta) = mcp(launch);
+        let (servers, meta) = mcp(launch, suggest);
         let sent = self
             .cx
             .send_request(
@@ -1297,8 +1321,20 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
                 text: content.into_iter().filter_map(text_of).collect(),
             }
         }
+        SessionUpdate::PromptSuggestionsUpdate(u) => AgentUpdate::Suggestion(suggestion(u)),
         _ => return None,
     })
+}
+
+/// The first suggestion made of text alone, its blocks joined; `None` when
+/// there is none or it is blank (`059` R3).
+fn suggestion(update: PromptSuggestionsUpdate) -> Option<String> {
+    update
+        .suggestions
+        .into_iter()
+        .find(|s| s.prompt.iter().all(|b| matches!(b, ContentBlock::Text(_))))
+        .map(|s| s.prompt.into_iter().filter_map(text_of).collect::<String>())
+        .filter(|text| !text.trim().is_empty())
 }
 
 /// A child's reported state, and its error when it failed.
@@ -1497,6 +1533,66 @@ mod tests {
 
     fn convert(json: serde_json::Value) -> Option<AgentUpdate> {
         convert_update(serde_json::from_value(json).unwrap())
+    }
+
+    /// Off adds `promptSuggestions: false` beside the hidden tools (`059`).
+    #[test]
+    fn suggestions_off_joins_the_hidden_tools() {
+        let launch = McpLaunch {
+            tools_off: vec![("files".into(), "write".into())],
+            ..McpLaunch::default()
+        };
+        let options = |launch: &McpLaunch, suggest| {
+            let (_, meta) = mcp(launch, suggest);
+            meta.unwrap()["claudeCode"].get("options").cloned()
+        };
+        assert_eq!(
+            options(&launch, false).unwrap(),
+            serde_json::json!({ "disallowedTools": ["mcp__files__write"], "promptSuggestions": false })
+        );
+        assert_eq!(
+            options(&launch, true).unwrap(),
+            serde_json::json!({ "disallowedTools": ["mcp__files__write"] })
+        );
+        assert_eq!(options(&McpLaunch::default(), true), None);
+    }
+
+    /// The first plain-text suggestion, else a withdrawal (`059` contract).
+    #[test]
+    fn the_first_plain_text_suggestion_is_used() {
+        let read = |suggestions: serde_json::Value| match convert(serde_json::json!({
+            "sessionUpdate": "prompt_suggestions_update",
+            "suggestions": suggestions,
+        })) {
+            Some(AgentUpdate::Suggestion(text)) => text,
+            _ => panic!("a suggestion"),
+        };
+        let text = |t: &str| serde_json::json!({ "type": "text", "text": t });
+        let link =
+            serde_json::json!({ "type": "resource_link", "name": "a.rs", "uri": "file:///a.rs" });
+        assert_eq!(read(serde_json::json!([])), None);
+        assert_eq!(
+            read(
+                serde_json::json!([{ "prompt": [text("Add a test")] }, { "prompt": [text("b")] }])
+            ),
+            Some("Add a test".into())
+        );
+        assert_eq!(
+            read(serde_json::json!([{ "prompt": [link.clone()] }, { "prompt": [text("second")] }])),
+            Some("second".into())
+        );
+        assert_eq!(
+            read(serde_json::json!([{ "prompt": [text("Fix "), text("it\nnow")] }])),
+            Some("Fix it\nnow".into())
+        );
+        assert_eq!(
+            read(serde_json::json!([{ "prompt": [text("a"), link] }])),
+            None
+        );
+        assert_eq!(
+            read(serde_json::json!([{ "prompt": [text("  \n ")] }])),
+            None
+        );
     }
 
     /// A sub-agent's chunks, marked by Claude Code, are its own (`049`).

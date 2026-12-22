@@ -577,6 +577,24 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
     (`_meta.claudeCode.kind = mcpServerStatus`) is `SessionEvent::McpNotice`,
     not conversation text. An agent without `/mcp` lists what Coris
     passed, with no status. Parsing lives in `coris_agent::mcp::session`.
+- **Suggested next message (`059`).** Coris declares ACP's unstable
+  `session.promptSuggestions` client capability (text only) at `initialize`,
+  but only when `chat.suggest_next` (user only, on by default) is on as the
+  adapter process starts (`Spawn::suggestions`). Each `session/new`, load,
+  resume, fork and Clear opened while the setting is off, and every side
+  chat's fork, carries `_meta.claudeCode.options.promptSuggestions = false`,
+  so Claude Code makes no extra request; the driver's flag follows the
+  setting through `AgentProcess::set_suggestions`. `acp.rs` reads
+  `prompt_suggestions_update` as the first suggestion made of text alone
+  (an empty list, or none, withdraws it) and the driver forwards it as
+  `SessionEvent::Suggestion`, dropped for child sessions and replays.
+  `coris_agent::suggestion::NextMessage` holds it per session in
+  `SessionView`, never in `SessionInfo`, so it is not saved or logged, and
+  decides when it shows (empty composer, no live turn, no queue, no waiting
+  request, setting on, not dismissed). Sending, a turn starting, Clear and
+  turning the setting off end it. The composer draws it as one grey line
+  with a Tab key; Tab (captured `IndentInline`) or a click inserts it as one
+  undoable edit, and Esc dismisses it until the next one.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only. The one exception
   (constitution 1.1.0) is an MCP server's secret, allowed only in the OS
