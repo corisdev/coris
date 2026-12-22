@@ -388,7 +388,7 @@ mod tests {
         open(cx, o, "d.txt");
         let shell = o.shell.clone();
         wait(cx, "both published", move |cx| {
-            cx.update(|cx| shell.read(cx).lsp_problem_counts(cx)) == (1, 1)
+            cx.update(|cx| shell.read(cx).lsp_problem_counts(cx)) == Some((1, 1))
         });
     }
 
@@ -449,6 +449,7 @@ mod tests {
         let script = Script::default();
         let o = open_lsp(cx, settings, true, &script);
         open(cx, &o, "a.txt");
+        assert!(!present(cx, o.window, "status-problems"), "servers are off");
         act(cx, &o, |s, _, cx| s.show_problems(cx));
         assert_eq!(
             label(cx, o.window, "problems-off"),
@@ -458,6 +459,7 @@ mod tests {
 
         click(cx, o.window, "problems-turn-on");
         assert_eq!(crate::lsp::tests::written_switch(&o), Some(true));
+        assert!(present(cx, o.window, "status-problems"));
         assert_eq!(label(cx, o.window, "problems-none"), "No problems in proj.");
     }
 

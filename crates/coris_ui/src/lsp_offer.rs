@@ -1128,7 +1128,9 @@ mod tests {
         let all_running = states(cx).iter().all(|s| s.is_running());
         assert!(all_running, "every server runs: {:?}", states(cx));
         // The type error of `a.ts` comes back from the real server.
-        let errors = act(cx, &o, |shell, _, cx| shell.lsp_problem_counts(cx)).0;
+        let errors = act(cx, &o, |shell, _, cx| shell.lsp_problem_counts(cx))
+            .unwrap()
+            .0;
         println!("problems: {errors} errors");
         assert!(errors >= 1, "a.ts has a type error");
         // Presence with no login environment (the bug) and with it.

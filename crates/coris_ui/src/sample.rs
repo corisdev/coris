@@ -183,8 +183,7 @@ pub const REPOS: &[SampleRepo] = &[
 /// The row selected when the window opens: repository and path.
 pub const SELECTED_CHANGE: (&str, &str) = ("api", "src/models.rs");
 
-/// Status bar: commits ahead and behind the upstream.
-pub const AHEAD_BEHIND: (u32, u32) = (1, 0);
+/// Status bar: how the agent is reached.
 pub const AGENT_PROTOCOL: &str = "ACP";
 
 #[cfg(test)]

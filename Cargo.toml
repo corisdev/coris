@@ -65,6 +65,9 @@ sha2 = "0.10"
 # System notifications (`014`), only in `coris_ui`. Default features: pure-Rust
 # D-Bus on Linux, the notification center on macOS.
 notify-rust = "4.19"
+# The folder dialog (`067`), only in `coris_ui`: GPUI's cannot be told where to
+# start. NSOpenPanel on macOS, the desktop portal on Linux.
+rfd = "0.18"
 
 # Git: reads through libgit2, built in; writes and the network go through the
 # `git` CLI, so no network or TLS features.

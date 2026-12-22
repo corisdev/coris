@@ -29,6 +29,7 @@ mod diff_view;
 mod editing;
 mod editor;
 mod files;
+mod folder_dialog;
 mod follow_view;
 mod general_view;
 mod git_panel;
@@ -1424,6 +1425,7 @@ impl Render for Shell {
                     el.child(status_bar::welcome(self.welcome.cloning.clone()))
                 } else {
                     el.child(status_bar::render(
+                        self.branch_status(cx),
                         self.cursor_position(cx),
                         self.image_status(cx),
                         graph_status,

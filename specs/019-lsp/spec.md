@@ -126,7 +126,7 @@ With rust-analyzer on, the developer opens `orders.rs`. The line with a type err
 2. **Given** a line with diagnostics, **When** it renders, **Then** the most severe message is shown after the end of the line in the severity colour, followed by the source in `muted`, cut with "…" where it would overflow; the full text is in the hover (User Story 4).
 3. **Given** the editor, **When** the user presses F8 / Shift F8, **Then** the cursor moves to the start of the next / previous diagnostic in the file, wrapping at the ends, and the line is scrolled into view.
 4. **Given** the user edits a file that has diagnostics, **When** the text moves, **Then** each diagnostic stays on the text it was attached to until the server sends new ones; a diagnostic whose text was deleted is dropped.
-5. **Given** diagnostics in the folder of the active file, **When** the status bar renders, **Then** it shows the error count after a `danger` dot and the warning count after a `warning` triangle; with servers off both read 0.
+5. **Given** diagnostics in the folder of the active file, **When** the status bar renders, **Then** it shows the error count after a `danger` dot and the warning count after a `warning` triangle; with servers off neither shows (`067`).
 6. **Given** diagnostics that a server reports for files that are not open (for example after a build check), **When** they arrive, **Then** they count in the status bar and show in the PROBLEMS panel, and they appear in the text when that file is opened.
 
 ---
@@ -309,7 +309,7 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 - **FR-007**: Open buffers MUST be kept in step with the server as the user types, saves, reloads and closes, and files that change on disk MUST be reported, so every answer reflects the text on screen.
 - **FR-008**: Diagnostics MUST be drawn in the editor (underline by severity, error tint and bar, end-of-line message, gutter mark) and MUST move with edits until replaced.
 - **FR-009**: F8 and Shift F8 MUST move to the next and previous diagnostic in the file.
-- **FR-010**: The status bar MUST show error and warning counts for the folder of the active file; pressing them MUST toggle the PROBLEMS panel.
+- **FR-010**: The status bar MUST show error and warning counts for the folder of the active file while its servers are on (`067`); pressing them MUST toggle the PROBLEMS panel.
 - **FR-011**: The PROBLEMS panel MUST list the folder's diagnostics, including those for files that are not open, sorted by severity then file and position, and MUST open a file at a problem on click or Enter.
 - **FR-012**: Resting the mouse 150 ms on a symbol, or the "Show hover" shortcut, MUST show the server's hover answer with highlighted code and the diagnostics at that position; nothing MUST show when there is no answer.
 - **FR-013**: F12 and Cmd/Ctrl click MUST go to a definition (listed in the Search tab when there are several), Shift F12 MUST list references in the Search tab, and every such jump MUST be recorded in the window's existing history of places so Go Back and Go Forward return through it.

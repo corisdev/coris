@@ -11,13 +11,14 @@ use coris_terminal::{
 };
 use futures::StreamExt as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Font, FontFeatures, FontStyle, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding,
-    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Render, ScrollEvent, SharedString, Size, StrikethroughStyle, Style,
-    Styled as _, TestSupportExt as _, TextRun, UTF16Selection, UnderlineStyle, Window, actions,
-    div, fill, outline, point, px, relative, size as gsize,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Font, FontFeatures,
+    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString, Size,
+    StatefulInteractiveElement as _, StrikethroughStyle, Style, Styled as _, TestSupportExt as _,
+    TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div, fill,
+    outline, point, px, relative, size as gsize,
 };
 
 use crate::theme::{self, color, size};
@@ -31,6 +32,7 @@ actions!(
     [
         Copy,
         Paste,
+        Clear,
         ScrollPageUp,
         ScrollPageDown,
         ScrollToTop,
@@ -42,10 +44,15 @@ actions!(
 const COPY_KEY: &str = "cmd-c";
 #[cfg(target_os = "macos")]
 const PASTE_KEY: &str = "cmd-v";
+#[cfg(target_os = "macos")]
+pub(crate) const CLEAR_KEY: &str = "cmd-k";
 #[cfg(not(target_os = "macos"))]
 const COPY_KEY: &str = "ctrl-shift-c";
 #[cfg(not(target_os = "macos"))]
 const PASTE_KEY: &str = "ctrl-shift-v";
+/// Taken from the shell's kill-line (`067`); a full-screen program keeps it.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const CLEAR_KEY: &str = "ctrl-k";
 
 /// Scroll by page and to the ends, as in VS Code: PageUp, PageDown, ⌘Home
 /// and ⌘End on macOS, with Shift on Linux.
@@ -59,6 +66,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(COPY_KEY, Copy, Some(CONTEXT)),
         KeyBinding::new(PASTE_KEY, Paste, Some(CONTEXT)),
+        KeyBinding::new(CLEAR_KEY, Clear, Some(CONTEXT)),
         KeyBinding::new(SCROLL_KEYS[0], ScrollPageUp, Some(CONTEXT)),
         KeyBinding::new(SCROLL_KEYS[1], ScrollPageDown, Some(CONTEXT)),
         KeyBinding::new(SCROLL_KEYS[2], ScrollToTop, Some(CONTEXT)),
@@ -121,6 +129,8 @@ pub struct TerminalPane {
     font_size: f32,
     /// How the task run here ended (`033` US2.7).
     pub(crate) task_end: Option<String>,
+    /// Where the right-click menu is open (`067`).
+    menu: Option<gpui_kit::Point<Pixels>>,
 }
 
 impl TerminalPane {
@@ -192,6 +202,7 @@ impl TerminalPane {
             reporting: None,
             font_size: theme::TEXT_BASE,
             task_end: None,
+            menu: None,
         }
     }
 
@@ -233,6 +244,66 @@ impl TerminalPane {
         }
     }
 
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.in_alt_screen(cx) {
+            return;
+        }
+        self.terminal.clear();
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// The right-click menu at the pointer.
+    fn render_menu(&self, at: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        type Run = fn(&mut TerminalPane, &mut Context<TerminalPane>);
+        let can_copy = self.terminal.selected_text().is_some_and(|t| !t.is_empty());
+        let items: [(&str, &str, &str, bool, Run); 3] = [
+            ("terminal-menu-copy", "Copy", COPY_KEY, can_copy, Self::copy),
+            ("terminal-menu-paste", "Paste", PASTE_KEY, true, Self::paste),
+            ("terminal-menu-clear", "Clear", CLEAR_KEY, true, Self::clear),
+        ];
+        let list = div()
+            .id("terminal-menu")
+            .w(size(theme::MENU_WIDTH))
+            .py(size(theme::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_POPOVER))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .shadow_lg()
+            .occlude()
+            .font_family(cx.global::<Fonts>().ui.clone())
+            .text_size(size(theme::TEXT_BASE))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
+            .children(items.map(|(id, label, key, enabled, run)| {
+                let row = crate::graph_view::menu_item(id.into(), label.into(), false)
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child(coris_workspace::palette::binding_label(key)),
+                    );
+                if enabled {
+                    row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.close_menu(cx);
+                        run(this, cx);
+                    }))
+                } else {
+                    row.opacity(theme::DISABLED_OPACITY).cursor_default()
+                }
+                .test_support()
+            }))
+            .test_support();
+        deferred(anchored().position(at).child(list)).into_any_element()
+    }
+
     /// A full-screen program (`less`, `vim`) has no history to scroll: the
     /// scroll keys reach it instead, as VS Code does outside the normal
     /// buffer.
@@ -255,6 +326,11 @@ impl TerminalPane {
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if self.menu.is_some() && k.key == "escape" {
+            self.close_menu(cx);
+            cx.stop_propagation();
+            return;
+        }
         let m = &k.modifiers;
         if m.platform {
             return;
@@ -298,6 +374,11 @@ impl TerminalPane {
                 self.reporting = Some(button);
                 return;
             }
+        }
+        if event.button == MouseButton::Right {
+            self.menu = Some(event.position);
+            cx.notify();
+            return;
         }
         if event.button != MouseButton::Left {
             return;
@@ -473,6 +554,7 @@ impl Render for TerminalPane {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.key_down(e, cx)))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &Clear, _, cx| this.clear(cx)))
             .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| this.scroll_by(1, cx)))
             .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.scroll_by(-1, cx)))
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| {
@@ -520,7 +602,8 @@ impl Render for TerminalPane {
                     .flex_1()
                     .min_h_0()
                     .child(GridElement { pane: pane.clone() }),
-            );
+            )
+            .children(self.menu.map(|at| self.render_menu(at, cx)));
         if let Some(line) = self.exit_line() {
             body = body.child(
                 div()

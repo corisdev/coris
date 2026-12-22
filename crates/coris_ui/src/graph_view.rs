@@ -691,11 +691,6 @@ impl Graph {
 
 /// What the status bar shows on this tab.
 pub struct GraphStatus {
-    pub branch: String,
-    /// `(ahead, behind)` of the current branch's upstream, when it has one.
-    pub counts: Option<(usize, usize)>,
-    pub staged: usize,
-    pub changed: usize,
     pub conflicts: usize,
     pub shown: usize,
     pub total: usize,
@@ -2342,19 +2337,11 @@ impl Shell {
         let graph = self.graph.read(cx);
         let block = self.git.read(cx).repos.get(graph.repo?)?;
         let status = block.status.as_ref()?;
-        let count = |wanted| {
-            status
-                .changes
-                .iter()
-                .filter(|c| coris_git::group(c) == wanted)
-                .count()
-        };
+        let conflicts = (status.changes.iter())
+            .filter(|c| coris_git::group(c) == coris_git::Group::Merge)
+            .count();
         Some(GraphStatus {
-            branch: status.head.label().to_owned(),
-            counts: crate::git_panel::sync_counts(block).map(|(behind, ahead)| (ahead, behind)),
-            staged: count(coris_git::Group::Staged),
-            changed: count(coris_git::Group::Unstaged),
-            conflicts: count(coris_git::Group::Merge),
+            conflicts,
             shown: graph.rows.len(),
             total: graph.total,
         })

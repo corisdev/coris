@@ -51,7 +51,7 @@ A developer opens the Git Graph tab and sees the commits of one repository as ro
 5. **Given** ref chips, **When** they render, **Then** a branch chip takes its lane's color, HEAD uses `foreground-bright`, and a tag uses `warning`.
 6. **Given** a commit, **When** the row renders, **Then** the author shows the commit's author name; the user's own commits (by git identity) show "You" in `foreground`. Coris does not tell agent commits apart (user, 2026-12-13).
 7. **Given** the toolbar at the right of the tab bar, **When** it renders, **Then** it shows a repository selector, a branch filter ("All branches"), with no Agent / You legend (removed with agent attribution, user 2026-12-13).
-8. **Given** the status bar on this screen, **When** it renders, **Then** it shows the branch, ahead and behind counts, "N staged · M changed", the conflict count in `warning` when there is one, and on the right "X commits shown of Y".
+8. **Given** the status bar on this screen, **When** it renders, **Then** it shows the branch, ahead and behind counts (no file counts since `067`), the conflict count in `warning` when there is one, and on the right "X commits shown of Y".
 
 ---
 

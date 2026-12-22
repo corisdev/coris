@@ -1927,6 +1927,67 @@ mod tests {
         assert_eq!(ranges, Some((2, 2)));
     }
 
+    /// How far the middle of the cursor's row is from the middle of the
+    /// view, in rows, and whether the view is at the file's top.
+    fn off_center(cx: &mut TestAppContext, o: &Opened) -> (f32, bool) {
+        with(cx, o.window, |_, _| {});
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let id = shell.active_doc().unwrap();
+            let state = shell.editors.read(cx).doc(id).unwrap().state.read(cx);
+            let row = state
+                .range_to_bounds(&state.selected_range())
+                .expect("the match is in view");
+            let view = state.input_bounds();
+            let off = (row.center().y - view.center().y) / state.line_height().unwrap();
+            (off, state.scroll_y_f64() == 0.)
+        })
+    }
+
+    /// `067`: a result is shown in the middle of the view, but near the top
+    /// of the file.
+    #[gpui_kit::test]
+    fn a_match_is_shown_in_the_middle_of_the_view(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            // Long lines wrap where word wrap is on.
+            let long = "word ".repeat(80);
+            let text: String = (1..=600)
+                .map(|n| match n {
+                    2 | 300 | 310 => "foo\n".to_owned(),
+                    _ => format!("{long}\n"),
+                })
+                .collect();
+            write(proj, "a.txt", &text);
+        });
+        for wrap in [false, true] {
+            if wrap {
+                act(cx, &o, Box::new(crate::editing::ToggleWordWrap));
+            }
+            let p = panel(cx, o.window, &o.shell);
+            search_for(cx, o.window, &p, "foo");
+            // The first opens the file; the next is already near the middle.
+            for n in [1, 2, 1] {
+                click(cx, o.window, &format!("search-match-proj-a.txt-{n}"));
+                let (off, top) = off_center(cx, &o);
+                assert!(off.abs() <= 1. && !top, "match {n}, wrap {wrap}: {off}");
+            }
+            // The same one again, scrolled away since.
+            cx.update(|cx| {
+                let shell = o.shell.read(cx);
+                let id = shell.active_doc().unwrap();
+                let state = shell.editors.read(cx).doc(id).unwrap().state.clone();
+                state.update(cx, |state, cx| state.set_scroll_y_f64(0., cx));
+            });
+            with(cx, o.window, |_, _| {});
+            click(cx, o.window, "search-match-proj-a.txt-1");
+            let (off, _) = off_center(cx, &o);
+            assert!(off.abs() <= 1., "again, wrap {wrap}: {off}");
+
+            click(cx, o.window, "search-match-proj-a.txt-0");
+            assert!(off_center(cx, &o).1, "line 2 leaves the file at its top");
+        }
+    }
+
     #[gpui_kit::test]
     fn f4_and_shift_f4_walk_the_results_and_wrap(cx: &mut TestAppContext) {
         let o = open_proj(cx, sample);

@@ -21,7 +21,8 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::Config;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config, TermMode};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 pub use input::{
@@ -351,6 +352,32 @@ impl Terminal {
         self.term.lock().scroll_display(Scroll::Bottom);
     }
 
+    /// Forgets the history and the screen but the line the cursor is on,
+    /// which moves to the top, as VS Code's Clear. A full-screen program's
+    /// screen is its own: nothing changes.
+    pub fn clear(&self) {
+        let mut term = self.term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        term.selection = None;
+        let grid = term.grid_mut();
+        // The first row of the cursor's line, when it wraps.
+        let mut top = grid.cursor.point.line;
+        let last = grid.last_column();
+        while top > Line(0) && grid[top - 1i32][last].flags.contains(Flags::WRAPLINE) {
+            top -= 1;
+        }
+        let rows = Line(grid.screen_lines() as i32);
+        grid.scroll_up(&(Line(0)..rows), top.0 as usize);
+        grid.cursor.point.line -= top;
+        let below = grid.cursor.point.line + 1;
+        if below < rows {
+            grid.reset_region(below..);
+        }
+        grid.clear_history();
+    }
+
     pub fn modes(&self) -> Modes {
         Modes::from_term(*self.term.lock().mode())
     }
@@ -413,10 +440,7 @@ impl Terminal {
             let mut text = String::new();
             for col in 0..grid.columns() {
                 let cell = &grid[line][Column(col)];
-                if !cell
-                    .flags
-                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
-                {
+                if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                     text.push(cell.c);
                 }
             }

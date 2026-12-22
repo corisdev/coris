@@ -449,22 +449,32 @@ impl Shell {
             .child(disabled("diff-menu-opened-editors", "Show Opened Editors").test_support())
             .child(line())
             .child(
-                item("diff-menu-close-all", "Close All", false, "Ctrl K W")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        close(this, cx);
-                        let group = this.groups.owner(&CenterTab::Diff(id));
-                        this.close_group_tabs(group, false, window, cx);
-                    }))
-                    .test_support(),
+                item(
+                    "diff-menu-close-all",
+                    "Close All",
+                    false,
+                    &binding_label("cmd-k w"),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    close(this, cx);
+                    let group = this.groups.owner(&CenterTab::Diff(id));
+                    this.close_group_tabs(group, false, window, cx);
+                }))
+                .test_support(),
             )
             .child(
-                item("diff-menu-close-saved", "Close Saved", false, "Ctrl K U")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        close(this, cx);
-                        let group = this.groups.owner(&CenterTab::Diff(id));
-                        this.close_group_tabs(group, true, window, cx);
-                    }))
-                    .test_support(),
+                item(
+                    "diff-menu-close-saved",
+                    "Close Saved",
+                    false,
+                    &binding_label("cmd-k u"),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    close(this, cx);
+                    let group = this.groups.owner(&CenterTab::Diff(id));
+                    this.close_group_tabs(group, true, window, cx);
+                }))
+                .test_support(),
             )
             .child(line())
             .child(disabled("diff-menu-preview", "Enable Preview Editors").test_support())

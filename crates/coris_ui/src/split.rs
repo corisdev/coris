@@ -633,7 +633,7 @@ mod tests {
 
         click(cx, o.window, "close-split");
         assert!(!present(cx, o.window, "split"));
-        assert!(present(cx, o.window, "status-branch"));
+        assert!(!present(cx, o.window, "status-panes"));
         assert!(present(cx, o.window, "right-sidebar"));
         assert!(present(cx, o.window, "split-right"));
         assert_eq!(selected(cx, &o), ids[1]);

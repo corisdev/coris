@@ -72,7 +72,7 @@ pub struct OpenDoc {
     /// The path the file was opened by (a symlink stays a symlink).
     pub path: PathBuf,
     /// The canonical path, so one file is one tab.
-    key: PathBuf,
+    pub(crate) key: PathBuf,
     pub state: Entity<EditorState>,
     format: TextFormat,
     disk: DiskVersion,
@@ -614,7 +614,13 @@ impl Editors {
         let follow_mark = state.update(cx, |state, cx| {
             state.create_line_decorations_collection(Rc::new(FollowRow(follow_row.clone())), cx)
         });
-        let moves = cx.observe(&state, move |this, state, cx| {
+        let moves = cx.observe_in(&state, window, move |this, state, window, cx| {
+            // Laid out: the margin `show_match` asked for has done its work.
+            if state.read(cx).line_height().is_some() {
+                state.update(cx, |state, cx| {
+                    state.set_cursor_surrounding_lines(None, window, cx)
+                });
+            }
             let cursor = state.read(cx).cursor_position();
             if let Some(doc) = this.doc_mut(id)
                 && doc.cursor != cursor
@@ -919,7 +925,20 @@ impl Editors {
         }
         let position = position_of(&text, offset);
         state.update(cx, |state, cx| {
-            state.set_cursor_position(position, window, cx)
+            state.set_cursor_position(position, window, cx);
+            // The match sits in the middle of the view; the editor stops at
+            // the ends of the file (`067`).
+            match state.line_height() {
+                Some(line) => {
+                    let row = state.display_map().offset_to_display_row(offset, false);
+                    let line = f64::from(line.as_f32());
+                    let view = f64::from(state.input_bounds().size.height.as_f32());
+                    state.set_scroll_y_f64((view - line) / 2. - row as f64 * line, cx);
+                }
+                // Not drawn yet: the first layout brings the cursor in with
+                // this margin, which stops at half the view.
+                None => state.set_cursor_surrounding_lines(Some(usize::MAX), window, cx),
+            }
         });
         cx.notify();
     }
@@ -1273,7 +1292,7 @@ impl Default for Editors {
     }
 }
 
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 

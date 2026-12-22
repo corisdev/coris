@@ -1053,10 +1053,12 @@ impl Shell {
             })
     }
 
-    /// Errors and warnings in [`Self::problems_folder`].
-    pub(crate) fn lsp_problem_counts(&self, cx: &App) -> (usize, usize) {
+    /// Errors and warnings in [`Self::problems_folder`], while its language
+    /// servers are on (`067`).
+    pub(crate) fn lsp_problem_counts(&self, cx: &App) -> Option<(usize, usize)> {
         self.problems_folder(cx)
-            .map_or((0, 0), |f| self.lsp.read(cx).registry.counts(&f))
+            .filter(|f| self.lsp_folder_on(f, cx))
+            .map(|f| self.lsp.read(cx).registry.counts(&f))
     }
 
     /// Whether `root`'s servers are on (its switch), whatever runs now.

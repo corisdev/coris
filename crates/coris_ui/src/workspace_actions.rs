@@ -468,21 +468,15 @@ impl Shell {
         cx: &mut Context<Self>,
         then: fn(&mut Shell, PathBuf, &mut Window, &mut Context<Shell>),
     ) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple,
-            prompt: None,
-        });
+        let picked = crate::folder_dialog::pick(multiple, self.state.clone(), Some(window), cx);
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                this.update_in(cx, |this, window, cx| {
-                    for path in paths {
-                        then(this, path, window, cx);
-                    }
-                })
-                .ok();
-            }
+            let paths = picked.await;
+            this.update_in(cx, |this, window, cx| {
+                for path in paths {
+                    then(this, path, window, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -871,6 +865,9 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(names(cx, &o), ["proj", "one", "two"]);
+        // The next dialog starts beside them (`067`).
+        let start = cx.update(|cx| o.shell.read(cx).state.folder_dialog_start());
+        assert_eq!(start.as_deref(), one.parent());
     }
 
     #[gpui_kit::test]

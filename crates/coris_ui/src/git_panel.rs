@@ -58,6 +58,12 @@ pub(crate) const COMMIT_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-enter"
 };
+/// [`COMMIT_KEY`] as text.
+pub(crate) const COMMIT_HINT: &str = if cfg!(target_os = "macos") {
+    "⌘Enter"
+} else {
+    "Ctrl+Enter"
+};
 
 /// Binds [`COMMIT_KEY`] in a commit field to [`Commit`].
 pub fn init(cx: &mut App) {
@@ -186,7 +192,7 @@ pub struct RepoBlock {
     pub stale: bool,
     /// `None` until the first status arrives.
     pub status: Option<RepoStatus>,
-    /// The branches, for Sync's counts; read after the calls that move them.
+    /// The branches, for Sync's counts, then the remotes; read after the calls that move them.
     pub refs: Vec<RefEntry>,
     pub expanded: bool,
     /// The commit message, created when the block first expands.
@@ -701,6 +707,7 @@ impl Op {
                 | Op::Config(
                     ConfigOp::FetchRemote(_)
                         | ConfigOp::PruneRemote(_)
+                        | ConfigOp::AddRemote(..)
                         | ConfigOp::EditRemote(..)
                         | ConfigOp::RemoveRemote(_)
                 )
@@ -1223,9 +1230,11 @@ impl GitPanel {
                 result: applied.map(drop),
                 conflicts,
                 status: repo.status(),
-                refs: task_op
-                    .reloads_refs()
-                    .then(|| repo.refs(RefKind::Branch).unwrap_or_default()),
+                refs: task_op.reloads_refs().then(|| {
+                    let mut refs = repo.refs(RefKind::Branch).unwrap_or_default();
+                    refs.extend(repo.refs(RefKind::Remote).unwrap_or_default());
+                    refs
+                }),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1618,7 +1627,7 @@ impl GitPanel {
             // Multi-line: Enter breaks the line, so a drafted body keeps
             // its lines; Ctrl+Enter commits.
             TextareaState::new(window, cx)
-                .placeholder(format!("Message (Ctrl+Enter to commit on \"{branch}\")"))
+                .placeholder(format!("Message ({COMMIT_HINT} to commit on \"{branch}\")"))
                 .auto_grow(1, 8)
         });
         // Inputs that take Ctrl+Enter themselves report it as a secondary Enter.
@@ -1810,6 +1819,19 @@ impl GitPanel {
             return;
         }
         self.run(ix, Op::Commit(message), window, cx);
+    }
+
+    /// The status bar's Sync Changes, or Publish Branch for a branch with no
+    /// upstream (`067`).
+    pub(crate) fn sync(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let op = match self.repos[ix].status.as_ref().map(|s| &s.head) {
+            Some(coris_git::Head::Branch {
+                name,
+                upstream: None,
+            }) => Op::PushBranch(name.clone()),
+            _ => Op::Sync,
+        };
+        self.run(ix, op, window, cx);
     }
 
     /// The primary button: Commit, or for a clean branch Publish Branch or

@@ -379,24 +379,30 @@ pub fn command_order(recents: &[ItemKey], all: &[ItemKey]) -> Vec<ItemKey> {
 }
 
 /// A key binding as the design writes it: `cmd-,` reads `Ctrl ,`,
-/// `ctrl-shift-f` reads `Ctrl Shift F` (R7).
+/// `ctrl-shift-f` reads `Ctrl Shift F` (R7). On macOS the modifiers are its
+/// symbols: `⌘ ,`, `⌃ ⇧ F` (`017` FR-005).
 pub fn binding_label(keystrokes: &str) -> String {
+    label_for(keystrokes, cfg!(target_os = "macos"))
+}
+
+fn label_for(keystrokes: &str, mac: bool) -> String {
     keystrokes
         .split_whitespace()
-        .map(keystroke_label)
+        .map(|keystroke| keystroke_label(keystroke, mac))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn keystroke_label(keystroke: &str) -> String {
+fn keystroke_label(keystroke: &str, mac: bool) -> String {
     let (modifiers, key) = match keystroke.strip_suffix("--") {
         Some(mods) => (mods, "-"),
         None if keystroke == "-" => ("", "-"),
         None => keystroke.rsplit_once('-').unwrap_or(("", keystroke)),
     };
-    let (mut ctrl, mut alt, mut shift, mut function) = (false, false, false, false);
+    let (mut ctrl, mut alt, mut shift, mut cmd, mut function) = (false, false, false, false, false);
     for m in modifiers.split('-') {
         match m {
+            "cmd" | "super" | "win" | "secondary" if mac => cmd = true,
             "cmd" | "ctrl" | "super" | "win" | "secondary" => ctrl = true,
             "alt" | "option" => alt = true,
             "shift" => shift = true,
@@ -406,9 +412,10 @@ fn keystroke_label(keystroke: &str) -> String {
     }
     let mut parts: Vec<String> = Vec::new();
     for (on, name) in [
-        (ctrl, "Ctrl"),
-        (alt, "Alt"),
-        (shift, "Shift"),
+        (ctrl, if mac { "⌃" } else { "Ctrl" }),
+        (alt, if mac { "⌥" } else { "Alt" }),
+        (shift, if mac { "⇧" } else { "Shift" }),
+        (cmd, "⌘"),
         (function, "Fn"),
     ] {
         if on {
@@ -698,14 +705,25 @@ mod tests {
 
     #[test]
     fn bindings_read_as_the_design_writes_them() {
-        assert_eq!(binding_label("cmd-,"), "Ctrl ,");
-        assert_eq!(binding_label("ctrl-k"), "Ctrl K");
-        assert_eq!(binding_label("ctrl-shift-f"), "Ctrl Shift F");
-        assert_eq!(binding_label("alt-enter"), "Alt Enter");
-        assert_eq!(binding_label("cmd-shift-p"), "Ctrl Shift P");
-        assert_eq!(binding_label("ctrl--"), "Ctrl -");
-        assert_eq!(binding_label("cmd-k cmd-s"), "Ctrl K Ctrl S");
-        assert_eq!(binding_label("f4"), "F4");
+        assert_eq!(label_for("cmd-,", false), "Ctrl ,");
+        assert_eq!(label_for("ctrl-k", false), "Ctrl K");
+        assert_eq!(label_for("ctrl-shift-f", false), "Ctrl Shift F");
+        assert_eq!(label_for("alt-enter", false), "Alt Enter");
+        assert_eq!(label_for("cmd-shift-p", false), "Ctrl Shift P");
+        assert_eq!(label_for("ctrl--", false), "Ctrl -");
+        assert_eq!(label_for("cmd-k cmd-s", false), "Ctrl K Ctrl S");
+        assert_eq!(label_for("f4", false), "F4");
+    }
+
+    #[test]
+    fn bindings_read_with_the_symbols_of_macos() {
+        assert_eq!(label_for("cmd-k", true), "⌘ K");
+        assert_eq!(label_for("ctrl-k", true), "⌃ K");
+        assert_eq!(label_for("cmd-shift-p", true), "⇧ ⌘ P");
+        assert_eq!(label_for("cmd-alt-b", true), "⌥ ⌘ B");
+        assert_eq!(label_for("cmd-k cmd-s", true), "⌘ K ⌘ S");
+        assert_eq!(label_for("cmd--", true), "⌘ -");
+        assert_eq!(label_for("f4", true), "F4");
     }
 
     #[test]

@@ -711,7 +711,7 @@ mod tests {
     use gpui_kit::{ClipboardItem, Entity, TestAppContext, WindowHandle};
 
     use super::*;
-    use crate::files::tests::{Opened, open_proj, write};
+    use crate::files::tests::{Opened, open_proj, right_click, write};
     use crate::git_panel::tests::{click, present, with};
     use crate::terminal_view::{Copy, Paste, program_factory};
     use gpui_kit::component::Root;
@@ -914,6 +914,57 @@ mod tests {
         assert!(!scrolled(cx));
         cx.simulate_keystrokes(o.window.into(), top);
         assert!(scrolled(cx));
+    }
+
+    /// `067`: Clear by its key and from the right-click menu.
+    #[gpui_kit::test]
+    fn the_key_and_the_menu_clear_the_terminal(cx: &mut TestAppContext) {
+        let o = start(cx);
+        use_program(
+            cx,
+            &o,
+            "/bin/sh",
+            &["-c", "seq 1 200; printf 'ask> '; exec cat"],
+        );
+        open_terminal(cx, o.window);
+        let p = pane(cx, &o);
+        wait_text(cx, &p, "ask>");
+        cx.simulate_keystrokes(o.window.into(), crate::terminal_view::CLEAR_KEY);
+        assert_eq!(screen_text(cx, &p).trim(), "ask>");
+
+        right_click(cx, o.window, "terminal-grid");
+        assert!(present(cx, o.window, "terminal-menu"));
+        cx.simulate_keystrokes(o.window.into(), "escape");
+        assert!(!present(cx, o.window, "terminal-menu"));
+
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo\n".into())));
+        right_click(cx, o.window, "terminal-grid");
+        click(cx, o.window, "terminal-menu-paste");
+        assert!(!present(cx, o.window, "terminal-menu"));
+        wait_text(cx, &p, "two");
+        right_click(cx, o.window, "terminal-grid");
+        click(cx, o.window, "terminal-menu-clear");
+        assert!(!screen_text(cx, &p).contains("one"));
+    }
+
+    /// A program that reads the mouse gets the right button itself.
+    #[gpui_kit::test]
+    fn a_program_with_the_mouse_keeps_the_right_click(cx: &mut TestAppContext) {
+        let o = start(cx);
+        use_program(
+            cx,
+            &o,
+            "/bin/sh",
+            &["-c", "printf '\\033[?1000h\\033[?1006h'; exec cat -v"],
+        );
+        open_terminal(cx, o.window);
+        let p = pane(cx, &o);
+        let p2 = p.clone();
+        wait_until(cx, "mouse reporting", move |cx| {
+            cx.update(|cx| p2.read(cx).terminal.modes().mouse != coris_terminal::MouseMode::Off)
+        });
+        right_click(cx, o.window, "terminal-grid");
+        assert!(!present(cx, o.window, "terminal-menu"));
     }
 
     #[gpui_kit::test]
