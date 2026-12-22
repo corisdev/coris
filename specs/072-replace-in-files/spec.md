@@ -90,7 +90,7 @@ A developer replaced more than they meant to and wants the files as they were.
 
 **Acceptance Scenarios**:
 
-1. **Given** a replacement just made, **When** the user presses Undo in its message or runs "Search: Undo Replace" from the palette, **Then** every file it changed is put back as it was, on disk and in its tab, and the search runs again.
+1. **Given** a replacement just made, **When** the user presses Undo in its message or runs "Undo Last Change in Files" from the palette, **Then** every file it changed is put back as it was, on disk and in its tab, and the search runs again.
 2. **Given** a file changed since the replacement, by the user, an agent or another program, **When** Undo runs, **Then** that file is left as it is and a message names it; the others are put back.
 3. **Given** a second replacement, **When** it is made, **Then** Undo is for that one; the earlier one can no longer be undone this way.
 4. **Given** a file the replacement saved, **When** the user opens its Timeline, **Then** the replacement is there as a save (`034`), so its text can be compared and restored later.
@@ -152,7 +152,7 @@ A developer reorders arguments with a regular expression, or renames `userId`, `
 
 **Undo**
 
-- **FR-013**: The last replacement of the window, of any size, MUST be undoable as in User Story 3 until the next one or until the window closes or changes workspace.
+- **FR-013**: The last replacement of the window, of any size, MUST be undoable as in User Story 3 until the next one or until the window closes or changes workspace. The palette command "Undo Last Change in Files" is shared with the language server's changes over several files (`075` FR-005): it undoes whichever was made last.
 - **FR-014**: Undo MUST give back the exact bytes of each file it puts back, and MUST NOT touch a file that changed since.
 - **FR-015**: Files saved by a replacement or its Undo MUST be recorded in local history as saves from the editor are, within its limits (`034` FR-004).
 
