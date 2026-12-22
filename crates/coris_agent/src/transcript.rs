@@ -1,7 +1,9 @@
 //! The transcript as Markdown, collapse, session context and context fill (research R7, R13).
 
 use crate::compose::prompt_text;
-use crate::conversation::{CompactionStatus, PermissionState, PlanStatus, SendState, ToolStatus};
+use crate::conversation::{
+    CompactionStatus, PermissionState, PlanStatus, SendState, ToolKind, ToolStatus,
+};
 use crate::{Entry, RunMode, SavedSession, SessionId, SessionInfo, SessionState, SessionUsage};
 
 /// Longer user messages than this many lines are collapsed (FR-007).
@@ -508,6 +510,88 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
     out
 }
 
+/// The longest an agent reply is kept in a summary.
+const SUMMARY_REPLY: usize = 600;
+/// The longest a summary is.
+const SUMMARY_MAX: usize = 24 * 1024;
+
+/// Coris's own summary of a conversation, for an agent that starts a fork
+/// without it (`064` R8): every user message in full, each reply cut short,
+/// a line per tool call and the files changed. Older replies are cut harder
+/// until it fits in 24 KB. No agent is asked.
+pub fn fork_summary(title: &str, entries: &[Entry]) -> String {
+    let mut reply_limit = SUMMARY_REPLY;
+    loop {
+        let text = summary_with(title, entries, reply_limit);
+        if text.len() <= SUMMARY_MAX || reply_limit == 0 {
+            return cut_chars(&text, SUMMARY_MAX);
+        }
+        reply_limit /= 2;
+    }
+}
+
+fn summary_with(title: &str, entries: &[Entry], reply_limit: usize) -> String {
+    let mut out = format!(
+        "# Summary of the session \u{201c}{title}\u{201d}\n\n\
+         This is what happened so far in another session; continue from it.\n"
+    );
+    let mut files: Vec<String> = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::User {
+                state: SendState::Failed { .. },
+                ..
+            } => {}
+            Entry::User { .. } => {
+                let text = entry_markdown(entry).unwrap_or_default();
+                out.push_str(&format!("\n## User\n\n{}\n", text.trim()));
+            }
+            Entry::Agent { text, .. } => {
+                let text = text.trim();
+                let short = cut_chars(text, reply_limit);
+                let more = if short.len() < text.len() { "…" } else { "" };
+                out.push_str(&format!("\n## Agent\n\n{short}{more}\n"));
+            }
+            Entry::Tool(call) => {
+                let target = call
+                    .command
+                    .clone()
+                    .or_else(|| call.locations.first().map(|p| p.display().to_string()))
+                    .unwrap_or_else(|| call.title.clone());
+                out.push_str(&format!("- {} {target}\n", call.kind.verb()));
+                if matches!(
+                    call.kind,
+                    ToolKind::Edit | ToolKind::Create | ToolKind::Delete | ToolKind::Move
+                ) {
+                    for path in &call.locations {
+                        let path = path.display().to_string();
+                        if !files.contains(&path) {
+                            files.push(path);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !files.is_empty() {
+        out.push_str(&format!("\n## Files changed\n\n{}\n", files.join("\n")));
+    }
+    out
+}
+
+/// At most `max` bytes of `text`, cut on a character boundary.
+fn cut_chars(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
 fn tool_outcome(status: ToolStatus) -> &'static str {
     match status {
         ToolStatus::Completed => "done",
@@ -605,6 +689,8 @@ mod tests {
             at: 0,
             message_id: None,
             fork_cursor: None,
+            rewind_cursor: None,
+            checkpoint: None,
             steered: false,
             remote: false,
         }
@@ -845,7 +931,7 @@ mod tests {
 
     #[test]
     fn the_export_lists_messages_tools_plan_and_footers_without_thoughts() {
-        use crate::conversation::{PlanItem, ToolCall, ToolKind};
+        use crate::conversation::{PlanItem, ToolCall};
         let tool = ToolCall {
             id: "t".into(),
             kind: ToolKind::Read,
@@ -1009,5 +1095,61 @@ mod tests {
     fn a_context_answer_that_is_not_a_report_comes_back_as_text() {
         assert_eq!(context_report("hello"), Err("hello".to_owned()));
         assert!(context_report("Tokens: nope").is_err());
+    }
+
+    #[test]
+    fn a_summary_keeps_messages_cuts_replies_and_lists_files() {
+        let long = "word ".repeat(400);
+        let call = crate::ToolCall {
+            id: "t1".into(),
+            kind: ToolKind::Edit,
+            title: "Edit refund.rs".into(),
+            status: ToolStatus::Completed,
+            locations: vec!["src/refund.rs".into()],
+            command: None,
+            output: vec![],
+            diffs: vec![],
+            added: 3,
+            removed: 0,
+            started_at: 0,
+            ended_at: None,
+            subagent: None,
+            parent: None,
+        };
+        let entries = vec![
+            user(OutgoingMessage::text("Add a refund endpoint")),
+            Entry::Agent {
+                text: long.clone(),
+                message_id: None,
+                at: 0,
+            },
+            Entry::Tool(call),
+        ];
+        let text = fork_summary("Refund", &entries);
+        assert!(text.contains("\u{201c}Refund\u{201d}"));
+        assert!(text.contains("## User\n\nAdd a refund endpoint"));
+        assert!(text.contains("…"));
+        assert!(!text.contains(long.trim()));
+        assert!(text.contains("- Edit src/refund.rs"));
+        assert!(text.contains("## Files changed\n\nsrc/refund.rs"));
+    }
+
+    #[test]
+    fn a_summary_fits_in_24_kb() {
+        let entries: Vec<Entry> = (0..200)
+            .flat_map(|i| {
+                [
+                    user(OutgoingMessage::text(format!("message {i}"))),
+                    Entry::Agent {
+                        text: "é".repeat(2000),
+                        message_id: None,
+                        at: 0,
+                    },
+                ]
+            })
+            .collect();
+        let text = fork_summary("Long", &entries);
+        assert!(text.len() <= 24 * 1024);
+        assert!(text.contains("message 0"));
     }
 }

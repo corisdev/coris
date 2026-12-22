@@ -3312,3 +3312,190 @@ fn sessions_opened_while_off_and_side_chats_ask_for_none() {
     side(&mut h, &first, tmp.path(), Some("plan"));
     assert_eq!(suggestions_off(&script, "fork"), [true]);
 }
+
+// Checkpoints, rewind and Undo (`064`).
+
+fn git_dir() -> tempfile::TempDir {
+    let tmp = dir();
+    let ok = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(tmp.path())
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "these tests run `git init`");
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    tmp
+}
+
+fn rewinding() -> Script {
+    let mut script = forking();
+    script.rewind = true;
+    script.load = true;
+    script
+}
+
+fn user_checkpoints(h: &Harness, id: &SessionId) -> Vec<Option<String>> {
+    h.entries(id)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::User { checkpoint, .. } => Some(checkpoint.map(|c| c.id)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_checkpoint_is_saved_before_each_prompt() {
+    let tmp = git_dir();
+    let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.set_checkpoints(&id, true);
+    h.turn(&id, "one");
+    std::fs::write(tmp.path().join("a.txt"), "two\n").unwrap();
+    h.turn(&id, "two");
+    let saved = user_checkpoints(&h, &id);
+    assert_eq!(saved.len(), 2);
+    let first = saved[0].clone().expect("a checkpoint on the first message");
+    let second = saved[1]
+        .clone()
+        .expect("a checkpoint on the second message");
+    assert_ne!(first, second);
+    assert!(coris_git::checkpoint::find(tmp.path(), &first).is_some());
+    assert!(log.calls().contains(&"session/prompt:two".to_owned()));
+}
+
+#[test]
+fn without_a_repository_the_prompt_goes_out_and_the_failure_is_told() {
+    let tmp = dir();
+    let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.set_checkpoints(&id, true);
+    h.turn(&id, "one");
+    assert_eq!(user_checkpoints(&h, &id), [None]);
+    assert!(saw(&h, &id, |e| matches!(
+        e,
+        SessionEvent::CheckpointFailed(_)
+    )));
+    assert!(log.calls().contains(&"session/prompt:one".to_owned()));
+}
+
+#[test]
+fn every_echoed_prompt_gets_a_rewind_cursor() {
+    let tmp = dir();
+    let script = rewinding();
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    let cursors: Vec<Option<String>> = h
+        .entries(&id)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::User { rewind_cursor, .. } => Some(rewind_cursor),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cursors, [Some("before:u1".to_owned())]);
+    // Coris declared rewind beside cursors (`064` R1).
+    assert!(log.calls().contains(&"init:rewind".to_owned()));
+}
+
+#[test]
+fn a_cut_forks_aside_rewinds_and_leaves_an_earlier_attempt() {
+    let tmp = dir();
+    let script = rewinding();
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    h.turn(&id, "two");
+    let second = h
+        .entries(&id)
+        .iter()
+        .rposition(|e| matches!(e, Entry::User { .. }))
+        .unwrap();
+    h.process.cut(
+        &id,
+        second,
+        Restore {
+            code: Some("abc".into()),
+            ..Restore::default()
+        },
+    );
+    h.until("cut", |e| {
+        matches!(e, AgentEvent::Session { session, event: SessionEvent::Cut(Ok(())) } if *session == id)
+    });
+    let calls = log.calls();
+    let fork = calls
+        .iter()
+        .position(|c| c.starts_with("session/fork:") && c.ends_with(':'))
+        .expect("a fork at the end");
+    let rewind = calls
+        .iter()
+        .position(|c| c.ends_with(":before:u2") && c.starts_with("session/rewind:"))
+        .expect("a rewind before the second message");
+    assert!(fork < rewind);
+    let entries = h.entries(&id);
+    assert_eq!(entries.len(), second + 1);
+    let Entry::Restore(restore) = &entries[second] else {
+        panic!("an earlier attempt where the message was: {entries:#?}");
+    };
+    assert!(restore.undo);
+    assert_eq!(restore.messages(), 2);
+    assert_eq!(restore.code.as_deref(), Some("abc"));
+    assert!(restore.agent_session.is_some());
+
+    // Undo: the entries come back and the session continues the kept fork.
+    h.process.uncut(&id, second);
+    h.until_state(&id, SessionState::Idle);
+    let kept = restore.agent_session.clone().unwrap();
+    assert!(calls_after(&log, rewind).contains(&format!("session/load:{kept}")));
+    let back = h.entries(&id);
+    assert!(matches!(back[second], Entry::User { .. }));
+    assert!(!back.iter().any(|e| matches!(e, Entry::Restore(_))));
+}
+
+fn calls_after(log: &Script, i: usize) -> Vec<String> {
+    log.calls().into_iter().skip(i + 1).collect()
+}
+
+#[test]
+fn a_refused_cut_leaves_the_conversation() {
+    let tmp = dir();
+    let mut h = Harness::new(forking());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    let before = h.entries(&id);
+    h.process.cut(&id, 0, Restore::default());
+    h.until("refused", |e| {
+        matches!(e, AgentEvent::Session { session, event: SessionEvent::Cut(Err(_)) } if *session == id)
+    });
+    assert_eq!(h.entries(&id), before);
+}
+
+#[test]
+fn the_next_prompt_ends_undo() {
+    let tmp = dir();
+    let mut h = Harness::new(rewinding());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "one");
+    h.process.cut(&id, 0, Restore::default());
+    h.until("cut", |e| {
+        matches!(e, AgentEvent::Session { session, event: SessionEvent::Cut(Ok(())) } if *session == id)
+    });
+    h.turn(&id, "again");
+    let Entry::Restore(restore) = &h.entries(&id)[0] else {
+        panic!("the restore stays first");
+    };
+    assert!(!restore.undo);
+}

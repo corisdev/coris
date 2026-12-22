@@ -32,7 +32,8 @@ pub(crate) fn roots(shell: &Shell) -> Vec<(String, PathBuf)> {
 }
 
 /// The sidebar's order: each workspace folder's sessions, newest first, then
-/// an "Other" group for sessions outside them. The split (`011`) follows it.
+/// an "Other" group for sessions outside them; a fork follows its parent
+/// (`064` US4.8). The split (`011`) follows it.
 pub(crate) fn groups<'a, T>(
     roots: &[(String, PathBuf)],
     items: impl Iterator<Item = &'a T> + Clone,
@@ -40,7 +41,30 @@ pub(crate) fn groups<'a, T>(
 ) -> Vec<(String, Vec<&'a T>)> {
     let newest_first = |mut v: Vec<&'a T>| {
         v.sort_by_key(|t| std::cmp::Reverse(info(t).created_at));
-        v
+        let listed = |id: &SessionId| v.iter().any(|t| info(t).id == *id);
+        let (top, forks): (Vec<&'a T>, Vec<&'a T>) = v
+            .iter()
+            .partition(|t| info(t).parent.as_ref().is_none_or(|p| !listed(p)));
+        let mut out = Vec::with_capacity(v.len());
+        let mut stack: Vec<&'a T> = top.into_iter().rev().collect();
+        while let Some(t) = stack.pop() {
+            out.push(t);
+            let id = &info(t).id;
+            stack.extend(
+                forks
+                    .iter()
+                    .rev()
+                    .filter(|f| info(f).parent.as_ref() == Some(id))
+                    .copied(),
+            );
+        }
+        // A cycle of parents cannot happen, but nothing is ever dropped.
+        for t in v {
+            if !out.iter().any(|o| info(o).id == info(t).id) {
+                out.push(t);
+            }
+        }
+        out
     };
     let mut groups: Vec<(String, Vec<&'a T>)> = roots
         .iter()
@@ -77,6 +101,8 @@ struct Row {
     /// (`049` US5).
     subagents: usize,
     live: Vec<crate::subagents::Subagent>,
+    /// A fork listed under its parent: indented (`064` US4.8).
+    fork: bool,
 }
 
 pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
@@ -97,6 +123,11 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                         _ => false,
                     },
                     running_since: s.running_since,
+                    fork: s.info.parent.as_ref().is_some_and(|p| {
+                        agents.sessions().iter().any(|o| {
+                            o.info.id == *p && !o.info.closed && o.info.folder == s.info.folder
+                        })
+                    }),
                     subagents: s.conversation.subagents().len(),
                     live: s
                         .conversation
@@ -468,6 +499,7 @@ fn session_row(
         .gap(size(theme::SPACE_4))
         .pt(size(theme::SPACE_8))
         .pb(size(theme::SPACE_8))
+        .when(session.fork, |card| card.ml(size(theme::SPACE_16)))
         .pl(size(theme::SPACE_12))
         .pr(size(theme::SPACE_10))
         .rounded(size(theme::RADIUS_BUTTON))
@@ -504,6 +536,13 @@ fn session_row(
                         )
                     },
                 )
+                .when(session.fork, |row| {
+                    row.child(codicon(
+                        Codicon::RepoForked,
+                        theme::ICON_SIZE_SMALL,
+                        theme::MUTED,
+                    ))
+                })
                 .child(
                     div()
                         .flex_1()

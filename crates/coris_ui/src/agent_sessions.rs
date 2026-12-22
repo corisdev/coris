@@ -7,7 +7,7 @@
 //! forwards the user's actions. Reads and writes the agent asks for go to
 //! the editor through [`AgentSessionsEvent`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -30,9 +30,11 @@ use gpui_kit::{
     Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState, ScrollHandle, px,
 };
 
+mod checkpoints;
 mod side_chat;
 #[cfg(test)]
 mod suggestion_tests;
+pub use checkpoints::{ForkFrom, InlineEdit};
 pub use side_chat::SideChat;
 
 /// What the window must do for the sessions: the agent's reads and writes go
@@ -74,6 +76,13 @@ pub enum AgentSessionsEvent {
     Resolved {
         tag: u64,
         reply: Result<String, String>,
+    },
+    /// Something to tell in a toast (`064`).
+    Notice { error: bool, text: String },
+    /// A restored message goes back into the session's composer (`064`).
+    Draft {
+        id: SessionId,
+        message: OutgoingMessage,
     },
 }
 
@@ -225,6 +234,19 @@ pub struct SessionView {
     pub subagent_pane: Option<String>,
     /// The next message the agent suggests (`059`); never saved.
     pub suggestion: coris_agent::NextMessage,
+    /// The message being edited in place (`064` US2).
+    pub editing: Option<InlineEdit>,
+    /// What follows the cut the driver is doing (`064`).
+    after_cut: Option<checkpoints::AfterCut>,
+    /// A cut waiting for the running turn to stop: the driver's index and
+    /// the restore.
+    cut_waiting: Option<(usize, coris_agent::Restore)>,
+    /// The summary a fork's first message carries (`064` US4.4).
+    pub fork_context: Option<coris_agent::SessionContext>,
+    /// Checkpoints whose commit is gone from the repository, checked once
+    /// when the session is first shown (`064` R9): shown as plain time,
+    /// without Restore code or Fork.
+    pub missing_checkpoints: Option<HashSet<String>>,
 }
 
 /// The menu a right-click on a selection opens (US3).
@@ -287,7 +309,18 @@ impl SessionView {
             subagents_toggled: BTreeSet::new(),
             subagent_pane: None,
             suggestion: coris_agent::NextMessage::default(),
+            editing: None,
+            after_cut: None,
+            cut_waiting: None,
+            missing_checkpoints: None,
+            fork_context: None,
         }
+    }
+
+    /// Whether entry `ix` is in the agent's own conversation, not only in
+    /// the transcript shown before it (a fork's or a reopened session's).
+    pub(crate) fn in_agent(&self, ix: usize) -> bool {
+        ix >= self.base
     }
 
     /// An empty transcript again, as after Clear.
@@ -345,7 +378,7 @@ impl SessionView {
     }
 
     fn mirror(&mut self, changes: Vec<(Change, Entry)>) -> bool {
-        let before = self.conversation.entries().len();
+        let mut before = self.conversation.entries().len();
         let mut changed = Vec::new();
         let mut asked = false;
         // A sub-agent's calls and requests are drawn in its block (`049`).
@@ -379,7 +412,29 @@ impl SessionView {
             let change = match change {
                 Change::Appended(i) => Change::Appended(self.base.saturating_add(i)),
                 Change::Changed(i) => Change::Changed(self.base.saturating_add(i)),
+                Change::Truncated(i) => Change::Truncated(self.base.saturating_add(i)),
             };
+            // A cut (`064`): the rows from `i` on go, with what was open in
+            // them.
+            if let Change::Truncated(i) = change {
+                let len = self.conversation.entries().len();
+                self.conversation.mirror(change, entry);
+                if i < len {
+                    self.list.splice(i..len, 0);
+                }
+                before = before.min(i);
+                changed.retain(|&c| c < i);
+                self.expanded.retain(|&e| e < i);
+                self.groups.retain(|&e| e < i);
+                self.folded.retain(|&e| e < i);
+                if self.copied.is_some_and(|c| c >= i) {
+                    self.copied = None;
+                }
+                if i > 0 {
+                    self.list.remeasure_items(i - 1..i);
+                }
+                continue;
+            }
             if let Change::Changed(i) = change
                 && i < before
             {
@@ -911,6 +966,11 @@ impl AgentSessions {
         let dir = info.workdir.dir();
         policy.workdir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         process.set_policy(&info.id, policy);
+        // Checkpoints for the sessions of the list, not side chats or
+        // resolvers (`064` R10).
+        if self.sessions.iter().any(|s| s.info.id == info.id) {
+            process.set_checkpoints(&info.id, checkpoints::checkpoints_on(info));
+        }
     }
 
     /// A session of the list, or a side chat by its own id.
@@ -959,7 +1019,61 @@ impl AgentSessions {
             self.dirty.insert(id.clone());
         }
         self.selected = Some(id.clone());
+        self.check_checkpoints(id, cx);
         cx.notify();
+    }
+
+    /// Looks, off the UI thread, for the session's checkpoints whose commit
+    /// no longer exists (`064` R9); once per session.
+    fn check_checkpoints(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        if session.missing_checkpoints.is_some() {
+            return;
+        }
+        session.missing_checkpoints = Some(HashSet::new());
+        let ids: Vec<String> = session
+            .conversation
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                Entry::User {
+                    checkpoint: Some(c),
+                    ..
+                } => Some(c.id.clone()),
+                _ => None,
+            })
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let dir = session.info.workdir.dir().to_path_buf();
+        let folder = session.info.folder.clone();
+        let task = cx.background_executor().spawn(async move {
+            ids.into_iter()
+                .filter(|c| {
+                    coris_git::checkpoint::find(&dir, c)
+                        .or_else(|| coris_git::checkpoint::find(&folder, c))
+                        .is_none()
+                })
+                .collect::<HashSet<String>>()
+        });
+        let id = id.clone();
+        cx.spawn(async move |this, cx| {
+            let missing = task.await;
+            if missing.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                if let Some(session) = this.session_mut(&id) {
+                    session.missing_checkpoints = Some(missing);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Makes `id` the selected session as it is: a pane of the split may
@@ -1067,6 +1181,7 @@ impl AgentSessions {
             queue: Default::default(),
             caps: Default::default(),
             mcp: Vec::new(),
+            parent: None,
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -1105,54 +1220,6 @@ impl AgentSessions {
         self.dirty.insert(id.clone());
         cx.notify();
         Ok(id)
-    }
-
-    /// Edit: a new session that is a fork of `source` before the message at
-    /// `ix`, with the same agent, folder and workdir. It holds the entries
-    /// before the message; the original stays as it was. Returns the new id
-    /// and the message to put in its draft.
-    pub fn fork_at(
-        &mut self,
-        source: &SessionId,
-        ix: usize,
-        composer: Entity<TextareaState>,
-        cx: &mut Context<Self>,
-    ) -> Result<(SessionId, OutgoingMessage), String> {
-        let session = self.session(source).ok_or("no such session")?;
-        let Some(Entry::User {
-            message,
-            fork_cursor: Some(cursor),
-            ..
-        }) = session.conversation.entries().get(ix).cloned()
-        else {
-            return Err("this message cannot be edited".into());
-        };
-        let before = session.conversation.entries()[..ix].to_vec();
-        let mut info = session.info.clone();
-        let (agent, workdir) = (info.agent_id.clone(), info.workdir.dir().to_path_buf());
-        self.ensure_process(&agent, &workdir, cx)?;
-        let id = SessionId::new();
-        info.id = id.clone();
-        info.created_at = now_millis();
-        info.state = SessionState::Starting;
-        info.connected = true;
-        info.agent_session_id = None;
-        info.closed = false;
-        info.queue = Default::default();
-        info.caps = Default::default();
-        info.changes = Default::default();
-        self.sessions.push(SessionView::new(info, before, composer));
-        self.selected = Some(id.clone());
-        self.send_mcp(&id);
-        self.processes[&agent]
-            .0
-            .fork(source, id.clone(), cursor, workdir);
-        if let Some(view) = self.session(&id) {
-            self.send_policy(&view.info);
-        }
-        self.dirty.insert(id.clone());
-        cx.notify();
-        Ok((id, message))
     }
 
     /// Starts the agent's process unless it runs.
@@ -1403,6 +1470,9 @@ impl AgentSessions {
                     self.dirty.insert(id.clone());
                 }
                 let prev = std::mem::replace(&mut session.info.state, state.clone());
+                if prev.is_live_turn() && !state.is_live_turn() && session.cut_waiting.is_some() {
+                    self.send_waiting_cut(id);
+                }
                 if !side {
                     cx.emit(AgentSessionsEvent::StateChanged {
                         id: id.clone(),
@@ -1443,6 +1513,18 @@ impl AgentSessions {
                 }
             }
             SessionEvent::SteerFellBack | SessionEvent::Forked { .. } | SessionEvent::Cleared => {}
+            SessionEvent::CheckpointFailed(reason) => {
+                if !side {
+                    cx.emit(AgentSessionsEvent::Notice {
+                        error: false,
+                        text: format!("No checkpoint was saved for this message: {reason}"),
+                    });
+                }
+            }
+            SessionEvent::Cut(result) => {
+                self.dirty.insert(id.clone());
+                self.on_cut(id, result, cx);
+            }
             SessionEvent::TurnEnded(outcome) => {
                 // For the cache clock (`027` FR-030), however the turn ended.
                 session.info.last_turn_ended_at = Some(now_millis());
@@ -1634,6 +1716,8 @@ impl AgentSessions {
             at: now_millis(),
             message_id: None,
             fork_cursor: None,
+            rewind_cursor: None,
+            checkpoint: None,
             steered: false,
             remote: false,
         });
@@ -2075,6 +2159,7 @@ impl AgentSessions {
             queue: Default::default(),
             caps: Default::default(),
             mcp: Vec::new(),
+            parent: None,
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -2647,6 +2732,16 @@ impl AgentSessions {
     /// Delete session (ended sessions): gone with its saved chat.
     pub fn delete(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         self.close_side_of(id, cx);
+        // Its checkpoints go with it, best effort (`064` FR-011); the ref
+        // is shared by every worktree of the repository.
+        if let Some(s) = self.session(id) {
+            let (folder, sid) = (s.info.folder.clone(), id.0.clone());
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = coris_git::checkpoint::remove(&folder, &sid);
+                })
+                .detach();
+        }
         self.sessions.retain(|s| s.info.id != *id);
         if self.selected.as_ref() == Some(id) {
             self.selected = self.last_open();
@@ -3241,6 +3336,12 @@ impl crate::Shell {
             attachments,
             mentions: mentions.into_iter().map(|(_, m)| m).collect(),
             resolved,
+            // A fork's summary goes with its first message (`064` US4.4).
+            context: self
+                .agents
+                .read(cx)
+                .session(&id)
+                .and_then(|s| s.fork_context.clone()),
         };
         let result = self.agents.update(cx, |agents, cx| {
             agents.send_message(&id, message, steer, cx)
@@ -3252,6 +3353,7 @@ impl crate::Shell {
                         s.attachments.clear();
                         s.token_kinds.clear();
                         s.gone.clear();
+                        s.fork_context = None;
                     }
                 });
                 composer.update(cx, |c, cx| c.set_value("", window, cx));
@@ -3322,6 +3424,24 @@ impl crate::Shell {
             AgentSessionsEvent::SuggestionChanged(id) => {
                 self.sync_composer_placeholder(id, window, cx);
                 cx.notify();
+            }
+            AgentSessionsEvent::Notice { error, text } => {
+                let toast = if *error {
+                    crate::toast::Toast::error(text.clone())
+                } else {
+                    crate::toast::Toast::note(text.clone())
+                };
+                crate::toast::show(toast, window, cx);
+            }
+            AgentSessionsEvent::Draft { id, message } => {
+                // The restored message, unsent, in the composer (R11).
+                let composer = self.agents.read(cx).session(id).map(|s| s.composer.clone());
+                if let Some(composer) = composer {
+                    composer.update(cx, |c, cx| {
+                        c.set_value(message.text.clone(), window, cx);
+                        c.focus(window, cx);
+                    });
+                }
             }
             AgentSessionsEvent::ProcessReady => {
                 if self.history.is_some() {
@@ -4160,36 +4280,6 @@ impl crate::Shell {
             }
         })
         .detach();
-    }
-
-    /// Edit on a message: a forked session before it, the message in its
-    /// draft, nothing sent (US2).
-    pub(crate) fn edit_message(
-        &mut self,
-        id: &SessionId,
-        ix: usize,
-        window: &mut gpui_kit::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(name) = self
-            .agents
-            .read(cx)
-            .session(id)
-            .map(|s| s.info.agent_name.clone())
-        else {
-            return;
-        };
-        let composer = self.new_composer(&name, window, cx);
-        let result = self.agents.update(cx, |agents, cx| {
-            agents.fork_at(id, ix, composer.clone(), cx)
-        });
-        match result {
-            Ok((_, message)) => {
-                composer.update(cx, |c, cx| c.set_value(message.text, window, cx));
-                self.select_center(crate::CenterTab::Chat, cx);
-            }
-            Err(error) => crate::toast::show(crate::toast::Toast::error(error), window, cx),
-        }
     }
 
     /// The Terminal tab of the selected chat session (`012` US1): its
@@ -8161,63 +8251,6 @@ pub(crate) mod window_tests {
         click(cx, o.window, &format!("copy-message-{reply}"));
         let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
         assert_eq!(text.as_deref(), Some("one"));
-    }
-
-    #[gpui_kit::test]
-    fn edit_forks_a_session_holding_the_draft_and_sends_nothing(cx: &mut TestAppContext) {
-        let script = Script::new()
-            .on_prompt("*", vec![Step::say("", &["ok"])])
-            .caps(false, false, true, true, false)
-            .echo_ids(true);
-        let log = script.clone();
-        let o = open_with(cx, script, "", |_| {});
-        let source = start(cx, &o, "");
-        wait_idle(cx, &o, &source);
-        send(cx, &o, &source, "first idea");
-        wait_idle(cx, &o, &source);
-        wait_until(cx, "the cursor", |cx| {
-            entries(cx, &o, &source).iter().any(|e| {
-                matches!(
-                    e,
-                    Entry::User {
-                        fork_cursor: Some(_),
-                        ..
-                    }
-                )
-            })
-        });
-        let user = index_of(cx, &o, &source, |e| matches!(e, Entry::User { .. }));
-        let before = entries(cx, &o, &source);
-        click(cx, o.window, &format!("edit-message-{user}"));
-        let fork = selected(cx, &o);
-        assert_ne!(fork, source);
-        wait_idle(cx, &o, &fork);
-        let agents_entity = agents(cx, &o);
-        let draft = cx.update(|cx| {
-            agents_entity
-                .read(cx)
-                .session(&fork)
-                .unwrap()
-                .composer
-                .read(cx)
-                .value()
-                .to_string()
-        });
-        assert_eq!(draft, "first idea");
-        assert!(
-            log.calls()
-                .iter()
-                .any(|c| c.starts_with("session/fork:") && c.ends_with(":before:u1"))
-        );
-        // No new prompt, and the original is as it was.
-        let prompts = log
-            .calls()
-            .iter()
-            .filter(|c| c.starts_with("session/prompt:"))
-            .count();
-        assert_eq!(prompts, 1);
-        assert_eq!(entries(cx, &o, &source), before);
-        assert!(user_texts(cx, &o, &fork).is_empty());
     }
 
     #[gpui_kit::test]

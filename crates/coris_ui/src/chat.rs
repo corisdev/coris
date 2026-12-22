@@ -648,6 +648,20 @@ struct Item {
     /// Over the first sub-agent of a turn that started two or more: all of
     /// them.
     subagent_group: Option<Vec<crate::subagents::Subagent>>,
+    /// For a user message: what its toolbar offers (`064` FR-004).
+    actions: MessageActions,
+    /// The message is being edited in place (`064` US2).
+    editing: Option<crate::agent_sessions::InlineEdit>,
+    /// For an earlier attempt: the lines its turns added and removed.
+    attempt_lines: (usize, usize),
+}
+
+/// The buttons a user message's toolbar shows besides Copy (`064`).
+#[derive(Clone, Copy, Default)]
+struct MessageActions {
+    edit: bool,
+    restore: bool,
+    fork: bool,
 }
 
 /// The line that opens a finished turn's steps (US2.4).
@@ -928,12 +942,15 @@ fn chat_view(
     if side_offered {
         chips = chips.child(side_chat_button(&info.id, side_open, cx));
     }
-    let (renaming, can_clear) = {
+    let (renaming, can_clear, forkable) = {
         let a = agents.read(cx);
         (
             a.session(&info.id)
                 .and_then(|s| s.renaming.as_ref().map(|(input, _)| input.clone())),
             a.can_clear(&info.id),
+            a.session(&info.id)
+                .and_then(crate::session_menu::latest_checkpoint)
+                .is_some(),
         )
     };
     chips = chips.child(crate::session_menu::button(
@@ -941,6 +958,7 @@ fn chat_view(
         menu,
         renaming.as_ref(),
         can_clear,
+        forkable,
         cx,
     ));
 
@@ -1180,7 +1198,45 @@ fn chat_view(
                     form: a.form_values(&sid, cx).unwrap_or_default(),
                     fields: ui.fields.clone(),
                 });
+            // Only what the session can do is shown (`064` FR-010).
+            // A checkpoint gone from the repository is not offered (R9).
+            let mut entry = entry;
+            if let Entry::User { checkpoint, .. } = &mut entry
+                && checkpoint.as_ref().is_some_and(|c| {
+                    s.missing_checkpoints
+                        .as_ref()
+                        .is_some_and(|m| m.contains(&c.id))
+                })
+            {
+                *checkpoint = None;
+            }
+            let actions = match &entry {
+                Entry::User {
+                    rewind_cursor,
+                    checkpoint,
+                    ..
+                } if !side && !s.info.read_only => {
+                    let rewind = rewind_cursor.is_some() && s.in_agent(ix);
+                    MessageActions {
+                        edit: rewind,
+                        restore: rewind || checkpoint.is_some(),
+                        fork: checkpoint.is_some(),
+                    }
+                }
+                _ => MessageActions::default(),
+            };
+            let attempt_lines = match &entry {
+                Entry::Restore(restore) => restore
+                    .turns()
+                    .into_iter()
+                    .flat_map(|turn| s.review.files(turn))
+                    .fold((0, 0), |(a, r), f| (a + f.diff.added, r + f.diff.removed)),
+                _ => (0, 0),
+            };
             Some(Item {
+                actions,
+                editing: s.editing.as_ref().filter(|e| e.ix == ix).cloned(),
+                attempt_lines,
                 entry,
                 expanded: s.expanded.contains(&ix),
                 streaming: s.info.state.is_live_turn() && ix + 1 == entries.len(),
@@ -2239,16 +2295,20 @@ fn entry_element(
             message,
             state,
             at,
-            fork_cursor,
+            checkpoint,
             ..
         } => {
+            if let Some(edit) = item.editing.clone() {
+                return inline_editor(ix, edit, checkpoint.map(|c| c.at), shell, sid, font);
+            }
             let group: SharedString = format!("message-{ix}").into();
             // A failed message keeps Copy, so its text is not lost.
             let tools = (state != SendState::Sending).then(|| {
                 toolbar(
                     ix,
                     at,
-                    fork_cursor.is_some() && !item.side,
+                    item.actions,
+                    checkpoint.map(|c| c.at),
                     &item,
                     shell,
                     sid,
@@ -2352,10 +2412,21 @@ fn entry_element(
                 .test_support()
                 .into_any_element()
         }
+        Entry::Restore(restore) => restore_element(ix, &restore, &item, shell, sid, mono),
         Entry::Agent { text, at, .. } => {
             let group: SharedString = format!("message-{ix}").into();
-            let tools =
-                (!item.streaming).then(|| toolbar(ix, at, false, &item, shell, sid, group.clone()));
+            let tools = (!item.streaming).then(|| {
+                toolbar(
+                    ix,
+                    at,
+                    MessageActions::default(),
+                    None,
+                    &item,
+                    shell,
+                    sid,
+                    group.clone(),
+                )
+            });
             div()
                 .id(eid("entry", ix))
                 .group(group)
@@ -2891,25 +2962,34 @@ fn selection_overlay(
         .into_any_element()
 }
 
-/// The toolbar under a message or reply: its time, Copy, and Edit when the
-/// message can be forked. It shows on hover; the time of a turn's last
-/// reply always shows (US2.3).
+/// The toolbar under a message or reply: its time, then Copy, and on a
+/// user message Edit message, Restore checkpoint and Fork from here in a
+/// group when the session can do them (`064` US1.4). It shows on hover;
+/// the time of a turn's last reply, and a checkpoint, always show (US2.3).
+#[allow(clippy::too_many_arguments)]
 fn toolbar(
     ix: usize,
     at: u64,
-    edit: bool,
+    actions: MessageActions,
+    checkpoint: Option<u64>,
     item: &Item,
     shell: &WeakEntity<Shell>,
     sid: &SessionId,
     group: SharedString,
 ) -> AnyElement {
-    let (time, full) = turn_time(at, &jiff::tz::TimeZone::system());
-    let (copy_sid, edit_sid) = (sid.clone(), sid.clone());
+    let (time, full) = turn_time(checkpoint.unwrap_or(at), &jiff::tz::TimeZone::system());
+    let (copy_sid, edit_sid, restore_sid, fork_sid) =
+        (sid.clone(), sid.clone(), sid.clone(), sid.clone());
+    let user = matches!(item.entry, Entry::User { .. });
     let button = |name: &'static str, token: Codicon| {
         div()
             .id(eid(name, ix))
             .aria_label(name)
-            .size(size(theme::TOOLBAR_BUTTON))
+            .when(user, |b| {
+                b.w(size(theme::TOOLBAR_BUTTON + 2.))
+                    .h(size(theme::TOOLBAR_BUTTON))
+            })
+            .when(!user, |b| b.size(size(theme::TOOLBAR_BUTTON)))
             .flex()
             .items_center()
             .justify_center()
@@ -2922,28 +3002,61 @@ fn toolbar(
     let hidden =
         |b: gpui_kit::Div, group: SharedString| b.opacity(0.).group_hover(group, |s| s.opacity(1.));
     let buttons = hidden(
-        div().flex().items_center().gap(size(theme::SPACE_4)),
+        div()
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_4))
+            // A user message's buttons sit in one bordered group.
+            .when(user, |b| {
+                b.gap_0()
+                    .p(size(1.))
+                    .rounded(size(theme::RADIUS_ICON_BUTTON + 2.))
+                    .border_1()
+                    .border_color(color(theme::BORDER_STRONG))
+                    .bg(color(theme::ELEVATED))
+            }),
         group.clone(),
     );
+    let tip = |text: &'static str| {
+        move |window: &mut Window, cx: &mut App| Tooltip::new(text).build(window, cx)
+    };
     div()
         .id(eid("toolbar", ix))
         .flex()
         .items_center()
         .gap(size(theme::SPACE_4))
         .when(!time.is_empty(), |b| {
-            let time_box = if item.last_reply {
+            let time_box = if item.last_reply || checkpoint.is_some() {
                 div()
             } else {
                 hidden(div(), group.clone())
+            };
+            let (label, full): (SharedString, SharedString) = match checkpoint {
+                // The checkpoint line (`064` US1.3).
+                Some(_) => (
+                    format!("Checkpoint \u{b7} {time}").into(),
+                    "Checkpoint saved before this message".into(),
+                ),
+                None => (time.into(), full.into()),
             };
             b.child(
                 time_box.child(
                     div()
                         .id(eid("message-time", ix))
-                        .aria_label(time.clone())
+                        .aria_label(label.clone())
+                        .flex()
+                        .items_center()
+                        .gap(size(theme::SPACE_4))
                         .text_size(size(theme::TEXT_SM))
                         .text_color(color(theme::SUBTLE))
-                        .child(time)
+                        .when(checkpoint.is_some(), |b| {
+                            b.child(codicon(
+                                Codicon::History,
+                                theme::ICON_SIZE_SMALL,
+                                theme::SUBTLE,
+                            ))
+                        })
+                        .child(label)
                         .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                         .test_support(),
                 ),
@@ -2951,6 +3064,41 @@ fn toolbar(
         })
         .child(
             buttons
+                .when(actions.edit, |b| {
+                    b.child(
+                        button("edit-message", Codicon::Edit)
+                            .tooltip(tip("Edit message"))
+                            .on_click(act(shell, move |this, window, cx| {
+                                this.edit_message(&edit_sid, ix, window, cx);
+                            }))
+                            .test_support(),
+                    )
+                })
+                .when(actions.restore, |b| {
+                    b.child(
+                        button("restore-checkpoint", Codicon::Discard)
+                            .tooltip(tip("Restore checkpoint"))
+                            .on_click(act(shell, move |this, window, cx| {
+                                this.restore_checkpoint(&restore_sid, ix, window, cx);
+                            }))
+                            .test_support(),
+                    )
+                })
+                .when(actions.fork, |b| {
+                    b.child(
+                        button("fork-message", Codicon::RepoForked)
+                            .tooltip(tip("Fork from here"))
+                            .on_click(act(shell, move |this, window, cx| {
+                                this.fork_from(
+                                    &fork_sid,
+                                    crate::agent_sessions::ForkFrom::Message(ix),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .test_support(),
+                    )
+                })
                 .child(
                     button(
                         "copy-message",
@@ -2960,21 +3108,13 @@ fn toolbar(
                             Codicon::Copy
                         },
                     )
+                    .when(user, |b| b.tooltip(tip("Copy")))
                     .on_click(act(shell, move |this, _, cx| {
                         this.agents
                             .update(cx, |a, cx| a.copy_entry(&copy_sid, ix, cx));
                     }))
                     .test_support(),
                 )
-                .when(edit, |b| {
-                    b.child(
-                        button("edit-message", Codicon::Edit)
-                            .on_click(act(shell, move |this, window, cx| {
-                                this.edit_message(&edit_sid, ix, window, cx);
-                            }))
-                            .test_support(),
-                    )
-                })
                 .when(
                     item.side && matches!(item.entry, Entry::Agent { .. }),
                     |b| {
@@ -2993,6 +3133,321 @@ fn toolbar(
                     },
                 ),
         )
+        .test_support()
+        .into_any_element()
+}
+
+/// Whether a restore can be undone: until the next message, and only when
+/// the agent's conversation it cut was kept aside (`064` R6).
+pub(crate) fn can_undo(restore: &coris_agent::Restore) -> bool {
+    restore.undo && (restore.dropped.is_empty() || restore.agent_session.is_some())
+}
+
+/// A small text button of the chat: Cancel, Send, Fork it.
+fn text_button(id: ElementId, label: &'static str, primary: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .aria_label(label)
+        .cursor_pointer()
+        .h(size(theme::TOOLBAR_BUTTON))
+        .px(size(theme::SPACE_10))
+        .flex()
+        .items_center()
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .text_size(size(theme::TEXT_SM))
+        .font_weight(FontWeight::MEDIUM)
+        .when(primary, |b| {
+            b.bg(color(theme::fill(theme::PRIMARY)))
+                .text_color(color(theme::ON_FILL))
+        })
+        .when(!primary, |b| {
+            b.border_1()
+                .border_color(color(theme::BORDER_STRONG))
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .hover(|b| b.bg(color(theme::ELEVATED)))
+        })
+        .child(label)
+}
+
+/// A message edited in place (`064` US2): its text in an editor, the tick
+/// that restores the code, what moves to an earlier attempt, Cancel and
+/// Send. Esc cancels.
+fn inline_editor(
+    ix: usize,
+    edit: crate::agent_sessions::InlineEdit,
+    checkpoint: Option<u64>,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+    font: f32,
+) -> AnyElement {
+    let (key_sid, tick_sid, cancel_sid, send_sid) =
+        (sid.clone(), sid.clone(), sid.clone(), sid.clone());
+    let key_shell = shell.clone();
+    let tick = checkpoint.map(|at| {
+        let (time, _) = turn_time(at, &jiff::tz::TimeZone::system());
+        let on = edit.restore_code;
+        div()
+            .id(eid("edit-restore-code", ix))
+            .aria_label("Also restore the code")
+            .aria_selected(on)
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_6))
+            .cursor_pointer()
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::MUTED))
+            .child(
+                div()
+                    .size(size(theme::GRAPH_CHECKBOX))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(size(theme::RADIUS_CHECKBOX))
+                    .border_1()
+                    .border_color(color(if on {
+                        theme::fill(theme::PRIMARY)
+                    } else {
+                        theme::BORDER_STRONG
+                    }))
+                    .bg(color(if on {
+                        theme::fill(theme::PRIMARY)
+                    } else {
+                        theme::SUNKEN
+                    }))
+                    .when(on, |b| {
+                        b.child(codicon(Codicon::Check, theme::SPACE_10, theme::ON_FILL))
+                    }),
+            )
+            .child(format!("Also restore the code to {time}"))
+            .on_click(act(shell, move |this, _, cx| {
+                this.toggle_edit_restore(&tick_sid, cx);
+            }))
+            .test_support()
+    });
+    let hint = (checkpoint.is_some() && edit.restore_code && edit.agent_files > 0).then(|| {
+        let n = edit.agent_files;
+        format!(
+            "{n} file{} the agent changed after this message go back",
+            if n == 1 { "" } else { "s" }
+        )
+    });
+    let later = (edit.later > 0).then(|| {
+        let n = edit.later;
+        format!(
+            "{n} message{} after this one move to an earlier attempt",
+            if n == 1 { "" } else { "s" }
+        )
+    });
+    div()
+        .id(eid("entry", ix))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                key_shell
+                    .update(cx, |this, cx| {
+                        this.cancel_edit(&key_sid, cx);
+                        let _ = window;
+                    })
+                    .ok();
+            }
+        })
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_6))
+        .child(
+            div()
+                .id(eid("edit-box", ix))
+                .w_full()
+                .py(size(theme::SPACE_8))
+                .px(size(theme::SPACE_14))
+                .rounded(size(theme::RADIUS_INPUT))
+                .border_1()
+                .border_color(color(theme::fill(theme::PRIMARY)))
+                .bg(color(theme::ELEVATED))
+                .child(composer::styled_input(
+                    input::Textarea::new(&edit.input).appearance(false),
+                    font,
+                ))
+                .test_support(),
+        )
+        .children(tick)
+        .children(hint.map(|hint| {
+            div()
+                .id(eid("edit-hint", ix))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::SUBTLE))
+                .child(hint)
+                .test_support()
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::SUBTLE))
+                        .children(later.map(|later| {
+                            div().id(eid("edit-later", ix)).child(later).test_support()
+                        })),
+                )
+                .child(
+                    text_button(eid("edit-cancel", ix), "Cancel", false)
+                        .on_click(act(shell, move |this, _, cx| {
+                            this.cancel_edit(&cancel_sid, cx);
+                        }))
+                        .test_support(),
+                )
+                .child(
+                    text_button(eid("edit-send", ix), "Send", true)
+                        .on_click(act(shell, move |this, window, cx| {
+                            this.send_edit(&send_sid, window, cx);
+                        }))
+                        .test_support(),
+                ),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// A restore (`064` US3.7): the divider "Restored to <time> · Undo", then
+/// what the cut dropped as one "Earlier attempt" row with Fork it, which
+/// unfolds read only.
+fn restore_element(
+    ix: usize,
+    restore: &coris_agent::Restore,
+    item: &Item,
+    shell: &WeakEntity<Shell>,
+    sid: &SessionId,
+    mono: &SharedString,
+) -> AnyElement {
+    let at = restore.to.as_ref().map_or(restore.at, |t| t.at);
+    let (time, full) = turn_time(at, &jiff::tz::TimeZone::system());
+    let (undo_sid, open_sid, fork_sid) = (sid.clone(), sid.clone(), sid.clone());
+    let rule = || div().flex_1().h(size(1.)).bg(color(theme::BORDER_STRONG));
+    let divider = div()
+        .id(eid("restore-divider", ix))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::SUBTLE))
+        .child(rule())
+        .child(
+            div()
+                .id(eid("restored-to", ix))
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_4))
+                .child(codicon(
+                    Codicon::History,
+                    theme::ICON_SIZE_SMALL,
+                    theme::SUBTLE,
+                ))
+                .child(format!("Restored to {time}"))
+                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                .test_support(),
+        )
+        .when(can_undo(restore), |b| {
+            b.child("\u{b7}").child(
+                link(eid("restore-undo", ix), "Undo")
+                    .on_click(act(shell, move |this, _, cx| {
+                        this.undo_restore(&undo_sid, ix, cx);
+                    }))
+                    .test_support(),
+            )
+        })
+        .child(rule())
+        .test_support();
+    let messages = restore.messages();
+    let attempt = (messages > 0).then(|| {
+        let open = item.expanded;
+        let (added, removed) = item.attempt_lines;
+        let mut label = format!(
+            "Earlier attempt \u{b7} {messages} message{}",
+            if messages == 1 { "" } else { "s" }
+        );
+        if added > 0 || removed > 0 {
+            label.push_str(&format!(" \u{b7} +{added} \u{2212}{removed}"));
+        }
+        let body = open.then(|| {
+            div()
+                .id(eid("attempt-body", ix))
+                .pl(size(theme::SPACE_12))
+                .border_l(size(theme::QUOTE_BAR_WIDTH))
+                .border_color(color(theme::BORDER_STRONG))
+                .text_color(color(theme::MUTED))
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_6))
+                .children(restore.dropped.iter().enumerate().filter_map(|(i, e)| {
+                    let text = coris_agent::entry_markdown(e)?;
+                    Some(agent_markdown(eid(&format!("attempt-{ix}"), i), text, mono))
+                }))
+                .test_support()
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_6))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_8))
+                    .child(
+                        div()
+                            .id(eid("attempt", ix))
+                            .aria_label("Earlier attempt")
+                            .aria_expanded(open)
+                            .flex()
+                            .items_center()
+                            .gap(size(theme::SPACE_4))
+                            .cursor_pointer()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child(codicon(
+                                if open {
+                                    Codicon::ChevronDown
+                                } else {
+                                    Codicon::ChevronRight
+                                },
+                                theme::ICON_SIZE_SMALL,
+                                theme::MUTED,
+                            ))
+                            .child(label)
+                            .on_click(act(shell, move |this, _, cx| {
+                                this.toggle_entry(&open_sid, ix, cx);
+                            }))
+                            .test_support(),
+                    )
+                    .when(restore.code.is_some() && !item.side, |b| {
+                        b.child(
+                            link(eid("attempt-fork", ix), "Fork it")
+                                .text_size(size(theme::TEXT_SM))
+                                .on_click(act(shell, move |this, window, cx| {
+                                    this.fork_from(
+                                        &fork_sid,
+                                        crate::agent_sessions::ForkFrom::Attempt(ix),
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .test_support(),
+                        )
+                    }),
+            )
+            .children(body)
+    });
+    div()
+        .id(eid("entry", ix))
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_8))
+        .child(divider)
+        .children(attempt)
         .test_support()
         .into_any_element()
 }
@@ -4352,6 +4807,8 @@ mod tests {
             at: 0,
             message_id: None,
             fork_cursor: None,
+            rewind_cursor: None,
+            checkpoint: None,
             steered: false,
             remote: false,
         };

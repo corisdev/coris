@@ -42,15 +42,17 @@ use serde::{Deserialize, Serialize};
 pub use compose::{
     Attachment, AttachmentSource, AttachmentState, ComposeError, Draft, DraftToken, EditorCopy,
     Mention, MentionInput, MentionKind, MentionSources, MentionTarget, OutgoingMessage, PromptCaps,
-    PromptPart, Quote, ResolvedContext, TERMINAL_LINES, TokenKind, Trigger, TriggerKind,
-    attachment_state, changes_base, check_file, check_image, compose_prompt, filter_skills, freeze,
-    mention_kinds, quote_insertion, read_attachment, resolve_mention, trigger_at,
+    PromptPart, Quote, ResolvedContext, SessionContext, TERMINAL_LINES, TokenKind, Trigger,
+    TriggerKind, attachment_state, changes_base, check_file, check_image, compose_prompt,
+    filter_skills, freeze, mention_kinds, quote_insertion, read_attachment, resolve_mention,
+    trigger_at,
 };
 pub use conversation::{
-    Change, CompactionStatus, Conversation, CursorAnchor, EntityRef, Entry, LoginMethod, Notice,
-    PermissionKind, PermissionOption, PermissionOptionKind, PermissionRequest, PermissionState,
-    PlanItem, PlanStatus, ProposedDiff, SendState, Subagent, SubagentMessage, SubagentPatch,
-    SubagentState, ToolCall, ToolCallFields, ToolGroup, ToolKind, ToolStatus, TurnRecord, Update,
+    Change, CheckpointRef, CompactionStatus, Conversation, CursorAnchor, EntityRef, Entry,
+    LoginMethod, Notice, PermissionKind, PermissionOption, PermissionOptionKind, PermissionRequest,
+    PermissionState, PlanItem, PlanStatus, ProposedDiff, Restore, SendState, Subagent,
+    SubagentMessage, SubagentPatch, SubagentState, ToolCall, ToolCallFields, ToolGroup, ToolKind,
+    ToolStatus, TurnRecord, Update,
 };
 pub use driver::{AgentEvent, AgentProcess, HiddenError, ProcessEvent, SessionEvent};
 pub use process::{Spawn, TrafficLog, redact};
@@ -71,8 +73,8 @@ pub use saved::SavedSession;
 pub use suggestion::{Moment, NextMessage, one_line};
 pub use transcript::{
     CacheClock, Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy,
-    cache_clock, collapse, context_fill, context_report, entry_markdown, reopen_notice,
-    session_cache_clock, session_context, to_markdown,
+    cache_clock, collapse, context_fill, context_report, entry_markdown, fork_summary,
+    reopen_notice, session_cache_clock, session_context, to_markdown,
 };
 pub use worktree::{expand_home, suggest_branch, worktree_dir};
 
@@ -699,6 +701,9 @@ pub struct SessionInfo {
     /// settings changed since.
     #[serde(default)]
     pub mcp: Vec<mcp::SessionServer>,
+    /// The session it was forked from (`064` US4.6): listed under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionId>,
 }
 
 /// What the agent behind a session offers, from `initialize`.
@@ -1223,6 +1228,7 @@ mod tests {
             queue: Default::default(),
             caps: Default::default(),
             mcp: Vec::new(),
+            parent: None,
         }
     }
 
@@ -1360,6 +1366,7 @@ mod tests {
             queue: Default::default(),
             caps: Default::default(),
             mcp: Vec::new(),
+            parent: None,
         };
         let gone = dir.path().join("gone");
         let sessions = [
@@ -1424,6 +1431,8 @@ mod tests {
             at: 0,
             message_id: None,
             fork_cursor: None,
+            rewind_cursor: None,
+            checkpoint: None,
             steered: false,
             remote: false,
         };

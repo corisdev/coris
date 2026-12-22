@@ -149,6 +149,7 @@ pub(crate) mod tests {
             queue: Default::default(),
             caps: Default::default(),
             mcp: Vec::new(),
+            parent: Some(SessionId("s-0-0".into())),
         }
     }
 

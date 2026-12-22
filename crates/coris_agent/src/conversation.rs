@@ -30,6 +30,14 @@ pub enum Entry {
         /// fork at (research R5). Never saved: the agent announces it again.
         #[serde(skip)]
         fork_cursor: Option<String>,
+        /// A session cursor just before this message that the agent can
+        /// rewind the session to (`064` R1). Never saved.
+        #[serde(skip)]
+        rewind_cursor: Option<String>,
+        /// The checkpoint of the working copy saved just before this
+        /// message was sent (`064`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint: Option<CheckpointRef>,
         /// Sent into the running turn as a steer, not as a prompt (US1.7).
         #[serde(default)]
         steered: bool,
@@ -85,6 +93,61 @@ pub enum Entry {
         before: Option<u64>,
         after: Option<u64>,
     },
+    /// A restore to a checkpoint (`064` US3.7): the divider with Undo, and
+    /// the part of the conversation it dropped, if any.
+    Restore(Box<Restore>),
+}
+
+/// A checkpoint of the working copy, as a transcript holds it (`064`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointRef {
+    /// The checkpoint commit's id in the session's repository.
+    pub id: String,
+    /// Unix milliseconds it was saved.
+    pub at: u64,
+}
+
+/// A restore to a checkpoint and what it left behind (`064`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Restore {
+    /// Unix milliseconds of the restore.
+    pub at: u64,
+    /// The checkpoint restored to: the divider's time.
+    pub to: Option<CheckpointRef>,
+    /// The entries the cut dropped, read only: the Earlier attempt. Empty
+    /// when only the code was restored.
+    pub dropped: Vec<Entry>,
+    /// The checkpoint of the code as it was just before the restore: what
+    /// Undo brings back and Fork it starts from.
+    pub code: Option<String>,
+    /// The code was restored too, so Undo restores it back.
+    pub code_restored: bool,
+    /// The agent's conversation as it was before the cut, forked aside
+    /// (research R6); `None` when the agent cannot fork.
+    pub agent_session: Option<String>,
+    /// Undo is offered: until the next message is sent.
+    pub undo: bool,
+}
+
+impl Restore {
+    /// The messages the Earlier attempt holds: the user's and the agent's.
+    pub fn messages(&self) -> usize {
+        self.dropped
+            .iter()
+            .filter(|e| matches!(e, Entry::User { .. } | Entry::Agent { .. }))
+            .count()
+    }
+
+    /// The turns whose summaries the attempt holds, for its size.
+    pub fn turns(&self) -> Vec<u32> {
+        self.dropped
+            .iter()
+            .filter_map(|e| match e {
+                Entry::TurnSummary { turn } => Some(*turn),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// Whether the agent has taken a sent message.
@@ -157,6 +220,7 @@ struct CursorRecord {
     id: String,
     anchor: CursorAnchor,
     fork: bool,
+    rewind: bool,
 }
 
 impl Entry {
@@ -648,7 +712,11 @@ pub enum Update {
         anchor: Option<CursorAnchor>,
         /// `None` leaves what the agent said before.
         fork: Option<bool>,
+        /// The same for `session/rewind` (`064` R1).
+        rewind: Option<bool>,
     },
+    /// The checkpoint saved before the newest message (`064`).
+    Checkpoint(CheckpointRef),
     /// A compaction: an upsert by id. A `Some` field replaces, `None` keeps.
     Compaction {
         id: String,
@@ -689,6 +757,8 @@ fn user_entry(message: OutgoingMessage, now: u64, steered: bool) -> Entry {
         at: now,
         message_id: None,
         fork_cursor: None,
+        rewind_cursor: None,
+        checkpoint: None,
         steered,
         remote: false,
     }
@@ -721,12 +791,15 @@ fn entity_is(entry: &Entry, entity: &EntityRef) -> bool {
 pub enum Change {
     Appended(usize),
     Changed(usize),
+    /// Every entry from this index on was removed (a rewind, `064`). The
+    /// entry that goes with it in a batch is not used.
+    Truncated(usize),
 }
 
 impl Change {
     pub fn index(self) -> usize {
         match self {
-            Change::Appended(i) | Change::Changed(i) => i,
+            Change::Appended(i) | Change::Changed(i) | Change::Truncated(i) => i,
         }
     }
 }
@@ -814,6 +887,7 @@ impl Conversation {
     /// in step: an append pushes, a change replaces.
     pub fn mirror(&mut self, change: Change, entry: Entry) {
         match change {
+            Change::Truncated(i) => self.entries.truncate(i),
             Change::Appended(i) if i >= self.entries.len() => self.entries.push(entry),
             Change::Appended(i) | Change::Changed(i) => {
                 if let Some(slot) = self.entries.get_mut(i) {
@@ -848,7 +922,8 @@ impl Conversation {
                     *state = SendState::Sending;
                     return vec![Change::Changed(i)];
                 }
-                let changes = self.push(user_entry(message, now, false));
+                let mut changes = self.end_undo();
+                changes.extend(self.push(user_entry(message, now, false)));
                 self.resolve_cursors();
                 changes
             }
@@ -1037,11 +1112,34 @@ impl Conversation {
                 let record = self.turn_record(now, model, cost);
                 self.push(Entry::TurnEnd { at: now, record })
             }
-            Update::Cursor { id, anchor, fork } => {
+            Update::Checkpoint(checkpoint) => {
+                let newest = self
+                    .entries
+                    .iter()
+                    .rposition(|e| matches!(e, Entry::User { .. }));
+                match newest {
+                    Some(i) => {
+                        if let Entry::User { checkpoint: c, .. } = &mut self.entries[i] {
+                            *c = Some(checkpoint);
+                        }
+                        vec![Change::Changed(i)]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            Update::Cursor {
+                id,
+                anchor,
+                fork,
+                rewind,
+            } => {
                 match self.cursors.iter_mut().find(|c| c.id == id) {
                     Some(known) => {
                         if let Some(fork) = fork {
                             known.fork = fork;
+                        }
+                        if let Some(rewind) = rewind {
+                            known.rewind = rewind;
                         }
                     }
                     // A cursor Coris cannot place is ignored (research R5).
@@ -1050,6 +1148,7 @@ impl Conversation {
                             id,
                             anchor,
                             fork: fork.unwrap_or(false),
+                            rewind: rewind.unwrap_or(false),
                         }),
                         None => return Vec::new(),
                     },
@@ -1192,32 +1291,134 @@ impl Conversation {
     /// before its message id, or one after an entity that the user entry
     /// directly follows (research R5). Returns the entries that changed.
     fn resolve_cursors(&mut self) -> Vec<Change> {
-        let mut want: Vec<Option<String>> = vec![None; self.entries.len()];
-        for cursor in self.cursors.iter().filter(|c| c.fork) {
-            let target = match &cursor.anchor {
-                CursorAnchor::BeforeUser(mid) => self.entries.iter().position(
-                    |e| matches!(e, Entry::User { message_id: Some(id), .. } if id == mid),
-                ),
-                CursorAnchor::After(entity) => {
-                    let after = self.entries.iter().position(|e| entity_is(e, entity));
-                    after.and_then(|i| {
-                        self.entries[i + 1..]
-                            .iter()
-                            .position(|e| matches!(e, Entry::User { .. }))
-                            .map(|n| i + 1 + n)
-                    })
+        let mut fork: Vec<Option<String>> = vec![None; self.entries.len()];
+        let mut rewind: Vec<Option<String>> = vec![None; self.entries.len()];
+        for cursor in self.cursors.iter().filter(|c| c.fork || c.rewind) {
+            if let Some(t) = self.cursor_target(&cursor.anchor) {
+                if cursor.fork {
+                    fork[t] = Some(cursor.id.clone());
                 }
-            };
-            if let Some(t) = target {
-                want[t] = Some(cursor.id.clone());
+                if cursor.rewind {
+                    rewind[t] = Some(cursor.id.clone());
+                }
             }
         }
         let mut changes = Vec::new();
         for (i, entry) in self.entries.iter_mut().enumerate() {
-            if let Entry::User { fork_cursor, .. } = entry
-                && *fork_cursor != want[i]
+            if let Entry::User {
+                fork_cursor,
+                rewind_cursor,
+                ..
+            } = entry
+                && (*fork_cursor != fork[i] || *rewind_cursor != rewind[i])
             {
-                *fork_cursor = want[i].take();
+                *fork_cursor = fork[i].take();
+                *rewind_cursor = rewind[i].take();
+                changes.push(Change::Changed(i));
+            }
+        }
+        changes
+    }
+
+    /// The user entry a cursor lies just before.
+    fn cursor_target(&self, anchor: &CursorAnchor) -> Option<usize> {
+        match anchor {
+            CursorAnchor::BeforeUser(mid) => self
+                .entries
+                .iter()
+                .position(|e| matches!(e, Entry::User { message_id: Some(id), .. } if id == mid)),
+            CursorAnchor::After(entity) => {
+                let after = self.entries.iter().position(|e| entity_is(e, entity))?;
+                self.entries[after + 1..]
+                    .iter()
+                    .position(|e| matches!(e, Entry::User { .. }))
+                    .map(|n| after + 1 + n)
+            }
+        }
+    }
+
+    /// Where the agent's rewind to `cursor` cuts: the first entry it
+    /// removes (`064`). `None` for a cursor Coris cannot place.
+    pub fn rewind_point(&self, cursor: &str) -> Option<usize> {
+        let record = self.cursors.iter().find(|c| c.id == cursor)?;
+        match &record.anchor {
+            CursorAnchor::BeforeUser(_) => self.cursor_target(&record.anchor),
+            CursorAnchor::After(entity) => self
+                .entries
+                .iter()
+                .position(|e| entity_is(e, entity))
+                .map(|i| i + 1),
+        }
+    }
+
+    /// Removes the entries from `ix` on into `restore.dropped` and puts the
+    /// restore in their place (`064` US2.3, US3.4). Cursors the cut
+    /// invalidates are forgotten: `cursor`, and those anchored to a removed
+    /// entry.
+    pub fn cut(&mut self, ix: usize, cursor: Option<&str>, mut restore: Restore) -> Vec<Change> {
+        let ix = ix.min(self.entries.len());
+        let mut changes = self.end_undo();
+        changes.retain(|c| c.index() < ix);
+        restore.dropped = self.entries.split_off(ix);
+        restore.undo = true;
+        let kept = &self.entries;
+        self.cursors.retain(|c| {
+            Some(c.id.as_str()) != cursor
+                && match &c.anchor {
+                    CursorAnchor::BeforeUser(_) => true,
+                    CursorAnchor::After(entity) => kept.iter().any(|e| entity_is(e, entity)),
+                }
+        });
+        changes.push(Change::Truncated(ix));
+        changes.extend(self.push(Entry::Restore(Box::new(restore))));
+        changes.extend(self.resolve_cursors());
+        changes
+    }
+
+    /// Records a restore of the code alone: the divider at the end.
+    pub fn mark_restored(&mut self, mut restore: Restore) -> Vec<Change> {
+        let mut changes = self.end_undo();
+        restore.undo = true;
+        changes.extend(self.push(Entry::Restore(Box::new(restore))));
+        changes
+    }
+
+    /// Undo of the restore at `ix`: the entries it dropped go back in its
+    /// place. `None` when `ix` holds no restore that can be undone.
+    pub fn uncut(&mut self, ix: usize) -> Option<(Restore, Vec<Change>)> {
+        let Some(Entry::Restore(restore)) = self.entries.get(ix) else {
+            return None;
+        };
+        if !restore.undo {
+            return None;
+        }
+        let Some(Entry::Restore(restore)) = self.entries.drain(ix..).next() else {
+            return None;
+        };
+        let restore = *restore;
+        let mut changes = vec![Change::Truncated(ix)];
+        for entry in restore.dropped.iter().cloned() {
+            changes.extend(self.push(entry));
+        }
+        changes.extend(self.resolve_cursors());
+        Some((restore, changes))
+    }
+
+    /// Drops every cursor: the session now continues another agent session,
+    /// whose cursors the agent announces anew.
+    pub fn forget_cursors(&mut self) -> Vec<Change> {
+        self.cursors.clear();
+        self.resolve_cursors()
+    }
+
+    /// Undo is no longer offered on any restore.
+    fn end_undo(&mut self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            if let Entry::Restore(restore) = entry
+                && restore.undo
+            {
+                restore.undo = false;
                 changes.push(Change::Changed(i));
             }
         }
@@ -1686,6 +1887,8 @@ mod tests {
             at: 0,
             message_id: None,
             fork_cursor: None,
+            rewind_cursor: None,
+            checkpoint: None,
             steered: false,
             remote: false,
         };
@@ -1870,6 +2073,7 @@ mod tests {
             id: id.into(),
             anchor: Some(CursorAnchor::BeforeUser(mid.into())),
             fork: Some(true),
+            rewind: None,
         };
         // The cursor first, the echo after.
         let mut c = Conversation::default();
@@ -1895,6 +2099,7 @@ mod tests {
             id: "before:m1".into(),
             anchor: Some(CursorAnchor::BeforeUser("m1".into())),
             fork,
+            rewind: None,
         };
         c.apply(cursor(Some(true)));
         assert_eq!(user(&c, 0).2, Some("before:m1"));
@@ -1915,6 +2120,7 @@ mod tests {
             id: "after:e".into(),
             anchor: Some(CursorAnchor::After(EntityRef::Agent("a1".into()))),
             fork: Some(true),
+            rewind: None,
         });
         assert_eq!(user(&c, 0).2, None);
         assert_eq!(user(&c, 2).2, Some("after:e"));
@@ -1929,6 +2135,7 @@ mod tests {
                 id: "x".into(),
                 anchor: None,
                 fork: Some(true),
+                rewind: None,
             })
             .is_empty()
         );
@@ -1943,6 +2150,7 @@ mod tests {
             id: "before:m1".into(),
             anchor: Some(CursorAnchor::BeforeUser("m1".into())),
             fork: Some(true),
+            rewind: None,
         });
         let json = serde_json::to_string(&c).unwrap();
         let back: Conversation = serde_json::from_str(&json).unwrap();
@@ -2511,5 +2719,147 @@ mod tests {
             }
         }
         assert_eq!(original, mirror);
+    }
+
+    /// Two turns with rewind cursors before each message (`064`).
+    fn two_turns() -> Conversation {
+        let mut c = Conversation::default();
+        for (text, mid, reply) in [("one", "m1", "a1"), ("two", "m2", "a2")] {
+            c.apply(Update::UserPrompt(text.into()));
+            c.apply(echo(text, mid));
+            c.apply(Update::Cursor {
+                id: format!("before:{mid}"),
+                anchor: Some(CursorAnchor::BeforeUser(mid.into())),
+                fork: Some(true),
+                rewind: Some(true),
+            });
+            c.apply(Update::AgentChunk {
+                text: "ok".into(),
+                message_id: Some(reply.into()),
+            });
+            c.apply(Update::TurnEnd {
+                model: None,
+                cost: None,
+            });
+        }
+        c
+    }
+
+    fn rewind_cursor(c: &Conversation, ix: usize) -> Option<String> {
+        match &c.entries()[ix] {
+            Entry::User { rewind_cursor, .. } => rewind_cursor.clone(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_cursor_carries_rewind_apart_from_fork() {
+        let mut c = two_turns();
+        assert_eq!(rewind_cursor(&c, 0).as_deref(), Some("before:m1"));
+        c.apply(Update::Cursor {
+            id: "before:m1".into(),
+            anchor: None,
+            fork: None,
+            rewind: Some(false),
+        });
+        assert_eq!(rewind_cursor(&c, 0), None);
+        assert_eq!(user(&c, 0).2, Some("before:m1"));
+    }
+
+    #[test]
+    fn a_checkpoint_lands_on_the_newest_message_and_is_saved() {
+        let mut c = two_turns();
+        let at = CheckpointRef {
+            id: "c0ffee".into(),
+            at: 7,
+        };
+        c.apply(Update::Checkpoint(at.clone()));
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Conversation = serde_json::from_str(&json).unwrap();
+        let checkpoints: Vec<Option<CheckpointRef>> = back
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                Entry::User { checkpoint, .. } => Some(checkpoint.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checkpoints, [None, Some(at)]);
+    }
+
+    #[test]
+    fn a_cut_folds_the_rest_into_one_restore_and_uncut_puts_it_back() {
+        let mut c = two_turns();
+        let before = c.entries().to_vec();
+        let second = c.rewind_point("before:m2").unwrap();
+        assert!(matches!(c.entries()[second], Entry::User { .. }));
+        let mut mirror = c.clone();
+        let changes = c.cut(second, Some("before:m2"), Restore::default());
+        for change in &changes {
+            let entry = c
+                .entries()
+                .get(change.index())
+                .cloned()
+                .unwrap_or(Entry::TurnSummary { turn: 0 });
+            mirror.mirror(*change, entry);
+        }
+        assert_eq!(mirror.entries(), c.entries());
+        assert_eq!(c.entries().len(), second + 1);
+        let Entry::Restore(restore) = &c.entries()[second] else {
+            panic!("a restore in place of the message");
+        };
+        assert!(restore.undo);
+        assert_eq!(restore.messages(), 2);
+        // The cursor the rewind named is gone; the one before m1 stays.
+        assert_eq!(rewind_cursor(&c, 0).as_deref(), Some("before:m1"));
+
+        let (_, changes) = c.uncut(second).unwrap();
+        assert_eq!(changes[0], Change::Truncated(second));
+        let restored: Vec<Entry> = c
+            .entries()
+            .iter()
+            .cloned()
+            .map(|mut e| {
+                if let Entry::User {
+                    rewind_cursor,
+                    fork_cursor,
+                    ..
+                } = &mut e
+                {
+                    *rewind_cursor = None;
+                    *fork_cursor = None;
+                }
+                e
+            })
+            .collect();
+        let expected: Vec<Entry> = before
+            .into_iter()
+            .map(|mut e| {
+                if let Entry::User {
+                    rewind_cursor,
+                    fork_cursor,
+                    ..
+                } = &mut e
+                {
+                    *rewind_cursor = None;
+                    *fork_cursor = None;
+                }
+                e
+            })
+            .collect();
+        assert_eq!(restored, expected);
+    }
+
+    #[test]
+    fn the_next_message_ends_undo_and_a_spent_restore_cannot_be_undone() {
+        let mut c = two_turns();
+        c.mark_restored(Restore::default());
+        let ix = c.entries().len() - 1;
+        c.apply(Update::UserPrompt("three".into()));
+        let Entry::Restore(restore) = &c.entries()[ix] else {
+            panic!("the divider stays");
+        };
+        assert!(!restore.undo);
+        assert!(c.uncut(ix).is_none());
     }
 }
