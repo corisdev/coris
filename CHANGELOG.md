@@ -5,6 +5,27 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.21] - 2026-12-22
+
+### Features
+
+- **ui:** Folder dialog, sync count, search and terminal clear (067) ([`29c69b4`](https://github.com/corisdev/coris/commit/29c69b4d4926bcdfc6bcf306dc934f8b3d6f99d8))
+
+### Bug fixes
+
+- **ui:** Show the selected session's terminal in its tab (012) ([`b1ddfeb`](https://github.com/corisdev/coris/commit/b1ddfebd3e76b1bf0c586148431c69627eb23fec))
+- **agent:** Serve every timer from one thread ([`efee6e0`](https://github.com/corisdev/coris/commit/efee6e00f5e8c0b19391e22f974834dc4062e0b7))
+- **project:** Stop all a worktree setup command started (065) ([`e3cfc38`](https://github.com/corisdev/coris/commit/e3cfc382da0d48445fb4d230076141e1c730b45f))
+- **terminal:** Tell an exit after the last output (020) ([`cfa6d03`](https://github.com/corisdev/coris/commit/cfa6d03e48b12927577df2116735b73e25000c06))
+
+### Documentation
+
+- Update agent guidance after a prompt audit ([`5f0458a`](https://github.com/corisdev/coris/commit/5f0458ad959dca55dc1d55869976ac01bb8ac93d))
+- Say what coris does today in the readme ([`87e0aa2`](https://github.com/corisdev/coris/commit/87e0aa230ea9cf5abe6fbc22dac390873698fbbb))
+
+### Tests
+
+- **ui:** Wait for an uninstalled server to settle (053) ([`65800d6`](https://github.com/corisdev/coris/commit/65800d6e1c315fd507ecfadf42e70afbad6b7b77))
 ## [0.1.0-alpha.20] - 2026-12-22
 
 ### Features
