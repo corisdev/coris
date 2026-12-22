@@ -35,7 +35,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`). | no |
 
 ## Dependencies
 
@@ -212,6 +212,9 @@ user only: other layers' values are ignored and cannot be written.
 Settings › Git (`026`) uses the same scopes and rows for `git.graph.*`
 (initial branches, stashes, tags, reflog-only commits, first parent only),
 which the Git Graph reads from the folder that holds the repository.
+`git.pull_request.*` (provider, source, destination, destination branch;
+`031`) is written only at a repository folder's scope, and
+`chat.draft_agent` (the agent for drafts) is user only.
 Settings › Permissions (`015`) writes `permissions` (mode, six actions,
 command rules) at the same scopes, but it does not merge like other keys:
 `coris_settings::SettingsStore::layer_value` hands each layer's raw value to
@@ -329,6 +332,14 @@ remotes with `git2`, and writes them with `git config` and `git remote`;
 fetch and prune run per remote. These writes go through the git panel, so the
 trust check and error dialog are those of every other write. A password in a
 remote URL is masked on screen.
+Create Pull Request (`031`) pushes with `Repository::push_to`: reads compare
+the remote-tracking ref through `git2` and skip the push when the remote
+already holds the branch; otherwise `git push -u <remote>
+refs/heads/<b>:refs/heads/<b>`, never forced, through the git panel. Then
+`coris_git::compare_url` builds the GitHub or GitLab compare page with the
+title and body (no user, password or token of the remote URL; a body past
+8,000 bytes goes to the clipboard), and the browser opens it. Coris calls no
+provider API and holds no token.
 
 ### Commit graph
 
@@ -521,6 +532,20 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   list, alerts and saved sessions; closing it closes and deletes the agent
   session (`session/close`, `session/delete` when offered). Keep moves it
   into the list as an ordinary session and lifts the read-only rule.
+- **Drafts (`031`).** The commit box's sparkle, Git › Draft Commit
+  Message and the Create Pull Request dialog draft text in a hidden session
+  of the agent for drafts (`chat.draft_agent`, else the first installed chat
+  agent). `AgentProcess::open_draft` opens it read only with the deny-all
+  policy, so every permission request and file write is refused without a
+  card, and chooses a mode that reads or asks (`SessionModes::side_mode`)
+  before the prompt; with no such mode the draft fails. The prompt holds
+  only the staged diff (or every change) and recent subjects, or the
+  branch's commits since the merge base, their diff and the pull request
+  template, each diff cut at about 16,000 bytes. The session lives in
+  `AgentSessions.drafts`, apart from the list, history and saved sessions,
+  and is closed (and deleted when offered) as soon as the draft ends or
+  stops; nothing of it is saved. Text streams into the field; Coris never
+  commits or pushes it by itself.
 - **Sub-agents (`049`).** Coris announces ACP's draft `subagents` client
   capability (read in `acp.rs` only). The agent then reports each sub-agent
   as a child session: `subagent_update` on its parent (title, type, state,

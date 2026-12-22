@@ -52,6 +52,7 @@ mod palette;
 mod panels;
 mod permissions_view;
 mod problems;
+mod pull_request;
 mod question_card;
 mod rebase_view;
 mod right_sidebar;
@@ -456,6 +457,9 @@ pub struct Shell {
     /// The open merge editor tabs (`032`), and the next id.
     merges: Vec<(merge_view::MergeId, Entity<merge_view::MergeView>)>,
     next_merge: usize,
+    /// The open Create Pull Request dialog (`031`), and the last id given.
+    pull_request: Option<(Entity<pull_request::PullRequest>, Subscription)>,
+    next_pull_request: u64,
     graph: Entity<graph_view::Graph>,
     /// The Interactive Rebase tab, while open.
     rebase: Option<(Entity<rebase_view::RebaseScreen>, Subscription)>,
@@ -551,7 +555,6 @@ pub struct Shell {
     nav_replaying: bool,
     /// A commit message asked of a session: its id, the repository root and
     /// where the session's entries stood when the prompt went (`004` FR-014).
-    asked_message: Option<(coris_agent::SessionId, PathBuf, usize)>,
     /// Hidden by Toggle sessions sidebar, and by Toggle right sidebar
     /// outside a split, for the window's life (`017` research R9).
     sessions_hidden: bool,
@@ -728,6 +731,8 @@ impl Shell {
             diffs,
             merges: Vec::new(),
             next_merge: 0,
+            pull_request: None,
+            next_pull_request: 0,
             graph,
             rebase: None,
             compare: None,
@@ -777,7 +782,6 @@ impl Shell {
             palette_symbols: Vec::new(),
             nav: coris_workspace::nav::History::default(),
             nav_replaying: false,
-            asked_message: None,
             sessions_hidden: false,
             sessions_width: coris_workspace::SESSIONS_PANEL.default,
             right_width: coris_workspace::RIGHT_PANEL.default,
@@ -894,10 +898,21 @@ impl Shell {
         cx.subscribe_in(
             &shell.git,
             window,
-            |this, _, event: &git_panel::AskForMessage, window, cx| {
-                this.ask_for_message(event, window, cx)
+            |this, _, event: &git_panel::DraftMessage, window, cx| {
+                this.draft_message(event, window, cx)
             },
         )
+        .detach();
+        cx.subscribe_in(
+            &shell.git,
+            window,
+            |this, _, event: &git_panel::PushedTo, window, cx| this.pushed_to(event, window, cx),
+        )
+        .detach();
+        cx.subscribe(&shell.git, |this, _, event: &git_panel::StopDraft, cx| {
+            let tag = agent_sessions::DraftTag::Commit(event.0.clone());
+            this.agents.update(cx, |a, cx| a.stop_draft(&tag, cx));
+        })
         .detach();
         windows::Windows::register(
             window.window_handle(),

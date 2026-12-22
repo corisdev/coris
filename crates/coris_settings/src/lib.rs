@@ -34,6 +34,7 @@ pub const USER_ONLY: &[&str] = &[
     "updates",
     "chat.installed_claude_code",
     "chat.suggest_next",
+    "chat.draft_agent",
     "lsp.auto_download",
     "lsp.folders",
 ];
@@ -99,7 +100,7 @@ impl From<f64> for FontSize {
 }
 
 /// The chat transcript, from every layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatSettings {
     /// Messages; the composer's text is one pixel larger.
@@ -109,6 +110,9 @@ pub struct ChatSettings {
     pub installed_claude_code: bool,
     /// The agent suggests the next message after a turn (`059`). User only.
     pub suggest_next: bool,
+    /// The agent that drafts commit messages and pull requests (`031`);
+    /// `None` is the first installed chat agent. User only.
+    pub draft_agent: Option<String>,
 }
 
 impl Default for ChatSettings {
@@ -117,6 +121,7 @@ impl Default for ChatSettings {
             font_size: FontSize::new(14),
             installed_claude_code: false,
             suggest_next: true,
+            draft_agent: None,
         }
     }
 }
@@ -163,6 +168,33 @@ impl Default for GraphSettings {
 #[serde(default)]
 pub struct GitSettings {
     pub graph: GraphSettings,
+    /// Pull request creation (`031`), written at a repository's scope.
+    pub pull_request: PullRequestSettings,
+}
+
+/// Where Create Pull Request pushes and which page it opens (`031`). `None`
+/// fields are worked out from the repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PullRequestSettings {
+    /// Guessed from the destination remote's host when `None`.
+    pub provider: Option<PullRequestProvider>,
+    /// The remote the branch is pushed to; the default remote when `None`.
+    pub source: Option<String>,
+    /// The remote the pull request targets; the source when `None`.
+    pub destination: Option<String>,
+    /// The base branch; `031` US2.3's order when `None`.
+    pub destination_branch: Option<String>,
+}
+
+/// The hosting service of a pull request (`031`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PullRequestProvider {
+    #[serde(rename = "github")]
+    GitHub,
+    #[serde(rename = "gitlab")]
+    GitLab,
 }
 
 /// System notifications (`014`). User only.
@@ -607,6 +639,35 @@ mod tests {
             let settings: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(settings.git.graph.branches, value);
         }
+    }
+
+    #[test]
+    fn the_pull_request_keys_default_to_none_and_parse() {
+        let pr = serde_json::from_str::<Settings>("{}")
+            .unwrap()
+            .git
+            .pull_request;
+        assert_eq!(pr, PullRequestSettings::default());
+        assert_eq!(pr.provider, None);
+        let settings: Settings = serde_json::from_str(
+            r#"{"git": {"pull_request": {"provider": "gitlab", "source": "fork", "destination": "origin", "destination_branch": "develop"}}}"#,
+        )
+        .unwrap();
+        let pr = settings.git.pull_request;
+        assert_eq!(pr.provider, Some(PullRequestProvider::GitLab));
+        assert_eq!(pr.source.as_deref(), Some("fork"));
+        assert_eq!(pr.destination.as_deref(), Some("origin"));
+        assert_eq!(pr.destination_branch.as_deref(), Some("develop"));
+        let settings: Settings =
+            serde_json::from_str(r#"{"git": {"pull_request": {"provider": "github"}}}"#).unwrap();
+        assert_eq!(
+            settings.git.pull_request.provider,
+            Some(PullRequestProvider::GitHub)
+        );
+        assert!(
+            serde_json::from_str::<Settings>(r#"{"git": {"pull_request": {"provider": "gitea"}}}"#)
+                .is_err()
+        );
     }
 
     #[test]

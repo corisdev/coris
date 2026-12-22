@@ -17,6 +17,7 @@ pub mod adapters;
 pub mod attempts;
 pub mod compose;
 mod conversation;
+pub mod drafts;
 mod driver;
 pub mod lists;
 pub mod mcp;
@@ -515,8 +516,9 @@ impl SessionModes {
     }
 }
 
-/// Why a side chat's edit, command or write was refused (`029` R3).
-pub const READ_ONLY_REASON: &str = "Refused: the side chat is read only";
+/// Why a read-only session's edit, command or write was refused: a side
+/// chat (`029` R3) or a draft (`031` R2).
+pub const READ_ONLY_REASON: &str = "Refused: this session is read only";
 
 /// What a side chat's fork does with its mode (`029` R4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -790,15 +792,6 @@ pub fn insert_command(text: &str, name: &str) -> String {
     }
 }
 
-/// The chat turn that asks a session's agent for a commit message: the
-/// staged changes as `patch` (`004` FR-014).
-pub fn commit_message_prompt(patch: &str) -> String {
-    format!(
-        "Write a commit message for these staged changes. \
-         Reply with only the message, no commentary.\n\n```diff\n{patch}```"
-    )
-}
-
 /// Lines of a failed task's output handed to an agent, at most.
 pub const TASK_OUTPUT_LINES: usize = 200;
 /// Bytes of a failed task's output handed to an agent, at most.
@@ -868,28 +861,6 @@ pub fn task_target<'a>(
         }
     }
     latest.map(|(info, _)| info)
-}
-
-/// The message in the agent's answer to [`commit_message_prompt`], given the
-/// entries since the prompt: `None` while the turn runs, then the last reply
-/// without a code fence around it (empty when the agent wrote nothing).
-pub fn commit_message_reply(entries: &[Entry]) -> Option<String> {
-    let end = entries
-        .iter()
-        .position(|e| matches!(e, Entry::TurnEnd { .. }))?;
-    let reply = entries[..end]
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            Entry::Agent { text, .. } => Some(text.trim()),
-            _ => None,
-        })
-        .unwrap_or_default();
-    let unfenced = reply
-        .strip_prefix("```")
-        .and_then(|r| r.strip_suffix("```"))
-        .map(|r| r.split_once('\n').map_or("", |(_, body)| body));
-    Some(unfenced.unwrap_or(reply).trim().to_owned())
 }
 
 /// What the agent last reported a session uses (FR-021); each part stays
@@ -1403,13 +1374,6 @@ mod tests {
     }
 
     #[test]
-    fn the_commit_message_prompt_carries_the_patch() {
-        let prompt = commit_message_prompt("diff --git a/x b/x\n");
-        assert!(prompt.contains("commit message"));
-        assert!(prompt.ends_with("```diff\ndiff --git a/x b/x\n```"));
-    }
-
-    #[test]
     fn remote_control_is_read_from_the_command() {
         assert_eq!(remote_control("/remote-control"), Some(true));
         assert_eq!(remote_control("  /remote-control  "), Some(true));
@@ -1419,49 +1383,6 @@ mod tests {
         assert_eq!(remote_control("/remote-controls"), None);
         assert_eq!(remote_control("please /remote-control"), None);
         assert_eq!(remote_control("hello"), None);
-    }
-
-    #[test]
-    fn the_commit_message_is_the_last_reply_of_the_turn() {
-        let agent = |text: &str| Entry::Agent {
-            text: text.into(),
-            message_id: None,
-            at: 0,
-        };
-        let end = || Entry::TurnEnd {
-            at: 1,
-            record: TurnRecord::default(),
-        };
-        let user = Entry::User {
-            message: "ask".into(),
-            state: SendState::Sent,
-            at: 0,
-            message_id: None,
-            fork_cursor: None,
-            rewind_cursor: None,
-            checkpoint: None,
-            steered: false,
-            remote: false,
-        };
-        assert_eq!(commit_message_reply(&[user.clone(), agent("fix: a")]), None);
-        let done = [
-            user.clone(),
-            agent("Let me look."),
-            agent("  fix: handle empty input\n\nBody.\n"),
-            end(),
-            agent("later"),
-        ];
-        assert_eq!(
-            commit_message_reply(&done).as_deref(),
-            Some("fix: handle empty input\n\nBody.")
-        );
-        let fenced = [agent("```text\nfeat: notes\n```"), end()];
-        assert_eq!(
-            commit_message_reply(&fenced).as_deref(),
-            Some("feat: notes")
-        );
-        let silent = [user, end()];
-        assert_eq!(commit_message_reply(&silent).as_deref(), Some(""));
     }
 
     #[test]

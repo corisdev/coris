@@ -779,6 +779,33 @@ mod tests {
     }
 
     #[test]
+    fn only_the_user_chooses_the_agent_for_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        assert_eq!(s.resolve(None).chat.draft_agent, None);
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "chat": { "draft_agent": "codex" } }"#,
+        );
+        s.add_project(&api);
+        assert_eq!(s.resolve(Some(&api)).chat.draft_agent, None);
+        assert!(matches!(
+            s.write(Scope::Workspace, "chat.draft_agent", "codex".into()),
+            Err(crate::SettingsError::UserOnly { .. })
+        ));
+        user(dir.path(), r#"{ "chat": { "draft_agent": null } }"#);
+        s.reload(&dir.path().join("settings.json"));
+        assert_eq!(s.resolve(Some(&api)).chat.draft_agent, None);
+        user(dir.path(), r#"{ "chat": { "draft_agent": "codex" } }"#);
+        s.reload(&dir.path().join("settings.json"));
+        assert_eq!(
+            s.resolve(Some(&api)).chat.draft_agent.as_deref(),
+            Some("codex")
+        );
+    }
+
+    #[test]
     fn a_repository_cannot_choose_the_installed_claude_code() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());
@@ -1098,6 +1125,36 @@ mod tests {
         let sessions = s.resolve(Some(&api)).sessions;
         assert_eq!(sessions.branch_prefix, "me/");
         assert_eq!(sessions.run_in, crate::RunIn::Folder);
+    }
+
+    #[test]
+    fn the_pull_request_keys_are_written_and_read_at_the_project_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        let api = project(dir.path(), "api", "{}");
+        let web = project(dir.path(), "web", "{}");
+        s.add_project(&api);
+        s.add_project(&web);
+        s.write(
+            Scope::Project(&api),
+            "git.pull_request.source",
+            "fork".into(),
+        )
+        .unwrap();
+        s.write(
+            Scope::Project(&api),
+            "git.pull_request.provider",
+            "gitlab".into(),
+        )
+        .unwrap();
+        let pr = s.resolve(Some(&api)).git.pull_request;
+        assert_eq!(pr.source.as_deref(), Some("fork"));
+        assert_eq!(pr.provider, Some(crate::PullRequestProvider::GitLab));
+        assert_eq!(
+            s.layer_value(Scope::Project(&api), "git.pull_request.source"),
+            Some(&serde_json::Value::from("fork"))
+        );
+        assert_eq!(s.resolve(Some(&web)).git.pull_request.source, None);
     }
 
     #[test]

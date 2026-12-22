@@ -107,7 +107,7 @@ The developer types a message and commits what is staged in one repository.
 3. **Given** a repository with conflicts, **When** the Commit button renders, **Then** it reads "Resolve conflicts first" and does not commit.
 4. **Given** a message and staged files, **When** the user presses Commit, the Commit (✓) action of the repository header, or Ctrl+Enter in the field, **Then** the staged files are committed on the current branch, the field is cleared, and the staged group empties.
 5. **Given** nothing staged, **When** the user presses Commit or Ctrl+Enter, **Then** nothing happens: the button is disabled.
-6. **Given** the agent-colored button at the end of the message field (label "Ask the agent to write the message"), **When** it renders, **Then** it uses the `agent` color. Its effect is part of Part B (FR-014).
+6. **Given** the agent-colored button at the end of the message field (label "Ask the agent to write the message"), **When** it renders, **Then** it uses the `agent` color. Its effect is part of Part B (FR-014). *(Superseded by `031-agent-drafts` User Story 1: the sparkle drafts the message in a hidden read-only session of the agent for drafts.)*
 7. **Given** staged files and an empty message (or only spaces), **When** the user presses Commit or Ctrl+Enter, **Then** nothing is committed and the message field gets focus.
 
 ---

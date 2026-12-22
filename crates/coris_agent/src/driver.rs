@@ -250,6 +250,11 @@ enum AgentCommand {
     CloseSide {
         session: SessionId,
     },
+    /// A draft's session (`031`): new, read only, refusing every request.
+    OpenDraft {
+        session: SessionId,
+        workdir: PathBuf,
+    },
     SetReadOnly {
         session: SessionId,
         read_only: bool,
@@ -691,6 +696,15 @@ impl AgentProcess {
         });
     }
 
+    /// Opens a draft's session (`031` R1): `session/new` in `workdir`
+    /// without suggestions, read only, every request refused, and switched
+    /// to a mode that only reads (or asks) before a prompt sent after this
+    /// goes out. Fails when every mode acts without asking. End it with
+    /// [`close_side`](Self::close_side).
+    pub fn open_draft(&self, session: SessionId, workdir: PathBuf) {
+        self.send(AgentCommand::OpenDraft { session, workdir });
+    }
+
     /// Whether sessions opened from now on may get suggested next messages
     /// (`059` R2); sessions already open keep what they were opened with.
     pub fn set_suggestions(&self, on: bool) {
@@ -1087,6 +1101,8 @@ struct Session {
     policy: Policy,
     /// A side chat's fork: edits, commands and writes are refused (`029` R3).
     read_only: bool,
+    /// A draft's session (`031`): takes the side mode once open.
+    draft: bool,
     /// A checkpoint is saved before each prompt (`064` R2).
     checkpoints: bool,
     /// A cut asked and not yet answered (`064`).
@@ -1383,6 +1399,7 @@ impl Driver {
             }
             AgentCommand::Uncut { session, ix } => self.uncut(&session, ix),
             AgentCommand::CloseSide { session } => self.close_side(&session),
+            AgentCommand::OpenDraft { session, workdir } => self.open_draft(session, workdir),
             AgentCommand::SetSuggestions(on) => self.suggestions = on,
             AgentCommand::SetReadOnly { session, read_only } => {
                 if let Some(s) = self.sessions.get_mut(&session) {
@@ -1602,6 +1619,7 @@ impl Driver {
                 read_only: false,
                 checkpoints: false,
                 cut: None,
+                draft: false,
             },
         );
     }
@@ -1636,6 +1654,26 @@ impl Driver {
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Clear,
+                    result,
+                })
+                .boxed(),
+        );
+    }
+
+    fn open_draft(&mut self, id: SessionId, workdir: PathBuf) {
+        self.insert_session(&id, &workdir, 0, false);
+        if let Some(s) = self.sessions.get_mut(&id) {
+            s.read_only = true;
+            s.draft = true;
+            s.policy = Policy::deny_all();
+        }
+        let launch = self.launch(&id);
+        self.pending.push(
+            self.conn
+                .new_session(workdir, &launch, false)
+                .map(move |result| Done::Opened {
+                    session: id,
+                    how: OpenHow::New,
                     result,
                 })
                 .boxed(),
@@ -1703,6 +1741,34 @@ impl Driver {
         );
     }
 
+    /// A draft's session takes the mode a side chat would (`031` R1) before
+    /// its prompt; false (the session failed) when no mode asks.
+    fn draft_mode(&mut self, id: &SessionId) -> bool {
+        let Some(s) = self.sessions.get_mut(id).filter(|s| s.draft) else {
+            return true;
+        };
+        match s.modes.side_mode() {
+            crate::SideMode::Set(mode) => {
+                s.queued_mode.get_or_insert(mode);
+                true
+            }
+            crate::SideMode::Keep => true,
+            crate::SideMode::Unavailable => {
+                s.queued_prompt = None;
+                let reason = "every mode of this agent acts without asking".to_owned();
+                self.apply(
+                    id,
+                    Update::Notice(Notice::Failed {
+                        reason: reason.clone(),
+                        stderr_hint: None,
+                    }),
+                );
+                self.set_state(id, SessionState::Failed { reason });
+                false
+            }
+        }
+    }
+
     fn opened(&mut self, id: SessionId, how: OpenHow, result: Result<Opened, AcpError>) {
         if result.as_ref().is_err_and(|e| e.closed) {
             // The crash handling fails the session.
@@ -1766,6 +1832,9 @@ impl Driver {
                 // Updates that arrived before the id was known (R2).
                 for update in self.buffered.remove(&opened.session_id).unwrap_or_default() {
                     self.update(&id, &opened.session_id, update);
+                }
+                if !self.draft_mode(&id) {
+                    return;
                 }
                 self.set_state(&id, SessionState::Idle);
                 // Choices made while opening, after the agent's own state.

@@ -1276,6 +1276,38 @@ impl Repository for GitRepository {
         remote::remotes(&self.repo()?)
     }
 
+    fn commit_draft_input(&self, limit: usize) -> Result<crate::CommitDraftSource, GitError> {
+        crate::drafts::commit_source(&self.repo()?, &self.root, limit)
+    }
+
+    fn pull_request_source(
+        &self,
+        head: &str,
+        base: &str,
+        limit: usize,
+    ) -> Result<crate::PullRequestSource, GitError> {
+        crate::drafts::pull_request_source(&self.repo()?, &self.root, head, base, limit)
+    }
+
+    fn remote_default_branch(&self, remote: &str) -> Result<Option<String>, GitError> {
+        Ok(crate::refs::default_branch(&self.repo()?, remote).map(|(name, _)| name))
+    }
+
+    fn push_to(&self, remote: &str, branch: &str) -> Result<crate::Pushed, GitError> {
+        let repo = self.repo()?;
+        let ours = repo
+            .refname_to_id(&format!("refs/heads/{branch}"))
+            .map_err(git_error)?;
+        if let Ok(theirs) = repo.refname_to_id(&format!("refs/remotes/{remote}/{branch}"))
+            && (theirs == ours || repo.graph_descendant_of(theirs, ours).unwrap_or(false))
+        {
+            return Ok(crate::Pushed::UpToDate);
+        }
+        let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        self.run_git(&["push", "-u", remote_name(remote)?, spec.as_str()], None)?;
+        Ok(crate::Pushed::Pushed)
+    }
+
     fn add_remote(&self, remote: &RemoteEdit) -> Result<(), GitError> {
         self.run_git(
             &["remote", "add", "--", &remote.name, &remote.fetch_url],

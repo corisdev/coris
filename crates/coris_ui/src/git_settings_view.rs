@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use coris_git::{GitError, Identity, IdentityField, RemoteEdit, RemoteInfo, mask_url};
-use coris_settings::{GraphBranches, GraphSettings};
+use coris_settings::{GraphBranches, GraphSettings, PullRequestSettings};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -61,6 +61,9 @@ pub struct GitPage {
     pub busy: HashSet<(String, RemoteOp)>,
     /// The Initial branches menu is open.
     pub branches_menu: bool,
+    /// The open menu of Pull request creation, by its row id (`031`).
+    pub pr_menu: Option<&'static str>,
+    pub(crate) pr_branch_field: Option<Entity<InputState>>,
     name_field: Option<Entity<InputState>>,
     email_field: Option<Entity<InputState>>,
     subscriptions: Vec<Subscription>,
@@ -79,7 +82,12 @@ const BRANCHES: [(GraphBranches, &str, &str); 3] = [
 
 /// What the SAVED AS card shows (research R12): the scope's file, the graph
 /// keys as JSON, then the per-repository note or the repository's `[user]`.
-fn saved_as(file: &str, graph: &GraphSettings, repo: Option<(&str, Option<&Identity>)>) -> String {
+fn saved_as(
+    file: &str,
+    graph: &GraphSettings,
+    pull: &PullRequestSettings,
+    repo: Option<(&str, Option<&Identity>)>,
+) -> String {
     let json = serde_json::to_string_pretty(graph).unwrap_or_default();
     let mut text = format!("// {file}\n\"git\": {{ \"graph\": ");
     for (i, line) in json.lines().enumerate() {
@@ -87,6 +95,18 @@ fn saved_as(file: &str, graph: &GraphSettings, repo: Option<(&str, Option<&Ident
             text.push_str("\n  ");
         }
         text.push_str(line);
+    }
+    // The pull request keys a folder set (`031`), without the unset ones.
+    let pull = serde_json::to_value(pull).unwrap_or_default();
+    let set: serde_json::Map<String, Value> = pull
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| !v.is_null())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if repo.is_some() && !set.is_empty() {
+        text.push_str(&format!(",\n  \"pull_request\": {}", Value::Object(set)));
     }
     text.push_str(" }");
     match repo {
@@ -147,8 +167,20 @@ impl Shell {
                 },
             ));
         }
+        let branch = cx.new(|cx| InputState::new(window, cx).placeholder("Not set"));
+        subscriptions.push(cx.subscribe_in(
+            &branch,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let text = state.read(cx).value().trim().to_owned();
+                    this.commit_pr_branch(text, window, cx);
+                }
+            },
+        ));
         self.git_page.name_field = Some(name);
         self.git_page.email_field = Some(email);
+        self.git_page.pr_branch_field = Some(branch);
         self.git_page.subscriptions = subscriptions;
     }
 
@@ -240,9 +272,42 @@ impl Shell {
         }
     }
 
+    /// Destination branch: written at the folder's scope; blank removes it
+    /// (`031` R8).
+    fn commit_pr_branch(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.general.scope, GeneralScope::Folder(_)) {
+            return;
+        }
+        let key = "git.pull_request.destination_branch";
+        let current = self
+            .settings
+            .resolve_at(self.general.scope.scope())
+            .git
+            .pull_request
+            .destination_branch;
+        if current.as_deref().unwrap_or_default() == text {
+            return;
+        }
+        if text.is_empty() {
+            self.reset_general(key, window, cx);
+        } else {
+            self.write_general(key, Value::String(text), window, cx);
+        }
+    }
+
     /// The effective values in the fields: the repository's own, else the
     /// global one Git uses.
     fn load_identity_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let branch = self
+            .settings
+            .resolve_at(self.general.scope.scope())
+            .git
+            .pull_request
+            .destination_branch
+            .unwrap_or_default();
+        if let Some(state) = &self.git_page.pr_branch_field {
+            state.update(cx, |state, cx| state.set_value(branch, window, cx));
+        }
         let RepoState::Loaded { identity, .. } = &self.git_page.repo else {
             return;
         };
@@ -489,9 +554,11 @@ impl Shell {
                 .map(short_path)
                 .unwrap_or_else(|| "unsaved workspace".to_owned()),
         };
+        let pull = self.settings.resolve_at(scope.scope()).git.pull_request;
         let saved = saved_as(
             &file,
             &graph,
+            &pull,
             (!locked).then_some((folder.as_str(), identity)),
         );
         let saved_section = div()
@@ -541,8 +608,8 @@ impl Shell {
             "pulls",
             "PULL REQUEST CREATION · PER REPOSITORY",
             locked,
-            Some("Pull requests come with the Create pull request action"),
-            self.pull_rows(cx),
+            None,
+            self.repo_body("pulls", || self.pull_rows(locked, cx), &folder),
             cx,
         );
 
@@ -1127,34 +1194,183 @@ impl Shell {
         self.static_rows(&rows, cx)
     }
 
-    fn pull_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Provider, Source, Destination and Destination branch (`031` R8),
+    /// written at the folder's scope.
+    fn pull_rows(&self, locked: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let pr = self
+            .settings
+            .resolve_at(self.general.scope.scope())
+            .git
+            .pull_request;
+        let remotes: &[RemoteInfo] = match &self.git_page.repo {
+            RepoState::Loaded { remotes, .. } => remotes,
+            _ => &[],
+        };
+        let described = |remote: &RemoteInfo| match coris_git::web_repository(&remote.fetch_url) {
+            Some(repo) => format!("{} · {repo}", remote.name),
+            None => remote.name.clone(),
+        };
+        let remote_label = |name: Option<&str>, none: &str| match name {
+            None => none.to_owned(),
+            Some(name) => remotes
+                .iter()
+                .find(|r| r.name == name)
+                .map_or_else(|| format!("{name} (missing)"), described),
+        };
+        let remote_options = |none: &'static str| {
+            std::iter::once((none.to_owned(), None))
+                .chain(
+                    remotes
+                        .iter()
+                        .map(|r| (described(r), Some(Value::String(r.name.clone())))),
+                )
+                .collect::<Vec<_>>()
+        };
+        let provider = match pr.provider {
+            None => "From the remote",
+            Some(coris_settings::PullRequestProvider::GitHub) => "GitHub",
+            Some(coris_settings::PullRequestProvider::GitLab) => "GitLab",
+        };
         let rows = [
             (
                 "git-pr-provider",
                 "Provider",
-                "Where “Create pull request” opens",
-                "GitHub ▾",
+                "Where \u{201c}Create pull request\u{201d} opens",
+                "git.pull_request.provider",
+                provider.to_owned(),
+                vec![
+                    ("From the remote".to_owned(), None),
+                    ("GitHub".to_owned(), Some(Value::from("github"))),
+                    ("GitLab".to_owned(), Some(Value::from("gitlab"))),
+                ],
             ),
             (
                 "git-pr-source",
                 "Source",
                 "The remote and repository your branch is pushed to",
-                "origin ▾",
+                "git.pull_request.source",
+                remote_label(pr.source.as_deref(), "Default remote"),
+                remote_options("Default remote"),
             ),
             (
                 "git-pr-destination",
                 "Destination",
                 "The remote and repository that receive the pull request",
-                "origin ▾",
+                "git.pull_request.destination",
+                remote_label(pr.destination.as_deref(), "Same as source"),
+                remote_options("Same as source"),
             ),
-            (
+        ];
+        let mut out: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, name, hint, key, label, options))| {
+                let control = self.pr_menu_control(id, key, label, options, locked, cx);
+                self.general_row(
+                    RowSpec::new(id, name, hint, Some(key), control),
+                    i == 0,
+                    locked,
+                    cx,
+                )
+            })
+            .collect();
+        let field = field(
+            "git-pr-branch-field",
+            self.git_page.pr_branch_field.as_ref(),
+            cx,
+        );
+        out.push(self.general_row(
+            RowSpec::new(
                 "git-pr-branch",
                 "Destination branch",
                 "Preselected as the base",
-                "main",
+                Some("git.pull_request.destination_branch"),
+                field,
             ),
-        ];
-        self.static_rows(&rows, cx)
+            false,
+            locked,
+            cx,
+        ));
+        out
+    }
+
+    /// A chip whose menu writes `key` at the folder's scope; the `None`
+    /// choice removes it.
+    fn pr_menu_control(
+        &self,
+        id: &'static str,
+        key: &'static str,
+        label: String,
+        options: Vec<(String, Option<Value>)>,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.git_page.pr_menu == Some(id);
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                dropdown_chip(SharedString::from(format!("{id}-chip")), label.clone())
+                    .when(!locked, |chip| {
+                        chip.cursor_pointer().on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.git_page.pr_menu = (!open).then_some(id);
+                                cx.notify();
+                            },
+                        ))
+                    })
+                    .test_support(),
+            )
+            .when(open, |this| {
+                this.child(deferred(
+                    div()
+                        .id(SharedString::from(format!("{id}-menu")))
+                        .absolute()
+                        .top(size(theme::FIELD_HEIGHT + theme::SPACE_4))
+                        .right_0()
+                        .w(size(theme::GIT_BRANCHES_MENU_WIDTH))
+                        .py(size(theme::MENU_PADDING))
+                        .flex()
+                        .flex_col()
+                        .rounded(size(theme::RADIUS_CARD))
+                        .border_1()
+                        .border_color(color(theme::BORDER_STRONG))
+                        .bg(color(theme::ELEVATED))
+                        .shadow_lg()
+                        .occlude()
+                        .text_size(size(theme::TEXT_BASE))
+                        .children(options.into_iter().enumerate().map(|(n, (text, value))| {
+                            let checked = text == label;
+                            div()
+                                .id(SharedString::from(format!("{id}-{n}")))
+                                .h(size(theme::MENU_ITEM_HEIGHT))
+                                .px(size(theme::SPACE_12))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|r| r.bg(color(theme::SELECTED)))
+                                .text_color(color(theme::FOREGROUND_BRIGHT))
+                                .aria_label(SharedString::from(text.clone()))
+                                .aria_selected(checked)
+                                .child(div().flex_1().child(text))
+                                .child(div().text_color(color(theme::SUCCESS)).child(if checked {
+                                    "\u{2713}"
+                                } else {
+                                    ""
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.git_page.pr_menu = None;
+                                    match value.clone() {
+                                        Some(value) => this.write_general(key, value, window, cx),
+                                        None => this.reset_general(key, window, cx),
+                                    }
+                                }))
+                                .test_support()
+                        }))
+                        .test_support(),
+                ))
+            })
+            .into_any_element()
     }
 
     fn static_rows(
@@ -1242,7 +1458,8 @@ mod tests {
             first_parent_only: true,
             ..GraphSettings::default()
         };
-        let user = saved_as("~/.config/coris/settings.json", &graph, None);
+        let pull = PullRequestSettings::default();
+        let user = saved_as("~/.config/coris/settings.json", &graph, &pull, None);
         assert!(user.starts_with("// ~/.config/coris/settings.json\n\"git\": { \"graph\": {"));
         assert!(user.contains("\"first_parent_only\": true"));
         assert!(user.contains("saved per repository"));
@@ -1256,8 +1473,10 @@ mod tests {
         let folder = saved_as(
             "api/.coris/settings.json",
             &graph,
+            &pull,
             Some(("api", Some(&local))),
         );
+        assert!(!folder.contains("pull_request"));
         assert!(
             folder.contains(
                 "# api/.git/config (written by Git)\n[user]\n    email = you@work.example"
@@ -1269,9 +1488,26 @@ mod tests {
         let none = saved_as(
             "api/.coris/settings.json",
             &graph,
+            &pull,
             Some(("api", Some(&global))),
         );
         assert!(none.contains("[user]  # nothing set, global values apply"));
+
+        // The pull request keys a folder set (`031`).
+        let pull = PullRequestSettings {
+            source: Some("fork".into()),
+            ..PullRequestSettings::default()
+        };
+        let set = saved_as(
+            "api/.coris/settings.json",
+            &graph,
+            &pull,
+            Some(("api", None)),
+        );
+        assert!(
+            set.contains(",\n  \"pull_request\": {\"source\":\"fork\"} }"),
+            "{set}"
+        );
     }
 
     #[test]
@@ -1495,7 +1731,8 @@ mod tests {
         assert_eq!(scope, GeneralScope::Folder(o.proj()));
         assert!(!present(cx, o.window, "git-lock-user"));
         assert!(present(cx, o.window, "git-unavailable-issues"));
-        assert!(present(cx, o.window, "git-unavailable-pulls"));
+        // Pull request creation is wired by `031`.
+        assert!(!present(cx, o.window, "git-unavailable-pulls"));
         assert!(label(cx, o.window, "git-saved-as").contains("email = test@example.com"));
     }
 

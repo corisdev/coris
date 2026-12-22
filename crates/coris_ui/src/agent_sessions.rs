@@ -31,10 +31,12 @@ use gpui_kit::{
 };
 
 mod checkpoints;
+mod drafts;
 mod side_chat;
 #[cfg(test)]
 mod suggestion_tests;
 pub use checkpoints::{ForkFrom, InlineEdit};
+pub use drafts::{DraftRun, DraftTag};
 pub use side_chat::SideChat;
 
 /// What the window must do for the sessions: the agent's reads and writes go
@@ -83,6 +85,13 @@ pub enum AgentSessionsEvent {
     Draft {
         id: SessionId,
         message: OutgoingMessage,
+    },
+    /// A draft's reply so far (`031`).
+    DraftText { tag: DraftTag, text: String },
+    /// A draft's whole reply, or why there is none (`031`).
+    DraftEnded {
+        tag: DraftTag,
+        outcome: Result<String, String>,
     },
 }
 
@@ -633,6 +642,9 @@ pub struct AgentSessions {
     hidden_forks: BTreeSet<String>,
     /// Hidden read-only forks resolving a merge, by their own id (`032` R10).
     resolvers: HashMap<SessionId, side_chat::Resolver>,
+    /// Hidden read-only sessions writing drafts (`031`): never in
+    /// `sessions`, alerts, counts or saved state.
+    drafts: Vec<DraftRun>,
     /// `chat.font_size`, in pixels: the messages of every chat.
     pub(crate) chat_font_size: f32,
 }
@@ -685,6 +697,7 @@ impl AgentSessions {
             side: HashMap::new(),
             hidden_forks: BTreeSet::new(),
             resolvers: HashMap::new(),
+            drafts: Vec::new(),
             chat_font_size: crate::theme::TEXT_MESSAGE,
         };
         this.rebuild_registry();
@@ -860,6 +873,7 @@ impl AgentSessions {
         if !self.is_outdated(id)
             || self.sessions.iter().any(at_work)
             || forks.any(|v| v.info.agent_id == id)
+            || self.drafts_on(id)
             || self.processes[id].0.idle_for().is_zero()
         {
             return;
@@ -1457,7 +1471,10 @@ impl AgentSessions {
         event: SessionEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.side_event(id, &event) || self.resolver_event(id, &event, cx) {
+        if self.draft_event(id, &event, cx)
+            || self.side_event(id, &event)
+            || self.resolver_event(id, &event, cx)
+        {
             return;
         }
         let event = match event {
@@ -3063,56 +3080,77 @@ const IDLE_CHECK: Duration = Duration::from_secs(60);
 const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 impl crate::Shell {
-    /// Sends the staged changes of a repository to the selected session,
-    /// when it works in that repository's folder, asking for a commit
-    /// message; the turn shows in the chat like any other (`004` FR-014).
-    pub(crate) fn ask_for_message(
+    /// Starts the draft the commit box asked for, with the agent for drafts
+    /// (`031` US1).
+    pub(crate) fn draft_message(
         &mut self,
-        ask: &crate::git_panel::AskForMessage,
+        ask: &crate::git_panel::DraftMessage,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        let session = self
-            .agents
-            .read(cx)
-            .selected()
-            .filter(|s| s.info.folder == ask.folder)
-            .map(|s| (s.info.id.clone(), s.conversation.entries().len()));
-        let Some((id, from)) = session else {
-            let text = format!("Select a session in {} to write the message", ask.name);
-            crate::toast::show(crate::toast::Toast::note(text), window, cx);
-            return;
-        };
-        let prompt = coris_agent::commit_message_prompt(&ask.patch);
-        let sent = self
-            .agents
-            .update(cx, |agents, cx| agents.send(&id, prompt, cx));
-        match sent {
-            Ok(()) => self.asked_message = Some((id, ask.root.clone(), from)),
-            Err(error) => crate::toast::show(crate::toast::Toast::error(error), window, cx),
+        let tag = DraftTag::Commit(ask.root.clone());
+        let started = self.agents.update(cx, |agents, cx| {
+            agents.start_draft(&ask.agent, &ask.root, ask.prompt.clone(), tag, cx)
+        });
+        if let Err(reason) = started {
+            let root = ask.root.clone();
+            self.git.update(cx, |git, cx| {
+                git.draft_ended(&root, Err(reason), window, cx)
+            });
         }
     }
 
-    /// Fills the commit field once the asked session's turn has ended.
-    fn take_asked_message(&mut self, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
-        let Some((id, root, from)) = &self.asked_message else {
-            return;
-        };
-        let reply = match self.agents.read(cx).session(id) {
-            Some(session) => {
-                let entries = session.conversation.entries();
-                match coris_agent::commit_message_reply(entries.get(*from..).unwrap_or_default()) {
-                    Some(reply) => reply,
-                    None => return,
-                }
-            }
-            None => String::new(),
-        };
-        let root = root.clone();
-        self.asked_message = None;
-        if !reply.is_empty() {
-            self.git
-                .update(cx, |git, cx| git.fill_message(&root, &reply, window, cx));
+    /// The agent for drafts, from the user's choice and the registry, for
+    /// the commit box's sparkle (`031` R9).
+    pub(crate) fn sync_draft_agent(&mut self, cx: &mut Context<Self>) {
+        let chosen = self
+            .settings
+            .resolve_at(coris_settings::Scope::User)
+            .chat
+            .draft_agent;
+        let agent = coris_agent::drafts::draft_agent(
+            self.agents.read(cx).registry().entries(),
+            chosen.as_deref(),
+        )
+        .map(|e| (e.definition.id.clone(), e.definition.name.clone()))
+        .map_err(|e| e.to_string());
+        if self.git.read(cx).draft_agent != agent {
+            self.git.update(cx, |git, cx| {
+                git.draft_agent = agent;
+                cx.notify();
+            });
+        }
+    }
+
+    /// A draft's text or end, to whoever asked for it.
+    fn on_draft_event(
+        &mut self,
+        event: &AgentSessionsEvent,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            AgentSessionsEvent::DraftText {
+                tag: DraftTag::Commit(root),
+                text,
+            } => self
+                .git
+                .update(cx, |git, cx| git.draft_text(root, text, window, cx)),
+            AgentSessionsEvent::DraftEnded {
+                tag: DraftTag::Commit(root),
+                outcome,
+            } => self.git.update(cx, |git, cx| {
+                git.draft_ended(root, outcome.clone(), window, cx)
+            }),
+            AgentSessionsEvent::DraftText {
+                tag: DraftTag::PullRequest(id),
+                text,
+            } => self.pull_request_draft(*id, Some(text), None, window, cx),
+            AgentSessionsEvent::DraftEnded {
+                tag: DraftTag::PullRequest(id),
+                outcome,
+            } => self.pull_request_draft(*id, None, Some(outcome.clone()), window, cx),
+            _ => {}
         }
     }
 
@@ -3130,10 +3168,8 @@ impl crate::Shell {
             cx.notify();
         })
         .detach();
-        cx.observe_in(agents, window, |this, _, window, cx| {
-            this.take_asked_message(window, cx)
-        })
-        .detach();
+        cx.observe(agents, |this, _, cx| this.sync_draft_agent(cx))
+            .detach();
         #[cfg(not(test))]
         {
             // The login shell runs once, off the foreground (R13).
@@ -3506,6 +3542,9 @@ impl crate::Shell {
                         c.focus(window, cx);
                     });
                 }
+            }
+            AgentSessionsEvent::DraftText { .. } | AgentSessionsEvent::DraftEnded { .. } => {
+                self.on_draft_event(event, window, cx)
             }
             AgentSessionsEvent::ProcessReady => {
                 if self.history.is_some() {
@@ -6115,6 +6154,83 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, &format!("session-{}", side.0)));
     }
 
+    /// Two drafts at once share the agent's process, each reporting its own
+    /// text and end; neither becomes a session, and both are closed with
+    /// the agent and left out of its history (`031` T005).
+    #[gpui_kit::test]
+    fn drafts_run_hidden_side_by_side_and_report_by_tag(cx: &mut TestAppContext) {
+        let script = Script::new()
+            .on_prompt("commit", vec![Step::say("c", &["Add ", "drafts"])])
+            .on_prompt("pr", vec![Step::say("p", &["Title\n\nBody"])]);
+        let mut script = script;
+        script.close = true;
+        script.delete = true;
+        let log = script.clone();
+        let o = open_with(cx, script, "", |_| {});
+        let agents = agents(cx, &o);
+        let seen: Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        let sink = seen.clone();
+        cx.update(|cx| {
+            cx.subscribe(&agents, move |_, event, _| match event {
+                AgentSessionsEvent::DraftText { tag, text } => {
+                    sink.borrow_mut().push(format!("{tag:?} text {text}"))
+                }
+                AgentSessionsEvent::DraftEnded { tag, outcome } => {
+                    sink.borrow_mut().push(format!("{tag:?} end {outcome:?}"))
+                }
+                _ => {}
+            })
+            .detach()
+        });
+        let root = o.proj().to_path_buf();
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.start_draft(
+                    "fake",
+                    &root,
+                    "commit".into(),
+                    DraftTag::Commit(root.clone()),
+                    cx,
+                )
+                .unwrap();
+                a.start_draft("fake", &root, "pr".into(), DraftTag::PullRequest(1), cx)
+                    .unwrap();
+            })
+        });
+        let tag = DraftTag::Commit(root.clone());
+        wait_until(cx, "both drafts end", |cx| {
+            cx.update(|cx| agents.read(cx).drafts.is_empty())
+        });
+        let seen = seen.borrow().clone();
+        assert!(
+            seen.contains(&format!("{tag:?} end Ok(\"Add drafts\")")),
+            "{seen:#?}"
+        );
+        assert!(
+            seen.contains(&format!("{tag:?} text Add drafts")),
+            "{seen:#?}"
+        );
+        assert!(
+            seen.contains(&"PullRequest(1) end Ok(\"Title\\n\\nBody\")".to_owned()),
+            "{seen:#?}"
+        );
+        cx.update(|cx| {
+            let a = agents.read(cx);
+            assert!(a.sessions.is_empty());
+            assert_eq!(a.processes.len(), 1);
+            assert_eq!(a.hidden_forks.len(), 2);
+        });
+        let calls = log.calls();
+        assert_eq!(calls.iter().filter(|c| *c == "session/new").count(), 2);
+        assert!(
+            calls
+                .iter()
+                .filter(|c| c.starts_with("session/close"))
+                .count()
+                >= 2
+        );
+    }
+
     /// Resolve with the session's agent: a hidden read-only fork answers,
     /// its proposal fills the Result, nothing is written and the session
     /// gains nothing; the fork is closed (`032` US5).
@@ -7786,46 +7902,386 @@ pub(crate) mod window_tests {
         })
     }
 
-    #[gpui_kit::test]
-    fn the_selected_session_writes_the_commit_message(cx: &mut TestAppContext) {
-        let script =
-            Script::new().on_prompt("*", vec![Step::say("m", &["```\nfeat: add notes\n```"])]);
+    /// The commit box's draft state: its line, or `None` without a draft.
+    fn draft_line(cx: &mut TestAppContext, o: &Opened) -> Option<String> {
+        cx.update(|cx| {
+            o.shell.read(cx).git.read(cx).repos[0]
+                .message_draft
+                .as_ref()
+                .map(|d| d.line())
+        })
+    }
+
+    fn set_message(cx: &mut TestAppContext, o: &Opened, text: &str) {
+        let field = cx.update(|cx| {
+            o.shell.read(cx).git.read(cx).repos[0]
+                .draft
+                .clone()
+                .unwrap()
+        });
+        let text = text.to_owned();
+        with(cx, o.window, move |w, cx| {
+            field.update(cx, |f, cx| f.set_value(text, w, cx))
+        });
+        cx.run_until_parked();
+    }
+
+    /// Types into the commit field as the user does.
+    fn type_message(cx: &mut TestAppContext, o: &Opened, text: &str) {
+        let field = cx.update(|cx| {
+            o.shell.read(cx).git.read(cx).repos[0]
+                .draft
+                .clone()
+                .unwrap()
+        });
+        with(cx, o.window, move |w, cx| {
+            let handle = gpui_kit::Focusable::focus_handle(field.read(cx), cx);
+            w.focus(&handle, cx);
+        });
+        type_task(cx, o.window, text);
+    }
+
+    /// The git panel's blocks as trusted (`true`) or not.
+    pub(crate) fn trust_blocks(cx: &mut TestAppContext, o: &Opened, trusted: bool) {
+        let git_panel = cx.update(|cx| o.shell.read(cx).git.clone());
+        cx.update(|cx| {
+            git_panel.update(cx, |g, _| {
+                for block in &mut g.repos {
+                    block.trusted = trusted;
+                }
+            })
+        });
+    }
+
+    /// A repository with `notes.txt` and `b.txt` staged, trusted, the
+    /// Changes tab open.
+    fn staged_two(cx: &mut TestAppContext, script: Script) -> Opened {
         let o = open_with(cx, script, "", |proj| {
             repo(proj);
             write(proj, "notes.txt", "remember the milk\n");
-            git(proj, &["add", "notes.txt"]);
+            write(proj, "b.txt", "b\n");
+            git(proj, &["add", "notes.txt", "b.txt"]);
+            git(proj, &["config", "user.name", "T"]);
+            git(proj, &["config", "user.email", "t@e"]);
+            git(proj, &["config", "commit.gpgsign", "false"]);
         });
         click(cx, o.window, "right-tab-Changes");
         wait_until(cx, "the commit field", |cx| {
             present(cx, o.window, "commit-ai-proj")
+                && label(cx, o.window, "commit-ai-proj") == "Draft commit message"
         });
+        trust_blocks(cx, &o, true);
+        o
+    }
 
-        // No session yet: nothing is asked.
+    /// The sparkle drafts from the staged changes in a hidden session: the
+    /// text streams into the box, the line names the agent and the files,
+    /// nothing is committed or staged and no session is listed (`031` US1).
+    #[gpui_kit::test]
+    fn the_sparkle_drafts_the_commit_message_in_a_hidden_session(cx: &mut TestAppContext) {
+        let script =
+            Script::new().on_prompt("*", vec![Step::say("m", &["```\nAdd ", "notes\n```"])]);
+        let log = script.clone();
+        let o = staged_two(cx, script);
+        let proj = o.proj().to_path_buf();
+        let read = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&proj)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let head = read(&["rev-parse", "HEAD"]);
         click(cx, o.window, "commit-ai-proj");
-        assert_eq!(commit_draft(cx, &o), "");
-        assert!(cx.update(|cx| o.shell.read(cx).asked_message.is_none()));
+        wait_until(cx, "the message", |cx| commit_draft(cx, &o) == "Add notes");
+        assert_eq!(
+            draft_line(cx, &o).as_deref(),
+            Some("Drafted by Fake from 2 staged files")
+        );
+        assert!(present(cx, o.window, "commit-draft-undo-proj"));
+        assert_eq!(read(&["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            read(&["diff", "--cached", "--name-only"]),
+            "b.txt\nnotes.txt"
+        );
+        let agents = agents(cx, &o);
+        cx.update(|cx| assert!(agents.read(cx).sessions.is_empty()));
+        let prompt = log
+            .calls()
+            .into_iter()
+            .find(|c| c.starts_with("session/prompt:"))
+            .expect("the prompt");
+        assert!(
+            prompt.contains("Changed files (2, staged):\nb.txt\nnotes.txt\n"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("+remember the milk"), "{prompt}");
+        assert!(prompt.contains("Recent commit subjects, newest first:\nfirst\n"));
 
-        let id = start(cx, &o, "hi");
-        wait_idle(cx, &o, &id);
+        // A commit takes the line away (US1.9).
+        click(cx, o.window, "commit-proj");
+        wait_until(cx, "the commit", |cx| draft_line(cx, &o).is_none());
+    }
+
+    /// Settings › Agents › Agent for drafts: a choice that is gone turns
+    /// the sparkle off with the reason; "(default)" removes the choice and
+    /// the next draft names the agent (`031` US3).
+    #[gpui_kit::test]
+    fn the_agent_for_drafts_is_chosen_in_settings(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt("*", vec![Step::say("m", &["Add notes"])]);
+        let o = staged_two(cx, script);
+        let written = cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                s.settings
+                    .write(
+                        coris_settings::Scope::User,
+                        "chat.draft_agent",
+                        "gone".into(),
+                    )
+                    .map(|_| s.apply_settings_change(cx))
+            })
+        });
+        assert!(written.is_ok());
+        cx.run_until_parked();
+        assert_eq!(
+            label(cx, o.window, "commit-ai-proj"),
+            "gone is not installed"
+        );
+
+        click(cx, o.window, "title-settings");
+        click(cx, o.window, "settings-nav-agents");
+        assert_eq!(
+            label(cx, o.window, "settings-draft-agent"),
+            "gone not installed"
+        );
+        click(cx, o.window, "settings-draft-agent");
+        assert_eq!(
+            label(cx, o.window, "settings-draft-agent-default"),
+            "Fake (default)"
+        );
+        click(cx, o.window, "settings-draft-agent-default");
+        assert_eq!(
+            label(cx, o.window, "settings-draft-agent"),
+            "Fake (default)"
+        );
+        let user = o
+            .proj()
+            .parent()
+            .unwrap()
+            .join("user")
+            .join("settings.json");
+        let text = std::fs::read_to_string(user).unwrap();
+        assert!(!text.contains("draft_agent"), "{text}");
+
+        click(cx, o.window, "center-tab-Settings-close");
         click(cx, o.window, "right-tab-Changes");
+        assert_eq!(
+            label(cx, o.window, "commit-ai-proj"),
+            "Draft commit message"
+        );
+        click(cx, o.window, "commit-ai-proj");
+        wait_until(cx, "the message", |cx| commit_draft(cx, &o) == "Add notes");
+        assert_eq!(
+            draft_line(cx, &o).as_deref(),
+            Some("Drafted by Fake from 2 staged files")
+        );
+    }
+
+    /// Git › Draft Commit Message, also the palette's "Git: Draft Commit
+    /// Message", is on and drafts in the block with changes (`031` T010).
+    #[gpui_kit::test]
+    fn the_menu_item_drafts_the_commit_message(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt("*", vec![Step::say("m", &["Add notes"])]);
+        let o = staged_two(cx, script);
+        let action = crate::menus::DraftCommitMessage;
+        assert!(with(cx, o.window, |w, cx| w.is_action_available(&action, cx)));
+        with(cx, o.window, |w, cx| {
+            w.dispatch_action(Box::new(action), cx)
+        });
+        wait_until(cx, "the message", |cx| commit_draft(cx, &o) == "Add notes");
+        assert_eq!(
+            draft_line(cx, &o).as_deref(),
+            Some("Drafted by Fake from 2 staged files")
+        );
+    }
+
+    /// With nothing staged the draft reads every change (US1.3); with no
+    /// change, or no agent, the sparkle says why it is off (US1.1).
+    #[gpui_kit::test]
+    fn the_sparkle_reads_every_change_or_says_why_it_cannot(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt("*", vec![Step::say("m", &["Update notes"])]);
+        let o = open_with(cx, script, "", repo);
+        click(cx, o.window, "right-tab-Changes");
+        // A clean repository starts closed, as in VS Code.
+        wait_until(cx, "the block", |cx| {
+            present(cx, o.window, "repo-toggle-proj")
+        });
+        click(cx, o.window, "repo-toggle-proj");
+        wait_until(cx, "the commit field", |cx| {
+            present(cx, o.window, "commit-ai-proj")
+        });
+        trust_blocks(cx, &o, true);
+        assert_eq!(label(cx, o.window, "commit-ai-proj"), "No changes");
+        click(cx, o.window, "commit-ai-proj");
+        assert_eq!(draft_line(cx, &o), None);
+
+        let proj = o.proj().to_path_buf();
+        write(&proj, "notes.txt", "changed\n");
+        write(&proj, "new.txt", "new\n");
+        write(&proj, "other.txt", "other\n");
+        click(cx, o.window, "git-refresh");
+        wait_until(cx, "the changes", |cx| {
+            label(cx, o.window, "commit-ai-proj") == "Draft commit message"
+        });
         click(cx, o.window, "commit-ai-proj");
         wait_until(cx, "the message", |cx| {
-            commit_draft(cx, &o) == "feat: add notes"
+            commit_draft(cx, &o) == "Update notes"
         });
+        assert_eq!(
+            draft_line(cx, &o).as_deref(),
+            Some("Drafted by Fake from 3 changed files")
+        );
 
-        // The ask is a visible turn carrying the staged diff.
-        let asked = entries(cx, &o, &id)
-            .into_iter()
-            .filter_map(|e| match e {
-                Entry::User { message, .. } => Some(message.text),
-                _ => None,
+        let written = cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                s.settings
+                    .write(
+                        coris_settings::Scope::User,
+                        "chat.draft_agent",
+                        "gone".into(),
+                    )
+                    .map(|_| s.apply_settings_change(cx))
             })
-            .next_back()
-            .expect("the prompt");
-        assert!(asked.contains("commit message"));
-        assert!(asked.contains("+++ b/notes.txt\n"));
-        assert!(asked.contains("+remember the milk\n"));
-        assert!(cx.update(|cx| o.shell.read(cx).asked_message.is_none()));
+        });
+        assert!(written.is_ok());
+        cx.run_until_parked();
+        assert_eq!(
+            label(cx, o.window, "commit-ai-proj"),
+            "gone is not installed"
+        );
+    }
+
+    /// Typing or Stop ends a running draft and keeps the text; Undo puts back
+    /// the earlier text; Again drafts anew (US1.4–US1.6).
+    #[gpui_kit::test]
+    fn a_draft_stops_on_typing_and_stop_and_undoes(cx: &mut TestAppContext) {
+        let script =
+            Script::new().on_prompt("*", vec![Step::say("m", &["Add notes"]), Step::WaitCancel]);
+        let o = staged_two(cx, script);
+        set_message(cx, &o, "wip");
+        click(cx, o.window, "commit-ai-proj");
+        wait_until(cx, "the text", |cx| commit_draft(cx, &o) == "Add notes");
+        assert_eq!(label(cx, o.window, "commit-ai-proj"), "Stop");
+        type_message(cx, &o, "!");
+        wait_until(cx, "the stop", |cx| {
+            label(cx, o.window, "commit-ai-proj") == "Draft commit message"
+        });
+        assert!(commit_draft(cx, &o).contains("Add notes"));
+        assert!(commit_draft(cx, &o).contains('!'));
+        assert_eq!(
+            draft_line(cx, &o).as_deref(),
+            Some("Drafted by Fake from 2 staged files")
+        );
+
+        click(cx, o.window, "commit-draft-again-proj");
+        wait_until(cx, "the second draft", |cx| {
+            label(cx, o.window, "commit-ai-proj") == "Stop"
+        });
+        click(cx, o.window, "commit-ai-proj");
+        assert_eq!(
+            label(cx, o.window, "commit-ai-proj"),
+            "Draft commit message"
+        );
+        click(cx, o.window, "commit-draft-undo-proj");
+        assert_eq!(commit_draft(cx, &o), "wip");
+        assert_eq!(draft_line(cx, &o), None);
+        let agents = agents(cx, &o);
+        wait_until(cx, "the drafts to close", |cx| {
+            cx.update(|cx| agents.read(cx).drafts.is_empty())
+        });
+    }
+
+    /// An empty reply puts the earlier text back with the reason and Again
+    /// (US1.8).
+    #[gpui_kit::test]
+    fn a_failed_draft_restores_the_text_and_says_why(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt("*", vec![Step::say("m", &["```\n```"])]);
+        let o = staged_two(cx, script);
+        set_message(cx, &o, "wip");
+        click(cx, o.window, "commit-ai-proj");
+        wait_until(cx, "the failure", |cx| {
+            draft_line(cx, &o).as_deref() == Some("Fake returned no message")
+        });
+        assert_eq!(commit_draft(cx, &o), "wip");
+        assert!(present(cx, o.window, "commit-draft-again-proj"));
+        assert!(!present(cx, o.window, "commit-draft-undo-proj"));
+    }
+
+    /// In a folder that is not trusted the first draft asks first; nothing
+    /// starts before the answer (spec Edge Cases).
+    #[gpui_kit::test]
+    fn an_untrusted_folder_asks_before_the_first_draft(cx: &mut TestAppContext) {
+        let script = Script::new().on_prompt("*", vec![Step::say("m", &["Add notes"])]);
+        let log = script.clone();
+        let o = staged_two(cx, script);
+        trust_blocks(cx, &o, false);
+        click(cx, o.window, "commit-ai-proj");
+        assert!(present(cx, o.window, "dialog"));
+        assert!(!log.calls().iter().any(|c| c == "session/new"));
+        click(cx, o.window, "dialog-confirm");
+        wait_until(cx, "the message", |cx| commit_draft(cx, &o) == "Add notes");
+    }
+
+    /// The "⋯" menu of a worktree session opens Create Pull Request for its
+    /// branch into its base (`031` US2.1).
+    #[gpui_kit::test]
+    fn a_worktree_session_offers_its_pull_request(cx: &mut TestAppContext) {
+        let trees = tempfile::tempdir().unwrap();
+        let trees_path = std::fs::canonicalize(trees.path()).unwrap();
+        let settings = format!(
+            r#""sessions": {{ "worktree_location": {} }}"#,
+            serde_json::Value::from(trees_path.display().to_string())
+        );
+        let script = Script::new().on_prompt("one", vec![Step::say("m", &["ok"])]);
+        let o = open_with(
+            cx,
+            script,
+            &settings,
+            crate::pull_request::window_tests::feature,
+        );
+        let shell = o.shell.clone();
+        let proj = o.proj();
+        cx.update(|cx| shell.read(cx).state.set_trusted(&proj, true).unwrap());
+        trust_blocks(cx, &o, true);
+
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        type_task(cx, o.window, "one");
+        click(cx, o.window, "draft-send");
+        wait_until(cx, "the draft to become a session", |cx| {
+            !present(cx, o.window, "new-session-draft")
+        });
+        let id = selected(cx, &o);
+        wait_idle(cx, &o, &id);
+        let agents = agents(cx, &o);
+        let workdir = cx.update(|cx| agents.read(cx).session(&id).unwrap().info.workdir.clone());
+        let SessionWorkdir::Worktree { branch, base, .. } = workdir else {
+            panic!("not a worktree session: {workdir:?}");
+        };
+        trust_blocks(cx, &o, true);
+
+        click(cx, o.window, "session-more");
+        click(cx, o.window, "session-menu-pull-request");
+        wait_until(cx, "the dialog", |cx| {
+            crate::pull_request::window_tests::dialog(cx, &o)
+                .is_some_and(|pr| cx.update(|cx| !pr.read(cx).form.base.is_empty()))
+        });
+        let pr = crate::pull_request::window_tests::dialog(cx, &o).unwrap();
+        cx.update(|cx| {
+            assert_eq!(pr.read(cx).form.head, branch);
+            assert_eq!(pr.read(cx).form.base, base);
+        });
     }
 
     #[gpui_kit::test]

@@ -289,6 +289,7 @@ impl Shell {
                 .children(rows),
         )
         .children(self.adapter_check(cx))
+        .child(self.draft_agent_row(&entries, cx))
         .child(
             div()
                 .id("settings-add-agent")
@@ -310,6 +311,140 @@ impl Shell {
                 .test_support(),
         )
         .test_support()
+    }
+
+    /// "Agent for drafts" (`031` R9): the installed chat agents; the first
+    /// is the default, which removes the user's choice. A choice that is not
+    /// installed any more reads "not installed".
+    fn draft_agent_row(&self, entries: &[AgentEntry], cx: &mut Context<Self>) -> AnyElement {
+        let chosen = self.settings.resolve_at(Scope::User).chat.draft_agent;
+        let installed: Vec<&AgentEntry> = entries.iter().filter(|e| e.acp().is_some()).collect();
+        let default = installed
+            .first()
+            .map(|e| format!("{} (default)", e.definition.name));
+        let (label, stale) = match &chosen {
+            None => (default.clone().unwrap_or_else(|| "No agent".into()), false),
+            Some(id) => match installed.iter().find(|e| e.definition.id == *id) {
+                Some(e) => (e.definition.name.clone(), false),
+                None => {
+                    let name = entries
+                        .iter()
+                        .find(|e| e.definition.id == *id)
+                        .map_or(id.as_str(), |e| e.definition.name.as_str());
+                    (format!("{name} not installed"), true)
+                }
+            },
+        };
+        let open = self.general.draft_agent_menu;
+        let mut options: Vec<(String, Option<String>)> = Vec::new();
+        if let Some(default) = default {
+            options.push((default, None));
+        }
+        options.extend(
+            installed
+                .iter()
+                .skip(1)
+                .map(|e| (e.definition.name.clone(), Some(e.definition.id.clone()))),
+        );
+        let control = div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                crate::general_view::dropdown_chip("settings-draft-agent", label.clone())
+                    .when(stale, |chip| chip.text_color(color(theme::SUBTLE)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.general.draft_agent_menu = !this.general.draft_agent_menu;
+                        cx.notify();
+                    }))
+                    .test_support(),
+            )
+            .when(open, |this| {
+                this.child(gpui_kit::deferred(
+                    div()
+                        .id("settings-draft-agent-menu")
+                        .absolute()
+                        .top(size(theme::FIELD_HEIGHT + theme::SPACE_4))
+                        .right_0()
+                        .w(size(theme::GENERAL_AGENT_MENU_WIDTH))
+                        .py(size(theme::MENU_PADDING))
+                        .flex()
+                        .flex_col()
+                        .rounded(size(theme::RADIUS_CARD))
+                        .border_1()
+                        .border_color(color(theme::BORDER_STRONG))
+                        .bg(color(theme::ELEVATED))
+                        .shadow_lg()
+                        .occlude()
+                        .text_size(size(theme::TEXT_BASE))
+                        .children(options.into_iter().map(|(name, id)| {
+                            let checked = id == chosen;
+                            let key = id.clone().unwrap_or_else(|| "default".into());
+                            div()
+                                .id(gpui_kit::SharedString::from(format!(
+                                    "settings-draft-agent-{key}"
+                                )))
+                                .h(size(theme::MENU_ITEM_HEIGHT))
+                                .px(size(theme::SPACE_12))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|r| r.bg(color(theme::SELECTED)))
+                                .text_color(color(theme::FOREGROUND_BRIGHT))
+                                .aria_label(name.clone())
+                                .aria_selected(checked)
+                                .child(div().flex_1().child(name))
+                                .child(div().text_color(color(theme::SUCCESS)).child(if checked {
+                                    "\u{2713}"
+                                } else {
+                                    ""
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.general.draft_agent_menu = false;
+                                    let key = "chat.draft_agent";
+                                    let result = match &id {
+                                        Some(id) => this.settings.write(
+                                            Scope::User,
+                                            key,
+                                            serde_json::Value::String(id.clone()),
+                                        ),
+                                        None => this.settings.remove(Scope::User, key),
+                                    };
+                                    this.after_general_write(result, window, cx);
+                                }))
+                                .test_support()
+                        }))
+                        .test_support(),
+                ))
+            });
+        div()
+            .id("settings-draft-agent-row")
+            .mt(size(theme::SPACE_12))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_12))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(size(theme::SPACE_2))
+                    .child(
+                        div()
+                            .text_color(color(theme::FOREGROUND_BRIGHT))
+                            .child("Agent for drafts"),
+                    )
+                    .child(
+                        div()
+                            .text_size(size(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child("Writes commit messages and pull requests. Runs read only."),
+                    ),
+            )
+            .child(control)
+            .test_support()
+            .into_any_element()
     }
 
     /// "Check now" for the adapters, and why the last one failed.
