@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use coris_git::{CommitId, DiffSide, FileDiff, Gap, GitError, Group, LineKind, Repository};
 use coris_project::doc::language_for;
-use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::base::input::Rope;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
@@ -37,7 +36,7 @@ use crate::git_panel::{HunkOp, OpenDiff, RepoId, icon_button, path_id};
 use crate::icons::{Codicon, codicon};
 use crate::syntax;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, icon};
+use crate::widgets::Fonts;
 use crate::{CenterTab, Shell};
 
 /// Identifies an open diff tab while it is open.
@@ -1483,9 +1482,9 @@ fn gap_row(
         gap.to_string()
     };
     let (glyph, label) = if open {
-        (IconName::ChevronsDownUp, format!("Hide {count} lines"))
+        (Codicon::Fold, format!("Hide {count} lines"))
     } else {
-        (IconName::ChevronsUpDown, format!("{count} hidden lines"))
+        (Codicon::Unfold, format!("{count} hidden lines"))
     };
     let tab = c.tab;
     // The icon sits in the line numbers' column, the text where code starts.
@@ -1504,7 +1503,7 @@ fn gap_row(
                     .mr(size(theme::SPACE_18))
                     .flex()
                     .justify_end()
-                    .child(icon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED)),
+                    .child(codicon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED)),
             )
             .child(div().min_w_0().truncate().child(label.clone()))
             .test_support()

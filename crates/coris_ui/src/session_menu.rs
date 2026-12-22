@@ -7,7 +7,6 @@
 use std::rc::Rc;
 
 use coris_agent::{OutgoingMessage, SessionId, SessionInfo};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,8 +19,8 @@ use crate::Shell;
 use crate::composer::ComposerMenu;
 use crate::dialog::{self, Destructive};
 use crate::graph_view::menu_item;
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::icon;
 
 /// What the menu offers, in the order of `contracts/ui.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,8 +166,8 @@ pub(crate) fn button(
                 .cursor_pointer()
                 .when(open, |b| b.bg(color(theme::ELEVATED)))
                 .hover(|b| b.bg(color(theme::ELEVATED)))
-                .child(icon(
-                    IconName::Ellipsis,
+                .child(codicon(
+                    Codicon::Ellipsis,
                     theme::ICON_SIZE_SMALL,
                     if open {
                         theme::FOREGROUND_BRIGHT

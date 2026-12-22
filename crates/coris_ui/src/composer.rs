@@ -10,7 +10,6 @@ use coris_agent::{
 };
 use std::collections::BTreeSet;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Position, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,8 +20,9 @@ use gpui_kit::{
 };
 
 use crate::Shell;
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{dot, icon};
+use crate::widgets::dot;
 
 /// Why the composer does not take a message, if it does not.
 pub fn disabled_reason(info: &SessionInfo) -> Option<&'static str> {
@@ -145,8 +145,8 @@ fn agent_map(
         .children(
             in_context.map(|n| side(crate::context_panel::context_tokens(n), "in context".into())),
         )
-        .child(icon(
-            IconName::ChevronRight,
+        .child(codicon(
+            Codicon::ChevronRight,
             theme::ICON_SIZE_SMALL,
             theme::SUBTLE,
         ))
@@ -188,8 +188,8 @@ fn agent_map(
                     n => format!("{n} tools"),
                 },
             ))
-            .child(icon(
-                IconName::ChevronRight,
+            .child(codicon(
+                Codicon::ChevronRight,
                 theme::ICON_SIZE_SMALL,
                 theme::SUBTLE,
             ))
@@ -228,7 +228,7 @@ fn agent_map(
                     .child(
                         crate::subagents::icon_button(
                             "agent-map-close".into(),
-                            IconName::X,
+                            Codicon::Close,
                             theme::ICON_SIZE_SMALL,
                             "Close",
                         )
@@ -428,7 +428,7 @@ pub fn reopen_notice(info: &SessionInfo) -> Option<impl IntoElement + use<>> {
             .text_center()
             .text_size(size(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
-            .child(icon(IconName::Gauge, theme::TEXT_BASE, theme::SUBTLE))
+            .child(codicon(Codicon::Dashboard, theme::TEXT_BASE, theme::SUBTLE))
             .child(first)
             .children(second)
             .test_support(),
@@ -546,7 +546,11 @@ pub fn attachments(
                         .id(eid("attachment-remove", ix))
                         .aria_label("Remove attachment")
                         .cursor_pointer()
-                        .child(icon(IconName::X, theme::ICON_SIZE_SMALL, theme::MUTED))
+                        .child(codicon(
+                            Codicon::Close,
+                            theme::ICON_SIZE_SMALL,
+                            theme::MUTED,
+                        ))
                         .on_click(remove)
                         .test_support(),
                 )
@@ -665,8 +669,8 @@ pub fn queue(
                             .id(eid("queue-up", ix))
                             .aria_label("Move up")
                             .cursor_pointer()
-                            .child(icon(
-                                IconName::ArrowUp,
+                            .child(codicon(
+                                Codicon::ArrowUp,
                                 theme::ICON_SIZE_SMALL,
                                 theme::MUTED,
                             ))
@@ -683,7 +687,11 @@ pub fn queue(
                             .id(eid("queue-remove", ix))
                             .aria_label("Remove")
                             .cursor_pointer()
-                            .child(icon(IconName::X, theme::ICON_SIZE_SMALL, theme::MUTED))
+                            .child(codicon(
+                                Codicon::Close,
+                                theme::ICON_SIZE_SMALL,
+                                theme::MUTED,
+                            ))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.agents
                                     .update(cx, |a, cx| a.queue_remove(&remove, row_id, cx));
@@ -818,9 +826,9 @@ pub fn render(
             .cursor_pointer()
             .when(reason.is_some(), |b| b.opacity(theme::DISABLED_OPACITY))
             .child(if live {
-                icon(IconName::Square, theme::ICON_SIZE_SMALL, theme::ON_FILL)
+                codicon(Codicon::DebugStop, theme::ICON_SIZE_SMALL, theme::ON_FILL)
             } else {
-                icon(IconName::ArrowUp, theme::ICON_SIZE, theme::ON_FILL)
+                codicon(Codicon::ArrowUp, theme::ICON_SIZE, theme::ON_FILL)
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if live {
@@ -850,7 +858,7 @@ pub fn render(
                 .justify_center()
                 .aria_label(tip.clone())
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(icon(IconName::Clock, theme::ICON_SIZE_SMALL, token))
+                .child(codicon(Codicon::Watch, theme::ICON_SIZE_SMALL, token))
                 .test_support()
         });
     let ring = context.map(|data| {
@@ -1016,7 +1024,7 @@ pub fn render(
             .cursor_pointer()
             .aria_label("Attach file")
             .hover(|c| c.bg(color(theme::ELEVATED)))
-            .child(icon(IconName::Plus, theme::ICON_SIZE, theme::MUTED))
+            .child(codicon(Codicon::Add, theme::ICON_SIZE, theme::MUTED))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.pick_attachments(&session, window, cx)
             }))
@@ -1035,7 +1043,7 @@ pub fn render(
             .aria_label("Commands")
             .when(commands_open, |c| c.bg(color(theme::ELEVATED)))
             .hover(|c| c.bg(color(theme::ELEVATED)))
-            .child(icon(IconName::SquareSlash, theme::ICON_SIZE, theme::MUTED))
+            .child(codicon(Codicon::Commands, theme::ICON_SIZE, theme::MUTED))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.toggle_commands(&toggle, window, cx)
             }))
@@ -1187,8 +1195,8 @@ pub fn render(
                                 control()
                                     .id("composer-read-only")
                                     .bg(color(theme::ELEVATED))
-                                    .child(icon(
-                                        IconName::Lock,
+                                    .child(codicon(
+                                        Codicon::Lock,
                                         theme::ICON_SIZE_SMALL,
                                         theme::MUTED,
                                     ))
@@ -1647,7 +1655,7 @@ fn mode_menu(info: &SessionInfo, cx: &mut Context<Shell>) -> gpui_kit::Div {
     for (i, mode) in info.modes.available.iter().enumerate() {
         let (sid, mode_id) = (info.id.clone(), mode.id.clone());
         let lead = match mode_icon(mode) {
-            Some(name) => icon(name, theme::MODE_ICON_SIZE, theme::MUTED).into_any_element(),
+            Some(name) => codicon(name, theme::MODE_ICON_SIZE, theme::MUTED).into_any_element(),
             None => letter(mode_letter(mode), theme::MUTED).into_any_element(),
         };
         body = body.child(
@@ -1796,14 +1804,14 @@ fn letter(text: String, token: u32) -> gpui_kit::Div {
 }
 
 /// The design's icons for the usual modes, found by the agent's id or name.
-fn mode_icon(mode: &ModeChoice) -> Option<IconName> {
+fn mode_icon(mode: &ModeChoice) -> Option<Codicon> {
     let both = format!("{} {}", mode.id, mode.name).to_lowercase();
     if both.contains("plan") {
-        Some(IconName::ClipboardList)
+        Some(Codicon::Checklist)
     } else if both.contains("accept") || both.contains("edit") {
-        Some(IconName::Code)
+        Some(Codicon::Code)
     } else if both.contains("default") || both.contains("ask") {
-        Some(IconName::Hand)
+        Some(Codicon::Shield)
     } else {
         None
     }
@@ -1813,9 +1821,9 @@ fn mode_icon(mode: &ModeChoice) -> Option<IconName> {
 /// for planning, else the name's first letter.
 fn mode_letter(mode: &ModeChoice) -> String {
     match mode_icon(mode) {
-        Some(IconName::Hand) => "?".into(),
-        Some(IconName::Code) => "E".into(),
-        Some(IconName::ClipboardList) => "P".into(),
+        Some(Codicon::Shield) => "?".into(),
+        Some(Codicon::Code) => "E".into(),
+        Some(Codicon::Checklist) => "P".into(),
         _ => mode
             .name
             .chars()

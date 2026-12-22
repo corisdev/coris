@@ -15,7 +15,6 @@ use coris_git::{
     RebaseProgress, RebaseTodo, Repository, StopReason,
 };
 use gpui_kit::AppContext as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -28,7 +27,7 @@ use crate::git_panel::{GitPanel, RebaseFinished, RebaseOp, RepoId};
 use crate::graph_view::short_age;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, icon};
+use crate::widgets::{Fonts, chip};
 use crate::{CenterTab, Shell};
 
 /// The key context of the tab.
@@ -574,7 +573,7 @@ pub fn stop_text(progress: &RebaseProgress, conflicts: usize) -> (String, String
     (head, reason)
 }
 
-fn notice(name: &str, glyph: IconName, tint: u32, text: impl Into<SharedString>) -> AnyElement {
+fn notice(name: &str, glyph: Codicon, tint: u32, text: impl Into<SharedString>) -> AnyElement {
     let text: SharedString = text.into();
     div()
         .id(id(name))
@@ -591,7 +590,7 @@ fn notice(name: &str, glyph: IconName, tint: u32, text: impl Into<SharedString>)
         .bg(color(theme::REBASE_NOTICE))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .text_size(size(theme::TEXT_TAB))
-        .child(icon(glyph, theme::ICON_SIZE_SMALL, tint))
+        .child(codicon(glyph, theme::ICON_SIZE_SMALL, tint))
         .aria_label(text.clone())
         .child(div().min_w_0().child(text))
         .test_support()
@@ -700,8 +699,8 @@ impl RebaseScreen {
                     .test_support(),
             )
             .child(div().text_color(color(theme::MUTED)).child("onto"))
-            .child(icon(
-                IconName::GitCommitHorizontal,
+            .child(codicon(
+                Codicon::GitCommit,
                 theme::ICON_SIZE_SMALL,
                 theme::MUTED,
             ))
@@ -868,8 +867,8 @@ impl RebaseScreen {
             .text_color(color(tint))
             .aria_label(action.label())
             .child(action.label())
-            .child(icon(
-                IconName::ChevronDown,
+            .child(codicon(
+                Codicon::ChevronDown,
                 theme::ICON_SIZE_SMALL - 3.,
                 tint,
             ))
@@ -1096,7 +1095,7 @@ impl RebaseScreen {
             if let Some(text) = published_text(plan) {
                 list = list.child(notice(
                     "rebase-published",
-                    IconName::Info,
+                    Codicon::Info,
                     theme::PRIMARY,
                     text,
                 ));
@@ -1105,7 +1104,7 @@ impl RebaseScreen {
                 let n = plan.merges_skipped;
                 list = list.child(notice(
                     "rebase-merges",
-                    IconName::Info,
+                    Codicon::Info,
                     theme::PRIMARY,
                     format!(
                         "{n} merge commit{} {} flattened: {} commits are replayed in line.",
@@ -1123,13 +1122,13 @@ impl RebaseScreen {
                 } else {
                     "rebase-problem"
                 };
-                list = list.child(notice(name, IconName::TriangleAlert, theme::WARNING, text));
+                list = list.child(notice(name, Codicon::Warning, theme::WARNING, text));
             }
         }
         if let Some(error) = &self.error {
             list = list.child(notice(
                 "rebase-error",
-                IconName::TriangleAlert,
+                Codicon::Warning,
                 theme::DANGER,
                 error.clone(),
             ));

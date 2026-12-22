@@ -23,12 +23,12 @@ use gpui_kit::{
 use crate::agent_sessions::AgentSessions;
 use crate::diff_view::DiffTabInfo;
 use crate::editor::{self, TabInfo};
+use crate::icons::{Codicon, codicon};
 use crate::split::{self, DraggedSession};
 use crate::terminals::TerminalList;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot, icon};
+use crate::widgets::{Fonts, chip, dot};
 use crate::{CenterTab, Shell, composer};
-use gpui_kit::assets::IconName;
 
 /// One editor group's tab bar (`011` US4): which tabs it shows and which
 /// one is active.
@@ -210,8 +210,8 @@ fn tab_bar(
         .when(rebase, |bar| {
             bar.child(
                 center_tab(CenterTab::Rebase, active, focused, cx)
-                    .child(icon(
-                        IconName::List,
+                    .child(codicon(
+                        Codicon::ListFlat,
                         theme::ICON_SIZE_SMALL - 1.,
                         theme::MUTED,
                     ))
@@ -525,8 +525,8 @@ fn merge_tab(
                 this.request_close_merges(vec![id], window, cx)
             }),
         )
-        .child(icon(
-            IconName::GitMerge,
+        .child(codicon(
+            Codicon::GitMerge,
             theme::ICON_SIZE_SMALL - 1.,
             theme::DANGER,
         ))
@@ -1548,8 +1548,8 @@ fn side_chat_button(main: &SessionId, open: bool, cx: &mut Context<Shell>) -> An
         .cursor_pointer()
         .when(open, |b| b.bg(color(theme::ELEVATED)))
         .hover(|b| b.bg(color(theme::ELEVATED)))
-        .child(icon(
-            IconName::MessagesSquare,
+        .child(codicon(
+            Codicon::CommentDiscussion,
             theme::ICON_SIZE_SMALL,
             if open { theme::PURPLE } else { theme::MUTED },
         ))
@@ -1589,7 +1589,7 @@ fn side_header(
         || "now".to_owned(),
         |at| turn_time(at, &jiff::tz::TimeZone::system()).0,
     );
-    let button = |id: &'static str, label: &'static str, token: IconName| {
+    let button = |id: &'static str, label: &'static str, token: Codicon| {
         div()
             .id(id)
             .aria_label(label)
@@ -1600,7 +1600,7 @@ fn side_header(
             .rounded(size(theme::RADIUS_ICON_BUTTON))
             .cursor_pointer()
             .hover(|b| b.bg(color(theme::ELEVATED)))
-            .child(icon(token, theme::ICON_SIZE_SMALL, theme::MUTED))
+            .child(codicon(token, theme::ICON_SIZE_SMALL, theme::MUTED))
             .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
     };
     let (keep, close) = (main.clone(), main);
@@ -1632,8 +1632,8 @@ fn side_header(
                         .h(size(theme::INDICATOR_THICKNESS))
                         .bg(color(theme::PURPLE)),
                 )
-                .child(icon(
-                    IconName::MessagesSquare,
+                .child(codicon(
+                    Codicon::CommentDiscussion,
                     theme::ICON_SIZE_SMALL,
                     theme::PURPLE,
                 ))
@@ -1645,21 +1645,17 @@ fn side_header(
                         .child("Side chat"),
                 )
                 .child(
-                    button(
-                        "side-chat-keep",
-                        "Keep as a session",
-                        IconName::ArrowUpRight,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.agents.update(cx, |a, cx| a.keep_side_chat(&keep, cx));
-                        if this.agents.read(cx).side_chat(&keep).is_none() {
-                            this.focus_main_composer(&keep, window, cx);
-                        }
-                    }))
-                    .test_support(),
+                    button("side-chat-keep", "Keep as a session", Codicon::LinkExternal)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.agents.update(cx, |a, cx| a.keep_side_chat(&keep, cx));
+                            if this.agents.read(cx).side_chat(&keep).is_none() {
+                                this.focus_main_composer(&keep, window, cx);
+                            }
+                        }))
+                        .test_support(),
                 )
                 .child(
-                    button("side-chat-close", "Close and discard (Esc)", IconName::X)
+                    button("side-chat-close", "Close and discard (Esc)", Codicon::Close)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.request_close_side_chat(&close, window, cx);
                         }))
@@ -1752,8 +1748,8 @@ fn done_button(id: &coris_agent::SessionId, cx: &mut Context<Shell>) -> AnyEleme
         .rounded(size(theme::RADIUS_ICON_BUTTON))
         .cursor_pointer()
         .hover(|b| b.bg(color(theme::ELEVATED)))
-        .child(icon(
-            IconName::CheckCheck,
+        .child(codicon(
+            Codicon::CheckAll,
             theme::ICON_SIZE_SMALL,
             theme::MUTED,
         ))
@@ -1976,11 +1972,7 @@ fn status(s: &crate::agent_sessions::SessionView) -> Option<std::time::Instant> 
 /// The status line's text: compaction, else the verb. The running tool is
 /// not named; its group line already says what runs.
 fn status_line(since: std::time::Instant, compacting: bool, calls: usize) -> AnyElement {
-    let ring = icon(
-        IconName::LoaderCircle,
-        theme::TIMELINE_SPINNER,
-        theme::AGENT,
-    );
+    let ring = codicon(Codicon::Loading, theme::TIMELINE_SPINNER, theme::AGENT);
     let spinner = crate::widgets::turning(ring);
     let text = if compacting {
         "Compacting\u{2026}".to_owned()
@@ -2108,7 +2100,11 @@ fn servers_notice(
                     .id("servers-changed-dismiss")
                     .cursor_pointer()
                     .aria_label("Dismiss")
-                    .child(icon(IconName::Close, theme::ICON_SIZE_SMALL, theme::MUTED))
+                    .child(codicon(
+                        Codicon::Close,
+                        theme::ICON_SIZE_SMALL,
+                        theme::MUTED,
+                    ))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.agents
                             .update(cx, |a, cx| a.dismiss_servers_changed(&dismiss, cx))
@@ -2203,8 +2199,8 @@ fn timeline_rail(above: bool, below: bool, top: f32, bottom: f32, mark: Mark) ->
                     .top(size(mark_top - theme::TIMELINE_SPINNER_OFFSET))
                     .bg(color(theme::BACKGROUND))
                     .rounded_full()
-                    .child(crate::widgets::turning(icon(
-                        IconName::LoaderCircle,
+                    .child(crate::widgets::turning(codicon(
+                        Codicon::Loading,
                         theme::TIMELINE_SPINNER,
                         theme::AGENT,
                     ))),
@@ -2909,7 +2905,7 @@ fn toolbar(
 ) -> AnyElement {
     let (time, full) = turn_time(at, &jiff::tz::TimeZone::system());
     let (copy_sid, edit_sid) = (sid.clone(), sid.clone());
-    let button = |name: &'static str, token: IconName| {
+    let button = |name: &'static str, token: Codicon| {
         div()
             .id(eid(name, ix))
             .aria_label(name)
@@ -2920,7 +2916,7 @@ fn toolbar(
             .rounded(size(theme::RADIUS_ICON_BUTTON))
             .cursor_pointer()
             .hover(|b| b.bg(color(theme::ELEVATED)))
-            .child(icon(token, theme::ICON_SIZE_SMALL, theme::MUTED))
+            .child(codicon(token, theme::ICON_SIZE_SMALL, theme::MUTED))
     };
     // The time stays visible on a turn's last reply; the rest shows on hover.
     let hidden =
@@ -2959,9 +2955,9 @@ fn toolbar(
                     button(
                         "copy-message",
                         if item.copied {
-                            IconName::Check
+                            Codicon::Check
                         } else {
-                            IconName::Copy
+                            Codicon::Copy
                         },
                     )
                     .on_click(act(shell, move |this, _, cx| {
@@ -2972,7 +2968,7 @@ fn toolbar(
                 )
                 .when(edit, |b| {
                     b.child(
-                        button("edit-message", IconName::Pencil)
+                        button("edit-message", Codicon::Edit)
                             .on_click(act(shell, move |this, window, cx| {
                                 this.edit_message(&edit_sid, ix, window, cx);
                             }))
@@ -2984,7 +2980,7 @@ fn toolbar(
                     |b| {
                         let sid = sid.clone();
                         b.child(
-                            button("side-chat-insert", IconName::CornerDownLeft)
+                            button("side-chat-insert", Codicon::Newline)
                                 .tooltip(|window, cx| {
                                     Tooltip::new("Insert into the session's draft")
                                         .build(window, cx)
@@ -3183,11 +3179,11 @@ fn compaction_element(
 }
 
 pub(crate) fn chevron(open: bool) -> AnyElement {
-    icon(
+    codicon(
         if open {
-            IconName::ChevronDown
+            Codicon::ChevronDown
         } else {
-            IconName::ChevronRight
+            Codicon::ChevronRight
         },
         theme::TIMELINE_CHEVRON,
         theme::MUTED,

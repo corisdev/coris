@@ -5,6 +5,7 @@
 
 use coris_agent::{Installed, QuotaPool, now_millis, tightest_limit};
 
+use crate::icons::{Codicon, codicon};
 use crate::windows::AgentQuota;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -16,8 +17,7 @@ use gpui_kit::{
 use crate::Shell;
 use crate::history::age;
 use crate::theme::{self, color, size};
-use crate::widgets::{dot, heading, icon};
-use gpui_kit::assets::IconName;
+use crate::widgets::{dot, heading};
 
 /// What "In Coris" counts: the sessions started in the last day.
 const RECENT_MILLIS: u64 = 24 * 60 * 60 * 1000;
@@ -293,7 +293,7 @@ pub fn backdrop(cx: &mut Context<Shell>) -> AnyElement {
         .into_any_element()
 }
 
-fn icon_button(id: &'static str, name: IconName, side: f32) -> gpui_kit::Stateful<Div> {
+fn icon_button(id: &'static str, name: Codicon, side: f32) -> gpui_kit::Stateful<Div> {
     div()
         .id(id)
         .size(size(theme::AGENTS_POPOVER_BUTTON))
@@ -303,7 +303,7 @@ fn icon_button(id: &'static str, name: IconName, side: f32) -> gpui_kit::Statefu
         .rounded(size(theme::RADIUS_ICON_BUTTON))
         .cursor_pointer()
         .hover(|b| b.bg(color(theme::BORDER_STRONG)))
-        .child(icon(name, side, theme::MUTED))
+        .child(codicon(name, side, theme::MUTED))
 }
 
 fn section_heading(text: &'static str) -> Div {
@@ -356,20 +356,16 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
     tabs = tabs
         .child(div().flex_1())
         .child(
-            icon_button(
-                "agent-usage-refresh",
-                IconName::RefreshCw,
-                theme::AGENTS_ICON,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.agents.read(cx).refresh_quota(&refresh);
-            }))
-            .test_support(),
+            icon_button("agent-usage-refresh", Codicon::Refresh, theme::AGENTS_ICON)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.agents.read(cx).refresh_quota(&refresh);
+                }))
+                .test_support(),
         )
         .child(
             icon_button(
                 "agent-usage-close",
-                IconName::Close,
+                Codicon::Close,
                 theme::AGENTS_ICON_CLOSE,
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_agent_usage(cx)))

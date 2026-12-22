@@ -4,7 +4,6 @@
 //! and the session counters left it with design `dae88b2`, the workspace
 //! chip once its items were in the menus (`003` FR-009, `035`).
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,7 +21,6 @@ use crate::icons::{Codicon, codicon};
 use crate::palette::{BACK_KEY, FORWARD_KEY};
 use crate::theme::{self, color, size};
 use crate::update_model::UpdateModel;
-use crate::widgets::icon;
 
 pub fn render(
     workspace: &Workspace,
@@ -54,7 +52,7 @@ pub fn render(
                             .gap(size(theme::SPACE_2))
                             .child(nav_button(
                                 "nav-back",
-                                IconName::ArrowLeft,
+                                Codicon::ArrowLeft,
                                 "Go Back",
                                 BACK_KEY,
                                 can_back,
@@ -63,7 +61,7 @@ pub fn render(
                             ))
                             .child(nav_button(
                                 "nav-forward",
-                                IconName::ArrowRight,
+                                Codicon::ArrowRight,
                                 "Go Forward",
                                 FORWARD_KEY,
                                 can_forward,
@@ -110,8 +108,8 @@ pub fn render(
                         .flex()
                         .cursor_pointer()
                         .aria_label("Settings")
-                        .child(icon(
-                            gpui_kit::assets::IconName::Settings,
+                        .child(codicon(
+                            Codicon::SettingsGear,
                             theme::TITLE_BAR_ICON_SIZE,
                             theme::MUTED,
                         ))
@@ -228,7 +226,7 @@ fn layout_button(
 /// place that way (US4.1).
 fn nav_button(
     id: &'static str,
-    glyph: IconName,
+    glyph: Codicon,
     label: &'static str,
     key: &'static str,
     enabled: bool,
@@ -251,7 +249,7 @@ fn nav_button(
         })
         .when(!enabled, |this| this.opacity(theme::NAV_DISABLED_OPACITY))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(icon(
+        .child(codicon(
             glyph,
             theme::NAV_ICON_SIZE,
             if enabled { theme::MUTED } else { theme::SUBTLE },
@@ -284,8 +282,8 @@ fn command_box(workspace: &Workspace, cx: &mut Context<Shell>) -> AnyElement {
         .whitespace_nowrap()
         .aria_label(name.clone())
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_palette(window, cx)))
-        .child(icon(
-            IconName::Search,
+        .child(codicon(
+            Codicon::Search,
             theme::SEARCH_ICON_SIZE,
             theme::MUTED,
         ))

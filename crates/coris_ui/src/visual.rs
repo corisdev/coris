@@ -43,6 +43,7 @@ use std::sync::Arc;
 use gpui_kit::base::Root;
 use gpui_kit::{AppContext as _, VisualTestAppContext, px, size};
 
+use crate::icons::Codicon;
 use crate::startup::{Boot, open_path};
 use crate::widgets::Fonts;
 use crate::{
@@ -961,12 +962,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                 Toast::error("Push failed")
                     .detail("agent/refund \u{b7} remote rejected")
                     .action("Details", nothing.clone()),
-                Toast::event(
-                    gpui_kit::assets::IconName::Bot,
-                    "Fix flaky cart test finished",
-                )
-                .detail("Codex \u{b7} web \u{b7} 2 files changed")
-                .action("Open", nothing.clone()),
+                Toast::event(Codicon::Robot, "Fix flaky cart test finished")
+                    .detail("Codex \u{b7} web \u{b7} 2 files changed")
+                    .action("Open", nothing.clone()),
                 Toast::done("Discarded 1 file").action("Undo", nothing.clone()),
             ] {
                 show(toast, window, cx);

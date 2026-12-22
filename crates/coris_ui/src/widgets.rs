@@ -6,9 +6,10 @@ use std::sync::{Arc, Weak};
 use gpui_kit::{
     App, Div, ElementId, FontWeight, Global, Image, ImageFormat, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Svg, div, img, svg,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Svg, div, img,
 };
 
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 
 /// Font families in use, resolved once at start: the design's fonts when
@@ -133,8 +134,8 @@ pub fn thumbnail_remove(id: impl Into<ElementId>) -> Stateful<Div> {
         .justify_center()
         .cursor_pointer()
         .aria_label("Remove attachment")
-        .child(icon(
-            gpui_kit::assets::IconName::X,
+        .child(codicon(
+            Codicon::Close,
             theme::THUMBNAIL_REMOVE_ICON,
             theme::FOREGROUND,
         ))
@@ -230,15 +231,6 @@ pub fn progress_bar(id: &'static str) -> gpui_kit::AnyElement {
         ))
         .test_support()
         .into_any_element()
-}
-
-/// A one-color icon from the asset source.
-pub fn icon(name: gpui_kit::assets::IconName, side: f32, token: u32) -> Svg {
-    svg()
-        .path(name.path())
-        .flex_shrink_0()
-        .size(size(side))
-        .text_color(color(token))
 }
 
 /// Panel heading: 11 px, semibold, muted, in capitals.

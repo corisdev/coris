@@ -13,6 +13,7 @@ use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
 use crate::agent_sessions::AgentSessions;
 use crate::composer::ComposerMenu;
+use crate::icons::{Codicon, codicon};
 
 /// Which page of the popover is open.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -794,8 +795,7 @@ use gpui_kit::{
 
 use crate::Shell;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, icon};
-use gpui_kit::assets::IconName;
+use crate::widgets::Fonts;
 
 /// How a row shows its server (US1.7): the label, its color, and whether
 /// the dot is open (something is under way).
@@ -1047,7 +1047,7 @@ fn list_page(
                 )
                 .child(div().flex_1())
                 .child(status_of(status, offers || row.added))
-                .child(icon(IconName::ChevronRight, 14., theme::SUBTLE))
+                .child(codicon(Codicon::ChevronRight, 14., theme::SUBTLE))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.agents.update(cx, |a, cx| {
                         if let Some(s) = a.session_mut(&page_id) {
@@ -1092,7 +1092,7 @@ fn list_page(
                         .text_size(size(theme::TEXT_TAB))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .cursor_pointer()
-                        .child(icon(IconName::Plus, 14., theme::FOREGROUND_BRIGHT))
+                        .child(codicon(Codicon::Add, 14., theme::FOREGROUND_BRIGHT))
                         .child("Add server")
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.agents
@@ -1111,7 +1111,7 @@ fn list_page(
                         .cursor_pointer()
                         .hover(|b| b.bg(color(theme::SELECTED)))
                         .aria_label("Close")
-                        .child(icon(IconName::X, 14., theme::MUTED))
+                        .child(codicon(Codicon::Close, 14., theme::MUTED))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.close_composer_menu(&close, cx);
                         }))
@@ -1131,7 +1131,7 @@ fn list_page(
                 .border_1()
                 .border_color(color(theme::PRIMARY))
                 .bg(color(theme::SUNKEN))
-                .child(icon(IconName::Search, 14., theme::SUBTLE))
+                .child(codicon(Codicon::Search, 14., theme::SUBTLE))
                 .child(
                     Input::new(&input)
                         .appearance(false)
@@ -1217,7 +1217,7 @@ fn server_page(
                 .cursor_pointer()
                 .hover(|b| b.bg(color(theme::SELECTED)))
                 .aria_label("Back to MCP servers")
-                .child(icon(IconName::ChevronLeft, 16., theme::MUTED))
+                .child(codicon(Codicon::ChevronLeft, 16., theme::MUTED))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.agents.update(cx, |a, cx| {
                         if let Some(s) = a.session_mut(&back) {
@@ -1657,7 +1657,7 @@ fn add_page(
                 .cursor_pointer()
                 .hover(|b| b.bg(color(theme::SELECTED)))
                 .aria_label("Back to MCP servers")
-                .child(icon(IconName::ChevronLeft, 16., theme::MUTED))
+                .child(codicon(Codicon::ChevronLeft, 16., theme::MUTED))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.agents.update(cx, |a, cx| {
                         a.mcp_back(&back);
@@ -1685,7 +1685,7 @@ fn add_page(
                 .cursor_pointer()
                 .hover(|b| b.bg(color(theme::SELECTED)))
                 .aria_label("Close")
-                .child(icon(IconName::X, 14., theme::MUTED))
+                .child(codicon(Codicon::Close, 14., theme::MUTED))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.agents.update(cx, |a, _| a.mcp_back(&close));
                     this.close_composer_menu(&close, cx);
@@ -1754,7 +1754,7 @@ fn add_page(
                     .child(SharedString::from(
                         chosen.map(|p| p.label.clone()).unwrap_or_default(),
                     ))
-                    .child(icon(IconName::ChevronDown, 12., theme::MUTED))
+                    .child(codicon(Codicon::ChevronDown, 12., theme::MUTED))
                     .on_click(edit_form(id, |f| f.places_open = !f.places_open, cx))
                     .test_support(),
             )
@@ -2100,7 +2100,7 @@ pub(crate) fn mcp_slash_menu(
                     .child("Settings \u{203a} MCP servers: add, browse, tools"),
             )
             .child(div().flex_1())
-            .child(icon(IconName::ArrowUpRight, 13., theme::MUTED))
+            .child(codicon(Codicon::LinkExternal, 13., theme::MUTED))
             .on_click(on_pick(id, commands, cx))
             .test_support(),
     );

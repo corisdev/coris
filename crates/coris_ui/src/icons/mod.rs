@@ -11,7 +11,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use gpui_kit::{Img, Styled as _, Svg, img, px, svg};
+use gpui_kit::assets::IconNamed;
+use gpui_kit::{Img, SharedString, Styled as _, Svg, img, px, svg};
 
 use crate::theme::{self, color, size};
 
@@ -28,55 +29,101 @@ pub enum Codicon {
     CaseSensitive,
     Check,
     CheckAll,
+    Checklist,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
+    ChevronUp,
+    CircleFilled,
+    CircleLarge,
     ClearAll,
     Close,
     Cloud,
     CloudUpload,
+    Code,
     CollapseAll,
+    Comment,
+    CommentDiscussion,
+    Copy,
+    Dashboard,
+    DebugRestart,
+    DebugStop,
     DiffMultiple,
     Discard,
+    Edit,
     Ellipsis,
+    Error,
     Exclude,
     ExpandAll,
+    Eye,
+    EyeClosed,
+    File,
     Files,
+    Filter,
+    Fold,
+    Folder,
     GitBranch,
     GitCommit,
     GitCompare,
+    GitMerge,
     GitStash,
+    Globe,
     GoToFile,
     Graph,
     History,
+    Info,
     LayoutSidebarLeft,
     LayoutSidebarLeftOff,
     LayoutSidebarRight,
     LayoutSidebarRightOff,
+    LinkExternal,
     ListFlat,
     ListSelection,
     ListTree,
     Loading,
+    Lock,
     Map,
     MapFilled,
     NewFile,
     NewFolder,
+    Newline,
+    Package,
+    Pin,
+    Play,
+    Plug,
     PreserveCase,
+    Question,
     Refresh,
     Regex,
     Remove,
     Replace,
     ReplaceAll,
     Repo,
+    RepoFetch,
+    Robot,
+    RootFolder,
     RunAll,
     Search,
+    Server,
+    SettingsGear,
+    Shield,
     SourceControl,
     Sparkle,
+    SymbolEvent,
     Sync,
     Tag,
+    Terminal,
+    Tools,
+    Trash,
     Unfold,
+    Vm,
+    Warning,
     Watch,
     WholeWord,
     Worktree,
+    /// The Commands button's own drawing (`assets/icons/commands.svg`): the
+    /// one interface icon that is not a codicon, as in the design (063 R6).
+    Commands,
 }
 
 macro_rules! codicons {
@@ -84,7 +131,10 @@ macro_rules! codicons {
         impl Codicon {
             /// The Codicon's own name, which is also its file name.
             pub fn name(self) -> &'static str {
-                match self { $(Codicon::$variant => $name),* }
+                match self {
+                    $(Codicon::$variant => $name,)*
+                    Codicon::Commands => "commands",
+                }
             }
         }
 
@@ -105,52 +155,95 @@ codicons! {
     CaseSensitive => "case-sensitive",
     Check => "check",
     CheckAll => "check-all",
+    Checklist => "checklist",
     ChevronDown => "chevron-down",
+    ChevronLeft => "chevron-left",
     ChevronRight => "chevron-right",
+    ChevronUp => "chevron-up",
+    CircleFilled => "circle-filled",
+    CircleLarge => "circle-large",
     ClearAll => "clear-all",
     Close => "close",
     Cloud => "cloud",
     CloudUpload => "cloud-upload",
+    Code => "code",
     CollapseAll => "collapse-all",
+    Comment => "comment",
+    CommentDiscussion => "comment-discussion",
+    Copy => "copy",
+    Dashboard => "dashboard",
+    DebugRestart => "debug-restart",
+    DebugStop => "debug-stop",
     DiffMultiple => "diff-multiple",
     Discard => "discard",
+    Edit => "edit",
     Ellipsis => "ellipsis",
+    Error => "error",
     Exclude => "exclude",
     ExpandAll => "expand-all",
+    Eye => "eye",
+    EyeClosed => "eye-closed",
+    File => "file",
     Files => "files",
+    Filter => "filter",
+    Fold => "fold",
+    Folder => "folder",
     GitBranch => "git-branch",
     GitCommit => "git-commit",
     GitCompare => "git-compare",
+    GitMerge => "git-merge",
     GitStash => "git-stash",
+    Globe => "globe",
     GoToFile => "go-to-file",
     Graph => "type-hierarchy-sub",
     History => "history",
+    Info => "info",
     LayoutSidebarLeft => "layout-sidebar-left",
     LayoutSidebarLeftOff => "layout-sidebar-left-off",
     LayoutSidebarRight => "layout-sidebar-right",
     LayoutSidebarRightOff => "layout-sidebar-right-off",
+    LinkExternal => "link-external",
     ListFlat => "list-flat",
     ListSelection => "list-selection",
     ListTree => "list-tree",
     Loading => "loading",
+    Lock => "lock",
     Map => "map",
     MapFilled => "map-filled",
     NewFile => "new-file",
     NewFolder => "new-folder",
+    Newline => "newline",
+    Package => "package",
+    Pin => "pin",
+    Play => "play",
+    Plug => "plug",
     PreserveCase => "preserve-case",
+    Question => "question",
     Refresh => "refresh",
     Regex => "regex",
     Remove => "remove",
     Replace => "replace",
     ReplaceAll => "replace-all",
     Repo => "repo",
+    RepoFetch => "repo-fetch",
+    Robot => "robot",
+    RootFolder => "root-folder",
     RunAll => "run-all",
     Search => "search",
+    Server => "server",
+    SettingsGear => "settings-gear",
+    Shield => "shield",
     SourceControl => "source-control",
     Sparkle => "sparkle",
+    SymbolEvent => "symbol-event",
     Sync => "sync",
     Tag => "tag",
+    Terminal => "terminal",
+    Tools => "tools",
+    Trash => "trash",
     Unfold => "unfold",
+    Vm => "vm",
+    Warning => "warning",
     Watch => "watch",
     WholeWord => "whole-word",
     Worktree => "worktree",
@@ -158,12 +251,31 @@ codicons! {
 
 const CODICON_PREFIX: &str = "icons/codicons/";
 const MATERIAL_PREFIX: &str = "icons/material/";
+const COMMANDS_PATH: &str = "icons/commands.svg";
+const COMMANDS_SVG: &[u8] = include_bytes!("../../../../assets/icons/commands.svg");
+
+impl Codicon {
+    /// The asset path the icon is loaded from.
+    pub fn path(self) -> String {
+        match self {
+            Codicon::Commands => COMMANDS_PATH.to_string(),
+            icon => format!("{CODICON_PREFIX}{}.svg", icon.name()),
+        }
+    }
+}
+
+/// Lets kit components (`Button::icon`, `Icon::new`) draw a Codicon.
+impl IconNamed for Codicon {
+    fn path(self) -> SharedString {
+        Codicon::path(self).into()
+    }
+}
 
 /// A Codicon at `px_size` pixels in the colour `token`. An SVG does not take
 /// the text colour of its parent, so the colour is given here.
 pub fn codicon(icon: Codicon, px_size: f32, token: u32) -> Svg {
     svg()
-        .path(format!("{CODICON_PREFIX}{}.svg", icon.name()))
+        .path(icon.path())
         .size(px(px_size))
         .flex_shrink_0()
         .text_color(color(token))
@@ -182,6 +294,9 @@ pub fn material(name: &str) -> Img {
 /// size; they are given a size four times the largest drawn so that they
 /// stay sharp on high-density screens.
 pub fn load(path: &str) -> Option<Cow<'static, [u8]>> {
+    if path == COMMANDS_PATH {
+        return Some(Cow::Borrowed(COMMANDS_SVG));
+    }
     if let Some(name) = path
         .strip_prefix(CODICON_PREFIX)
         .and_then(|p| p.strip_suffix(".svg"))
@@ -205,6 +320,7 @@ pub fn list(prefix: &str) -> Vec<String> {
     CODICON_SVGS
         .iter()
         .map(|(n, _)| format!("{CODICON_PREFIX}{n}.svg"))
+        .chain(std::iter::once(COMMANDS_PATH.to_string()))
         .chain(
             material_table::SVGS
                 .iter()
@@ -305,6 +421,25 @@ mod tests {
         assert_eq!(folder_icon("whatever", false), "folder");
         assert_eq!(folder_icon("whatever", true), "folder-open");
         assert_eq!(root_icon("api", true), "folder-root-open");
+    }
+
+    /// 063: every Codicon, and the Commands drawing, loads through the
+    /// window's asset source, at the path kit components ask for.
+    #[test]
+    fn every_codicon_loads_through_the_assets() {
+        use gpui_kit::AssetSource as _;
+        let paths = CODICON_SVGS
+            .iter()
+            .map(|(name, _)| format!("{CODICON_PREFIX}{name}.svg"))
+            .chain([COMMANDS_PATH.to_string()]);
+        for path in paths {
+            let bytes = crate::assets::Assets.load(&path).expect("loads");
+            assert!(bytes.is_some_and(|svg| svg.starts_with(b"<svg")), "{path}");
+        }
+        for icon in [Codicon::Close, Codicon::DebugStop, Codicon::Commands] {
+            assert_eq!(IconNamed::path(icon).as_ref(), icon.path());
+        }
+        assert_eq!(Codicon::Commands.path(), "icons/commands.svg");
     }
 
     #[test]

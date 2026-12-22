@@ -31,6 +31,7 @@ use gpui_kit::{
     Task, TestSupportExt as _, Window, div, relative,
 };
 
+use crate::icons::Codicon;
 use crate::image_view::{Picture, Zoom};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip};
@@ -146,10 +147,7 @@ impl LineDecorationProvider for AgentRows {
             .map(|row| {
                 LineDecoration::new(row)
                     .with_background(color(theme::APPROVAL_BACKGROUND).into())
-                    .with_gutter_icon(
-                        gpui_kit::assets::IconName::Dot.path(),
-                        color(theme::AGENT).into(),
-                    )
+                    .with_gutter_icon(Codicon::CircleFilled.path(), color(theme::AGENT).into())
             })
             .collect()
     }
@@ -172,13 +170,9 @@ impl LineDecorationProvider for ProblemRows {
             .filter(|(row, _)| rows.contains(row))
             .map(|&(row, severity)| {
                 let (icon, token) = match severity {
-                    Severity::Error => (gpui_kit::assets::IconName::CircleX, theme::DANGER),
-                    Severity::Warning => {
-                        (gpui_kit::assets::IconName::TriangleAlert, theme::WARNING)
-                    }
-                    Severity::Information | Severity::Hint => {
-                        (gpui_kit::assets::IconName::Info, theme::PRIMARY)
-                    }
+                    Severity::Error => (Codicon::Error, theme::DANGER),
+                    Severity::Warning => (Codicon::Warning, theme::WARNING),
+                    Severity::Information | Severity::Hint => (Codicon::Info, theme::PRIMARY),
                 };
                 let line =
                     LineDecoration::new(row).with_gutter_icon(icon.path(), color(token).into());

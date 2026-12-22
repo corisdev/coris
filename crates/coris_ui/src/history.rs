@@ -16,9 +16,9 @@ use gpui_kit::{
 
 use crate::Shell;
 use crate::agent_sessions::UNTITLED;
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{dot, icon};
-use gpui_kit::assets::IconName;
+use crate::widgets::dot;
 
 /// The open popover: its tab and its search field.
 pub struct History {
@@ -236,8 +236,8 @@ pub fn button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .cursor_pointer()
         .when(open, |b| b.bg(color(theme::ELEVATED)))
         .hover(|b| b.bg(color(theme::ELEVATED)))
-        .child(icon(
-            IconName::RotateCcwClock,
+        .child(codicon(
+            Codicon::History,
             theme::ICON_SIZE_SMALL,
             if open {
                 theme::FOREGROUND_BRIGHT
@@ -481,8 +481,8 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                         .flex()
                         .items_center()
                         .gap(size(theme::SPACE_7))
-                        .child(icon(
-                            IconName::Search,
+                        .child(codicon(
+                            Codicon::Search,
                             theme::BRANCH_ICON_SIZE,
                             theme::MUTED,
                         ))

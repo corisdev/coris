@@ -16,7 +16,6 @@ use coris_project::tasks::{
     FolderTasks, RecentRow, RunList, RunState, SourceState, TOOL_LIMIT, TaskDef, TaskKey, TaskRow,
     TaskRun, TaskSource, find_task, folder_key, recent_rows, source_key, tree_rows,
 };
-use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,7 +30,7 @@ use crate::graph_view::menu_item;
 use crate::icons::{Codicon, codicon};
 use crate::tasking::RunIn;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, icon, spinning};
+use crate::widgets::{Fonts, spinning};
 use crate::{Shell, sidebar};
 
 /// The footer of the view (User Story 1, scenario 10).
@@ -162,7 +161,7 @@ fn icon_button(
     element_id: String,
     label: &'static str,
     tip: impl Into<SharedString>,
-    glyph: IconName,
+    glyph: Codicon,
     glyph_size: f32,
     token: u32,
     enabled: bool,
@@ -178,7 +177,7 @@ fn icon_button(
         .rounded(size(theme::RADIUS_CHIP))
         .role(Role::Button)
         .aria_label(label)
-        .child(icon(glyph, glyph_size, token))
+        .child(codicon(glyph, glyph_size, token))
         .map(|this| {
             if enabled {
                 this.cursor_pointer()
@@ -287,7 +286,7 @@ fn task_actions(
                 format!("task-run-{base}"),
                 "Run in terminal",
                 "Run in terminal (Enter)",
-                IconName::Play,
+                Codicon::Play,
                 13.,
                 theme::MUTED,
                 true,
@@ -303,7 +302,7 @@ fn task_actions(
                 format!("task-send-{base}"),
                 "Run and send failures to the agent",
                 send_tip,
-                IconName::Sparkles,
+                Codicon::Sparkle,
                 13.,
                 theme::MUTED,
                 target,
@@ -321,7 +320,7 @@ fn task_actions(
                 format!("task-more-{base}"),
                 "More",
                 "More: Run in\u{2026}, Copy command, Open definition, Pin",
-                IconName::Ellipsis,
+                Codicon::Ellipsis,
                 14.,
                 theme::MUTED,
                 true,
@@ -363,7 +362,7 @@ fn task_row(
                 this.hover(|style| style.bg(color(theme::ELEVATED)))
             }
         })
-        .child(icon(IconName::Wrench, 13., theme::MUTED))
+        .child(codicon(Codicon::Tools, 13., theme::MUTED))
         .child(
             div()
                 .flex_shrink_0()
@@ -395,7 +394,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
             .items_center()
             .gap(size(theme::SPACE_5))
             .child(spinning(
-                icon(IconName::LoaderCircle, 10., theme::AGENT),
+                codicon(Codicon::Loading, 10., theme::AGENT),
                 "task-spinner",
             ))
             .child(
@@ -409,7 +408,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
                     format!("run-stop-{n}"),
                     "Stop",
                     "Stop",
-                    IconName::Square,
+                    Codicon::DebugStop,
                     11.,
                     theme::DANGER,
                     true,
@@ -492,7 +491,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
             format!("run-again-{n}"),
             "Run again",
             "Run again",
-            IconName::Play,
+            Codicon::Play,
             13.,
             theme::MUTED,
             true,
@@ -509,7 +508,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
         .hover(|style| style.bg(color(theme::ELEVATED)))
         .role(Role::ListItem)
         .aria_label(label)
-        .child(icon(IconName::Wrench, 13., theme::MUTED))
+        .child(codicon(Codicon::Tools, 13., theme::MUTED))
         .child(
             div()
                 .flex_shrink_0()
@@ -636,7 +635,7 @@ fn tree(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
                     .aria_expanded(expanded)
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(sidebar::twisty(Some(expanded)))
-                    .child(icon(IconName::File, 13., theme::MUTED))
+                    .child(codicon(Codicon::File, 13., theme::MUTED))
                     .child(div().flex_shrink_0().child(source.label.clone()))
                     .child(muted(detail))
                     .when_some(tip, |this, tip| {
@@ -779,7 +778,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             "tasks-filter".into(),
             "Filter tasks",
             "Filter tasks",
-            IconName::ListFilter,
+            Codicon::Filter,
             15.,
             if filtering {
                 theme::FOREGROUND_BRIGHT
@@ -797,7 +796,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             "tasks-refresh".into(),
             "Refresh",
             "Refresh: read the task files again",
-            IconName::RefreshCw,
+            Codicon::Refresh,
             14.,
             theme::MUTED,
             true,
@@ -809,7 +808,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             "tasks-collapse".into(),
             "Collapse All",
             "Collapse All",
-            IconName::CopyMinus,
+            Codicon::CollapseAll,
             14.,
             theme::MUTED,
             true,

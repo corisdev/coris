@@ -18,7 +18,6 @@ use coris_git::{RemoteEdit, ResetMode, is_valid_branch_name, is_valid_tag_name};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{AppContext as _, base::Disableable as _};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::FocusableExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
@@ -30,8 +29,9 @@ use gpui_kit::{
     StyledText, TestSupportExt as _, TextRun, Window, div, font,
 };
 
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, icon};
+use crate::widgets::Fonts;
 
 pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Add Tag's callback: the name and the message (`None` when blank).
@@ -1972,7 +1972,7 @@ fn check_box(flag: &Rc<Cell<bool>>, focus: &FocusHandle) -> AnyElement {
                     theme::SUNKEN
                 }))
                 .when(checked, |this| {
-                    this.child(icon(IconName::Check, theme::SPACE_10, theme::ON_FILL))
+                    this.child(codicon(Codicon::Check, theme::SPACE_10, theme::ON_FILL))
                 }),
         )
         .child("Don\u{2019}t ask again")
@@ -1998,12 +1998,12 @@ fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
     debug_assert!(!(matches!(level, Level::Destructive) && footer_left.is_some()));
     // One shape per level: color is never the only signal.
     let glyph = match level {
-        Level::Info => IconName::Info,
-        Level::Confirm => IconName::CircleQuestionMark,
-        Level::Warning => IconName::TriangleAlert,
-        Level::Destructive => IconName::OctagonAlert,
-        Level::Error => IconName::CircleX,
-        Level::Permission => IconName::SquareTerminal,
+        Level::Info => Codicon::Info,
+        Level::Confirm => Codicon::Question,
+        Level::Warning => Codicon::Warning,
+        Level::Destructive => Codicon::Warning,
+        Level::Error => Codicon::Error,
+        Level::Permission => Codicon::Terminal,
     };
     let (badge, tint) = match level {
         Level::Info | Level::Confirm => (theme::PRIMARY_TINT, theme::PRIMARY),
@@ -2048,7 +2048,7 @@ fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
                                 .justify_center()
                                 .rounded_full()
                                 .bg(color(badge))
-                                .child(icon(glyph, theme::DIALOG_ICON_GLYPH, tint)),
+                                .child(codicon(glyph, theme::DIALOG_ICON_GLYPH, tint)),
                         )
                         .child(
                             div()
