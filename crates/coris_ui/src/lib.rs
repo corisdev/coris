@@ -512,6 +512,8 @@ pub struct Shell {
     problems: Option<problems::Problems>,
     /// The welcome screen's state (`009`).
     welcome: welcome::Welcome,
+    /// Where the Untitled workspaces are kept (`060`).
+    untitled_dir: PathBuf,
     /// The agent-line bars being worked out, one per file (`012` US2);
     /// a newer one replaces the older.
     agent_line_tasks: HashMap<editor::DocId, gpui_kit::Task<()>>,
@@ -710,6 +712,7 @@ impl Shell {
             lsp_menu: None,
             problems: None,
             welcome: welcome::Welcome::default(),
+            untitled_dir: boot.untitled_dir.clone(),
             agent_line_tasks: HashMap::new(),
             agent_lines_seen: None,
         };
@@ -1547,6 +1550,7 @@ pub(crate) mod tests {
                     state: boot.state.clone(),
                     local_history: boot.local_history.clone(),
                     agents_dir: boot.agents_dir.clone(),
+                    untitled_dir: boot.untitled_dir.clone(),
                     notices: Default::default(),
                 });
             }

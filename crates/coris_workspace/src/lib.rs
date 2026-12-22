@@ -79,6 +79,9 @@ pub struct Workspace {
     pub settings: coris_settings::Table,
     /// Top-level keys of the file Coris does not know, kept on save.
     pub(crate) extra: serde_json::Map<String, serde_json::Value>,
+    /// The file is one Coris made for a workspace the user has not saved
+    /// (`060`).
+    pub untitled: bool,
     pub(crate) next_id: u32,
 }
 
@@ -108,6 +111,18 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// `<millis>.coris-workspace` in `dir`, or the first of `<millis>-1`,
+/// `<millis>-2`… that is not taken.
+fn free_file(dir: &Path, millis: u128) -> PathBuf {
+    let mut file = dir.join(format!("{millis}.{WORKSPACE_FILE_EXTENSION}"));
+    let mut n = 0;
+    while file.exists() {
+        n += 1;
+        file = dir.join(format!("{millis}-{n}.{WORKSPACE_FILE_EXTENSION}"));
+    }
+    file
+}
+
 fn folder_name(root: &Path) -> String {
     root.file_name().map_or_else(
         || root.display().to_string(),
@@ -123,9 +138,12 @@ impl Workspace {
         workspace
     }
 
-    /// The file's name without extension; else the first folder's name; else
-    /// "Untitled".
+    /// "Untitled" for an Untitled workspace; else the file's name without
+    /// extension; else the first folder's name; else "Untitled".
     pub fn name(&self) -> String {
+        if self.untitled {
+            return "Untitled".into();
+        }
         if let Some(stem) = self.file.as_ref().and_then(|f| f.file_stem()) {
             return stem.to_string_lossy().into_owned();
         }
@@ -172,6 +190,33 @@ impl Workspace {
     pub fn remove_folder(&mut self, id: ProjectId) -> Option<Project> {
         let at = self.projects.iter().position(|p| p.id == id)?;
         Some(self.projects.remove(at))
+    }
+
+    /// Keeps a workspace that has no file in a new one in `dir`, Coris's own
+    /// folder for them: it is an Untitled workspace from then on (`060`).
+    pub fn make_untitled(&mut self, dir: &Path) -> Result<(), WorkspaceError> {
+        std::fs::create_dir_all(dir).map_err(|source| WorkspaceError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        self.save_as(&free_file(dir, millis))?;
+        self.untitled = true;
+        Ok(())
+    }
+
+    /// Notes whether the file is one of the Untitled workspaces in `dir`.
+    pub fn mark_untitled(&mut self, dir: &Path) {
+        let parent = self.file.as_deref().and_then(Path::parent);
+        self.untitled = parent.is_some_and(|p| canonical(p) == canonical(dir));
+    }
+
+    /// The user has not saved this workspace, and it is more than a folder
+    /// opened alone. Without a file, its Untitled one could not be written.
+    pub fn is_unsaved(&self) -> bool {
+        self.untitled || (self.file.is_none() && self.projects.len() > 1)
     }
 
     /// How this workspace is found again: its file, or its folder when it is
@@ -432,6 +477,70 @@ mod tests {
         }
         assert_eq!(ws.name(), "a");
         assert_eq!(ws.key(), None);
+    }
+
+    #[test]
+    fn an_untitled_workspace_is_a_file_in_the_folder_for_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = folders(dir.path(), &["a", "b"]).try_into().unwrap();
+        let untitled = dir.path().join("data").join("workspaces");
+        let mut ws = Workspace::single(a);
+        assert!(!ws.is_unsaved(), "a folder opened alone");
+        ws.add_folder(b).unwrap();
+        assert!(ws.is_unsaved(), "not written yet");
+        ws.make_untitled(&untitled).unwrap();
+        assert!(ws.untitled && ws.is_unsaved());
+        assert_eq!(ws.name(), "Untitled");
+        let file = ws.file.clone().unwrap();
+        assert_eq!(file.parent(), Some(canonical(&untitled).as_path()));
+        assert_eq!(ws.key(), Some(WorkspaceKey::file(&file)));
+
+        let text = std::fs::read_to_string(&file).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for folder in json["folders"].as_array().unwrap() {
+            assert!(Path::new(folder["path"].as_str().unwrap()).is_absolute());
+        }
+
+        // Opened again, the folder tells what it is.
+        let mut back = Workspace::open_file(&file).unwrap();
+        back.mark_untitled(&untitled);
+        assert!(back.untitled);
+        assert_eq!(back.projects.len(), 2);
+        back.mark_untitled(dir.path());
+        assert!(!back.untitled && !back.is_unsaved());
+
+        // It stays one whatever folders it is left with.
+        for project in ws.projects.clone() {
+            ws.remove_folder(project.id);
+            assert!(ws.is_unsaved());
+        }
+    }
+
+    #[test]
+    fn an_untitled_file_takes_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "7.coris-workspace",
+            "7-1.coris-workspace",
+            "7-2.coris-workspace",
+        ] {
+            let file = free_file(dir.path(), 7);
+            assert_eq!(file.file_name(), Some(name.as_ref()));
+            std::fs::write(file, "").unwrap();
+        }
+    }
+
+    #[test]
+    fn an_untitled_file_that_cannot_be_written_leaves_the_workspace_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = folders(dir.path(), &["a", "b"]).try_into().unwrap();
+        let mut ws = Workspace::single(a);
+        ws.add_folder(b).unwrap();
+        let blocked = dir.path().join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let before = ws.clone();
+        assert!(ws.make_untitled(&blocked).is_err());
+        assert_eq!(ws, before);
     }
 
     #[test]

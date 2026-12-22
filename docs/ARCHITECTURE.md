@@ -89,6 +89,20 @@ VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
 { "folders": [{ "path": "api" }, { "path": "/srv/web", "name": "Web" }], "settings": {} }
 ```
 
+Adding or removing a folder rewrites the file's `folders` at once and leaves
+the rest of the file as it is on disk, where Settings writes too
+(`Workspace::write_folders`, `060-workspace-autosave`). Several folders without
+a file are an **Untitled** workspace: Coris keeps it as a normal workspace file
+in `workspaces/` of the user data directory, and that place is what makes it
+Untitled. So it has a key, a layout, sessions and workspace settings like any
+other, but no recent entry. `StateStore::copy_workspace` gives it what was kept
+for the folder opened first, which keeps its own copy. Closing it or opening
+something else in its window asks to save it as a file; Save As moves its state
+there, and that or Don't save deletes the Untitled file
+(`StateStore::forget_workspace`). Quit asks nothing. A start without a path
+reopens every file still in `workspaces/`, whatever the start-up setting, so a
+crash loses none.
+
 Recent workspaces and per-workspace layout (open tabs and their editor
 group, expanded entries, the split of the Chat tab with the session id in each
 pane) are stored

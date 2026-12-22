@@ -406,8 +406,9 @@ impl Shell {
     }
 
     /// Asks about this window's unsaved files, then its running sessions and
-    /// busy terminals (one question for both), and runs `then` once all are
-    /// confirmed (`036` US4.1). Cancel at any question stops.
+    /// busy terminals (one question for both), then an Untitled workspace,
+    /// and runs `then` once all are confirmed (`036` US4.1). Cancel at any
+    /// question stops.
     pub(crate) fn confirm_close(
         &mut self,
         then: Done,
@@ -421,7 +422,7 @@ impl Shell {
                 let agents = this.agents.read(cx).live_count();
                 let terminals = this.busy_terminals(cx);
                 if agents == 0 && terminals == 0 {
-                    then(this, window, cx);
+                    this.resolve_untitled(then.clone(), window, cx);
                     return;
                 }
                 let shell = cx.entity().downgrade();
@@ -431,12 +432,63 @@ impl Shell {
                     terminals,
                     Rc::new(move |window, cx| {
                         let then = then.clone();
-                        shell.update(cx, |this, cx| then(this, window, cx)).ok();
+                        shell
+                            .update(cx, |this, cx| this.resolve_untitled(then, window, cx))
+                            .ok();
                     }),
                     window,
                     cx,
                 );
             }),
+            window,
+            cx,
+        );
+    }
+
+    /// Asks whether to save a workspace of several folders the user has not
+    /// saved, and runs `then`, which closes or replaces it. Cancel, there or
+    /// in the file picker, stops (`060` R6).
+    pub(crate) fn resolve_untitled(
+        &mut self,
+        then: Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspace.is_unsaved() {
+            then(self, window, cx);
+            return;
+        }
+        let save_this = cx.entity().downgrade();
+        let this = save_this.clone();
+        let save_then = then.clone();
+        dialog::save_changes(
+            SaveChanges {
+                title: "Save workspace configuration as a file?".into(),
+                body: "Its layout and new agent activity are lost if you don\u{2019}t save. \
+                       The folders themselves are not touched."
+                    .into(),
+                save: "Save".into(),
+                on_save: Rc::new(move |window, cx| {
+                    let then = save_then.clone();
+                    save_this
+                        .update(cx, |shell, cx| shell.save_as_dialog_then(then, window, cx))
+                        .ok();
+                }),
+                on_discard: Rc::new(move |window, cx| {
+                    let then = then.clone();
+                    this.update(cx, |shell, cx| {
+                        let old = shell.workspace.clone();
+                        // It saves the layout and the sessions one last time.
+                        then(shell, window, cx);
+                        if shell.workspace.key() == old.key() {
+                            // Closing: a late save finds no workspace.
+                            shell.workspace = Default::default();
+                        }
+                        shell.forget_untitled(&old);
+                    })
+                    .ok();
+                }),
+            },
             window,
             cx,
         );
@@ -460,7 +512,11 @@ impl Shell {
     pub(crate) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = !self.editors.read(cx).modified_ids().is_empty()
             && self.editor_settings().confirm_close_unsaved;
-        if !unsaved && self.agents.read(cx).live_count() == 0 && self.busy_terminals(cx) == 0 {
+        if !unsaved
+            && self.agents.read(cx).live_count() == 0
+            && self.busy_terminals(cx) == 0
+            && !self.workspace.is_unsaved()
+        {
             self.finish_close(cx);
             return true;
         }

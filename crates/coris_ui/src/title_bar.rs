@@ -295,10 +295,10 @@ fn command_box(workspace: &Workspace, cx: &mut Context<Shell>) -> AnyElement {
 }
 
 /// What the command center names: "<name> (Workspace)" for a saved
-/// workspace file, the folder's name for one folder, and a line saying so
+/// workspace file or an Untitled one, the folder's name for one folder, and a line saying so
 /// with none (FR-015).
-fn command_center_name(workspace: &Workspace) -> String {
-    if workspace.projects.is_empty() {
+pub(crate) fn command_center_name(workspace: &Workspace) -> String {
+    if workspace.projects.is_empty() && !workspace.untitled {
         "No workspace open".into()
     } else if workspace.file.is_some() {
         format!("{} (Workspace)", workspace.name())
