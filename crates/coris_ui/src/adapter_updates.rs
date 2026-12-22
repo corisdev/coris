@@ -969,6 +969,14 @@ mod tests {
         use coris_agent::testing::Step;
         let o = open(cx, &[&pin()], Ok(NEW));
         exe(&o.dir.join("bin"), "claude");
+        // Commands are refused, not asked for, in a restricted folder.
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                let root = s.workspace.projects[0].root.clone();
+                s.state.set_trusted(&root, true).unwrap();
+                s.refresh_policies(cx);
+            })
+        });
         let script = Script::new().on_prompt("*", vec![Step::ask_command("t1", "ls")]);
         let started = count_starts(cx, &o, script);
         let first = start_session(cx, &o, "go");
