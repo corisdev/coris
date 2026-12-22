@@ -18,8 +18,8 @@ The design changelog says AgentFlow is not yet applied to the interactive screen
 
 ## Clarifications
 
-- Q: How does "Create pull request" create the pull request once the branch is pushed? → A: [NEEDS CLARIFICATION: (a) open the provider's compare page in the browser with the title and body filled in, so the user submits it there; needs no tool and no credential, but long bodies can exceed URL limits; (b) run the GitHub CLI (`gh pr create`) with its own login; creates it directly, GitHub only, a new external tool; (c) (b) when Provider is GitHub and `gh` is found, else (a). Recommended: (a), with the URL form chosen by Settings › Git › Pull request creation › Provider.]
-- Q: What is "Agent for drafts" before the user picks one? → A: [NEEDS CLARIFICATION: recommended: the first installed chat agent of the registry in its order (Claude Code first), shown as "<agent> (default)"; alternative: no agent, with the sparkle disabled until the user picks one.]
+- Q: How does "Create pull request" create the pull request once the branch is pushed? → A: Coris opens the provider's compare page in the browser with the title and body filled in, and the user submits it there. No tool and no credential is needed. The URL form is chosen by Settings › Git › Pull request creation › Provider. (Decided 2026-12-22; `gh pr create` was rejected as a new GitHub-only external tool.)
+- Q: What is "Agent for drafts" before the user picks one? → A: The first installed chat agent of the registry in its order (Claude Code first), shown as "<agent> (default)". (Decided 2026-12-22.)
 
 ## Relation to other specs
 
@@ -59,20 +59,20 @@ From a branch, the developer opens a dialog with a drafted title and body, picks
 
 **Why this priority**: Closes the loop from an agent's worktree branch to review by others; less frequent than commits.
 
-**Independent Test**: In a repository with a remote and a branch two commits ahead of `main`, choose Create Pull Request… on that branch: the dialog shows "<branch> into main ▾", a drafted title and body that follow the repository's PR template; Cancel leaves the remote untouched; Create pull request pushes the branch and creates or opens the pull request as decided by the first clarification.
+**Independent Test**: In a repository with a remote and a branch two commits ahead of `main`, choose Create Pull Request… on that branch: the dialog shows "<branch> into main ▾", a drafted title and body that follow the repository's PR template; Cancel leaves the remote untouched; Create pull request pushes the branch and opens the provider's compare page with the title and body filled in.
 
 **Acceptance Scenarios**:
 
-1. **Given** a local branch, **When** the user chooses "Create Pull Request…" from the Git Graph's commit menu on a commit carrying that branch, from the session header of a worktree session (its branch), from the command palette or from the menu bar's Git menu (the current branch of the selected repository), **Then** the dialog opens for that branch.
+1. **Given** a local branch, **When** the user chooses "Create Pull Request…" from the Git Graph's branch menu of that local branch's chip (`038-graph-branch-menu`), from the "⋯" menu in the session header of a worktree session (its branch), from the command palette or from the menu bar's Git menu (the current branch of the selected repository), **Then** the dialog opens for that branch.
 2. **Given** the dialog, **When** it renders, **Then** its top row shows the head branch, "into" and the base selector ("main ▾"); then a one-line title field and a multi-line body field; the footer holds Cancel and "Create pull request" (primary).
-3. **Given** the base selector, **When** the dialog opens, **Then** it holds Settings › Git › Pull request creation › Destination branch; else, for a worktree session, its base branch; else the destination remote's default branch; it lists the destination remote's branches.
+3. **Given** the base selector, **When** the dialog opens, **Then** it holds Settings › Git › Pull request creation › Destination branch; else, for a worktree session, its base branch; else the destination remote's default branch; else `main`; it lists the destination remote's branches.
 4. **Given** the dialog opens, **When** the head has commits the base does not, **Then** the agent for drafts drafts the title and body from those commits and the diff of head against its merge base with the base, and the text streams into the fields, which stay editable.
 5. **Given** the repository has a pull request template, **When** the body is drafted, **Then** the template's headings are the outline of the body.
 6. **Given** the user changes the base, **When** they have not edited the title or body, **Then** the draft is made again for the new base; when they have, the text stays.
 7. **Given** Cancel or Escape, **When** pressed, **Then** the dialog closes, a running draft stops, and nothing is pushed or opened.
-8. **Given** "Create pull request" with a non-empty title, **When** pressed, **Then** the head branch is pushed to the Source remote of Settings › Git with the `git` program (a plain push setting the upstream, never forced) when the remote lacks it or is behind, and then the pull request is created as the first clarification decides, with the title, the body, the head and the base.
+8. **Given** "Create pull request" with a non-empty title, **When** pressed, **Then** the head branch is pushed to the Source remote of Settings › Git with the `git` program (a plain push setting the upstream, never forced) when the remote lacks it or is behind (no push when the remote branch already holds the head's commits), and then the provider's compare page is opened in the browser with the title, the body, the head and the base filled in.
 9. **Given** the push or the creation fails, **When** git or the provider reports it, **Then** the error dialog of `013-dialogs` shows git's output under Details, and the pull request dialog stays open with its text.
-10. **Given** success, **When** it ends, **Then** the dialog closes and a notice says what happened ("Pull request opened in the browser" or with the pull request's address).
+10. **Given** success, **When** it ends, **Then** the dialog closes and a notice says what happened ("Pull request opened in the browser"); when the body would make the page's address longer than 8,000 bytes, it is left out of the address and put on the clipboard, and the notice says so.
 
 ---
 
@@ -115,15 +115,15 @@ The developer chooses which agent writes drafts, for example a cheaper or faster
 
 **Pull request**
 
-- **FR-006**: "Create Pull Request…" MUST be offered from the Git Graph's commit menu, the session header of a worktree session, the command palette and the menu bar's Git menu, and MUST be disabled with a reason where it cannot apply.
+- **FR-006**: "Create Pull Request…" MUST be offered from the Git Graph's branch menu of a local branch, the session header of a worktree session, the command palette and the menu bar's Git menu, and MUST be disabled with a reason where it cannot apply.
 - **FR-007**: The dialog MUST NOT push, fetch, open a browser or contact any provider before "Create pull request" is pressed.
 - **FR-008**: The push MUST go through the `git` program as a plain push to the Source remote of Settings › Git, so hooks and the user's credential helper apply; it MUST never force.
-- **FR-009**: Creating the pull request MUST follow Settings › Git › Pull request creation (Provider, Source, Destination, Destination branch) and the method decided by the first clarification.
+- **FR-009**: Creating the pull request MUST follow Settings › Git › Pull request creation (Provider, Source, Destination, Destination branch) and open the provider's compare page in the browser (Clarifications).
 - **FR-010**: Coris MUST NOT ask for, store, log or send any token or credential for git, the provider or the agent (constitution IV); authentication belongs to the user's git credential helper, SSH agent and the provider's own tools.
 
 **Settings**
 
-- **FR-011**: Settings › Agents MUST offer "Agent for drafts", listing the installed chat agents, saved in the user settings, with the default decided by the second clarification.
+- **FR-011**: Settings › Agents MUST offer "Agent for drafts", listing the installed chat agents, saved in the user settings, defaulting to the first installed chat agent of the registry, shown as "<agent> (default)" (Clarifications).
 
 **Boundaries**
 
@@ -147,7 +147,9 @@ The developer chooses which agent writes drafts, for example a cheaper or faster
 | Where | Design | Spec | Why |
 |---|---|---|---|
 | Settings › Agents (card 5) | Named, not drawn | A row under the agents table with a selector | `Settings.dc.html` does not show the setting yet |
-| Git Graph entry (card 6) | "on a branch (Git Graph)" | In the commit menu of a commit carrying the branch | The graph has a commit menu and no branch menu (`005-git-graph`) |
+| Disabled "Create Pull Request…" (Edge Cases) | Menu items that do not apply are disabled with the reason | In the Git Graph's branch menu, disabled with the reason as tooltip; in the session "⋯" menu, the menu bar's Git menu and the palette, enabled, and choosing it shows the reason in a toast | The operating system's menu bar and the palette have no per-item reason, and an item's enabled state follows its action handler (`035`); the session header is drawn from session state alone, without the repository's remotes |
+| Pull request dialog (card 6) | The fields alone: top row, title with a sparkle, body, footer | The fields inside the `013-dialogs` frame (an info badge and the title "Create pull request"); no sparkle in the title field; a line under the top row says what runs ("Drafting with <agent>…", "<head> has no commits…", the reason a draft is not possible) | Every dialog shares the `013` frame; the line replaces the sparkle as the draft's state |
+| Remote branch chip in the Git Graph (Edge Cases) | Menu items that do not apply are disabled, not hidden | The item is not in a remote chip's menu | A remote chip's menu is `038`'s short list (checkout, merge, rebase, copy); a pull request starts from a local branch |
 
 ## Success Criteria *(mandatory)*
 
@@ -164,5 +166,7 @@ The developer chooses which agent writes drafts, for example a cheaper or faster
 - The pull request template is looked for, in this order, at `.github/pull_request_template.md`, `pull_request_template.md` and `docs/pull_request_template.md` (any letter case), then `.gitlab/merge_request_templates/Default.md`; with several templates in a folder, none is used.
 - "Recent commits" are the last 20 commit subjects of the current branch.
 - The hidden draft session shares the agent's adapter process with the agent's other sessions (027 FR-004); starting that process for a draft is the user's action.
-- The menu bar has no spec yet; its Git menu entries are wired when it is built.
+- The menu bar (`035-menu-bar`) already declares Git › Draft Commit Message and Git › Create Pull Request… for this spec; this spec gives them their handlers.
+- Provider offers GitHub and GitLab (GitHub Enterprise and self-hosted GitLab on the remote's own host); Bitbucket's new pull request page takes no title or body, so it is not offered.
+- For a GitLab fork the page's address cannot name the destination project (that needs its numeric id from GitLab's API), so GitLab proposes the fork's parent as the target; the user changes it on that page when Destination is another project. For GitHub the Destination is always honored.
 - Sample branches, titles and bodies on the board are illustrative.
