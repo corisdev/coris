@@ -1,0 +1,25 @@
+---
+title: Drafts and pull requests
+description: Let an agent write the first version. You send it.
+---
+
+## Commit messages
+
+Press the sparkle in the commit box, or run **Git: Draft Commit Message**. The agent reads the staged
+changes (or all changes, if nothing is staged) and your recent commit subjects, and the text streams into
+the box. **Again** writes another, and **Undo** brings back what you had. Typing stops the draft.
+
+## Pull requests
+
+Choose **Git → Create Pull Request…**, or right-click a branch in the graph. The agent drafts a title and
+body from the branch's commits, following the repository's pull request template if there is one.
+
+**Create pull request** pushes the branch, never with force, and opens GitHub or GitLab in your browser
+with the text filled in. You submit it there. Coris calls no GitHub or GitLab API and has no token.
+
+The remote and the base branch are set in **Settings → Git**.
+
+## Which agent writes
+
+**Settings → Agents → Agent for drafts**. Without a choice, it is the first installed one. A draft runs
+in a hidden session where every edit and command is refused.

@@ -1,0 +1,34 @@
+---
+title: Git Graph
+description: Every commit, with rebase, cherry-pick, stashes and tags.
+---
+
+Press <kbd>Ctrl Shift G</kbd> to open the graph. Click a commit to see its details and files, and a file
+to see its diff.
+
+## Right-click a commit
+
+Check out, cherry-pick, revert, drop, tag, or create a branch. You can also merge it into the current
+branch, or reset the branch to it (soft, mixed or hard).
+
+If a merge or a drop conflicts, Coris aborts it and leaves the repository as it was.
+
+## Right-click a branch
+
+Check out, rename, delete, merge, rebase onto it, push, copy its name, or create a pull request. Deleting
+a branch that is not merged asks again.
+
+## Interactive rebase
+
+Choose **Rebase current branch on this Commit…**. The commits after it open in a tab, newest first. Set
+each to pick, reword, edit, squash, fixup or drop, and drag to reorder.
+
+If the rebase stops, the tab says at which commit and why, with **Continue** and **Abort**. If the branch
+was already pushed, Coris tells you that it needs a force push.
+
+## Find your way
+
+- <kbd>Ctrl F</kbd> (<kbd>⌘F</kbd>) finds commits by message, author or hash.
+- The lists in the toolbar jump to a branch, a stash or a tag.
+- Stashes sit above the commit they were made on. Their menu applies, pops, drops, or makes a branch.
+- The gear opens **Settings → Git**, where you choose which branches, stashes and tags are drawn.

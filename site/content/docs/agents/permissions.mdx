@@ -1,0 +1,88 @@
+---
+title: Permissions and trust
+description: What an agent may do alone, and what it must ask.
+---
+
+When an agent asks to do something, Coris decides with your settings. What they do not settle, it asks
+you. A request never times out, and Coris never answers it for you.
+
+## Actions
+
+Open **Settings → Permissions**. Each kind of action is Allow, Ask or Deny. A new install starts with:
+
+| Action | Key | Default |
+| --- | --- | --- |
+| Read files in the workspace | `read` | Allow |
+| Edit files in the workspace | `edit` | Ask |
+| Run terminal commands | `run_command` | Ask |
+| Use the network | `network` | Ask |
+| Push to a remote | `git_push` | Ask |
+| Read or write outside the workspace | `outside_workspace` | Deny |
+
+## Modes
+
+The mode, on the same page, sits on top of the actions.
+
+| Mode | Effect |
+| --- | --- |
+| **Ask** | Edits, commands and pushes always ask |
+| **Accept edits** | Edits are allowed; the rest follows its own setting |
+| **Auto** | Everything not set to Deny is allowed |
+
+### The agent's own mode
+
+The mode in the message box is a different one. It belongs to the agent (Claude Code's plan mode, for
+example), and <kbd>Shift Tab</kbd> switches it. It decides what the agent asks Coris about.
+
+<Callout type="warn" title="Modes that skip permissions">
+  Coris can only decide what the agent asks. In an agent mode that skips permissions, the agent does not
+  ask, so the settings on this page cannot stop it. Coris shows such a mode in red and has you confirm it
+  once per session.
+</Callout>
+
+## Command rules
+
+Rules allow or deny commands by pattern, such as `cargo test *` or `rm -rf *`. **Always allow** on a
+permission card adds a rule for that folder.
+
+- A line with several commands is allowed only if every one of them matches an Allow rule. `cargo test
+  && rm -rf ~` is not allowed by `cargo test *`.
+- Command substitution and subshells never match an Allow rule.
+- A Deny match on any command denies the whole line.
+
+## The order
+
+1. Deny rules, and actions set to Deny
+2. Limits of a restricted folder
+3. Allow rules
+4. The mode and the action's setting
+5. Otherwise, Coris asks you
+
+So Deny wins over Allow, even in Auto.
+
+## Trusted folders
+
+A folder is **Restricted** until you trust it. In a restricted folder agents cannot edit or run
+commands in any mode, and no language server, task or setup command runs.
+
+Trust is kept in Coris's own data on your computer, never in a file. A repository cannot mark itself as
+trusted.
+
+## In settings files
+
+```jsonc title="~/.config/coris/settings.json"
+{
+  "permissions": {
+    "mode": "ask",
+    "run_command": "ask",
+    "git_push": "deny",
+    "rules": [
+      { "kind": "allow", "pattern": "cargo test *" },
+      { "kind": "deny", "pattern": "rm -rf *" }
+    ]
+  }
+}
+```
+
+A workspace file, and a folder you have not trusted, can only make these stricter. Looser values from
+them are ignored.

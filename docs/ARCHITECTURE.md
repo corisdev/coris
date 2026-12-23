@@ -857,9 +857,11 @@ runner image.
   run, a refused channel, a tampered file, nothing written outside the home);
   each macOS build job runs it on its zip. Either failing stops the release
   before the draft. CI runs `shellcheck` on both scripts.
-- **Site.** `.github/workflows/pages.yml`, started by the release workflow on
-  `main` after publishing, deploys `assets/site/` and checks that the live
-  script is the committed one. The AppImage, `.deb`, `.rpm` and the apt/dnf
+- **Site.** `site/` holds the home page and the docs (`site/content/docs`):
+  Fumadocs on TanStack Start, every page rendered to HTML at build time, no
+  server. `.github/workflows/pages.yml`, started by the release workflow on
+  `main` after publishing, builds it, adds `assets/site/install.sh`, deploys
+  both and checks that the live script is the committed one. The AppImage, `.deb`, `.rpm` and the apt/dnf
   repository of specs `046` and `054` are gone.
 
 ### The `coris` command

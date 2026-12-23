@@ -1,0 +1,28 @@
+---
+title: Tasks
+description: Run what your project already defines, and hand failures to the agent.
+---
+
+Open **Tasks** in the right sidebar. Coris reads the tasks from the files of each folder, without running
+anything:
+
+- `Cargo.toml` and Cargo aliases
+- `package.json` scripts, `deno.json`, `composer.json`, `pyproject.toml`
+- `justfile`, `Makefile`, `Taskfile.yml`
+- Compose files and Terraform directories
+
+Gradle, Maven, Rake and Mix can only list their tasks by running, so those appear when you press
+**Refresh** in a trusted folder.
+
+## Run
+
+A task runs in a terminal tab. Running and recent tasks stay at the top, with their time and exit code. The
+first run in a folder that is not trusted asks. `terraform apply` always asks.
+
+## Send a failure to the agent
+
+- **Run and send failures** sends the command, its exit code and the end of its output (at most 200 lines)
+  to the session working on that folder, if the run fails.
+- **Send to agent** on a finished run puts the same text in the message box for you to edit first.
+
+The output goes nowhere else.

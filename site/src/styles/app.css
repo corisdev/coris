@@ -1,0 +1,61 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+
+@theme {
+  --font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+}
+
+/* The mark on light and dark (coris-design README, Brand). */
+:root {
+  --mark-branch: #4f8a35;
+  --mark-ground: #ffffff;
+  --color-fd-primary: #1f6fb5;
+}
+
+/* One Dark Pro, the app's tokens (coris-design README, Tokens). */
+.dark {
+  --mark-branch: #98c379;
+  --mark-ground: #21252b;
+  --color-fd-background: #282c34;
+  --color-fd-foreground: #d7dae0;
+  --color-fd-muted: #21252b;
+  --color-fd-muted-foreground: #9da5b4;
+  --color-fd-popover: #21252b;
+  --color-fd-popover-foreground: #d7dae0;
+  --color-fd-card: #21252b;
+  --color-fd-card-foreground: #d7dae0;
+  --color-fd-border: #3e4452;
+  --color-fd-primary: #61afef;
+  --color-fd-primary-foreground: #181a1f;
+  --color-fd-secondary: #2c313a;
+  --color-fd-secondary-foreground: #d7dae0;
+  --color-fd-accent: #323842;
+  --color-fd-accent-foreground: #d7dae0;
+  --color-fd-ring: #61afef;
+}
+
+.dark #nd-sidebar {
+  --color-fd-muted: #2c313a;
+  --color-fd-secondary: #2c313a;
+  --color-fd-muted-foreground: #9da5b4;
+}
+
+.lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 18px/1 var(--font-mono);
+}
+
+html {
+  scrollbar-gutter: stable;
+}
+
+html > body[data-scroll-locked] {
+  margin-right: 0px !important;
+  --removed-body-scroll-bar-size: 0px !important;
+}

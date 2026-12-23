@@ -1,0 +1,34 @@
+---
+title: Reviewing changes
+description: Keep or reject each change, and send comments back to the agent.
+---
+
+Agents write to disk right away, so they can build and test. Coris records every change, and you decide
+afterwards what stays.
+
+## Keep or reject
+
+The bar under the last turn counts the changes you have not decided on. You can settle them:
+
+- **by turn**, with **Keep all** and **Reject all** under the turn;
+- **by hunk**, in the editor: a colored bar in the gutter marks lines the agent added;
+- **in one place**, with **Review diff**, which lists every change of the session by file.
+
+| Key | Linux | macOS |
+| --- | --- | --- |
+| Keep the hunk | <kbd>Ctrl Shift Y</kbd> | <kbd>⌘Y</kbd> |
+| Reject the hunk | <kbd>Ctrl Alt N</kbd> | <kbd>⌥⌘N</kbd> |
+| Next or previous change, in Review | <kbd>Alt ↓</kbd> <kbd>Alt ↑</kbd> | <kbd>⌥↓</kbd> <kbd>⌥↑</kbd> |
+
+In the Review diff every decision has **Undo**.
+
+## Comment on lines
+
+Move over a line in a diff and press the comment button, or drag over line numbers for a range. Comments
+are drafts until you send them. The bar at the foot of the diff counts them across files, and **Send to the
+agent** sends them all as one message with the lines they refer to.
+
+If the agent is working, the message waits in the queue. Drafts are saved with the session.
+
+You can comment in the Review diff, and in a Source Control diff when exactly one session works in that
+folder.

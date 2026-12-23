@@ -1,0 +1,46 @@
+---
+title: Agents and logins
+description: The built-in agents, their updates, and adding your own.
+---
+
+## Built in
+
+Claude Code and Codex are built in. Coris talks to each through an adapter. If the adapter is missing,
+Coris offers to install it, or fetches it with `npx` on the first start.
+
+Each agent signs in with its own command-line tool. Coris stores no API keys or tokens for agents.
+
+**Settings → Agents** shows each agent's adapter version. Coris checks for a newer one once a day,
+together with its own updates, and installs it only when you confirm. **Use pinned version** goes back
+to the version Coris was built with.
+
+The Claude Code adapter brings its own copy of Claude Code. To chat with the `claude` you installed,
+set `chat.installed_claude_code` to `true` in your settings.
+
+## Add an agent
+
+Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) can be added to your
+own settings file:
+
+```jsonc title="~/.config/coris/settings.json"
+{
+  "agents": {
+    "my-agent": {
+      "name": "My agent",
+      "acp": { "program": "my-agent", "args": ["--acp"] },
+      "cli": { "program": "my-agent" },
+      "env": {}
+    }
+  }
+}
+```
+
+- `acp` is the command for chat sessions.
+- `cli` is the agent's own interface, for sessions in a terminal.
+
+Agents are read only from your own settings. A repository cannot add one.
+
+## What depends on the agent
+
+Some features need support from the agent: steering, side chats, editing an earlier message, forking the
+conversation, usage figures. Where an agent does not offer one, Coris hides it or falls back.

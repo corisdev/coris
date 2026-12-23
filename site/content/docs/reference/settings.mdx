@@ -1,0 +1,65 @@
+---
+title: Settings files
+description: Where settings live, which one wins, and the keys you can set.
+---
+
+Most settings are in the Settings window, <kbd>Ctrl ,</kbd> (<kbd>⌘,</kbd>). They are saved as text you can
+also edit.
+
+## Three levels
+
+| Level | File |
+| --- | --- |
+| User | `~/.config/coris/settings.json` |
+| Workspace | `settings` in the `.coris-workspace` file |
+| Folder | `.coris/settings.json` in the folder |
+
+A later level overrides an earlier one, key by key. User and folder files may have comments and trailing
+commas, and Coris keeps them when it writes.
+
+Two things are different: [permissions](/docs/agents/permissions) from a shared file can only be stricter,
+and keys marked "user" below are ignored anywhere else.
+
+## Keys
+
+| Key | Default | Values |
+| --- | --- | --- |
+| `editor.auto_save` | `"off"` | `"off"`, `"after_delay"`, `"on_focus_change"` |
+| `editor.word_wrap` | `false` | |
+| `editor.markdown_preview` | `true` | |
+| `editor.confirm_close_unsaved` | `true` | |
+| `editor.font_size` | `13` | 8 to 32 |
+| `chat.font_size` | `14` | 8 to 32 |
+| `files.hide_ignored` | `true` | |
+| `sessions.default_agent` | `"claude-code"` | An agent's id |
+| `sessions.run_in` | `"worktree"` | `"worktree"`, `"folder"` |
+| `sessions.worktree_location` | `"~/.coris/worktrees"` | |
+| `sessions.branch_prefix` | `"agent/"` | |
+| `sessions.remove_after_merge` | `true` | |
+| `git.graph.branches` | `"all"` | `"all"`, `"current_and_main"`, `"current"` |
+| `git.graph.show_stashes` | `true` | |
+| `git.graph.show_tags` | `true` | |
+| `git.graph.first_parent_only` | `false` | |
+
+### User only
+
+| Key | Default | Values |
+| --- | --- | --- |
+| `startup.open` | `"welcome"` | `"welcome"`, `"last"` |
+| `startup.restore_sessions` | `true` | |
+| `startup.confirm_quit` | `true` | |
+| `terminal.shell` | Your shell | A program |
+| `terminal.font_size` | `13` | 8 to 32 |
+| `notifications.needs_you` | `"background"` | `"always"`, `"background"`, `"never"` |
+| `notifications.finished` | `"background"` | Same |
+| `notifications.failed` | `"background"` | Same |
+| `notifications.sound` | `false` | |
+| `chat.suggest_next` | `true` | |
+| `chat.draft_agent` | First installed | An agent's id |
+| `chat.installed_claude_code` | `false` | |
+| `updates.channel` | `"stable"` | `"stable"`, `"preview"` |
+| `updates.auto_check` | `true` | |
+
+`agents`, `mcp`, `lsp` and `permissions` are described on their own pages:
+[Agents](/docs/agents/custom), [MCP servers](/docs/agents/mcp),
+[Language servers](/docs/editor/language-servers) and [Permissions](/docs/agents/permissions).

@@ -1,0 +1,33 @@
+---
+title: The coris command
+description: Open folders, files and diffs from a terminal.
+---
+
+```sh
+coris .                  # this folder
+coris api web            # two folders in one workspace
+coris src/main.rs:42     # a file at a line, or file:line:column
+```
+
+It uses the running Coris, or starts it.
+
+| Option | What it does |
+| --- | --- |
+| `-n`, `--new-window` | Open in a new window |
+| `-r`, `--reuse-window` | Open in the last active window |
+| `-a`, `--add <folder>` | Add a folder to the last active window |
+| `-d`, `--diff <file> <file>` | Compare two files |
+| `-w`, `--wait` | Wait until the files are closed |
+| `-v`, `--version` | Print the version |
+| `-h`, `--help` | Print the help |
+
+## Get the command
+
+The install script sets it up. If you downloaded the macOS app, open the command palette and run **Shell
+Command: Install 'coris' command in PATH**. In Coris's own terminals it usually works without that.
+
+## As git's editor
+
+```sh
+git config --global core.editor "coris --wait"
+```

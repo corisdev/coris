@@ -1,0 +1,56 @@
+---
+title: Language servers
+description: Errors, hover, completion and definitions, turned on per folder.
+---
+
+A language server runs code that the repository chooses, so every folder starts with its servers off. Turn
+them on from the language server item in the status bar. If the folder is not trusted, Coris asks first.
+
+## Languages
+
+| Language | Server |
+| --- | --- |
+| Rust | rust-analyzer |
+| TypeScript, JavaScript | typescript-language-server |
+| Go | gopls |
+| Python | pyright |
+| JSON | vscode-json-language-server |
+| HTML | vscode-html-language-server |
+| CSS, SCSS, Less | vscode-css-language-server |
+| YAML | yaml-language-server |
+| TOML | taplo |
+
+If a server is missing, Coris offers to install it when you open a file of that language. Nothing is
+downloaded until you press **Install**. One install serves every folder, and a server already on your
+`PATH` is used first.
+
+**Settings → Language servers** lists what Coris installed, with **Uninstall**.
+
+## What you get
+
+| Action | Linux | macOS |
+| --- | --- | --- |
+| Go to definition | <kbd>F12</kbd> | <kbd>F12</kbd> |
+| Find references | <kbd>Shift F12</kbd> | <kbd>⇧F12</kbd> |
+| Next or previous problem | <kbd>F8</kbd> <kbd>Shift F8</kbd> | <kbd>F8</kbd> <kbd>⇧F8</kbd> |
+| Show hover | <kbd>Ctrl K</kbd> <kbd>Ctrl I</kbd> | <kbd>⌘K</kbd> <kbd>⌘I</kbd> |
+| Complete | <kbd>Ctrl Space</kbd> | <kbd>⌃Space</kbd> |
+| Symbol in the workspace | <kbd>Ctrl T</kbd> | <kbd>⌘T</kbd> |
+
+**View → Problems** lists the errors and warnings of the workspace.
+
+## Add a server
+
+```jsonc title="~/.config/coris/settings.json"
+{
+  "lsp": {
+    "servers": {
+      "zls": { "command": "zls", "extensions": ["zig"] },
+      "rust-analyzer": { "path": "/opt/rust-analyzer/bin/rust-analyzer" },
+      "taplo": { "enabled": false }
+    }
+  }
+}
+```
+
+An entry with `command` adds a server. One without it changes a built-in server.

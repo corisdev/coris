@@ -1,0 +1,36 @@
+---
+title: Privacy and security
+description: What Coris runs, stores and sends.
+---
+
+## Repositories are untrusted
+
+Opening a folder runs nothing from it. Language servers, tasks, setup commands and MCP servers each start
+only after you turn them on, run them or approve them. See
+[Trusted folders](/docs/agents/permissions#trusted-folders).
+
+## Credentials
+
+Coris does not store API keys or tokens for agents or git. Agents use their own login, and git uses your
+credential helper and SSH agent. For MCP servers, settings files hold a reference such as `${env:NAME}`,
+not the value.
+
+## What is on your computer
+
+Sessions and their transcripts, the changes agents made, local file history, recent folders and trusted
+folders are kept in Coris's data folder. Transcripts are not encrypted.
+
+## What goes over the network
+
+- **Your agents** talk to their own providers. What you and the agent put in a session is sent there, under
+  that provider's terms.
+- **Updates** read the release list from GitHub and download a release when you press Update.
+- **Agent adapters** are checked against the npm registry once a day. The setting for update checks turns
+  this off as well.
+- **Language servers** are downloaded when you press Install. Installed ones are checked for updates once a
+  day.
+- **Git and MCP servers** connect to the remotes and servers you set.
+
+## Report a problem
+
+Open an [issue on GitHub](https://github.com/corisdev/coris/issues). Leave tokens and private code out of it.

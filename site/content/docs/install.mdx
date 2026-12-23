@@ -1,0 +1,94 @@
+---
+title: Install
+description: Install, update and remove Coris on macOS and Linux.
+---
+
+One command installs or updates Coris on Linux x86_64 and macOS. Only pre-releases exist until 0.1.0,
+so choose the Preview channel:
+
+```sh
+curl -fsSL https://corisdev.github.io/coris/install.sh | CORIS_CHANNEL=preview sh
+```
+
+The script downloads the newest release from GitHub, checks it against the release's
+`SHA256SUMS.txt`, and changes nothing if it does not match. It needs `curl` or `wget`, asks for no
+password and edits no shell file. If `~/.local/bin` is not on your `PATH`, it prints the line to add.
+
+You can [read the script](https://github.com/corisdev/coris/blob/main/assets/site/install.sh) first.
+
+## Linux
+
+Coris runs on x86_64 distributions with glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40 and
+later. It needs the `libxcb`, `libxkbcommon`, `libxkbcommon-x11` and Vulkan libraries, which any
+desktop has.
+
+Everything goes in your home folder:
+
+| Path | What it is |
+| --- | --- |
+| `~/.local/coris.app` | The program, replaced as a whole by each update |
+| `~/.local/bin/coris` | A link to it |
+| `~/.local/share/applications/dev.coris.Coris.desktop` | The launcher entry |
+
+To remove Coris, delete those three:
+
+```sh
+rm -rf ~/.local/coris.app ~/.local/bin/coris ~/.local/share/applications/dev.coris.Coris.desktop
+```
+
+## macOS
+
+The script puts `Coris.app` for your Mac (Apple silicon or Intel) in `/Applications` and links
+`~/.local/bin/coris` to it. To remove it:
+
+```sh
+rm -rf /Applications/Coris.app ~/.local/bin/coris
+```
+
+### If you download the zip yourself
+
+You can also take `coris-<version>-macos-<arch>.zip` from the
+[Releases](https://github.com/corisdev/coris/releases) page (`aarch64` for Apple silicon, `x86_64` for
+Intel) and move `Coris.app` to `/Applications`.
+
+<Callout type="warn" title="The app is not notarized">
+  It is signed with Coris's own certificate, not an Apple Developer ID, so macOS blocks the first
+  launch of a downloaded zip. The install script does not run into this.
+</Callout>
+
+Try to open `Coris.app` once, then go to **System Settings → Privacy & Security**, click **Open
+Anyway** and confirm. You do this once.
+
+## Updates
+
+Coris looks for a new release 10 seconds after it opens and every 6 hours. When there is one, an
+**Update** button appears in the title bar. Press it, and Coris downloads the release, checks its
+signature and restarts into it. Nothing is downloaded before you press it.
+
+- **Settings → General → Check for updates automatically** turns the check off. **Check now** still
+  works.
+- The **Stable** and **Preview** channels are chosen on the same page. Preview includes pre-releases.
+- A copy in a folder Coris cannot write to, or one you built yourself, only tells you that a new
+  version is out.
+
+If macOS does not let Coris replace itself, allow it in **System Settings → Privacy & Security → App
+Management** and restart it.
+
+## From source
+
+You need the Rust toolchain through [rustup](https://rustup.rs). The exact version is pinned and
+downloaded on the first `cargo` command. On Debian and Ubuntu, install the system libraries first:
+
+```sh
+sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libvulkan-dev libasound2-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev \
+  libssl-dev cmake clang
+```
+
+```sh
+git clone https://github.com/corisdev/coris
+```
+
+```sh
+cd coris && cargo run --release
+```

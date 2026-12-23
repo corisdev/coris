@@ -1,7 +1,7 @@
 name: Pages
 
-# Deploys assets/site/ (install.sh and its front page) to GitHub Pages
-# (056 research R1). The release workflow starts it on main after publishing
+# Builds site/ (the home page and the docs) and deploys it with
+# assets/site/install.sh to GitHub Pages (056 research R1). The release workflow starts it on main after publishing
 # a release, so the live script never runs ahead of the assets it downloads;
 # it can also be run by hand. Each deployment replaces the whole site.
 on:
@@ -19,9 +19,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+        working-directory: site
+      - run: npm run build
+        working-directory: site
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: assets/site
+          path: site/dist/client
 
   deploy:
     needs: [build]
