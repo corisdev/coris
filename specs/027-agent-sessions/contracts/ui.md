@@ -6,8 +6,8 @@ Layout, sizes and wording come from the specs named in [spec.md](../spec.md) (`0
 
 - **Groups**: one per workspace folder, in workspace order, with that folder's sessions newest first. Sessions whose folder has left the workspace go under "Other".
 - **Row**:
-  - title (ellipsis), agent name, and the branch or "in your working copy";
-  - `+added −removed` from the review tally, and the "own worktree" chip;
+  - title (ellipsis), agent name, and the branch, after a worktree icon labelled "Own worktree", or "in your working copy";
+  - `+added −removed` from the review tally, always in view: a long branch is cut with an ellipsis;
   - the state at the end: a spinner and the elapsed time for Running, the Approve chip for Needs approval, "Starting…", "Idle", "Done", or "Failed" in `danger`.
   - A small hollow dot marks a session whose agent process is stopped; it reconnects on demand.
 - **Click** selects the session.

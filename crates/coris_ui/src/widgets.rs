@@ -3,10 +3,12 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, Div, ElementId, FontWeight, Global, Image, ImageFormat, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Svg, div, img,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Svg, TestSupportExt as _, div,
+    img,
 };
 
 use crate::icons::{Codicon, codicon};
@@ -60,6 +62,21 @@ pub fn chip() -> Div {
         .text_size(size(theme::TEXT_XS))
         .text_color(color(theme::FOREGROUND))
         .whitespace_nowrap()
+}
+
+/// Marks a branch checked out in the session's own worktree.
+pub fn worktree_icon(id: impl Into<ElementId>) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .aria_label("Own worktree")
+        .tooltip(|window, cx| Tooltip::new("Own worktree").build(window, cx))
+        .child(codicon(
+            Codicon::Worktree,
+            theme::BRANCH_ICON_SIZE,
+            theme::MUTED,
+        ))
+        .test_support()
 }
 
 /// A drawn image and the pasted bytes it was made from.

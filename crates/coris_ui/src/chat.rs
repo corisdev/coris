@@ -26,7 +26,7 @@ use crate::icons::{Codicon, codicon};
 use crate::split::{self, DraggedSession};
 use crate::terminals::TerminalList;
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot};
+use crate::widgets::{Fonts, chip, dot, worktree_icon};
 use crate::{CenterTab, Shell, composer};
 
 /// One editor group's tab bar (`011` US4): which tabs it shows and which
@@ -948,9 +948,12 @@ fn chat_view(
             ),
         );
     if let Some(branch) = info.workdir.branch() {
-        chips = chips
-            .child(chip().font_family(mono.clone()).child(branch.to_owned()))
-            .child(chip().child("own worktree"));
+        chips = chips.child(
+            chip()
+                .font_family(mono.clone())
+                .child(worktree_icon("chat-worktree"))
+                .child(branch.to_owned()),
+        );
     }
     // Run, and Archive once the branch is merged (`065`).
     if !side {

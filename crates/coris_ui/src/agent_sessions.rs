@@ -10666,6 +10666,48 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "attachment-thumb-0"));
     }
 
+    /// The worktree icon and the changed lines stay in the row however long
+    /// the branch is.
+    #[gpui_kit::test]
+    fn a_long_branch_leaves_room_for_the_worktree_icon_and_the_tally(cx: &mut TestAppContext) {
+        let o = open_with(cx, slow(), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let (row, icon) = (
+            format!("session-{}", id.0),
+            format!("session-worktree-{}", id.0),
+        );
+        assert!(!present(cx, o.window, &icon), "in the working copy");
+        let agents = agents(cx, &o);
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                let info = &mut a.session_mut(&id).unwrap().info;
+                info.changes.added = 12;
+                info.changes.removed = 3;
+                info.workdir = SessionWorkdir::Worktree {
+                    project: o.proj(),
+                    worktree: o.proj(),
+                    branch: "agent/a-very-long-branch-name-that-does-not-fit-the-row".into(),
+                    base: "main".into(),
+                };
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(label_text(cx, &o, &icon), "Own worktree");
+        assert_eq!(label_text(cx, &o, "chat-worktree"), "Own worktree");
+        let removed = format!("session-removed-{}", id.0);
+        let (row, icon, removed) = with(cx, o.window, |w, _| {
+            (
+                w.find(row).bounds(),
+                w.find(icon).bounds(),
+                w.find(removed).bounds(),
+            )
+        });
+        assert!(icon.right() <= removed.left(), "{icon:?} {removed:?}");
+        assert!(removed.right() <= row.right(), "{removed:?} in {row:?}");
+    }
+
     /// A tall image is cropped to its tile, not drawn over the composer.
     #[gpui_kit::test]
     fn a_tall_pasted_image_stays_in_its_tile(cx: &mut TestAppContext) {

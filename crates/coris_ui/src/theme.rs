@@ -180,8 +180,6 @@ pub const COPY_CHECK_MS: u64 = 1500;
 /// The settings icon in the title bar.
 pub const TITLE_BAR_ICON_SIZE: f32 = 18.;
 pub const CHIP_HEIGHT: f32 = 20.;
-/// Small chips: counts and the "agent" tag.
-pub const CHIP_HEIGHT_SMALL: f32 = 17.;
 /// The "Approve" state chip of a session.
 pub const STATE_CHIP_HEIGHT: f32 = 18.;
 /// Round count badges and the permission-mode letter.

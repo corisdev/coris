@@ -15,7 +15,7 @@ use crate::Shell;
 use crate::agent_sessions::elapsed;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip, dot, heading};
+use crate::widgets::{Fonts, chip, dot, heading, worktree_icon};
 use gpui_kit::component::tooltip::Tooltip;
 
 /// The hover group of a session row, for its close button.
@@ -1135,8 +1135,8 @@ fn done_row(
         .into_any_element()
 }
 
-/// "Agent · branch · +added −removed · own worktree", or "Agent · in your
-/// working copy".
+/// "Agent · branch · +added −removed", the branch after a worktree icon, or
+/// "Agent · in your working copy".
 fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
     let mut row = div()
         .flex()
@@ -1150,9 +1150,16 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
             row.child(session.info.agent_name.clone()).child("\u{b7}")
         });
     row = match &session.info.workdir {
-        SessionWorkdir::Worktree { branch, .. } => {
-            row.child(div().font_family(mono.clone()).child(branch.clone()))
-        }
+        // A long branch is cut, so what follows it stays in the row.
+        SessionWorkdir::Worktree { branch, .. } => row
+            .child(worktree_icon(row_id("session-worktree", &session.info.id)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono.clone())
+                    .child(branch.clone()),
+            ),
         SessionWorkdir::Project(_) if session.info.run_mode == RunMode::Terminal => {
             row.child("in a terminal")
         }
@@ -1184,16 +1191,11 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
             )
             .child(
                 div()
+                    .id(row_id("session-removed", &session.info.id))
                     .text_color(color(theme::DANGER))
-                    .child(format!("\u{2212}{}", tally.removed)),
+                    .child(format!("\u{2212}{}", tally.removed))
+                    .test_support(),
             );
-    }
-    if matches!(session.info.workdir, SessionWorkdir::Worktree { .. }) {
-        row = row.child(
-            chip()
-                .h(size(theme::CHIP_HEIGHT_SMALL))
-                .child("own worktree"),
-        );
     }
     row
 }
