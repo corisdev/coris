@@ -1,0 +1,37 @@
+---
+title: Checkpoints and forks
+description: Go back to the code and the conversation as they were before a message.
+---
+
+In a git repository, Coris saves a checkpoint of the working copy before each message you send. It holds
+tracked and untracked files, not ignored ones. Your branch, index, stash and files are not touched, and
+no git hook runs.
+
+Move over one of your messages to see its actions.
+
+## Edit a message
+
+**Edit message** opens it in place. **Also restore the code** is ticked, so the files the agent changed
+after that message go back too. When you send, the agent continues from the new text, and the earlier
+attempt stays folded in the chat.
+
+This needs an agent that can rewind a conversation. Without that, **Edit message** is not shown.
+
+## Restore a checkpoint
+
+**Restore checkpoint** takes back the code, the conversation or both. With an agent that cannot rewind,
+only the code can be restored. Files you changed by hand are listed and left alone unless you tick them.
+**Undo** brings everything back until you send the next message.
+
+## Fork from here
+
+**Fork from here** makes a new worktree and branch with the files as they were, and a new session that
+continues from that point. The original session is not changed. You can fork to a different agent, which
+then starts with a summary of the conversation.
+
+Forks are listed under the session they came from.
+
+<Callout>
+  Checkpoints are kept in the repository under `refs/coris/checkpoints/` and are removed when you delete
+  the session.
+</Callout>

@@ -36,6 +36,23 @@ jobs:
       - run: shellcheck --shell=sh assets/site/install.sh
       - run: shellcheck scripts/check-install.sh
 
+  site:
+    name: site
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run types:check
+
   check:
     strategy:
       fail-fast: false

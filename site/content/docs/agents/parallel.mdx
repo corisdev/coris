@@ -1,0 +1,36 @@
+---
+title: Running agents in parallel
+description: Several sessions at once, or one task given to several agents.
+---
+
+## Several tasks
+
+Start as many sessions as you like. With **New worktree**, each one gets its own branch and its own copy
+of the files, so agents do not touch each other's work or yours. Worktrees are made in
+`~/.coris/worktrees`, on branches that start with `agent/`. Both can be changed in **Settings →
+General**.
+
+The Sessions header shows how many are running and how many need you. <kbd>Ctrl Shift A</kbd>
+(<kbd>⌘⇧A</kbd>) goes to the next one that is waiting. To watch two at once, split the center with
+<kbd>Ctrl {'\\'}</kbd> (<kbd>⌘{'\\'}</kbd>).
+
+## One task, several agents
+
+In a new session, choose **New worktree** and press **+ agent** to add up to three more. Each attempt
+starts from the same commit with the same message, on a branch of its own: `agent/cart-test`,
+`agent/cart-test-b` and so on. They are listed together in the sidebar.
+
+When they have changed something, press **Compare** on the group. For each attempt you see its changes,
+the last test run, the time it took and the tokens the agent reported. Click a file to read the base and
+the attempts side by side.
+
+**Keep** picks one and archives the others:
+
+- Nothing is merged. The kept attempt's changes open, ready for you to review.
+- The other branches stay.
+- A worktree with uncommitted changes stays too.
+
+## When a branch is merged
+
+Coris removes a session's worktree once its branch is merged and it has no uncommitted changes. The
+branch is kept. **Settings → General** turns this off.

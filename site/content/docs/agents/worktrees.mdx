@@ -1,0 +1,37 @@
+---
+title: Worktree setup and Run
+description: Prepare each new worktree, and run the project on a port of its own.
+---
+
+A new worktree has only what git tracks: no `.env`, no installed packages. Describe what it needs in
+`.coris/worktree.toml` in the folder's main checkout:
+
+```toml title=".coris/worktree.toml"
+[setup]
+copy = [".env", "web/.env.local"]          # ignored files, copied from the folder
+run = ["pnpm install --frozen-lockfile"]   # run in order in the new worktree
+
+[run]
+api = "cargo run -p api -- --port $PORT"
+web = "pnpm --dir web dev --port $PORT"
+```
+
+Coris never writes this file.
+
+## Setup
+
+Setup runs when a worktree is made, and the agent gets its first message once it is done. The chat shows
+each step. If one fails, you can **Retry** it or **Skip** it.
+
+Copied paths must stay inside the folder. A path that leads outside is refused.
+
+## Run
+
+With `[run]` commands, the session header has a **Run** button. The command starts in a terminal tab
+named "Run", with `PORT` set to a port that belongs to that worktree, so several sessions can run the
+project at once. Click the port to open it in the browser.
+
+## Approval
+
+Commands from this file run only in a folder you trust, and only after you approve them. If they change,
+Coris asks again.

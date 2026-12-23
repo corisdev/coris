@@ -1,0 +1,73 @@
+---
+title: Your first session
+description: Open a folder, give an agent a task, review the result and commit it.
+---
+
+## Before you start
+
+Install the agent's own command-line tool and sign in with it. Coris uses that login and keeps no
+keys itself. A git repository is not required, but worktrees and checkpoints need one.
+
+<Steps>
+<Step>
+
+### Open a folder
+
+On the welcome screen choose **Open folder**, or run `coris .` in a terminal. Opening a folder runs
+nothing in it.
+
+</Step>
+<Step>
+
+### Start a session
+
+Press **+** in the Sessions header, or <kbd>Ctrl N</kbd> (<kbd>⌘N</kbd>). A **New session** tab opens
+with a row of pickers above the message box:
+
+| Picker | Choices |
+| --- | --- |
+| Folder | A folder of the workspace, or add one |
+| Where | **New worktree**, a separate copy and branch, or **Folder itself** |
+| Branch | The new branch's name and its base, or the branch to work on |
+| Agent | The agents found on your computer |
+| Run as | **Chat**, or **Terminal** for the agent's own interface |
+
+The line under the message box says your choice in words. Nothing is created until you send the first
+message.
+
+If an agent is marked "Not installed", its card says which command is missing.
+
+</Step>
+<Step>
+
+### Describe the task
+
+Write what you want and press <kbd>Enter</kbd>. The reply streams in, and each group of tool calls is
+one line you can open: files read, commands run, lines added and removed.
+
+</Step>
+<Step>
+
+### Answer when it asks
+
+When the agent needs permission, a card shows the exact command or edit, with **Allow once**, **Always
+allow** and **Deny**. The request waits as long as you do. If you are looking at another session, the
+sidebar shows **Approve** on the one that needs you, and <kbd>Ctrl Shift A</kbd>
+(<kbd>⌘⇧A</kbd>) takes you there.
+
+</Step>
+<Step>
+
+### Review and commit
+
+After the turn, a bar reads something like "2 files changed +51 −0". Press **Review diff** to keep or
+reject each change, then open Source Control to stage and commit.
+
+</Step>
+</Steps>
+
+## Next
+
+- Set what agents may do alone in [Permissions and trust](/docs/agents/permissions).
+- Prepare new worktrees automatically with [Worktree setup](/docs/agents/worktrees).
+- Give one task to several agents in [Running agents in parallel](/docs/agents/parallel).

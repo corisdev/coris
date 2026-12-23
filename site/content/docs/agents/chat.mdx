@@ -1,0 +1,70 @@
+---
+title: Working in the chat
+description: Queue, steer, mention, ask on the side, and see what fills the context.
+---
+
+## While the agent works
+
+You can keep typing during a turn.
+
+| Key | What it does |
+| --- | --- |
+| <kbd>Enter</kbd> | Queues the message. One goes out after each finished turn. |
+| <kbd>Alt Enter</kbd> | Steers: the agent takes the message at its next step, without stopping. |
+| <kbd>Ctrl Enter</kbd> | Sends, and follows the agent in the editor. |
+| <kbd>Shift Tab</kbd> | Switches the agent's mode, such as Claude Code's plan mode. |
+
+Agents that do not support steering queue the message instead. Drag queued messages to reorder them,
+edit them in place, or remove them. Stopping the turn keeps the queue and pauses it until you press
+**Resume queue**.
+
+With an empty message box, <kbd>Up</kbd> brings back the messages you sent before.
+
+## Give it context
+
+- Type `@` to mention a file, a symbol, another session, the folder's problems, the session's changes,
+  terminal output or a URL.
+- Type `/` for the agent's commands and skills, anywhere in the message.
+- Drop a file on the chat, or paste an image.
+- Select part of a reply, right-click and choose **Quote**.
+
+## Suggested next message
+
+After a turn, an agent that supports it may suggest your next message in grey. Press <kbd>Tab</kbd> to
+use it, or type over it. **Settings → General** turns suggestions off.
+
+## Follow the agent
+
+Press the crosshair in the chat's status line and the editor opens each file the agent reads or edits,
+at the line. Your focus stays in the message box. Scroll or click in that editor and following pauses.
+
+## Side chat
+
+A side chat answers questions about a session without adding to it. Open it from the session header,
+with <kbd>Ctrl Shift ;</kbd> (<kbd>⌘⇧;</kbd>), or by selecting text and choosing **Ask in a Side
+Chat**.
+
+It works on a copy of the session that can only read, so the session keeps running. **Insert** puts an
+answer in the session's draft as a quote. Closing the panel deletes the copy, and **Keep as a session**
+turns it into one of its own.
+
+Side chats need an agent that can fork a session and has a mode that only reads or asks.
+
+## Subagents
+
+When an agent starts subagents, each is a block in the transcript with its live steps. Open one to read
+its own transcript, or stop it. A permission a subagent needs shows inside its block.
+
+## Context
+
+The ring in the message box fills as the context window does: yellow from 60%, red from 80%. With Claude
+Code, press it to see what uses the space, by category.
+
+From the session's **⋯** menu you can rename the session, copy or export the transcript as Markdown,
+compact the conversation, or clear it. Clearing first saves a read-only copy.
+
+## Notifications
+
+Coris can tell you when a session needs you, finishes or fails. By default it does so only while
+another app is in front. The notification names the agent and the folder, never the conversation.
+Change this in **Settings → General**.

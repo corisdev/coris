@@ -88,7 +88,7 @@ pub fn install(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
+    use crate::testing::script;
 
     /// A fake `go` that logs its directory, `GOBIN` and arguments.
     fn fake_go(dir: &Path) -> PathBuf {
@@ -103,8 +103,7 @@ case "$1" in
 esac"#,
             log = log.display()
         );
-        std::fs::write(&go, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script(&go, &body);
         go
     }
 

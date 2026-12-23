@@ -125,7 +125,7 @@ mod tests {
 mod unix_tests {
     use super::*;
     use crate::install::node::Npm;
-    use std::os::unix::fs::PermissionsExt as _;
+    use crate::testing::script;
 
     /// A fake npm that logs its working directory and arguments and lays
     /// out each package as installed.
@@ -149,8 +149,7 @@ done"#,
                 log = log.display()
             )
         };
-        std::fs::write(&npm, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script(&npm, &body);
         NodeRuntime {
             node: PathBuf::from("/usr/bin/false"),
             npm: Npm::Program(npm),

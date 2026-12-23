@@ -1,0 +1,30 @@
+---
+title: Merge editor
+description: Resolve conflicts with both sides and the result in view.
+---
+
+A conflicted file is listed under **Merge Changes** in Source Control. Click it to open the merge editor:
+**Incoming** and **Current** side by side, with the **Result** below.
+
+## Resolve a conflict
+
+Above each conflict you can choose:
+
+- **Accept Incoming** or **Accept Current**. When both sides only add lines, you can accept both.
+- **Ignore**, which keeps the text from before either change.
+
+You can also type in the Result. **Reset to base** takes a decision back. The header counts the conflicts
+that remain.
+
+When none are left, **Complete Merge** saves the file and stages it. If you save earlier, the conflicts
+you have not handled are written with git's usual markers, and your decisions are still there when you
+reopen the file.
+
+## Ask the agent
+
+If a session works in that folder, its agent can propose a resolution. It works on a read-only copy of
+the session and fills in the Result, which you check before completing the merge.
+
+## What it cannot open
+
+Binary files, files that are not UTF-8, and files that one side deleted.

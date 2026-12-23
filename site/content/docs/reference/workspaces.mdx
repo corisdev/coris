@@ -1,0 +1,25 @@
+---
+title: Workspaces and windows
+description: Work in several folders at once, and in several windows.
+---
+
+A window shows one workspace: a folder, or several. **File → Add Folder to Workspace…** adds another.
+
+Several folders without a file are an **Untitled** workspace, which Coris keeps for you. **File → Save
+Workspace As…** saves it as a `.coris-workspace` file that you can commit and share:
+
+```json title="shop.coris-workspace"
+{
+  "folders": [{ "path": "api" }, { "path": "/srv/web", "name": "Web" }],
+  "settings": {}
+}
+```
+
+Your open tabs, layout, sessions and trusted folders are kept on your computer, not in this file.
+
+## Windows
+
+<kbd>Ctrl Shift N</kbd> (<kbd>⌘⇧N</kbd>) opens another window. A workspace is open in one window at a time:
+opening it again takes you there.
+
+Coris starts on the welcome screen. **Settings → General** can open your last workspace instead.

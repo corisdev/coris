@@ -1,0 +1,36 @@
+---
+title: Source control
+description: Stage by hunk, commit, switch branches and sync.
+---
+
+Open **Source Control** from the right sidebar. Each repository of the workspace has its own section with
+staged, unstaged and untracked changes.
+
+## Diffs
+
+Click a file to see its diff, **Unified** or **Split**. You can stage, unstage or discard a single hunk
+from it. **View Changes** on a group shows all of its files in one tab.
+
+## Commit
+
+Write a message and press <kbd>Ctrl Enter</kbd> (<kbd>⌘Enter</kbd>). The sparkle in the box asks an agent
+to [draft the message](/docs/git/drafts).
+
+Commits, pushes and every other write go through your `git`, so hooks, signing and credential helpers
+work as they do in a terminal.
+
+## Branches
+
+Click the branch to switch or create one. If local changes are in the way, Coris offers:
+
+- **Stash & Switch**, which puts them in a stash;
+- **Migrate Changes**, which takes them with you;
+- **Force Switch**, which discards them.
+
+Pull, push, fetch, sync and stash are in the **Git** menu and the command palette. Stashes and tags are
+listed in the [Git Graph](/docs/git/graph).
+
+## Repository settings
+
+**Settings → Git** has the repository's user name and email, its remotes, what the graph shows, and how
+pull requests are created.

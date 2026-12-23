@@ -1,0 +1,36 @@
+---
+title: Introduction
+description: What Coris is, and where to start.
+---
+
+Coris is an agent development environment: a desktop app where you run coding agents, decide what
+they may do, and review their work before you merge it. It brings the editor, git and terminal you
+need for that into the same window.
+
+It is a native app written in Rust, for macOS and Linux. Claude Code and Codex are built in, and you
+can add any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com).
+
+<Callout type="warn" title="Early alpha">
+  Expect bugs, and changes between versions. These pages describe what the app does today. What is
+  specified but not built is listed under [Planned](/docs/reference/planned).
+</Callout>
+
+## Start here
+
+<Cards>
+  <Card title="Install" href="/docs/install" description="One command on macOS and Linux." />
+  <Card title="Your first session" href="/docs/first-session" description="From an empty window to a merged change." />
+  <Card title="Permissions and trust" href="/docs/agents/permissions" description="What an agent may do alone, and what it must ask." />
+  <Card title="Keyboard shortcuts" href="/docs/reference/shortcuts" description="The default keys on both systems." />
+</Cards>
+
+## The window
+
+- **Left: Sessions.** Every agent session, grouped by folder. The header counts what is running and
+  what needs you.
+- **Center: tabs.** The chat, terminals, files, diffs and the Git Graph. Split it into up to three
+  groups.
+- **Right: the sidebar.** Explorer, Search, Source Control, Tasks and Timeline, switched by the icons
+  at its bottom.
+- **Top: the command center.** Click it, or press <kbd>Ctrl P</kbd> (<kbd>⌘P</kbd> on macOS), to jump
+  to a file or a session.

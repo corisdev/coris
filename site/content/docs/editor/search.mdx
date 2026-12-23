@@ -1,0 +1,29 @@
+---
+title: Search and quick open
+description: Find text in every folder, and jump to anything by name.
+---
+
+## Search
+
+Press <kbd>Ctrl Shift F</kbd> (<kbd>⌘⇧F</kbd>). Results are grouped by folder and file. You can match
+case, match whole words or use a regular expression, include or exclude files, and limit the search to
+one folder. Ignored files are skipped unless you change **Hide ignored files** in Settings.
+
+<kbd>F4</kbd> and <kbd>Shift F4</kbd> go through the matches.
+
+## Quick open
+
+<kbd>Ctrl P</kbd> (<kbd>⌘P</kbd>) opens files and sessions by name. The first character changes what it
+looks for:
+
+| Start with | To find |
+| --- | --- |
+| `>` | Commands, also <kbd>Ctrl Shift P</kbd> (<kbd>⌘⇧P</kbd>) |
+| `%` | Text in files |
+| `#` | Sessions |
+| `@` | Symbols in the open file, also <kbd>Ctrl Shift O</kbd> (<kbd>⌘⇧O</kbd>) |
+| `?` | Help |
+
+<kbd>Ctrl R</kbd> lists the folders and workspaces you opened before, on both systems.
+
+Symbols come from [language servers](/docs/editor/language-servers), so they need one running.

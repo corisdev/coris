@@ -89,7 +89,21 @@ and each macOS job runs it on its zip (spec `056`). A failure stops the
 release.
 
 After publishing, the release workflow starts `.github/workflows/pages.yml`
-on `main`, which deploys `assets/site/` (the install script and its front
-page) to GitHub Pages, so `https://corisdev.github.io/coris/install.sh` only
-changes with a release. It can be run by hand (Actions › Pages › Run
+on `main`, which deploys the site (`site/`) and the install script
+(`assets/site/install.sh`) to GitHub Pages, so
+`https://corisdev.github.io/coris/install.sh` and the docs only change with a
+release. It can be run by hand (Actions › Pages › Run
 workflow). Pages must use the source "GitHub Actions" (Settings › Pages).
+
+## Site and docs
+
+The home page and the docs are in `site/` (Node.js 22 or newer); each docs page
+is an MDX file in `site/content/docs`. Describe only what a release has: planned
+features go on the Planned page.
+
+```sh
+cd site
+npm ci
+npm run dev      # http://localhost:3000/coris/
+npm run build    # the static site, in dist/client
+```

@@ -1,0 +1,62 @@
+---
+title: MCP servers
+description: Add servers once and choose which tools agents get.
+---
+
+Open **Settings → MCP servers** to see every server that applies to the workspace, where it comes from
+and whether it works. **Add server** asks for its type, the command or URL, a name and where to save it.
+
+New sessions get the servers that are turned on and trusted. If you change them while a session is open,
+Coris offers to reload it.
+
+## Trust
+
+A server runs with your access, so Coris never starts one you have not trusted, even if a shared
+workspace adds it. If its command, URL, environment or headers change, Coris asks again.
+
+## Tools
+
+Select a server to see its tools, and untick the ones agents should not use.
+
+## In a session
+
+Type `/mcp` in the message box to see the session's servers. With Claude Code you can also reconnect a
+server, turn it off for this session, or sign in to one that needs it. Claude Code reads a folder's
+`.mcp.json` by itself, and those servers are listed too.
+
+## In settings files
+
+Servers can be set for you, for a workspace or for a folder. The nearest one with the same name wins.
+
+```jsonc title="~/.config/coris/settings.json"
+{
+  "mcp": {
+    "servers": [
+      {
+        "name": "issue-tracker",
+        "command": "npx",
+        "args": ["-y", "issue-tracker-mcp"],
+        "env": { "TRACKER_TOKEN": "${env:TRACKER_TOKEN}" },
+        "tools_off": ["delete_issue"]
+      },
+      {
+        "name": "payments-docs",
+        "url": "https://mcp.example-pay.com/mcp",
+        "transport": "http",
+        "headers": { "Authorization": "Bearer ${env:PAY_TOKEN}" }
+      }
+    ]
+  }
+}
+```
+
+To turn off a server for one folder, add this to its `.coris/settings.json`:
+
+```json
+{ "mcp": { "servers": [{ "name": "issue-tracker", "enabled": false }] } }
+```
+
+<Callout type="warn" title="Keep secrets out of the file">
+  Write `${env:NAME}`, and Coris reads the value from your login environment when the server starts. It
+  does not save, show or log it.
+</Callout>
