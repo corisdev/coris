@@ -1,5 +1,5 @@
 //! Right sidebar in the VS Code layout (`Main.dc.html` @ `fc62caf`): the
-//! active view (Explorer, Search, Source Control, Tasks or Timeline), which draws its own
+//! active view (Explorer, Search, References, Source Control, Tasks or Timeline), which draws its own
 //! title row, and the icon bar at the bottom that switches between them.
 
 use gpui_kit::component::tooltip::Tooltip;
@@ -21,6 +21,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         RightTab::Files => shell.files.clone().into_any_element(),
         RightTab::Changes => shell.git.clone().into_any_element(),
         RightTab::Search => shell.search.clone().into_any_element(),
+        RightTab::References => shell.references.clone().into_any_element(),
         RightTab::Tasks => tasks_panel::render(shell, cx),
         RightTab::Timeline => timeline_panel::render(shell, cx),
     };
@@ -65,6 +66,16 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                     0,
                     cx,
                 ))
+                .children(shell.references.read(cx).used().then(|| {
+                    view_button(
+                        RightTab::References,
+                        tab,
+                        "References",
+                        Codicon::References,
+                        0,
+                        cx,
+                    )
+                }))
                 .child(view_button(
                     RightTab::Changes,
                     tab,
@@ -168,6 +179,9 @@ fn view_button(
             this.select_right(tab, cx);
             if tab == RightTab::Search {
                 this.focus_search(window, cx);
+            } else if tab == RightTab::References {
+                let focus = this.references.read(cx).focus.clone();
+                window.focus(&focus, cx);
             }
         }))
         .test_support()

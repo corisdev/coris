@@ -657,6 +657,12 @@ pub const SEARCH_LABEL_HEIGHT: f32 = 13.;
 pub const SEARCH_DETAILS_INSET: f32 = 20.;
 pub const RADIUS_FIELD: f32 = 3.;
 
+/// The References view (`References.dc.html` @ `fca210c`): where a line's text
+/// starts, the lines above the list, and the name of an earlier search.
+pub const REFERENCE_LINE_INSET: f32 = 40.;
+pub const REFERENCES_LINE_HEIGHT: f32 = 18.;
+pub const TEXT_REFERENCE_NAME: f32 = 12.5;
+
 /// The 16 terminal colours, in ANSI order (black, red, green, yellow, blue,
 /// magenta, cyan, white, then the bright ones). Values are the `terminal.ansi*`
 /// keys of `themes/OneDark-Pro.json` in Binaryify/OneDark-Pro (master,

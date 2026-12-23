@@ -21,7 +21,8 @@ fn tab_to_layout(tab: RightTab) -> LayoutTab {
     match tab {
         RightTab::Files => LayoutTab::Files,
         RightTab::Changes => LayoutTab::Changes,
-        RightTab::Search => LayoutTab::Search,
+        // The list of references is not saved.
+        RightTab::Search | RightTab::References => LayoutTab::Search,
         RightTab::Tasks => LayoutTab::Tasks,
         RightTab::Timeline => LayoutTab::Timeline,
     }
@@ -252,6 +253,7 @@ impl Shell {
         self.previous = CenterTab::Chat;
         self.groups = Default::default();
         self.nav.clear();
+        self.reset_references(cx);
         // The sessions are saved under the old workspace's key, before it goes.
         self.stop_agents(cx);
         self.agents.update(cx, |agents, _| agents.forget_sessions());

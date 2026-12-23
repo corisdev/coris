@@ -8,11 +8,11 @@
 
 **Input**: User description: "Peek Definition and References without leaving the diff under review; Call Hierarchy, to know what an agent's change affects; and 'ask the agent to fix' in the Quick Fix menu"
 
-**Design reference**: `corisdev/coris-design` @ `2392c37`
+**Design reference**: `corisdev/coris-design` @ `fca210c`
 
 **Screens**: `screens/PeekCalls.dc.html` (this feature), `screens/MenuBar.dc.html` (Go menu), `screens/CodeEdits.dc.html` (the Quick Fix menu), `screens/Search.dc.html` (the result list, reused for callers)
 
-**Depends on**: `019-lsp` (definitions, references, the Search tab list, places visited), `021-source-control-review` and `030-agent-review` (diffs). User Story 4 depends on `075-lsp-code-edits` (the Quick Fix menu).
+**Depends on**: `019-lsp` (definitions, references, the References tab, places visited), `021-source-control-review` and `030-agent-review` (diffs). User Story 4 depends on `075-lsp-code-edits` (the Quick Fix menu).
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -34,8 +34,8 @@ Reviewing a change raises two questions: what is this, and who else uses it? Tod
 
 Choices made while writing this spec; each can still be changed before the plan.
 
-- Q: Do F12 and Shift F12 change? → A: No. Peek has its own keys; F12 still goes to the definition and Shift F12 still lists references in the Search tab.
-- Q: Where are callers shown? → A: In the Search tab, as references are: a tree there stays while the user moves through code, and needs no new view.
+- Q: Do F12 and Shift F12 change? → A: No. Peek has its own keys; F12 still goes to the definition and Shift F12 still lists references in the References tab.
+- Q: Where are callers shown? → A: In the References tab (`019` US5), as references are: a tree there stays while the user moves through code, and needs no new view.
 - Q: In which diffs does peek work? → A: In those whose new side is the file as it is now. A server knows only current text, so older versions and the removed lines have none.
 - Q: Does "Ask the agent to fix this" send? → A: No. It fills the message box, like "Send to agent" in PROBLEMS.
 
@@ -65,14 +65,14 @@ In the diff of an agent's change, the developer presses the Peek key on a functi
 
 The developer sees where a changed function is used without leaving it.
 
-**Why this priority**: The Search tab already lists references; this keeps the eyes on the code.
+**Why this priority**: The References tab already lists references; this keeps the eyes on the code.
 
 **Independent Test**: Peek at the references of a function used in 3 files: they are listed by file beside the code of the first; ↓ shows the next.
 
 **Acceptance Scenarios**:
 
 1. **Given** the cursor on a symbol, **When** the user presses the Peek References key, **Then** the same panel shows, with the uses grouped by file at its right, their number, and the code of the chosen one.
-2. **Given** the panel, **When** the user presses "Open in Search", **Then** the list moves to the Search tab as Shift F12 shows it, and the panel closes.
+2. **Given** the panel, **When** the user presses "Open in References", **Then** the list moves to the References tab as Shift F12 shows it, and the panel closes.
 
 ---
 
@@ -86,7 +86,7 @@ The agent changed what a function returns. The developer lists its callers, and 
 
 **Acceptance Scenarios**:
 
-1. **Given** the cursor on or in a function, **When** the user runs Show Call Hierarchy, **Then** the Search tab shows "Callers of <name>" with one row per caller: its name, file and line, and how many calls when more than one.
+1. **Given** the cursor on or in a function, **When** the user runs Show Call Hierarchy, **Then** the References tab shows "Callers of <name>" with one row per caller: its name, file and line, and how many calls when more than one.
 2. **Given** a caller, **When** the user opens its row, **Then** its own callers are asked for and shown under it, and so on.
 3. **Given** the list, **When** the user presses the button in its title row, **Then** it turns to "Called by <name>", what the function calls, and back.
 4. **Given** a row, **When** the user clicks it, **Then** the file opens at the call; F4 and Shift F4 go through the rows shown.
@@ -137,7 +137,7 @@ The server offers no good fix. In the same menu the developer picks "Ask the age
 
 **Call hierarchy**
 
-- **FR-005**: Show Call Hierarchy MUST show callers and called functions in the Search tab as in User Story 3, in the rows of `010`. It MUST replace the list there as references do, and a new search MUST replace it.
+- **FR-005**: Show Call Hierarchy MUST show callers and called functions in the References tab as in User Story 3. It MUST replace the list there, as a new list of references does; the Search view keeps its own.
 - **FR-006**: Each level MUST be asked for only when its row is opened, and MUST be cancelled when the list is replaced.
 - **FR-007**: The list MUST keep its results when files change, and MUST offer Refresh; a click on a row whose place has moved MUST go to the nearest line, as in `010`.
 

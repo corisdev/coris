@@ -13,6 +13,7 @@ use coris_lsp::diagnostics::{Diagnostic, Severity};
 use coris_lsp::plan::{FolderPlan, FolderSwitch, plan};
 use coris_lsp::{HoverBlock, Location};
 use coris_lsp::{Launcher, LspEvent, Registry, ServerState};
+use coris_project::references::{Asked, AskedKind, Place};
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::{FutureExt, StreamExt as _};
 use gpui_kit::base::input::{
@@ -20,7 +21,9 @@ use gpui_kit::base::input::{
     HoverProvider,
 };
 use gpui_kit::component::input::{InlayHintProvider, Position, Rope, RopeExt as _};
-use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity, Window};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, SharedString, Task, WeakEntity, Window,
+};
 use lsp_types::{
     Hover, HoverContents, InlayHint, InlayHintLabel, LocationLink, MarkupContent, MarkupKind,
 };
@@ -481,6 +484,19 @@ impl CompletionProvider for Completions {
 }
 
 /// The word around `offset`: letters, digits and `_`.
+/// The question `kind` about the word at `offset` of the file at `path`.
+fn asked_at(kind: AskedKind, path: &Path, text: &str, offset: usize) -> Asked {
+    let before = &text[..offset.min(text.len())];
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    Asked {
+        kind,
+        name: text[word_at(text, offset)].to_owned(),
+        path: path.to_path_buf(),
+        line: before.matches('\n').count() as u32,
+        column: line.chars().count() as u32,
+    }
+}
+
 fn word_at(text: &str, offset: usize) -> std::ops::Range<usize> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let offset = offset.min(text.len());
@@ -512,13 +528,16 @@ fn file_uri(path: &Path) -> Option<lsp_types::Uri> {
     format!("file://{path}").parse().ok()
 }
 
+/// The last question of [`Definitions`] and its whole answer.
+type LastAnswer = Rc<std::cell::RefCell<Option<(Asked, Vec<Location>)>>>;
+
 /// Cmd/Ctrl hover and click (US5 s2): the component underlines the word
 /// when there is an answer; the click goes through `show_document`, which
 /// reads the whole answer kept here.
 struct Definitions {
     lsp: WeakEntity<LspModel>,
     path: PathBuf,
-    last: Rc<std::cell::RefCell<(String, Vec<Location>)>>,
+    last: LastAnswer,
 }
 
 impl DefinitionProvider for Definitions {
@@ -538,7 +557,7 @@ impl DefinitionProvider for Definitions {
         };
         let value = text.to_string();
         let word = word_at(&value, offset);
-        let name = value[word.clone()].to_owned();
+        let asked = asked_at(AskedKind::Definitions, &self.path, &value, offset);
         let origin = lsp_types::Range::new(
             text.offset_to_position(word.start),
             text.offset_to_position(word.end),
@@ -559,7 +578,7 @@ impl DefinitionProvider for Definitions {
                     })
                 })
                 .collect();
-            *last.borrow_mut() = (name, found);
+            *last.borrow_mut() = Some((asked, found));
             Ok(links)
         })
     }
@@ -902,67 +921,75 @@ impl Shell {
         else {
             return;
         };
-        let (text, offset) = {
-            let state = state.read(cx);
-            (state.value().to_string(), state.cursor())
-        };
-        let name = text[word_at(&text, offset)].to_owned();
-        let registry = &self.lsp.read(cx).registry;
-        let request = if references {
-            registry.references(&path, offset).map(FutureExt::boxed)
+        let state = state.read(cx);
+        let kind = if references {
+            AskedKind::References
         } else {
-            registry.definition(&path, offset).map(FutureExt::boxed)
+            AskedKind::Definitions
         };
-        let Some(request) = request else {
-            self.lsp_show_locations(&path, &name, references, Vec::new(), window, cx);
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let found = request.await.unwrap_or_default();
-            this.update_in(cx, |this, window, cx| {
-                this.lsp_show_locations(&path, &name, references, found, window, cx)
-            })
-            .ok();
-        })
-        .detach();
+        let (text, offset) = (state.value(), state.cursor());
+        let asked = asked_at(kind, &path, &text, offset);
+        self.lsp_ask(asked, offset, false, window, cx);
     }
 
-    /// One definition opens; several, or references, list in the Search
-    /// tab; none says so (US5 s1, s3, s4, s7).
-    pub(crate) fn lsp_show_locations(
+    /// Asks the servers of the file `asked` names at `offset` of its text,
+    /// and shows the answer. `again`: from the References tab.
+    pub(crate) fn lsp_ask(
         &mut self,
-        from: &Path,
-        name: &str,
-        references: bool,
-        found: Vec<Location>,
+        asked: Asked,
+        offset: usize,
+        again: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let registry = &self.lsp.read(cx).registry;
+        let request = match asked.kind {
+            AskedKind::References => registry
+                .references(&asked.path, offset)
+                .map(FutureExt::boxed),
+            AskedKind::Definitions => registry
+                .definition(&asked.path, offset)
+                .map(FutureExt::boxed),
+        };
+        let Some(request) = request else {
+            self.lsp_show_locations(asked, Vec::new(), again, window, cx);
+            return;
+        };
+        let asking = cx.spawn_in(window, async move |this, cx| {
+            let found = request.await.unwrap_or_default();
+            this.update_in(cx, |this, window, cx| {
+                this.lsp_show_locations(asked, found, again, window, cx)
+            })
+            .ok();
+        });
+        self.references.update(cx, |r, _| r.asking = Some(asking));
+    }
+
+    /// One definition opens; several, or references, list in the References
+    /// tab; none says so (US5 s1, s3, s4, s7).
+    pub(crate) fn lsp_show_locations(
+        &mut self,
+        asked: Asked,
+        found: Vec<Location>,
+        again: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let references = asked.kind == AskedKind::References;
         if found.is_empty() {
-            let text = if references {
-                format!("No references found for {name}")
+            let what = if references {
+                "references found for"
             } else {
-                format!("No definition found for {name}")
+                "definition found for"
             };
+            let text = format!("No {what} {}", asked.name);
             crate::toast::show(crate::toast::Toast::note(text), window, cx);
             return;
         }
-        if !references && found.len() == 1 {
-            self.open_location(from, &found[0], window, cx);
+        if !references && !again && found.len() == 1 {
+            self.open_location(&asked.path, &found[0], window, cx);
             return;
         }
-        let title = if references {
-            format!("References to {name}")
-        } else {
-            format!("Definitions of {name}")
-        };
-        let query = coris_project::search::Query {
-            text: name.to_owned(),
-            match_case: true,
-            whole_word: true,
-            regex: false,
-        };
-        let Ok(matcher) = query.matcher() else { return };
         let registry = &self.lsp.read(cx).registry;
         let places = found
             .into_iter()
@@ -973,21 +1000,56 @@ impl Shell {
                     .map(Path::to_path_buf)
                     .or_else(|| l.path.parent().map(Path::to_path_buf))
                     .unwrap_or_default();
-                let folder = crate::tasks_panel::folder_name(self, &root);
-                let rel = l.path.strip_prefix(&root).unwrap_or(&l.path).to_path_buf();
-                let line = coris_project::search::LineMatch {
+                let column = l.column.saturating_sub(1);
+                let start = crate::editor::offset_of(&l.text, 0, column);
+                // A range over several lines is marked to the line's end.
+                let end = Some(start + l.range.len())
+                    .filter(|end| l.text.is_char_boundary(*end))
+                    .unwrap_or(l.text.len());
+                Place {
+                    folder: crate::tasks_panel::folder_name(self, &root),
+                    rel: l.path.strip_prefix(&root).unwrap_or(&l.path).to_path_buf(),
+                    root,
                     line: l.line.saturating_sub(1),
-                    column: l.column.saturating_sub(1),
-                    ranges: matcher.ranges(&l.text),
+                    column,
                     text: l.text,
-                };
-                (folder, root, rel, line)
+                    hit: start..end,
+                    read_only: l.read_only,
+                }
             })
             .collect();
-        self.show_right(crate::RightTab::Search, cx);
-        self.search.update(cx, |search, cx| {
-            search.show_references(title, matcher, places, cx)
+        // The list takes the keys, unless the user went on meanwhile.
+        let waiting = self.active_doc().is_some_and(|id| {
+            let editors = self.editors.read(cx);
+            let doc = editors.doc(id).filter(|d| d.path == asked.path);
+            doc.is_some_and(|d| {
+                let state = d.state.read(cx);
+                let at = state.cursor_position();
+                state.focus_handle(cx).is_focused(window)
+                    && (at.line, at.character) == (asked.line, asked.column)
+            })
         });
+        self.editors
+            .update(cx, |editors, cx| editors.clear_matches(true, cx));
+        self.show_right(crate::RightTab::References, cx);
+        self.step_references = true;
+        let focus = self.references.update(cx, |r, cx| {
+            r.show(asked, places, cx);
+            r.focus.clone()
+        });
+        if again || waiting {
+            window.focus(&focus, cx);
+        }
+    }
+
+    /// The server of the file `from` serves `path` too, which is outside
+    /// every folder.
+    pub(crate) fn lsp_adopt(&mut self, from: &Path, path: &Path, cx: &mut Context<Self>) {
+        let registry = &self.lsp.read(cx).registry;
+        if let Some(folder) = registry.folder_of(from).map(Path::to_path_buf) {
+            self.lsp
+                .update(cx, |lsp, _| lsp.registry.adopt(path, &folder));
+        }
     }
 
     /// Opens a definition with the cursor on it, read only outside every
@@ -1001,16 +1063,7 @@ impl Shell {
     ) {
         self.nav_sync(cx);
         if place.read_only {
-            let folder = self
-                .lsp
-                .read(cx)
-                .registry
-                .folder_of(from)
-                .map(Path::to_path_buf);
-            if let Some(folder) = folder {
-                self.lsp
-                    .update(cx, |lsp, _| lsp.registry.adopt(&place.path, &folder));
-            }
+            self.lsp_adopt(from, &place.path, cx);
         }
         self.open_file(place.path.clone(), window, cx);
         let Some(id) = self.active_doc().filter(|id| {
@@ -1111,21 +1164,23 @@ impl Shell {
                     path: path.clone(),
                     cache: Rc::default(),
                 }));
-                let last = Rc::new(std::cell::RefCell::new((String::new(), Vec::new())));
+                let last = LastAnswer::default();
                 lsp.definition_provider = Some(Rc::new(Definitions {
                     lsp: model,
                     path: path.clone(),
                     last: last.clone(),
                 }));
                 lsp.show_document = Some(Rc::new(move |_, window, cx| {
-                    let (name, found) = last.borrow().clone();
-                    let (shell, path) = (shell.clone(), path.clone());
+                    let Some((asked, found)) = last.borrow().clone() else {
+                        return false;
+                    };
+                    let shell = shell.clone();
                     // The component calls this while it updates the
                     // editor's state, which opening the definition reads:
                     // open it once that update is over.
                     window.defer(cx, move |window, cx| {
                         let _ = shell.update(cx, |shell, cx| {
-                            shell.lsp_show_locations(&path, &name, false, found, window, cx)
+                            shell.lsp_show_locations(asked, found, false, window, cx)
                         });
                     });
                     true
@@ -1852,8 +1907,12 @@ pub(crate) mod tests {
         assert_eq!(here(cx, &o), ("b.txt".into(), Position::new(0, 1)));
     }
 
-    #[gpui_kit::test]
-    fn several_definitions_and_references_list_in_the_search_tab(cx: &mut TestAppContext) {
+    use crate::RightTab;
+    use crate::git_panel::tests::{click, label, present};
+
+    /// a.txt: "hello"; c.txt: "say hello", "hello". Two definitions and
+    /// three references of hello, the cursor on it in a.txt.
+    fn open_hello(cx: &mut TestAppContext) -> (Opened, Script) {
         let o = open_lsp(cx, settings_on(), true, &Script::default());
         write(&o.proj(), "c.txt", "say hello\nhello\n");
         let (a, c) = (o.proj().join("a.txt"), o.proj().join("c.txt"));
@@ -1868,20 +1927,152 @@ pub(crate) mod tests {
             );
         relaunch(cx, &o, &script);
         open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
+        (o, script)
+    }
+
+    fn right(cx: &mut TestAppContext, o: &Opened) -> RightTab {
+        cx.update(|cx| o.shell.read(cx).right)
+    }
+
+    /// Whether the keys go to the list of the References tab.
+    fn list_focused(cx: &mut TestAppContext, o: &Opened) -> bool {
+        with(cx, o.window, |w, cx| {
+            let focus = o.shell.read(cx).references.read(cx).focus.clone();
+            focus.is_focused(w)
+        })
+    }
+
+    fn keys(cx: &mut TestAppContext, o: &Opened, keys: &str) {
+        cx.simulate_keystrokes(o.window.into(), keys);
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+    }
+
+    /// US5 s3, s4, s8, s9: the lists have a tab of their own, and Search
+    /// keeps its list.
+    #[gpui_kit::test]
+    fn several_definitions_and_references_list_in_the_references_tab(cx: &mut TestAppContext) {
+        let (o, _) = open_hello(cx);
+        assert!(!present(cx, o.window, "right-tab-References"));
+        act(cx, &o, |s, w, cx| {
+            s.search
+                .update(cx, |search, cx| search.set_query("say", w, cx))
+        });
+        wait(cx, "the search", |cx| {
+            cx.update(|cx| !o.shell.read(cx).search.read(cx).is_empty())
+        });
         go(cx, &o, false);
         assert_eq!(here(cx, &o).0, "a.txt", "several: nothing moves");
+        assert_eq!(right(cx, &o), RightTab::References);
         assert_eq!(
-            crate::git_panel::tests::label(cx, o.window, "search-summary"),
-            "Definitions of hello \u{b7} 2 results in 2 files"
+            label(cx, o.window, "references-summary"),
+            "2 results in 2 files for hello"
         );
-
+        assert_eq!(
+            label(cx, o.window, "references-tree"),
+            "Definitions of hello"
+        );
         go(cx, &o, true);
         assert_eq!(
-            crate::git_panel::tests::label(cx, o.window, "search-summary"),
-            "References to hello \u{b7} 3 results in 2 files"
+            label(cx, o.window, "references-summary"),
+            "3 results in 2 files for hello"
         );
-        crate::git_panel::tests::click(cx, o.window, "search-match-proj-c.txt-0");
+        assert!(list_focused(cx, &o));
+
+        // A click shows the place in a preview tab; the list keeps the keys.
+        click(cx, o.window, "reference-proj/c.txt-0");
         assert_eq!(here(cx, &o), ("c.txt".into(), Position::new(0, 4)));
+        assert_eq!(label(cx, o.window, "match-counter"), "Reference 2 of 3");
+        assert!(list_focused(cx, &o));
+        let preview = cx.update(|cx| o.shell.read(cx).file_tabs(cx)[1].preview);
+        assert!(preview);
+        // F4 and Shift F4 go through the references, the list used last.
+        keys(cx, &o, "f4");
+        assert_eq!(here(cx, &o), ("c.txt".into(), Position::new(1, 0)));
+        assert!(!list_focused(cx, &o));
+        keys(cx, &o, "f4");
+        assert_eq!(here(cx, &o), ("a.txt".into(), Position::new(0, 0)));
+        keys(cx, &o, "shift-f4");
+        assert_eq!(label(cx, o.window, "match-counter"), "Reference 3 of 3");
+
+        // The search has its own list, which F4 follows once it is used.
+        click(cx, o.window, "right-tab-Search");
+        assert!(present(cx, o.window, "search-match-proj-c.txt-0"));
+        click(cx, o.window, "search-match-proj-c.txt-0");
+        assert_eq!(label(cx, o.window, "match-counter"), "Match 1 of 1");
+        keys(cx, &o, "f4");
+        assert_eq!(here(cx, &o), ("c.txt".into(), Position::new(0, 0)));
+    }
+
+    /// US5 s10: rows are dismissed with the button and with Delete.
+    #[gpui_kit::test]
+    fn references_are_dismissed_with_the_button_and_delete(cx: &mut TestAppContext) {
+        let (o, _) = open_hello(cx);
+        go(cx, &o, true);
+        click(cx, o.window, "reference-proj/c.txt-0");
+        click(cx, o.window, "reference-proj/c.txt-0-dismiss");
+        assert_eq!(
+            label(cx, o.window, "references-summary"),
+            "2 results in 2 files for hello"
+        );
+        // The next row is selected: Enter goes to it.
+        keys(cx, &o, "enter");
+        assert_eq!(here(cx, &o), ("c.txt".into(), Position::new(1, 0)));
+        assert!(!list_focused(cx, &o), "Enter goes to the editor");
+        click(cx, o.window, "right-tab-References");
+        keys(cx, &o, "backspace");
+        assert_eq!(
+            label(cx, o.window, "references-summary"),
+            "1 result in 1 file for hello"
+        );
+        // The file's own row, folded and dismissed.
+        keys(cx, &o, "left left");
+        assert!(!present(cx, o.window, "reference-proj/a.txt-0"));
+        keys(cx, &o, "right down");
+        assert!(present(cx, o.window, "reference-proj/a.txt-0"));
+        keys(cx, &o, "up delete");
+        assert!(present(cx, o.window, "references-history"));
+    }
+
+    /// US5 s11: Clear leaves the earlier searches, which ask again where
+    /// the word is now, also when its file was closed.
+    #[gpui_kit::test]
+    fn an_earlier_search_runs_again(cx: &mut TestAppContext) {
+        let (o, script) = open_hello(cx);
+        go(cx, &o, true);
+        click(cx, o.window, "references-collapse");
+        assert!(!present(cx, o.window, "reference-proj/a.txt-0"));
+        click(cx, o.window, "references-clear");
+        assert!(present(cx, o.window, "references-history"));
+        assert!(!present(cx, o.window, "references-summary"));
+        // The buttons do nothing now.
+        click(cx, o.window, "references-refresh");
+        assert_eq!(script.recorder.with("textDocument/references").len(), 1);
+
+        let path = o.proj().join("a.txt");
+        act(cx, &o, |s, _, cx| {
+            let id = s.editors.read(cx).find(&path).unwrap();
+            s.editors.update(cx, |e, cx| e.close(id, cx));
+        });
+        write(&o.proj(), "a.txt", "new\nhello\n");
+        click(cx, o.window, "references-again-0");
+        let asked = received(cx, &script, "textDocument/references", 2);
+        assert_eq!(asked[1]["params"]["position"]["line"], 1);
+        wait(cx, "the list", |cx| {
+            cx.update(|cx| !o.shell.read(cx).references.read(cx).is_empty())
+        });
+        assert_eq!(here(cx, &o).0, "a.txt");
+        assert!(list_focused(cx, &o));
+        click(cx, o.window, "references-refresh");
+        received(cx, &script, "textDocument/references", 3);
+
+        // Another workspace has no list, and no icon.
+        let proj = o.proj();
+        act(cx, &o, |s, w, cx| {
+            s.open_workspace(coris_workspace::Workspace::single(proj), w, cx)
+        });
+        assert!(!present(cx, o.window, "right-tab-References"));
+        assert_ne!(right(cx, &o), RightTab::References);
     }
 
     #[gpui_kit::test]

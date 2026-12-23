@@ -144,6 +144,8 @@ struct Found {
     text: TextDecorationCollection,
     line: LineDecorationCollection,
     current: usize,
+    /// The place is one of the References tab's, not a search result.
+    reference: bool,
 }
 
 /// Matches of a search, marked in the text.
@@ -1065,12 +1067,17 @@ impl Editors {
             Some(found) => {
                 found.text.set(decorations, cx);
                 found.line.set_provider(Rc::new(CurrentRow(row)), cx);
-                Found { current, ..found }
+                Found {
+                    current,
+                    reference: false,
+                    ..found
+                }
             }
             None => state.update(cx, |state, cx| Found {
                 text: state.create_decorations_collection(decorations, cx),
                 line: state.create_line_decorations_collection(Rc::new(CurrentRow(row)), cx),
                 current,
+                reference: false,
             }),
         };
         if let Some(doc) = self.doc_mut(id) {
@@ -1125,10 +1132,24 @@ impl Editors {
         cx.notify();
     }
 
-    /// Removes the search highlights from every file.
-    pub fn clear_matches(&mut self, cx: &mut Context<Self>) {
+    /// The place `show_match` just showed is one of the References tab's.
+    pub fn mark_references(&mut self, id: DocId) {
+        if let Some(found) = self.doc_mut(id).and_then(|d| d.found.as_mut()) {
+            found.reference = true;
+        }
+    }
+
+    pub fn shows_reference(&self, id: DocId) -> bool {
+        self.doc(id)
+            .and_then(|d| d.found.as_ref())
+            .is_some_and(|f| f.reference)
+    }
+
+    /// Removes the highlights of the search, or of the `references`, from
+    /// every file.
+    pub fn clear_matches(&mut self, references: bool, cx: &mut Context<Self>) {
         for doc in &mut self.docs {
-            if let Some(found) = doc.found.take() {
+            if let Some(found) = doc.found.take_if(|f| f.reference == references) {
                 found.text.clear(cx);
                 found.line.clear(cx);
             }
@@ -1775,8 +1796,9 @@ pub struct FileView {
     pub state: Entity<EditorState>,
     pub find: Option<Entity<FindBar>>,
     pub notice: Option<Notice>,
-    /// "Match K of N", while the file has search highlights.
-    pub counter: Option<(usize, usize)>,
+    /// "Match K of N", while the file has search highlights, or
+    /// "Reference K of N".
+    pub counter: Option<(&'static str, usize, usize)>,
     /// "Agent change K of N", while agents have pending hunks in the file.
     pub agent: Option<(usize, usize)>,
     /// For a Markdown or SVG file: whether it is shown rendered.
@@ -1896,12 +1918,12 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                     .test_support(),
             )
         })
-        .when_some(view.counter, |this, (current, total)| {
+        .when_some(view.counter, |this, (word, current, total)| {
             this.child(
                 div()
                     .id("match-counter")
-                    .aria_label(format!("Match {current} of {total}"))
-                    .child(format!("Match {current} of {total}"))
+                    .aria_label(format!("{word} {current} of {total}"))
+                    .child(format!("{word} {current} of {total}"))
                     .test_support(),
             )
         })

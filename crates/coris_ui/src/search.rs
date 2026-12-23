@@ -136,9 +136,6 @@ pub struct SearchPanel {
     skipped_ignored: bool,
     searched: bool,
     error: Option<String>,
-    /// "References to <name>" while the list is a language server's
-    /// answer rather than a search (`019` US5).
-    title: Option<String>,
     matcher: Option<Matcher>,
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -198,7 +195,6 @@ impl SearchPanel {
             total: 0,
             truncated: false,
             skipped_ignored: false,
-            title: None,
             searched: false,
             error: None,
             matcher: None,
@@ -281,7 +277,6 @@ impl SearchPanel {
         self.truncated = false;
         self.selected = None;
         self.error = None;
-        self.title = None;
         self.matcher = None;
         self.searched = false;
         cx.emit(SearchEvent::Cleared);
@@ -537,6 +532,11 @@ impl SearchPanel {
         }
     }
 
+    /// Whether the list has no result.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
     fn file_count(&self) -> usize {
         self.results.iter().map(|f| f.files.len()).sum()
     }
@@ -621,57 +621,6 @@ impl SearchPanel {
         self.input
             .update(cx, |input, cx| input.set_value(query, window, cx));
         self.run(cx);
-    }
-
-    /// A language server's list (`019` US5): `title` over the places,
-    /// grouped by folder and file, `matcher` highlighting the name in each
-    /// line. `places` are (folder name, folder root, file under it, line).
-    pub fn show_references(
-        &mut self,
-        title: String,
-        matcher: Matcher,
-        places: Vec<(String, PathBuf, PathBuf, LineMatch)>,
-        cx: &mut Context<Self>,
-    ) {
-        self.stop();
-        self.debounce = None;
-        self.generation += 1;
-        self.results.clear();
-        self.folded.clear();
-        self.selected = None;
-        self.error = None;
-        self.truncated = false;
-        self.skipped_ignored = false;
-        self.total = places.len();
-        for (name, root, rel, line) in places {
-            let fi = match self.results.iter().position(|f| f.root == root) {
-                Some(fi) => fi,
-                None => {
-                    self.results.push(FolderRows {
-                        name,
-                        root,
-                        files: Vec::new(),
-                        collapsed: false,
-                    });
-                    self.results.len() - 1
-                }
-            };
-            let files = &mut self.results[fi].files;
-            match files.iter_mut().find(|f| f.rel == rel) {
-                Some(file) => file.matches.push(line),
-                None => files.push(FileRow {
-                    rel,
-                    matches: vec![line],
-                    collapsed: false,
-                }),
-            }
-        }
-        self.title = Some(title);
-        self.matcher = Some(matcher);
-        self.searched = true;
-        cx.emit(SearchEvent::Cleared);
-        self.rebuild();
-        cx.notify();
     }
 
     /// Empties the field, which clears the results.
@@ -784,9 +733,6 @@ impl SearchPanel {
         };
         let in_files = if files == 1 { "file" } else { "files" };
         let mut text = format!("{count} {results} in {files} {in_files}");
-        if let Some(title) = &self.title {
-            text = format!("{title} \u{b7} {text}");
-        }
         if self.skipped_ignored {
             text.push_str(" \u{b7} ignored files skipped");
         }
@@ -801,7 +747,7 @@ fn tree_of(folder: &FolderRows) -> Vec<TreeNode> {
 }
 
 /// 10000 → "10,000".
-fn group(n: usize) -> String {
+pub(crate) fn group(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -817,7 +763,7 @@ fn id(text: String) -> ElementId {
     ElementId::Name(text.into())
 }
 
-fn key(path: &Path) -> String {
+pub(crate) fn key(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
@@ -906,7 +852,7 @@ fn inert_field(name: &'static str, height: f32, placeholder: &'static str) -> St
 }
 
 /// A link in the summary line that does nothing yet.
-fn inert_link(name: &'static str, label: &'static str, token: u32) -> Stateful<Div> {
+pub(crate) fn inert_link(name: &'static str, label: &'static str, token: u32) -> Stateful<Div> {
     div()
         .id(name)
         .text_color(color(token))
@@ -933,7 +879,7 @@ pub(crate) fn highlighted(text: &str, ranges: &[Range<usize>]) -> StyledText {
 }
 
 /// A match line without its indent and line end, the hits moved to match.
-fn trimmed(text: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
+pub(crate) fn trimmed(text: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
     let end = text.trim_end().len();
     let start = text[..end].len() - text[..end].trim_start().len();
     let ranges = ranges

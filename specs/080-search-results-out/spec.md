@@ -12,7 +12,7 @@
 
 **Screens**: `screens/SearchResults.dc.html` (this feature), `screens/Search.dc.html` (the summary line with "Open in editor" and "Send to agent", the title row)
 
-**Depends on**: `010-search` and `055-find-in-folder` (the search and its list), `019-lsp` (references in the same list, "Send to agent" on a problem). `072-replace-in-files` and `078-peek-call-hierarchy` add to the same list; neither has to be built first.
+**Depends on**: `010-search` and `055-find-in-folder` (the search and its list), `019-lsp` (the References tab, whose list has the same two links, "Send to agent" on a problem). `072-replace-in-files` adds to the search's list and `078-peek-call-hierarchy` to the References tab's; neither has to be built first.
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -56,7 +56,7 @@ The developer finds every use of an old function, presses "Send to agent", types
 3. **Given** no session in the Chat tab, **When** the user presses it, **Then** New session opens with the text as its task.
 4. **Given** more than 16 KB, **When** it is sent, **Then** the text stops at a whole line and ends with "… and 240 more in 31 files".
 5. **Given** a session that works in its own worktree, **When** results are sent to it, **Then** the first line adds that they come from the folder's own files and its branch, since the lines may differ in the worktree.
-6. **Given** references or callers in the list, **When** they are sent, **Then** the first line reads "References to refund" or "Callers of refund", and the rest is the same.
+6. **Given** references or callers in the References tab, **When** they are sent, **Then** the first line reads "References to refund" or "Callers of refund", and the rest is the same.
 
 ---
 

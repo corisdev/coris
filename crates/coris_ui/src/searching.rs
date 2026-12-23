@@ -128,7 +128,7 @@ impl Shell {
     }
 
     pub(crate) fn next_match(&mut self, _: &NextMatch, _: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |search, cx| search.step(true, cx));
+        self.step_match(true, cx);
     }
 
     pub(crate) fn previous_match(
@@ -137,7 +137,16 @@ impl Shell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.search.update(cx, |search, cx| search.step(false, cx));
+        self.step_match(false, cx);
+    }
+
+    /// F4 and Shift F4 go through the list used last: results or references.
+    fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.steps_references(cx) {
+            self.references.update(cx, |r, cx| r.step(forward, cx));
+        } else {
+            self.search.update(cx, |s, cx| s.step(forward, cx));
+        }
     }
 
     /// The active file's cursor for the status bar.

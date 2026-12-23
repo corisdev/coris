@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|find=<file>:<text>|theme-picker|appearance][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|find=<file>:<text>|references[=word]|theme-picker|appearance][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -40,6 +40,9 @@
 //! ```sh
 //! cargo build -p coris_lsp --features test-support --bin coris-fake-lsp
 //! ```
+//!
+//! `references=<word>` lists where the word stands in the folder in the
+//! References tab and opens the first; without a word, the tab after Clear.
 //!
 //! `lsp-offer=<file>` opens `<file>` in a folder that is on, with a fake
 //! installer, and shows the offer to install its language server;
@@ -118,6 +121,69 @@ fn fake_installed(data: &Path) {
         };
         finish(&staging, &record).expect("a fake install");
     }
+}
+
+/// Lists where the word `name` stands in the folder as its references, and
+/// opens the first; without a name, the tab after Clear.
+fn references(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    folder: &Path,
+    name: &str,
+) {
+    use coris_project::references::{Asked, AskedKind};
+    use coris_project::search::{Query, SearchOptions, search_folder};
+    let root = folder.canonicalize().expect("the folder exists");
+    let clear = name.is_empty();
+    let name = if clear { "refund" } else { name };
+    let query = Query {
+        text: name.into(),
+        match_case: true,
+        whole_word: true,
+        regex: false,
+    };
+    let found = std::sync::Mutex::new(Vec::new());
+    search_folder(
+        &root,
+        &query.matcher().expect("a word"),
+        &SearchOptions::default(),
+        &Default::default(),
+        &Default::default(),
+        &|file| {
+            for m in file.matches {
+                found.lock().unwrap().push(coris_lsp::Location {
+                    path: root.join(&file.path),
+                    range: 0..name.len(),
+                    line: m.line + 1,
+                    column: m.column + 1,
+                    text: m.text,
+                    read_only: false,
+                });
+            }
+        },
+    );
+    let mut found = found.into_inner().unwrap();
+    found.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    let first = found.first().expect("the word is in the folder");
+    let asked = Asked {
+        kind: AskedKind::References,
+        name: name.into(),
+        path: first.path.clone(),
+        line: first.line - 1,
+        column: first.column - 1,
+    };
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.lsp_show_locations(asked, found, false, window, cx);
+            shell.references.update(cx, |r, cx| match clear {
+                true => r.clear(cx),
+                false => r.step(true, cx),
+            });
+        })
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
 }
 
 /// Opens `folder` in a 1440×900 off-screen window, shows `view` in the right
@@ -673,6 +739,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             .expect("the window is open");
             cx.run_until_parked();
         }
+    }
+    if view == "references" {
+        references(&mut cx, window.into(), &shell, folder, query);
     }
     if matches!(view, "lsp-offer" | "lsp-installed") {
         let data = user_dir.join("lsp-data");

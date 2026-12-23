@@ -66,6 +66,7 @@ mod problems;
 mod pull_request;
 mod question_card;
 mod rebase_view;
+mod references;
 mod review_diff;
 mod right_sidebar;
 mod sample;
@@ -173,6 +174,7 @@ pub enum RightTab {
     Files,
     Changes,
     Search,
+    References,
     Tasks,
     Timeline,
 }
@@ -568,6 +570,10 @@ pub struct Shell {
     git: Entity<GitPanel>,
     files: Entity<FilesPanel>,
     search: Entity<SearchPanel>,
+    references: Entity<references::ReferencesPanel>,
+    /// F4 goes through the references, not the search results: the list
+    /// used last.
+    step_references: bool,
     workspace: Workspace,
     settings: SettingsStore,
     state: Rc<StateStore>,
@@ -700,12 +706,22 @@ impl Shell {
             &search,
             window,
             |this, _, event: &SearchEvent, window, cx| match event {
-                SearchEvent::Open(found) => this.open_match(found.clone(), window, cx),
-                SearchEvent::Cleared => this
-                    .editors
-                    .update(cx, |editors, cx| editors.clear_matches(cx)),
+                SearchEvent::Open(found) => {
+                    this.step_references = false;
+                    this.open_match(found.clone(), window, cx)
+                }
+                SearchEvent::Cleared => {
+                    this.step_references = false;
+                    this.editors
+                        .update(cx, |editors, cx| editors.clear_matches(false, cx))
+                }
             },
         )
+        .detach();
+        let references = cx.new(references::ReferencesPanel::new);
+        cx.subscribe_in(&references, window, |this, _, event, window, cx| {
+            this.on_references(event, window, cx)
+        })
         .detach();
         let diffs = cx.new(|_| Diffs::new());
         cx.observe(&diffs, |this, _, cx| {
@@ -838,6 +854,8 @@ impl Shell {
             git: cx.new(|cx| GitPanel::new(Vec::new(), window, cx)),
             files,
             search,
+            references,
+            step_references: false,
             workspace: boot.workspace,
             settings: boot.settings,
             state: boot.state,
@@ -1630,7 +1648,12 @@ impl Shell {
             state: doc.state.clone(),
             find: doc.find.clone(),
             notice: doc.notice,
-            counter: editors.match_counter(id, cx),
+            counter: if editors.shows_reference(id) {
+                self.references.read(cx).counter(&doc.path)
+            } else {
+                let count = editors.match_counter(id, cx);
+                count.map(|(current, total)| ("Match", current, total))
+            },
             blame: self.blame_view(id),
             blame_reason: self.blame_unavailable(id),
             font_size: editors.font_size(),

@@ -8,9 +8,9 @@
 
 **Input**: User description: "Lãy lập spec cho tính năng tích hợp LSP để view file - hãy học Zed" (write the spec for integrating language servers into the file view, learning from Zed). Milestone M2 of `docs/ARCHITECTURE.md`, part 3 of 3, after the editor (`018-editor`) and workspace search (`010-search`).
 
-**Design reference**: `corisdev/coris-design` @ `7c0beff`, and @ `f1d61ac` for the language servers panel, which replaced the menu of `2a56330` (`083`) (synced 2026-12-17 from `dae88b2`: the commits in between rename Boron to Coris and add agent, subagent and MCP boards; none changes the language server parts of the screens listed below. Earlier, `2a56330` replaced the status bar's "rust-analyzer on for api" text with a language server item and its menu, User Story 1 scenarios 4, 5, 7 and 10–14)
+**Design reference**: `corisdev/coris-design` @ `7c0beff`; the References tab @ `fca210c`; and @ `f1d61ac` for the language servers panel, which replaced the menu of `2a56330` (`083`) (synced 2026-12-17 from `dae88b2`: the commits in between rename Boron to Coris and add agent, subagent and MCP boards; none changes the language server parts of the screens listed below. Earlier, `2a56330` replaced the status bar's "rust-analyzer on for api" text with a language server item and its menu, User Story 1 scenarios 4, 5, 7 and 10–14)
 
-**Screens**: `screens/Main.dc.html` (error line and inline message in the code, PROBLEMS panel, status bar counts, the language server item and its panel, path bar symbol), `screens/Notifications.dc.html` and `screens/Search.dc.html` (the same item, static), `screens/Dialogs.dc.html` (the warning before turning on language servers for a folder that is not trusted), `screens/CommandPalette.dc.html` (the "Language servers: turn off for api" command), `screens/Settings.dc.html` (the Language servers page: folder rows with switches, the server card, the saved-as preview; User Story 9)
+**Screens**: `screens/References.dc.html` (the References tab, User Story 5), `screens/Main.dc.html` (error line and inline message in the code, PROBLEMS panel, status bar counts, the language server item and its panel, path bar symbol), `screens/Notifications.dc.html` and `screens/Search.dc.html` (the same item, static), `screens/Dialogs.dc.html` (the warning before turning on language servers for a folder that is not trusted), `screens/CommandPalette.dc.html` (the "Language servers: turn off for api" command), `screens/Settings.dc.html` (the Language servers page: folder rows with switches, the server card, the saved-as preview; User Story 9)
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -56,6 +56,13 @@ Not part of this feature:
 | Fetching servers for user-declared languages, or for TypeScript, Terraform and the other servers the Settings screen lists | Later; this spec ships rust-analyzer and taplo, and any other server can be declared with its own program |
 
 ## Clarifications
+
+### Session 2026-12-23
+
+- Q: Where are references listed? → A: In a References tab of their own in the right sidebar, as in VS Code and design `fca210c`; before, they took the place of the list in Search.
+- Q: Does the new list take the focus? → A: Yes, so that the arrows, Enter and Delete work at once, unless the user typed, moved the cursor or went elsewhere while the server answered.
+- Q: Which list do F4 and Shift F4 go through? → A: The one used last, Search or References; the other when that one is empty.
+- Q: Do "Open in editor" and "Send to agent" work? → A: Not yet. They are faded as in Search (`010` FR-013), until `080`.
 
 ### Session 2026-12-12
 
@@ -183,11 +190,16 @@ The developer Cmd/Ctrl-clicks `RefundRequest` and lands on its definition in `mo
 
 1. **Given** the cursor on a symbol, **When** the user presses F12, **Then** the definition's file opens (or its tab is selected) with the cursor on the definition, scrolled into view.
 2. **Given** the mouse over a symbol, **When** the user holds Cmd (macOS) or Ctrl (Linux), **Then** the symbol is underlined in `accent` as a link and the pointer changes; a click goes to its definition.
-3. **Given** a symbol with several definitions, **When** the user goes to its definition, **Then** the targets are listed in the Search tab as for references (scenario 4), titled "Definitions of <name>", and clicking one goes there (as Zed and Athas list them in a view, not a popup).
-4. **Given** the cursor on a symbol, **When** the user presses Shift F12, **Then** a references list opens in the Search tab of the right sidebar in the result style of `010-search` (one group per file, one row per reference with the line's text and the name highlighted), titled "References to <name>"; clicking a row opens the file at that reference.
+3. **Given** a symbol with several definitions, **When** the user goes to its definition, **Then** the targets are listed in the References tab as for references (scenario 4), and clicking one goes there (as Zed and Athas list them in a view, not a popup).
+4. **Given** the cursor on a symbol, **When** the user presses Shift F12, **Then** the References tab of the right sidebar shows "4 results in 3 files for <name>" and the places by file: a file row has its name, "folder • path" and count, a row under it the line's text with the name highlighted. A click opens the file there as a search result opens (`010` US2-8 to US2-10), and the focus stays in the list; a double click keeps the tab open and goes to the editor.
 5. **Given** a jump made by scenarios 1 to 4, a problem row, or a symbol (User Story 10), **When** it lands, **Then** the place left and the place reached are recorded in the window's history of places (`008-command-palette`), so Go Back and Go Forward, with their existing key bindings, return there, reopening a file whose tab was closed.
 6. **Given** a definition outside the workspace folders (a dependency or the standard library), **When** the user goes to it, **Then** it opens in a read-only tab marked "read only" in the path bar; typing in it does nothing, and its folder's settings are not read.
 7. **Given** no definition or no references, **When** the user asks, **Then** a short message says "No definition found for <name>" or "No references found for <name>" and nothing moves.
+8. **Given** a window without a list yet, **When** the first list comes, **Then** the tab's icon appears after Search in the icon bar and stays until the window closes or shows another workspace; the list is not saved. Each new list replaces the one before, and Search keeps its own.
+9. **Given** a place opened from the list, **When** its file shows, **Then** the path bar reads "Reference 1 of 4" ("Definition 1 of 2" for definitions), counted over the whole list; F4 and Shift F4 go to the next and previous one, wrapping at the ends.
+10. **Given** the list, **When** the user presses the dismiss button of a row (shown under the pointer, and on the selected place) or Delete, **Then** the place, or the file with its places, leaves the list and the next row is selected. ↑ and ↓ move, ← and → fold and unfold a file, Enter opens a place and goes to the editor, and Collapse All folds every file.
+11. **Given** the user presses Clear, or dismisses every row, **When** the tab shows, **Then** it reads "No results. Run an earlier search again:" over the earlier searches of this window, the last one first; Refresh, Clear and Collapse All are dimmed.
+12. **Given** Refresh or an earlier search, **When** pressed, **Then** the server is asked again where the word stands now, nearest to where it stood; a file that was closed opens first in the preview tab. With no answer, scenario 7's message shows and the list stays.
 
 ---
 
@@ -314,7 +326,7 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 - **FR-010**: The status bar MUST show error and warning counts for the folder of the active file while its servers are on (`067`); pressing them MUST toggle the PROBLEMS panel.
 - **FR-011**: The PROBLEMS panel MUST list the folder's diagnostics, including those for files that are not open, sorted by severity then file and position, and MUST open a file at a problem on click or Enter.
 - **FR-012**: Resting the mouse 150 ms on a symbol, or the "Show hover" shortcut, MUST show the server's hover answer with highlighted code and the diagnostics at that position; nothing MUST show when there is no answer.
-- **FR-013**: F12 and Cmd/Ctrl click MUST go to a definition (listed in the Search tab when there are several), Shift F12 MUST list references in the Search tab, and every such jump MUST be recorded in the window's existing history of places so Go Back and Go Forward return through it.
+- **FR-013**: F12 and Cmd/Ctrl click MUST go to a definition (listed in the References tab when there are several), Shift F12 MUST list references in the References tab (scenarios 4 and 8 to 12), and every such jump MUST be recorded in the window's existing history of places so Go Back and Go Forward return through it.
 - **FR-014**: Files outside the workspace folders reached by navigation MUST open read only and MUST NOT have their settings read or any server started for them beyond the one that answered.
 - **FR-015**: With servers on, the path bar MUST end with the chain of symbols that enclose the cursor; each part MUST move the cursor to that symbol when clicked.
 - **FR-016**: Answers that arrive after their text has changed MUST be dropped; requests the user waits for MUST time out after 10 seconds with a message; the editor MUST stay responsive while a server is slow or busy.
@@ -388,4 +400,4 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 | Settings: one server card, for `api` | One card per folder that is on | The design shows one folder on; the rule generalises it. |
 | Settings: TypeScript and Terraform servers for `web` and `infra` | Built-in rust-analyzer and taplo, others declared by the user | Clarifications 2026-12-12. |
 | Error line: tint and a red bar at the left edge; end-of-line message in the severity colour | Tint and a severity mark in the gutter; the end-of-line message in the editor's hint colour | The editor component draws line backgrounds and gutter icons but no edge bar, and styles every inlay hint alike (research R2). |
-| Hover popover, definitions and references titles, failure state, download progress, completion menu | Not in the design | Reuse earlier popover, menu, Search tab and banner styles (FR-020). |
+| Hover popover, failure state, download progress, completion menu | Not in the design | Reuse earlier popover, menu, Search tab and banner styles (FR-020). |

@@ -363,9 +363,9 @@ stopped for the run.
   applied, and the completion menu lets Enter through, which the file view
   swallows.
 - **Views.** The status bar item and its panel at the top of the window, the PROBLEMS panel, the path
-  bar's symbols, the Search tab for references, the palette's `@` and
-  Settings › Language servers render the registry's state and forward
-  actions.
+  bar's symbols, the References tab (its list is
+  `coris_project::references`), the palette's `@` and Settings › Language
+  servers render the registry's state and forward actions.
 
 ### Source control
 
