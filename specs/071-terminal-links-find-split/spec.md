@@ -52,11 +52,11 @@ A build, a test or an agent's CLI prints `src/orders.rs:42:5`. The developer ope
 2. **Given** that link, **When** the user clicks with the key held, **Then** the file opens in a tab with the cursor at the line and column, in the middle of the view, and the editor has the focus.
 3. **Given** the forms `path`, `path:42`, `path:42:5`, `path(42,5)`, `path#L42` and `"path", line 42`, **When** one is printed, **Then** it is one link to that place. Quotes, brackets and a full stop or comma around it are not part of it.
 4. **Given** a relative path, **When** it is looked up, **Then** Coris tries the folder the shell is in now, when the system tells it, then the folder the terminal started in, then each workspace folder. The first that has the file wins. A leading `a/` or `b/`, as git prints in a diff, is dropped when nothing has that name. `~/` is the home folder.
-5. **Given** a name for which no file exists, **When** the key is held over it, **Then** it is not a link.
+5. **Given** a name for which no file exists, **When** the key is held over it, **Then** it is not a link. Nor is a single word that only names a folder: "test" in "test result: ok" is not one, `test/` is.
 6. **Given** a folder inside the workspace, **When** its link is clicked, **Then** the Explorer shows it selected. A folder outside the workspace is not a link.
 7. **Given** an `http://` or `https://` address, **When** it is clicked with the key held, **Then** it opens in the system's browser.
 8. **Given** a program that marks text as a link itself, **When** the key is held over it, **Then** the tooltip shows the real target, not the text. A web address or an existing file opens as above; any other target is not a link.
-9. **Given** a link broken over two or more rows because the terminal is narrow, **When** the key is held over any part, **Then** all of it is underlined and opens as one.
+9. **Given** a link broken over two or more rows because the terminal is narrow, **When** the key is held over any part, **Then** all of it is underlined and opens as one. Rows that the program itself ended are joined only when it marks them as one link.
 10. **Given** a right-click on a link, **When** the menu of `067` opens, **Then** it starts with Open Link and Copy Link. Copy Link copies the address, or the full path with its position.
 
 ---
@@ -92,7 +92,7 @@ A developer watches a server in one half and runs commands in the other.
 
 **Acceptance Scenarios**:
 
-1. **Given** a terminal, **When** the user runs Split Terminal from its key, the menu, the palette or the right-click menu, **Then** a new shell opens to its right, in the folder the first is in now when the system tells it, else where it started. They share the width equally and the new one has the focus.
+1. **Given** a terminal, **When** the user runs Split Terminal from its key, the menu, the palette or the right-click menu, **Then** a new shell opens to its right, in the folder the first is in now when the system tells it, else where it started. The two share the first one's width equally, other terminals of the split keep theirs, and the new one has the focus.
 2. **Given** a split, **When** it shows, **Then** a line divides the terminals, and only the one with the focus has a solid cursor. Clicking a terminal, or the Focus Previous and Next Terminal keys, moves the focus.
 3. **Given** the dividing line, **When** the user drags it, **Then** the widths follow and each program is told its new size (`020` FR-006). A double click makes them equal.
 4. **Given** the bar, **When** a split exists, **Then** its chips are joined in one group in their order from left to right. Clicking a chip shows the group and focuses that terminal; its close mark closes only that one.
@@ -119,7 +119,7 @@ A developer uses the menu or the palette for what a terminal can do.
 4. **Given** a file with a selection, **When** the user runs Run Selected Text, **Then** the Terminal tab shows, the text is typed into the active terminal and run, and the terminal has the focus. With no selection the line of the cursor is run.
 5. **Given** that the active terminal is not at its shell's prompt, or there is none, **When** Run Selected Text or Run Active File runs, **Then** a new terminal is opened for it.
 6. **Given** a file that the system may execute, such as a script, **When** the user runs Run Active File, **Then** it is saved if it has changes and run by its full path in the terminal. For any other file the item is disabled.
-7. **Given** a file in a folder that is not trusted, **When** the user runs Run Active File, **Then** Coris asks for trust as a task does (`033` FR-007), and nothing runs if the user refuses.
+7. **Given** a file in a folder that is not trusted, **When** the user runs Run Active File, **Then** Coris asks for trust as a task does (`033` FR-007), and nothing runs if the user refuses. A file in no workspace folder is asked about each time and no trust is saved, unless a folder above it is trusted.
 
 ### Edge Cases
 
@@ -166,7 +166,7 @@ A developer uses the menu or the palette for what a terminal can do.
 
 - **FR-011**: The items of Scope MUST run the same action from the menu, the palette and the key, be enabled exactly when they can act, and be disabled, never hidden, otherwise (`035` FR-007).
 - **FR-012**: The commands with a key MUST be listed in Settings › Keymap (`017`). Outside the keys of the Shortcuts table, every key a program gets today MUST still reach it (`020` FR-005).
-- **FR-013**: Run Selected Text and Run Active File MUST NOT send anything to a program other than the shell at its prompt. Control characters in the text MUST be removed as in a paste.
+- **FR-013**: Run Selected Text and Run Active File MUST NOT send anything to a program other than the shell at its prompt. Every control character in the text but Tab and line breaks MUST be removed.
 
 **All**
 
@@ -207,7 +207,7 @@ These act only while a terminal has the focus. The other commands have no defaul
 ### Measurable Outcomes
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
-- **SC-002**: In a test set of real output from cargo, rustc, tsc, eslint, pytest, go, gcc, grep -n and git diff, every file position that exists on disk opens at the right line, and nothing else in the set is a link.
+- **SC-002**: In a test set of real output from cargo, rustc, tsc, eslint, pytest, go, gcc, grep -n and git diff, every position printed with a file that exists on disk opens at the right line, and nothing but names of existing files and web addresses is a link. (The `42:5` rows under a file's name in eslint's default format name no file.)
 - **SC-003**: A link is underlined within 100 ms of pointing at it with the key held.
 - **SC-004**: With 10,000 full lines, matches show within 200 ms of the last key typed; while a program writes 100 MB, `020` SC-004 still holds with the find bar open.
 - **SC-005**: From a failing test's output to its line in the editor takes one click.
@@ -215,7 +215,7 @@ These act only while a terminal has the focus. The other commands have no defaul
 
 ## Assumptions
 
-- The terminal library already offers search by pattern over the scrollback and keeps the links programs mark (checked in the source of `alacritty_terminal` 0.26.0, the version pinned). Recognising paths and plain addresses is new work.
+- The terminal library keeps the links programs mark (checked in the source of `alacritty_terminal` 0.26.0, the version pinned). Its own search is not used: it has no whole words beyond ASCII and its own rule for case (plan, R6). Recognising paths and plain addresses is new work.
 - Whether the system can tell the folder a shell is in differs between Linux and macOS, and `unsafe` code is forbidden. If the plan finds no safe way on one of them, the start folder is used there, as scenario 1.4 allows.
 - Ctrl Shift F in a focused terminal goes to the program today, so taking it for Find removes no Coris shortcut.
 - Alt ← and Alt → are taken from the program only while a split shows, as VS Code does.
