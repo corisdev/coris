@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-22
 
-**Status**: Draft
+**Status**: Implemented, User Stories 1 to 5; walked by hand on macOS. A run on Linux is still to do (quickstart)
 
 **Input**: User description: "Language server editing: code actions and quick fixes, rename symbol, format document and selection; also completion placeholders, automatic imports and signature help, which `019-lsp` left to a later spec"
 
@@ -52,7 +52,7 @@ An agent's code uses a type it did not import. The developer puts the cursor on 
 
 **Acceptance Scenarios**:
 
-1. **Given** servers on and the cursor on a line with a problem that has a fix, **When** the cursor rests there, **Then** a light bulb shows in the gutter of that line.
+1. **Given** servers on and the cursor on a line with a problem that has a fix, **When** the cursor rests there, **Then** a light bulb shows beside that line, covering neither code nor the arrow of a line that folds.
 2. **Given** the cursor or a selection, **When** the user presses the light bulb or the Quick Fix key, **Then** a menu lists what the server offers there, in groups: quick fixes, with the preferred one first, then refactorings, then the rest.
 3. **Given** the menu, **When** the user picks an entry with the arrow keys and Enter or a click, **Then** its change is made and the menu closes; Escape closes it without a change.
 4. **Given** nothing on offer, **When** the user presses the key, **Then** a small note at the cursor says "No quick fixes here".
@@ -72,7 +72,7 @@ The developer renames a function, and every use in the project follows.
 **Acceptance Scenarios**:
 
 1. **Given** the cursor on a symbol, **When** the user presses the Rename key or picks Rename Symbol from the editor's context menu or the palette, **Then** a field opens over the symbol with its name selected.
-2. **Given** the field, **When** the user types a name and presses Enter, **Then** every use is changed and a message says "Renamed to `new_name` in 4 files", with Undo; Escape closes the field without a change.
+2. **Given** the field, **When** the user types a name and presses Enter, **Then** every use is changed and a message says "Renamed to `new_name`", with the number of places and files below it and Undo; Escape closes the field without a change.
 3. **Given** a place that cannot be renamed, such as a keyword or a symbol of a library, **When** the user asks for a rename, **Then** no field opens and a note at the cursor says so.
 4. **Given** a name the server refuses, **When** the user presses Enter, **Then** the field stays open with the server's reason.
 5. **Given** the same name or an empty one, **When** the user presses Enter, **Then** the field closes and nothing changes.
@@ -92,7 +92,7 @@ The developer formats a file, a selection, or every file as it is saved.
 1. **Given** a file whose server can format, **When** the user runs Format Document, **Then** the file is formatted in one undoable step, unsaved, with the cursor on the same code and the scroll kept.
 2. **Given** a selection and a server that can format a part, **When** the user runs Format Selection, **Then** only that part is formatted.
 3. **Given** no server for the file, or one that cannot format, **When** the menu opens, **Then** the item is disabled.
-4. **Given** "Format on save" on in Settings, **When** the user saves with the Save key, the menu or Save All, **Then** each file is formatted and then written.
+4. **Given** "Format on save" on in Settings, **When** the user saves with the Save key, the menu or Save All, **Then** each file is formatted and then written. Save As, and Save in the dialogs for closing and quitting, write without formatting.
 5. **Given** "Format on save" on, **When** a file is saved by auto save, **Then** it is written without formatting, so that code does not move while the user types.
 6. **Given** "Format on save" on, **When** the user picks File › Save without Formatting, **Then** the file is written as it is.
 7. **Given** formatting on save fails or takes over 2 seconds, **When** the user saves, **Then** the file is written unformatted and a message says so.
@@ -140,6 +140,10 @@ While typing a call, the developer sees its parameters, with the current one mar
 - **An agent is working in the folder**: the change is the user's edit, not the agent's, in the review and on the agent's lines (`012`, `030`).
 - **Two servers for one file**: their quick fixes are listed together; rename and format use the first that can do them, in the order of Settings › Language servers.
 - **Server starting, stopped or crashed**: the commands are disabled, and a request under way ends with a message.
+- **A problem in a file that is not open**: a server need not answer for such a file, so its row in PROBLEMS shows "Quick Fix…" without asking first; pressing it opens the file at the problem and then asks.
+- **A server that cannot check a place before a rename**: the field opens on any word, and the server's refusal shows in it after Enter.
+- **Saving waits for the formatter** and the user starts something else, presses Cancel, or closes the tab or window: the save is never lost. Cancel and closing write the file as it is, at once.
+- **Two servers, one of them slow**: the Quick Fix menu waits at most half a second after the first answer that has an entry, then shows what it has and names the server that is missing.
 - **A file open read only** (`019` FR-014): no light bulb, and the commands are disabled.
 - **A choice that runs a command in the server**: it is run only after the user picks it; the change it sends back is made under the same rules.
 - **A choice that needs something only another editor has**: a message says it is not supported.
@@ -162,10 +166,10 @@ While typing a call, the developer sees its parameters, with the current one mar
 
 - **FR-008**: The light bulb, the Quick Fix menu and "Quick Fix…" in the hover and in PROBLEMS MUST work as in User Story 1. The request for the light bulb MUST wait until the cursor has rested for 300 ms and MUST NOT delay typing.
 - **FR-009**: Rename Symbol MUST work as in User Story 2.
-- **FR-010**: Format Document and Format Selection MUST use the indentation the editor uses for that file, and MUST be enabled only when the server can do them.
+- **FR-010**: Format Document and Format Selection MUST use the indentation the editor uses for that file, and MUST be enabled only when the server can do them. The editor MUST take that indentation (tabs, or 2, 4 or 8 spaces) from the file's own text, for the Tab key too; a file that shows none gets 2 spaces.
 - **FR-011**: "Format on save" MUST be a setting in Settings › General, off by default, that a project's settings may also set.
 - **FR-012**: Save without Formatting MUST always save, and be enabled when Save is.
-- **FR-013**: Completion MUST add an item's extra edits and support placeholders as in User Story 4; this replaces "insert as plain text" in `019` FR-025.
+- **FR-013**: Completion MUST add an item's extra edits and support placeholders as in User Story 4; this replaces "insert as plain text" in `019` FR-025. If the server does not give the extra edits within 300 ms of accepting, or they overlap the inserted text, the item MUST be inserted without them and a message MUST say so.
 - **FR-014**: Parameter hints MUST work as in User Story 5.
 - **FR-015**: A request that takes over one second MUST show that it is running in the status bar, with Cancel; after 10 seconds it MUST end with a message (`019` FR-016).
 - **FR-016**: The menu, the rename field, the notes and the popover MUST work by keyboard alone and give names to screen readers.
@@ -200,7 +204,14 @@ They act when a file editor has the focus, and are listed in Settings › Keymap
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| "Quick Fix…" on a PROBLEMS row | On `CodeEdits.dc.html`, not in `Main.dc.html` | On the row under the mouse or selected, when the problem has a fix | `Main` shows the panel at rest |
+| "Quick Fix…" on a PROBLEMS row | On `CodeEdits.dc.html`, not in `Main.dc.html` | On the row under the mouse or selected, when the problem has a fix or its file is not open | `Main` shows the panel at rest |
+| Message after Undo | "Undone in 3 files", "models.rs changed since and was left as it is" | The texts of `072`: "Put back 3 files", "Left as they are, changed since: models.rs" | One Undo command serves both features and speaks one way |
+| Signature in the parameter popover | Syntax colours | One colour, the current parameter bright and underlined | The server's text is a label, not code in the file's language |
+| Description in the parameter popover | The parameter's | The function's when the parameter has none | rust-analyzer describes only the function |
+| Completion rows | Nothing on the right of a plain item | Its type, when the server gives one | `019` User Story 8 shows it |
+| Text in the hover, the completion list, the parameter popover and the notes | 12 to 13 px | As large as the code (`editor.font_size`), the boxes in proportion | Asked by the user, as in VS Code: it was too small to read |
+| Light bulb | In the space after the line number | In the indentation of the line, else of the line above or below; after the number only without room there | Asked by the user, as in VS Code: the arrow of a line that folds is in that space |
+| Line below the rename field | Plain text over the code | On the background of a popover | The code under it made it hard to read |
 
 ## Success Criteria *(mandatory)*
 
@@ -210,7 +221,7 @@ They act when a file editor has the focus, and are listed in Settings › Keymap
 - **SC-002**: In a test Rust folder, renaming each of a fixed set of functions, types and methods leaves a folder that builds, and Undo gives back the same bytes.
 - **SC-003**: In tests where one file of a change is outside the workspace, changed since, read-only or fails to write, no file differs afterwards.
 - **SC-004**: A server that asks to change files without a user action changes nothing, in 100% of test runs.
-- **SC-005**: The Quick Fix menu shows within 100 ms of the server's answer, and typing stays as responsive with the light bulb as without it.
+- **SC-005**: The Quick Fix menu shows within 100 ms of the server's answer (with several servers, of the last answer or the end of the half second), and while a server hangs, no key typed takes the interface more than 16 ms with the light bulb on.
 - **SC-006**: Format Document gives the same text as the project's own formatter for a fixed set of Rust files.
 - **SC-007**: A developer fixes a missing import in three key presses from the error: Quick Fix, choose, Enter.
 
@@ -218,6 +229,6 @@ They act when a file editor has the focus, and are listed in Settings › Keymap
 
 - What is offered depends on the server; Coris adds no fixes of its own.
 - Renaming a Rust module usually renames its file, so it is refused until file changes are supported.
-- `019` reports the editor component inserts completions as plain text only; how placeholders are built on it is for the plan.
-- If `072` is not built yet when this is, the shared part (changing several files with one Undo) is built here and `072` uses it.
-- User Stories 1, 2 and 3 ship together; 4 and 5 can follow separately.
+- The editor component inserts completions as plain text only, so Coris draws its own list (plan research R13).
+- `072` is built; its record, message and command for Undo are used here.
+- User Stories 1, 2 and 3 ship together; 4 and 5 could follow separately; all five are built.
