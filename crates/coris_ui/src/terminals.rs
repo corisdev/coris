@@ -1024,16 +1024,21 @@ pub(crate) mod tests {
         what: &str,
         cond: impl Fn(&mut TestAppContext) -> bool,
     ) {
+        assert!(poll(cx, cond), "timed out waiting for {what}");
+    }
+
+    /// Whether `cond` held in time. Only a failure waits this long: a busy
+    /// CI machine needs seconds to start a shell and turn the test's clock.
+    fn poll(cx: &mut TestAppContext, cond: impl Fn(&mut TestAppContext) -> bool) -> bool {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
             if cond(cx) {
-                return;
+                return true;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "timed out waiting for {what}"
-            );
+            if start.elapsed() >= Duration::from_secs(20) {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(10));
             // The pane waits a few milliseconds before it repaints.
             cx.executor().advance_clock(Duration::from_millis(10));
@@ -1045,10 +1050,12 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn wait_text(cx: &mut TestAppContext, pane: &Entity<TerminalPane>, needle: &str) {
-        let pane = pane.clone();
-        wait_until(cx, needle, move |cx| {
-            screen_text(cx, &pane).contains(needle)
-        });
+        let found = poll(cx, |cx| screen_text(cx, pane).contains(needle));
+        assert!(
+            found,
+            "timed out waiting for {needle:?} in {:?}",
+            screen_text(cx, pane)
+        );
     }
 
     /// What the close mark does; the mark itself shows only on hover.

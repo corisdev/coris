@@ -727,7 +727,9 @@ pub(crate) mod tests {
         open(cx, &o, "a.txt");
         select(cx, &o, &[(0..23, false)]);
         run(cx, &o, RunSelectedText);
-        wait_text(cx, &p, "\nsecond");
+        // Not at the start of a line: a shell without bracketed paste (dash)
+        // prints it right after its prompt.
+        wait_text(cx, &p, "second");
         assert_eq!(screen_text(cx, &p).matches("\nhi").count(), 2);
         assert_eq!(tab_count(cx, &o), 1, "the same terminal");
         assert!(terminal_in_front(cx, &o));
