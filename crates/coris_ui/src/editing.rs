@@ -235,6 +235,10 @@ impl Shell {
     ) {
         let svg = MediaKind::of(&path) == Some(MediaKind::Svg);
         self.open_file(path, window, cx);
+        // Opened to stay, unlike a search result (`010` US2).
+        if let Some(id) = self.active_doc() {
+            self.editors.update(cx, |e, cx| e.keep_open(id, cx));
+        }
         let preview = svg || self.editor_settings().markdown_preview;
         if let Some(id) = self.active_doc().filter(|_| preview) {
             self.editors.update(cx, |e, cx| e.set_preview(id, true, cx));
@@ -772,6 +776,7 @@ impl Shell {
                 group,
                 shown: self.group_active(group) == tab,
                 pinned: doc.pinned,
+                preview: doc.preview_tab,
             });
         }
         layout.groups = (self.groups.len() > 1).then(|| self.groups.layout());
@@ -799,6 +804,9 @@ impl Shell {
                 editors.set_preview(id, preview || svg, cx);
                 if tab.pinned {
                     editors.set_pinned(id, true, cx);
+                }
+                if tab.preview {
+                    editors.set_preview_tab(id);
                 }
                 Some(id)
             });

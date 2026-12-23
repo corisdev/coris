@@ -39,6 +39,10 @@ Not part of this feature:
 - Q: How many matches are listed? → A: At most 10,000; the summary then reads "10,000+ results in M files" and the search stops.
 - Q: Files over 5 MiB? → A: Skipped like binary files, the limit the editor uses (`018-editor`).
 
+### Session 2026-12-23
+
+- Q: Does each result opened add a tab? → A: No, as in VS Code: a result (also of Find All References, `019`) opens in the editor group's preview tab, with an italic title, which the next result replaces. A double click on the tab or on the result makes it a normal one. Files opened in other ways still add a normal tab (`018`).
+
 ### Session 2026-12-21
 
 - Q: What do View as Tree and View as List show? → A: As in VS Code. List (the default, VS Code's `search.defaultViewMode`) is the view built so far: folder rows, file rows with their directory in `muted`, match lines. Tree replaces the directory text with directory rows, and a chain of directories that hold only one directory each is one row (`crates/coris_ui/src`), as VS Code's compressed folders. The title button shows the other view: "View as Tree" (`list-tree`) in List, "View as List" (`list-flat`) in Tree. The choice is kept for the session.
@@ -85,6 +89,9 @@ The developer clicks a match and the file opens at that line, with every match i
 5. **Given** an open file, **When** it is the active tab, **Then** the status bar shows the cursor's line and column ("Ln L, Col C", both from 1).
 6. **Given** a file changed after the search, **When** the user opens a match, **Then** the file opens as it is now and the line is clamped to its end; this is not an error.
 7. **Given** an edit in a highlighted file, **When** text moves, **Then** the highlights move with it; a new search replaces them.
+8. **Given** a file with no tab, **When** a result opens it, **Then** its tab is a preview with an italic title, in the place of the focused group's previous preview tab, which closes; a file that has a tab is shown there.
+9. **Given** a preview tab, **When** the user goes to another tab and back, or restarts, **Then** it is still a preview.
+10. **Given** a preview tab, **When** the user double-clicks it or its result, edits or pins it, or opens the file from the Explorer, **Then** it becomes a normal tab and the next result opens a new preview.
 
 ---
 
@@ -164,7 +171,7 @@ The developer presses Cmd/Ctrl F in a file and finds, steps through and replaces
 - **FR-004**: The search MUST honor match case, whole word and regular expression; an invalid expression MUST show its error and run nothing.
 - **FR-005**: The search MUST skip binary files, files over 5 MiB, the `.git` directory and, while "Hide ignored files" is on, files matched by ignore rules; the summary says "ignored files skipped" only then.
 - **FR-006**: The search MUST run off the interface thread, stream results, stop at 10,000 matches and be cancelled by a new query or by closing the workspace.
-- **FR-007**: Choosing a match MUST open the file in the editor at that line and column with every match of the file highlighted and "Match K of N" in the path bar; F4 and Shift F4 MUST move through the results.
+- **FR-007**: Choosing a match MUST open the file in the editor at that line and column in a preview tab (US2-8 to US2-10), with every match of the file highlighted and "Match K of N" in the path bar; F4 and Shift F4 MUST move through the results.
 - **FR-008**: The status bar MUST show the cursor's line and column while a file tab is active.
 - **FR-009**: "Find in workspace" MUST open the Search tab with focus in the field.
 - **FR-010**: Searching MUST NOT run any program from the workspace and MUST NOT write anything (constitution III).

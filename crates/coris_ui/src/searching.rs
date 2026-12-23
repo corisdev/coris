@@ -7,9 +7,10 @@ use gpui_kit::component::input::Replace;
 use gpui_kit::{App, Context, Focusable as _, KeyBinding, Window, actions};
 
 use crate::editing::CONTEXT;
+use crate::editor::DocId;
 use crate::git_panel::unique_names;
 use crate::search::{OpenMatch, SearchFolder};
-use crate::{RightTab, Shell};
+use crate::{CenterTab, RightTab, Shell};
 
 actions!(search, [FindInWorkspace, NextMatch, PreviousMatch]);
 
@@ -61,7 +62,19 @@ impl Shell {
             .update(cx, |search, cx| search.focus(window, cx));
     }
 
-    /// Opens the file of a match with its matches highlighted.
+    /// The preview tabs of group `ix`, which the next preview there replaces.
+    pub(crate) fn preview_tabs(&self, ix: usize, cx: &App) -> Vec<DocId> {
+        self.editors
+            .read(cx)
+            .docs()
+            .iter()
+            .filter(|d| d.preview_tab && self.group_owns(ix, CenterTab::File(d.id)))
+            .map(|d| d.id)
+            .collect()
+    }
+
+    /// Opens the file of a match with its matches highlighted: in the tab it
+    /// is open in, else in the focused group's preview tab, as VS Code does.
     pub(crate) fn open_match(
         &mut self,
         found: OpenMatch,
@@ -69,9 +82,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.nav_sync(cx);
-        let opened = self
-            .editors
-            .update(cx, |editors, cx| editors.open(&found.path, window, cx));
+        let old = self.preview_tabs(self.groups.focused(), cx);
+        let opened = self.editors.update(cx, |editors, cx| {
+            editors.open_preview(&found.path, &old, window, cx)
+        });
         let id = match opened {
             Ok(id) => id,
             Err(e) => {
@@ -79,6 +93,9 @@ impl Shell {
                 return;
             }
         };
+        if found.keep {
+            self.editors.update(cx, |e, cx| e.keep_open(id, cx));
+        }
         self.select_doc(id, window, cx);
         self.editors.update(cx, |editors, cx| {
             editors.show_match(id, &found.matcher, found.line, found.column, window, cx)

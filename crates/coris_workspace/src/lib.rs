@@ -273,6 +273,9 @@ pub struct OpenTab {
     /// Pinned in its tab bar (`018` FR-019).
     #[serde(default)]
     pub pinned: bool,
+    /// A preview tab, which the next search result replaces (`010` US2).
+    #[serde(default)]
+    pub preview: bool,
 }
 
 /// What the window looked like when a workspace was last closed. Fields of
@@ -666,6 +669,7 @@ mod tests {
                 group: 0,
                 shown: false,
                 pinned: true,
+                preview: true,
             }],
             active_tab: Some(0),
             ..Layout::default()
@@ -749,6 +753,7 @@ mod tests {
                 group: 0,
                 shown: false,
                 pinned: false,
+                preview: false,
             }],
             active_tab: Some(0),
             ..Layout::default()

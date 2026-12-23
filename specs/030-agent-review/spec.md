@@ -37,7 +37,7 @@ The design changelog says AgentFlow is not yet applied to the interactive screen
   - The chat's "N files changed" bar **counts only undecided changes**; 027's summary counts everything the turn changed.
   - The chat shows **one bar per session** under the last turn summary with changes, with "Show changes · Review diff"; it replaces 027's inline Review, Keep all and Reject all of each turn summary.
   - Explicitly: neither Keep nor Reject stages or commits.
-- `018-editor` decided that every open adds a tab and there is no preview tab. Following adds one preview tab, used only by following (User Story 1).
+- `018-editor` decided that every open adds a tab and there is no preview tab. Following adds one preview tab (User Story 1); since 2026-12-23 search results use preview tabs too, one per editor group (`010` US2).
 - `021-source-control-review`: line comments also work in its diff view of a changed file, when the file is in a session's worktree (User Story 2).
 - `028-chat-details`: comments sent during a turn go to its queue, which is built.
 - `069-plan-review`: comments on an agent's plan look and work like the line comments here.

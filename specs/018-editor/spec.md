@@ -39,7 +39,7 @@ Not part of this feature:
 - Q: Single or double click opens a file? → A: A single click selects, a double click opens it in a tab (the Files tab already selects on click). Enter on the selected row also opens it. **Changed 2026-12-12 by the user:** a single click on a file row selects it and opens it; Enter on the selected row still opens it.
 - Q: What does "very large" mean? → A: Files over 5 MiB are refused. The limit is a constant, not a setting.
 - Q: Which encodings? → A: UTF-8 only (with or without BOM). Anything else is treated like a binary file and refused, so nothing is silently corrupted on save.
-- Q: Is a tab a preview that the next open replaces? → A: No. Every open adds a tab; opening a file that is already open selects its tab.
+- Q: Is a tab a preview that the next open replaces? → A: No. Every open adds a tab; opening a file that is already open selects its tab. (Since 2026-12-23 search results open in a preview tab, `010` US2.)
 
 ### Session 2026-12-13 (design `e26a2e6`: `EditorDetails.dc.html`)
 

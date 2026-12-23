@@ -438,7 +438,11 @@ fn file_tab(
                             .test_support(),
                     )
                 })
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // A double click keeps a preview tab open (`010` US2).
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.click_count() == 2 {
+                        this.editors.update(cx, |e, cx| e.keep_open(id, cx));
+                    }
                     this.select_doc(id, window, cx)
                 }))
                 .map(|tab_el| {

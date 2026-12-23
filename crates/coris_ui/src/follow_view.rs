@@ -111,9 +111,10 @@ impl Shell {
                 }
             }
             None => {
+                let old = beside.map_or_else(Vec::new, |g| self.preview_tabs(g, cx));
                 let opened = self
                     .editors
-                    .update(cx, |e, cx| e.open_preview(&target.path, window, cx));
+                    .update(cx, |e, cx| e.open_preview(&target.path, &old, window, cx));
                 match opened {
                     Ok(id) => id,
                     Err(_) => return,

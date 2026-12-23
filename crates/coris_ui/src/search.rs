@@ -56,6 +56,8 @@ pub struct OpenMatch {
     pub line: u32,
     pub column: u32,
     pub matcher: Matcher,
+    /// A double click: the tab stays open instead of being a preview.
+    pub keep: bool,
 }
 
 pub enum SearchEvent {
@@ -687,7 +689,7 @@ impl SearchPanel {
         }
     }
 
-    fn open(&mut self, at: At, cx: &mut Context<Self>) {
+    fn open(&mut self, at: At, keep: bool, cx: &mut Context<Self>) {
         let (fi, i, m) = at;
         let Some(matcher) = self.matcher.clone() else {
             return;
@@ -707,6 +709,7 @@ impl SearchPanel {
             line: line.line,
             column: line.column,
             matcher,
+            keep,
         }));
         cx.notify();
     }
@@ -756,7 +759,7 @@ impl SearchPanel {
                 .retain(|(fi, dir)| *fi != at.0 || !rel.starts_with(dir));
             self.rebuild();
         }
-        self.open(at, cx);
+        self.open(at, false, cx);
     }
 
     /// The summary line, or the error of the expression.
@@ -1095,9 +1098,9 @@ impl SearchPanel {
                             NOT_YET,
                         ))
                     })
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.open((fi, i, m), cx)),
-                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.open((fi, i, m), event.click_count() == 2, cx)
+                    }))
                     .test_support()
                     .into_any_element()
             }
@@ -1930,6 +1933,150 @@ mod tests {
             editors.match_counter(id, cx)
         });
         assert_eq!(ranges, Some((2, 2)));
+    }
+
+    /// The file tabs: name, and whether it is a preview.
+    fn tabs(cx: &mut TestAppContext, o: &Opened) -> Vec<(String, bool)> {
+        cx.update(|cx| {
+            let tabs = o.shell.read(cx).file_tabs(cx);
+            tabs.into_iter().map(|t| (t.label, t.preview)).collect()
+        })
+    }
+
+    fn double_click(cx: &mut TestAppContext, o: &Opened, id: &str) {
+        let id = id.to_owned();
+        with(cx, o.window, |w, cx| {
+            let at = w.find(id).bounds().center();
+            for click_count in [1, 2] {
+                w.dispatch_event(
+                    gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                        position: at,
+                        click_count,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                        position: at,
+                        click_count,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+        });
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+    }
+
+    fn active_tab(cx: &mut TestAppContext, o: &Opened) -> String {
+        cx.update(|cx| {
+            let id = o.shell.read(cx).active_doc().unwrap();
+            crate::editor::center_tab_id(CenterTab::File(id))
+        })
+    }
+
+    fn open_from_explorer(cx: &mut TestAppContext, o: &Opened, rel: &str) {
+        let path = o.proj().join(rel);
+        cx.update_window(o.window.into(), |_, w, cx| {
+            o.shell.update(cx, |s, cx| s.open_file_preview(path, w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+    }
+
+    /// US2-8 to US2-10: results share one preview tab until a double click
+    /// on it keeps it open.
+    #[gpui_kit::test]
+    fn a_result_opens_in_a_preview_tab_the_next_one_replaces(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            sample(proj);
+            write(proj, "c.rs", "foo\n");
+            write(proj, "other.rs", "nothing\n");
+        });
+        let row = |s: &str, preview| (s.to_owned(), preview);
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "foo");
+        click(cx, o.window, "search-match-proj-a.rs-0");
+        assert_eq!(tabs(cx, &o), [row("a.rs", true)]);
+        // Another match of the same file, then a normal tab after it.
+        click(cx, o.window, "search-match-proj-a.rs-1");
+        let preview = active_tab(cx, &o);
+        open_from_explorer(cx, &o, "other.rs");
+        assert_eq!(tabs(cx, &o), [row("a.rs", true), row("other.rs", false)]);
+        // Going to another tab and back keeps it a preview.
+        click(cx, o.window, &preview);
+        assert_eq!(tabs(cx, &o), [row("a.rs", true), row("other.rs", false)]);
+        // The next result takes its place in the bar.
+        click(cx, o.window, "search-match-proj-c.rs-0");
+        assert_eq!(tabs(cx, &o), [row("c.rs", true), row("other.rs", false)]);
+        // It comes back as a preview with the workspace.
+        let proj = o.proj();
+        cx.update_window(o.window.into(), |_, w, cx| {
+            o.shell.update(cx, |s, cx| {
+                s.save_layout(cx);
+                s.open_workspace(Workspace::single(proj), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(tabs(cx, &o), [row("c.rs", true), row("other.rs", false)]);
+
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "foo");
+        click(cx, o.window, "search-match-proj-c.rs-0");
+        let preview = active_tab(cx, &o);
+        double_click(cx, &o, &preview);
+        assert_eq!(tabs(cx, &o), [row("c.rs", false), row("other.rs", false)]);
+        click(cx, o.window, "search-match-proj-a.rs-0");
+        assert_eq!(
+            tabs(cx, &o),
+            [
+                row("c.rs", false),
+                row("other.rs", false),
+                row("a.rs", true)
+            ]
+        );
+        // A file with a normal tab is shown there; the preview stays.
+        click(cx, o.window, "search-match-proj-c.rs-0");
+        assert_eq!(tabs(cx, &o).len(), 3);
+        // Opening the file from the Explorer keeps it too.
+        open_from_explorer(cx, &o, "a.rs");
+        assert_eq!(tabs(cx, &o)[2], row("a.rs", false));
+        // So does a double click on a result.
+        double_click(cx, &o, "search-match-proj-src/b.rs-0");
+        assert_eq!(tabs(cx, &o)[3], row("b.rs", false));
+        assert_eq!(tabs(cx, &o).len(), 4);
+    }
+
+    /// US2-8: each editor group has its own preview tab.
+    #[gpui_kit::test]
+    fn a_result_leaves_the_preview_tab_of_another_group(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            sample(proj);
+            write(proj, "c.rs", "foo\n");
+        });
+        let p = panel(cx, o.window, &o.shell);
+        search_for(cx, o.window, &p, "foo");
+        click(cx, o.window, "search-match-proj-a.rs-0");
+        cx.update_window(o.window.into(), |_, _, cx| {
+            o.shell.update(cx, |s, cx| {
+                let id = s.active_doc().unwrap();
+                let side = coris_workspace::groups::Side::Right;
+                s.groups.split(CenterTab::File(id), 0, side);
+                s.groups_follow(cx);
+                s.select_center(CenterTab::Chat, cx);
+            })
+        })
+        .unwrap();
+        click(cx, o.window, "search-match-proj-c.rs-0");
+        let both = [("a.rs".to_owned(), true), ("c.rs".to_owned(), true)];
+        assert_eq!(tabs(cx, &o), both);
+        click(cx, o.window, "search-match-proj-src/b.rs-0");
+        let both = [("a.rs".to_owned(), true), ("b.rs".to_owned(), true)];
+        assert_eq!(tabs(cx, &o), both);
     }
 
     /// How far the middle of the cursor's row is from the middle of the

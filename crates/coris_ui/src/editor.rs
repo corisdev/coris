@@ -96,8 +96,9 @@ pub struct OpenDoc {
     /// Kept leftmost, shrunk to its icon and spared by the bulk close
     /// items (`018` FR-019).
     pub pinned: bool,
-    /// The tab following opened (`030` R4): the next followed file takes
-    /// its place; the user's first edit makes it a normal tab.
+    /// A tab that following (`030` R4) or a search result (`010` US2)
+    /// opened: the next one in its group takes its place. The user's first
+    /// edit or a double click on the tab makes it a normal tab.
     pub preview_tab: bool,
     /// Opened from a definition outside every folder: typing does nothing
     /// (`019` US5 s6).
@@ -941,12 +942,13 @@ impl Editors {
         doc.preview = false;
     }
 
-    /// Opens `path` for following (`030` R4): the tab it is open in, else
-    /// a new preview tab in place of the window's previous one, which is
-    /// closed unless the user changed it.
+    /// Opens `path` for a look: the tab it is open in, else a new preview
+    /// tab in the place of `old`, the preview tabs of the group it will
+    /// show in ([`Shell::preview_tabs`]), which are closed.
     pub fn open_preview(
         &mut self,
         path: &Path,
+        old: &[DocId],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<DocId, OpenError> {
@@ -954,19 +956,33 @@ impl Editors {
             return Ok(id);
         }
         let id = self.open(path, window, cx)?;
-        let old: Vec<DocId> = self
-            .docs
-            .iter()
-            .filter(|d| d.preview_tab && !d.modified && d.id != id)
-            .map(|d| d.id)
-            .collect();
+        let place = self.docs.iter().position(|d| old.contains(&d.id));
         for doc in old {
-            self.close(doc, cx);
+            self.close(*doc, cx);
         }
+        // Just opened: the last one.
+        if let Some(mut doc) = self.docs.pop() {
+            doc.preview_tab = true;
+            let at = place.unwrap_or(self.docs.len());
+            self.docs.insert(at, doc);
+        }
+        Ok(id)
+    }
+
+    /// A restored tab was a preview.
+    pub fn set_preview_tab(&mut self, id: DocId) {
         if let Some(doc) = self.doc_mut(id) {
             doc.preview_tab = true;
         }
-        Ok(id)
+    }
+
+    /// Makes a preview tab a normal one, which stays open.
+    pub fn keep_open(&mut self, id: DocId, cx: &mut Context<Self>) {
+        if let Some(doc) = self.doc_mut(id).filter(|d| d.preview_tab) {
+            doc.preview_tab = false;
+            cx.emit(EditorsEvent::Changed);
+            cx.notify();
+        }
     }
 
     /// Marks `row` as the followed agent's place, or clears the mark.
@@ -1138,6 +1154,7 @@ impl Editors {
         };
         let mut doc = self.docs.remove(from);
         doc.pinned = pinned;
+        doc.preview_tab &= !pinned;
         let at = self.docs.iter().take_while(|d| d.pinned).count();
         self.docs.insert(at, doc);
         cx.emit(EditorsEvent::Changed);
@@ -1713,7 +1730,7 @@ pub struct TabInfo {
     pub label: String,
     pub modified: bool,
     pub pinned: bool,
-    /// Following's preview tab: its title is italic (`030` R4).
+    /// A preview tab: its title is italic (`030` R4, `010` US2).
     pub preview: bool,
     /// The file's git status, as the Changes tab shows it (`012` US3).
     pub change: Option<coris_git::ChangeKind>,
