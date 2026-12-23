@@ -72,6 +72,8 @@ pub struct InitServer {
     pub name: String,
     pub status: LiveStatus,
     pub source: Option<String>,
+    /// How many tools it has, where only their number is told.
+    pub tools: usize,
 }
 
 /// What `system/init` says of the MCP servers.
@@ -98,6 +100,7 @@ pub fn parse_init(message: &Value) -> Option<Init> {
                 name: s.get("name")?.as_str()?.to_owned(),
                 status: LiveStatus::parse(s.get("status")?.as_str()?),
                 source: s.get("source").and_then(Value::as_str).map(str::to_owned),
+                tools: 0,
             })
         })
         .collect();
@@ -145,6 +148,55 @@ pub fn parse_status_markdown(text: &str) -> BTreeMap<String, String> {
     errors
 }
 
+/// The servers in the Markdown `/mcp` answers with, for a session that sends
+/// no `system/init` (`073` R2): each with its state and number of tools, not
+/// their names nor where it was set. `None` for a text of another shape.
+pub fn parse_server_list(text: &str) -> Option<Init> {
+    if !text
+        .lines()
+        .any(|l| l.trim().starts_with("**MCP servers:**"))
+    {
+        return None;
+    }
+    let mut servers = Vec::new();
+    let mut add = |name: &str, status: &LiveStatus, tools| {
+        servers.push(InitServer {
+            name: name.to_owned(),
+            status: status.clone(),
+            source: None,
+            tools,
+        });
+    };
+    let mut group = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(names) = line.strip_prefix("**Disabled:**") {
+            for name in names.split('`').skip(1).step_by(2) {
+                add(name, &LiveStatus::Off, 0);
+            }
+        } else if line.starts_with("**") {
+            group = match line {
+                "**Failed**" => Some(LiveStatus::Failed),
+                "**Needs authentication**" => Some(LiveStatus::NeedsSignIn),
+                "**Connecting**" => Some(LiveStatus::Connecting),
+                "**Connected**" => Some(LiveStatus::Connected),
+                _ => None,
+            };
+        } else if let Some(status) = &group
+            && let Some((name, after)) = line.strip_prefix("- `").and_then(|l| l.split_once('`'))
+        {
+            let tools = after
+                .strip_prefix(':')
+                .filter(|_| *status == LiveStatus::Connected)
+                .and_then(|n| n.split_whitespace().next()?.parse().ok());
+            add(name, status, tools.unwrap_or(0));
+        }
+    }
+    Some(Init {
+        servers,
+        tools: Vec::new(),
+    })
+}
+
 /// Markdown's backslash escapes of punctuation, removed.
 fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -165,8 +217,10 @@ pub struct LiveServer {
     pub name: String,
     pub status: LiveStatus,
     pub source: LiveSource,
-    /// Tool names without the server's prefix.
+    /// Tool names without the server's prefix; none when the agent only told
+    /// their number.
     pub tools: Vec<String>,
+    pub tool_count: usize,
     /// For a passed server, the tools turned off in Settings.
     pub tools_off: Vec<String>,
     pub error: Option<String>,
@@ -190,6 +244,12 @@ pub fn live_servers(
             let is_passed = passed.contains(&s.name);
             let from_claude = matches!(s.source.as_deref(), Some("project" | "user" | "local"));
             let prefix = tool_prefix(&s.name);
+            let tools: Vec<String> = init
+                .tools
+                .iter()
+                .filter_map(|t| t.strip_prefix(&prefix))
+                .map(str::to_owned)
+                .collect();
             LiveServer {
                 name: s.name.clone(),
                 status: s.status.clone(),
@@ -200,12 +260,8 @@ pub fn live_servers(
                 } else {
                     LiveSource::ClaudeCode(ClaudeFrom::Own)
                 },
-                tools: init
-                    .tools
-                    .iter()
-                    .filter_map(|t| t.strip_prefix(&prefix))
-                    .map(str::to_owned)
-                    .collect(),
+                tool_count: s.tools.max(tools.len()),
+                tools,
                 tools_off: tools_off
                     .iter()
                     .filter(|(server, _)| *server == s.name)
@@ -369,6 +425,37 @@ mod tests {
         );
         assert!(parse_status_markdown("Nothing like it.").is_empty());
         assert!(parse_status_markdown("No MCP servers are configured.").is_empty());
+    }
+
+    /// Without an init (`073`), the answer is the list.
+    #[test]
+    fn the_answer_alone_gives_the_servers_and_their_number_of_tools() {
+        let text = "**MCP servers:** 6 (1 failed)\n\n**Failed**\n- `pg`: 2 tools lost\n\n**Needs authentication**\n- `docs`\n\n**Connecting**\n- `slow`\n\n**Connected**\n- `gh`: 12 tools\n- `one`\n\n**Disabled:** `a`, `b c`\n\nRun `/mcp reconnect <server>`.";
+        let init = parse_server_list(text).unwrap();
+        let got: Vec<_> = init
+            .servers
+            .iter()
+            .map(|s| (&*s.name, s.status.clone(), s.tools))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("pg", LiveStatus::Failed, 0),
+                ("docs", LiveStatus::NeedsSignIn, 0),
+                ("slow", LiveStatus::Connecting, 0),
+                ("gh", LiveStatus::Connected, 12),
+                ("one", LiveStatus::Connected, 0),
+                ("a", LiveStatus::Off, 0),
+                ("b c", LiveStatus::Off, 0),
+            ]
+        );
+        let rows = live_servers(&init, &parse_status_markdown(text), &["gh".into()], &[]);
+        assert_eq!(
+            (rows[3].tool_count, rows[3].source),
+            (12, LiveSource::Passed)
+        );
+        assert_eq!(rows[0].error.as_deref(), Some("2 tools lost"));
+        assert_eq!(parse_server_list("Not logged in"), None);
     }
 
     /// T004: rows from an init, the errors and what Coris passed.

@@ -5,7 +5,8 @@
 //! async runtime is needed: a stdin writer, a stdout line reader and a stderr
 //! line reader.
 
-use std::collections::VecDeque;
+use std::borrow::Cow;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc;
+use serde_json::Value;
 
 use crate::{AgentDefinition, ResolvedCommand};
 
@@ -61,6 +63,8 @@ const STDERR_LINES: usize = 200;
 pub struct TrafficLog {
     lines: Arc<Mutex<VecDeque<String>>>,
     secrets: Arc<Vec<String>>,
+    /// Tool calls and terminals that are background tasks (`073` FR-010).
+    tasks: Arc<Mutex<HashSet<String>>>,
 }
 
 impl TrafficLog {
@@ -69,12 +73,25 @@ impl TrafficLog {
         TrafficLog {
             lines: Arc::default(),
             secrets: Arc::new(secrets),
+            tasks: Arc::default(),
         }
     }
 
     pub fn push(&self, direction: &str, line: &str) {
-        let line = format!("{direction} {}", redact(line, &self.secrets));
+        let mut tasks = self.tasks.lock().expect("traffic log lock");
+        let new = new_tasks(line, &tasks);
+        tasks.extend(new.iter().cloned());
+        let line = without_tasks(line, &tasks);
+        let line = format!("{direction} {}", redact(&line, &self.secrets));
         let mut lines = self.lines.lock().expect("traffic log lock");
+        // A task is listed only after its call was logged.
+        for old in lines.iter_mut().filter(|_| !new.is_empty()) {
+            if let Some((direction, line)) = old.split_once(' ')
+                && let Cow::Owned(line) = without_tasks(line, &tasks)
+            {
+                *old = format!("{direction} {line}");
+            }
+        }
         if lines.len() == TRAFFIC_LINES {
             lines.pop_front();
         }
@@ -89,6 +106,108 @@ impl TrafficLog {
             .cloned()
             .collect()
     }
+}
+
+/// The background tasks this line of the agent is the first to name.
+fn new_tasks(line: &str, known: &HashSet<String>) -> Vec<String> {
+    let listed = line.contains("\"background\"") || line.contains("run_in_background");
+    let Some(json) = listed.then(|| serde_json::from_str(line).ok()).flatten() else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    find_tasks(&json, &mut ids);
+    ids.retain(|id| !known.contains(id));
+    ids
+}
+
+fn find_tasks(json: &Value, ids: &mut Vec<String>) {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    match json {
+        Value::Array(list) => list.iter().for_each(|v| find_tasks(v, ids)),
+        Value::Object(map) => {
+            for item in map
+                .get("background")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                ids.extend(item.get("terminalId").and_then(text));
+                ids.extend(item.get("toolCallId").and_then(text));
+            }
+            // Version 1 has no list.
+            if json["rawInput"]["run_in_background"] == true {
+                ids.extend(map.get("toolCallId").and_then(text));
+            }
+            map.values().for_each(|v| find_tasks(v, ids));
+        }
+        _ => {}
+    }
+}
+
+/// `line` with the output of every terminal, and what a task's call says,
+/// replaced by their length.
+fn without_tasks<'a>(line: &'a str, tasks: &HashSet<String>) -> Cow<'a, str> {
+    let concerned = line.contains("\"terminal_") || tasks.iter().any(|id| line.contains(id));
+    let json = concerned.then(|| serde_json::from_str::<Value>(line).ok());
+    let Some(mut json) = json.flatten() else {
+        return Cow::Borrowed(line);
+    };
+    hide_tasks(&mut json, tasks);
+    Cow::Owned(json.to_string())
+}
+
+fn hide_tasks(json: &mut Value, tasks: &HashSet<String>) {
+    let is_task = |v: &Value| {
+        let id = ["toolCallId", "terminalId"].map(|key| v.get(key).and_then(Value::as_str));
+        id.iter().flatten().any(|id| tasks.contains(*id))
+    };
+    match json {
+        Value::Array(list) => list.iter_mut().for_each(|v| hide_tasks(v, tasks)),
+        Value::Object(_) => {
+            let hidden: &[&str] = if is_task(json) {
+                &[
+                    "title",
+                    "command",
+                    "rawInput",
+                    "rawOutput",
+                    "content",
+                    "output",
+                    "data",
+                    "_meta",
+                ]
+            } else if json.get("terminalId").is_some() {
+                &["output", "data"]
+            } else if json
+                .get("subject")
+                .is_some_and(|s| is_task(s) || s.get("toolCall").is_some_and(is_task))
+            {
+                &["title"]
+            } else {
+                &[]
+            };
+            let map = json.as_object_mut().expect("an object");
+            for (key, value) in map {
+                let version_1 = key == "terminal_output" || key == "terminal_output_delta";
+                if version_1 || hidden.contains(&key.as_str()) {
+                    hide(value);
+                } else {
+                    hide_tasks(value, tasks);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn hide(value: &mut Value) {
+    let length = match &*value {
+        Value::Null => return,
+        // Hidden before.
+        Value::String(text) if text.starts_with('‹') && text.ends_with(" bytes›") => return,
+        Value::String(text) => text.len(),
+        value => value.to_string().len(),
+    };
+    *value = format!("‹{length} bytes›").into();
 }
 
 const REDACTED: &str = "‹redacted›";
@@ -348,6 +467,8 @@ fn read_lines(reader: impl Read, mut each: impl FnMut(String) -> bool) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -384,6 +505,73 @@ mod tests {
         let lines = log.lines();
         assert_eq!(lines.len(), TRAFFIC_LINES);
         assert_eq!(lines[0], "→ 5");
+    }
+
+    /// The log after these updates of session `s`.
+    fn logged(updates: &[Value]) -> Vec<String> {
+        let log = TrafficLog::new(vec![]);
+        for update in updates {
+            let params = json!({ "sessionId": "s", "update": update });
+            let line = json!({ "method": "session/update", "params": params });
+            log.push("←", &line.to_string());
+        }
+        log.lines()
+    }
+
+    fn command(id: &str, input: Value) -> Value {
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "execute",
+                "title": "`deploy hunter2`", "rawInput": input,
+                "_meta": { "claudeCode": { "toolResponse": "hunter2" } } })
+    }
+
+    #[test]
+    fn a_tasks_command_and_output_are_logged_by_their_length() {
+        let work = json!([{ "type": "terminal", "terminalId": "t1" }]);
+        let lines = logged(&[
+            command("t1", json!({ "command": "deploy hunter2" })),
+            command("t2", json!({ "command": "ls /srv" })),
+            json!({ "sessionUpdate": "state_update", "state": "running", "background": work }),
+            json!({ "sessionUpdate": "terminal_update", "terminalId": "t1",
+                    "command": "deploy hunter2", "output": { "data": "aHVudGVyMg==" } }),
+            // The output of any terminal: this one may be listed later.
+            json!({ "sessionUpdate": "terminal_output_chunk", "terminalId": "t2",
+                    "data": "aHVudGVyMg==" }),
+        ]);
+        let task: Vec<&String> = lines.iter().filter(|l| l.contains("t1")).collect();
+        assert_eq!(task.len(), 3);
+        for line in &task {
+            assert!(!line.contains("hunter2"), "{line}");
+        }
+        assert!(task[0].contains(r#""title":"‹16 bytes›""#), "{}", task[0]);
+        assert!(task[0].starts_with("← {"));
+        assert!(task[1].contains("running"));
+        assert!(!lines.iter().any(|l| l.contains("aHVudGVyMg")));
+        // A command that is no task stays.
+        assert!(lines[1].contains("ls /srv"));
+    }
+
+    #[test]
+    fn version_1_names_a_task_by_its_input() {
+        let lines = logged(&[
+            command("t1", json!({ "command": "x", "run_in_background": true })),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                    "content": [{ "type": "content",
+                                  "content": { "type": "text", "text": "hunter2" } }] }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t3",
+                    "_meta": { "terminal_output": { "data": "hunter2" } } }),
+        ]);
+        assert!(lines.iter().all(|l| !l.contains("hunter2")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_request_about_a_task_does_not_name_it() {
+        let log = TrafficLog::new(vec![]);
+        let listed = json!({ "background": [{ "type": "tool_call", "toolCallId": "t1" }] });
+        log.push("←", &listed.to_string());
+        let asks = json!({ "title": "Run hunter2?", "subject": {
+            "type": "tool_call", "toolCall": command("t1", json!({ "command": "hunter2" })) } });
+        log.push("←", &asks.to_string());
+        assert!(!log.lines()[1].contains("hunter2"));
     }
 
     #[test]

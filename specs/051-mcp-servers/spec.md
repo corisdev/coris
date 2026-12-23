@@ -118,7 +118,7 @@ The user starts a session and the agent can call the servers' tools.
 
 **Acceptance Scenarios**:
 
-1. **When** a session starts, is loaded, resumed or forked, **Then** Coris passes every server that applies to the session's folder, is on and is trusted: stdio with its command, arguments and environment; HTTP and SSE with the URL and headers, only to an agent that accepts that transport.
+1. **When** a session starts, is loaded, resumed or forked, **Then** Coris passes every server that applies to the session's folder, is on and is trusted: stdio with its command, arguments and environment; HTTP and SSE with the URL and headers, only to an agent that accepts that transport. Since `073` Claude Code is connected with version 2 of the protocol, which has no SSE: it gets no SSE server from Coris, and still loads those of its own settings.
 2. `${env:NAME}` in an environment value or a header is replaced by that variable of the login environment. A server whose variable is not set is left out, and Settings says "Failed to start" with "NAME is not set."
 3. Unticked tools: an agent that takes a list of tools to hide (Claude Code) is given `mcp__<name>__<tool>` for each; for other agents Coris refuses a permission request for such a tool without asking, with the reason "Turned off in Settings › MCP servers".
 4. New session lists, under "MCP", a chip per server it will pass (`server` icon, the name, the folder in brackets for a folder's server), as in card 3 of `McpServers`.
@@ -200,6 +200,6 @@ The user reads why a server failed.
 
 ## Assumptions
 
-- Agents read MCP servers from the session start request, as ACP defines; Claude Code and Codex accept stdio, and say in their capabilities whether they accept HTTP or SSE.
+- Agents read MCP servers from the session start request, as ACP defines; Claude Code and Codex accept stdio, and say in their capabilities whether they accept HTTP or SSE (since `073` Claude Code accepts no SSE, see User Story 5).
 - Claude Code accepts a list of tools to hide at session start; how is settled in the plan.
 - `npx`, `uvx` and `docker` are found on the login `PATH`, as agents are; when not found, the start fails with "<program> was not found.".

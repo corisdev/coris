@@ -25,6 +25,7 @@ use gpui_kit::{
 
 use gpui_kit::base::input;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::terminal_find::FindBar;
 use crate::terminals::SPLIT_KEY;
@@ -226,6 +227,25 @@ impl TerminalPane {
             .detach();
         });
         Ok(pane)
+    }
+
+    /// A pane that only shows text (`073` US4): nothing is typed into it.
+    pub fn output(folder: PathBuf, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let (size, palette) = (TerminalSize::default(), theme::terminal_palette());
+        let terminal = Terminal::output(Some(folder), size, palette);
+        cx.new(|cx| Self::new(terminal, window, cx))
+    }
+
+    /// Shows more of the output, or, with `anew`, this instead of it.
+    pub fn show(&mut self, anew: bool, bytes: &[u8], cx: &mut Context<Self>) {
+        if anew {
+            self.terminal.reset();
+        } else if bytes.is_empty() {
+            return;
+        }
+        self.terminal.feed(bytes);
+        self.count_matches(cx);
+        cx.notify();
     }
 
     fn new(terminal: Terminal, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -511,14 +531,14 @@ impl TerminalPane {
                 separator(),
             ]);
         }
-        rows.extend([
-            row(
-                "terminal-menu-copy",
-                "Copy",
-                COPY_KEY,
-                can_copy,
-                Rc::new(Self::copy),
-            ),
+        rows.extend([row(
+            "terminal-menu-copy",
+            "Copy",
+            COPY_KEY,
+            can_copy,
+            Rc::new(Self::copy),
+        )]);
+        let input = [
             row(
                 "terminal-menu-paste",
                 "Paste",
@@ -541,7 +561,10 @@ impl TerminalPane {
                 self.can_split,
                 Rc::new(|_, cx| cx.emit(PaneEvent::Split)),
             ),
-        ]);
+        ];
+        if !self.terminal.is_output() {
+            rows.extend(input);
+        }
         let list = div()
             .id("terminal-menu")
             .w(size(theme::MENU_WIDTH))
@@ -590,7 +613,7 @@ impl TerminalPane {
             return;
         }
         let m = &k.modifiers;
-        if m.platform {
+        if m.platform || self.terminal.is_output() {
             return;
         }
         let meta = m.alt && !cfg!(target_os = "macos");
@@ -857,8 +880,10 @@ impl Render for TerminalPane {
             .flex_col()
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.key_down(e, cx)))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
-            .on_action(cx.listener(|this, _: &Clear, _, cx| this.clear(cx)))
+            .when(!self.terminal.is_output(), |body| {
+                body.on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+                    .on_action(cx.listener(|this, _: &Clear, _, cx| this.clear(cx)))
+            })
             .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| this.scroll_by(1, cx)))
             .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.scroll_by(-1, cx)))
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| {
@@ -1149,11 +1174,13 @@ impl Element for GridElement {
         cx: &mut App,
     ) {
         let focus = self.pane.read(cx).focus.clone();
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.pane.clone()),
-            cx,
-        );
+        if !self.pane.read(cx).terminal.is_output() {
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.pane.clone()),
+                cx,
+            );
+        }
 
         let palette = theme::terminal_palette();
         let default_bg = palette.background;

@@ -56,6 +56,7 @@ pub(crate) fn movable(tab: CenterTab) -> bool {
             | CenterTab::Graph
             | CenterTab::Merge(_)
             | CenterTab::Plan(_)
+            | CenterTab::TaskOutput(_)
     )
 }
 
@@ -388,7 +389,8 @@ impl Shell {
     /// Brings the tab of `tab` into view in its group's tab bar.
     pub(crate) fn scroll_to_tab(&self, tab: CenterTab, cx: &App) {
         let ix = self.groups.owner(&tab);
-        // The bar's scrolled row holds the file, then diff, merge and plan tabs.
+        // The bar's scrolled row holds the file, then diff, merge, plan and
+        // output tabs.
         let position = self
             .file_tabs(cx)
             .iter()
@@ -396,6 +398,11 @@ impl Shell {
             .chain(self.diff_tabs(cx).iter().map(|t| CenterTab::Diff(t.id)))
             .chain(self.merge_tabs(cx).iter().map(|t| CenterTab::Merge(t.id)))
             .chain(self.plan_tab_infos().iter().map(|t| CenterTab::Plan(t.id)))
+            .chain(
+                self.output_tabs(cx)
+                    .iter()
+                    .map(|t| CenterTab::TaskOutput(t.id)),
+            )
             .filter(|t| self.group_owns(ix, *t))
             .position(|t| t == tab);
         if let (Some(scroll), Some(position)) = (self.tab_scrolls.get(ix), position) {
@@ -427,6 +434,11 @@ impl Shell {
             .into_iter()
             .filter(|t| self.group_owns(ix, CenterTab::Plan(t.id)))
             .collect();
+        let output_tabs: Vec<crate::task_output::OutputTabInfo> = self
+            .output_tabs(cx)
+            .into_iter()
+            .filter(|t| self.group_owns(ix, CenterTab::TaskOutput(t.id)))
+            .collect();
         let title_toolbar = match active {
             CenterTab::Merge(id) => self.merge(id).cloned().map(|m| {
                 let file = {
@@ -449,6 +461,7 @@ impl Shell {
             diff_tabs: &diff_tabs,
             merge_tabs: &merge_tabs,
             plan_tabs: &plan_tabs,
+            output_tabs: &output_tabs,
             title_toolbar,
             draft: main && self.draft_shown(cx),
             graph: self.group_owns(ix, CenterTab::Graph),
@@ -494,6 +507,7 @@ impl Shell {
             }
             CenterTab::Diff(id) => Some(self.diff_body(id, cx)),
             CenterTab::Merge(id) => self.merge(id).map(|m| m.clone().into_any_element()),
+            CenterTab::TaskOutput(id) => self.task_output(id).map(|v| v.clone().into_any_element()),
             CenterTab::File(id) => self
                 .file_view_of(id, cx)
                 .map(|view| crate::editor::file_view(&view, cx)),

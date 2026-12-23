@@ -26,7 +26,8 @@ use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, TermMode};
+use alacritty_terminal::term::{Config, Osc52, TermMode};
+use alacritty_terminal::vte::ansi::Processor;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 pub use find::{Finder, Found, Matches, Step};
@@ -42,7 +43,7 @@ pub use screen::{
 pub use shell::{
     ShellProbe, is_executable, login_environment, login_path, resolve_shell, terminal_env,
 };
-pub use text::Span;
+pub use text::{Span, plain_tail};
 
 use process::{Listener, Notify};
 
@@ -145,25 +146,38 @@ impl Dimensions for GridSize {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// One running or exited program in a PTY.
+/// A screen and the program that writes to it: running or exited in a PTY,
+/// or none, when the text comes from elsewhere ([`Terminal::output`]).
 pub struct Terminal {
     id: TerminalId,
     term: Arc<FairMutex<Term<Listener>>>,
-    writer: Sender<Vec<u8>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    shell_pid: u32,
-    shell_name: String,
-    exit: Arc<Mutex<Option<ExitState>>>,
+    source: Source,
     clipboard: Arc<Mutex<Option<String>>>,
     size: Arc<Mutex<TerminalSize>>,
     palette: Arc<Mutex<Palette>>,
     /// The cell where the current selection started.
     anchor: Mutex<Point>,
     start_folder: Option<PathBuf>,
-    started_as_shell: bool,
     /// The view stands still while output arrives ([`Self::hold_view`]).
     held: Arc<AtomicBool>,
+}
+
+/// What writes to the screen.
+enum Source {
+    Program(Program),
+    /// Text that is fed, with what is left of an unfinished sequence.
+    Fed(Box<Mutex<Processor>>),
+}
+
+/// The program in the PTY.
+struct Program {
+    writer: Sender<Vec<u8>>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    shell_pid: u32,
+    shell_name: String,
+    exit: Arc<Mutex<Option<ExitState>>>,
+    started_as_shell: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -262,23 +276,98 @@ impl Terminal {
         Ok(Terminal {
             id: TerminalId(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
             term,
-            writer: tx,
-            master: Mutex::new(pair.master),
-            killer: Mutex::new(killer),
-            shell_pid,
-            shell_name: program
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(program_name),
-            exit,
+            source: Source::Program(Program {
+                writer: tx,
+                master: Mutex::new(pair.master),
+                killer: Mutex::new(killer),
+                shell_pid,
+                shell_name: program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(program_name),
+                exit,
+                started_as_shell: cmd.shell,
+            }),
             clipboard,
             size: shared_size,
             palette,
             anchor: Mutex::new(Point::default()),
             start_folder: cwd,
-            started_as_shell: cmd.shell,
             held,
         })
+    }
+
+    /// A screen without a program, for the output of one that runs elsewhere
+    /// (`073` R9): it shows what it is [fed](Self::feed). Input goes nowhere,
+    /// and nothing in the text is answered or put on the clipboard. Links
+    /// start at `folder`.
+    pub fn output(folder: Option<PathBuf>, size: TerminalSize, palette: Palette) -> Terminal {
+        let size = size.clamped();
+        let clipboard = Arc::new(Mutex::new(None));
+        let shared_size = Arc::new(Mutex::new(size));
+        let palette = Arc::new(Mutex::new(palette));
+        let listener = Listener {
+            // Nobody reads the replies.
+            writer: mpsc::channel().0,
+            palette: palette.clone(),
+            size: shared_size.clone(),
+            clipboard: clipboard.clone(),
+        };
+        let config = Config {
+            scrolling_history: SCROLLBACK_LINES,
+            osc52: Osc52::Disabled,
+            ..Config::default()
+        };
+        let grid = GridSize {
+            rows: usize::from(size.rows),
+            cols: usize::from(size.cols),
+        };
+        Terminal {
+            id: TerminalId(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+            term: Arc::new(FairMutex::new(Term::new(config, &grid, listener))),
+            source: Source::Fed(Box::new(Mutex::new(Processor::new()))),
+            clipboard,
+            size: shared_size,
+            palette,
+            anchor: Mutex::new(Point::default()),
+            start_folder: folder,
+            held: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Shows more text; a view that is scrolled back stays where it is. Does
+    /// nothing in a terminal with a program.
+    pub fn feed(&self, bytes: &[u8]) {
+        let Source::Fed(parser) = &self.source else {
+            return;
+        };
+        let mut term = self.term.lock();
+        let held = self.held.load(Ordering::Relaxed);
+        let before = held.then(|| find::anchor(&term)).flatten();
+        text::print(&mut lock(parser), &mut *term, bytes);
+        find::hold(&mut term, before);
+    }
+
+    /// Forgets everything fed, for output that starts anew.
+    pub fn reset(&self) {
+        let Source::Fed(parser) = &self.source else {
+            return;
+        };
+        let mut parser = lock(parser);
+        *parser = Processor::new();
+        parser.advance(&mut *self.term.lock(), b"\x1bc");
+    }
+
+    /// Only shows text: there is no program ([`Self::output`]).
+    pub fn is_output(&self) -> bool {
+        self.program().is_none()
+    }
+
+    fn program(&self) -> Option<&Program> {
+        match &self.source {
+            Source::Program(program) => Some(program),
+            Source::Fed(_) => None,
+        }
     }
 
     pub fn id(&self) -> TerminalId {
@@ -291,14 +380,14 @@ impl Terminal {
         *lock(&self.palette) = palette;
     }
 
-    /// The pid of the program that was started.
+    /// The pid of the program that was started; 0 without one.
     pub fn pid(&self) -> u32 {
-        self.shell_pid
+        self.shell_pid()
     }
 
-    /// The process started in the terminal, for [`folder_of`].
+    /// The process started in the terminal, for [`folder_of`]; 0 without one.
     pub fn shell_pid(&self) -> u32 {
-        self.shell_pid
+        self.program().map_or(0, |p| p.shell_pid)
     }
 
     /// The folder the program was started in.
@@ -310,36 +399,42 @@ impl Terminal {
 
     /// Queues bytes for the program; never blocks.
     pub fn write(&self, bytes: &[u8]) {
-        let _ = self.writer.send(bytes.to_vec());
+        if let Some(program) = self.program() {
+            let _ = program.writer.send(bytes.to_vec());
+        }
+    }
+
+    /// Shows the bottom of the screen and queues bytes for the program.
+    fn type_in(&self, bytes: &[u8]) {
+        if !self.is_output() {
+            self.scroll_to_bottom();
+            self.write(bytes);
+        }
     }
 
     /// A key press. Sends it and shows the bottom of the screen.
     pub fn key(&self, key: Key, mods: Mods) {
         let modes = self.modes();
         if let Some(bytes) = encode_key(key, mods, &modes, !cfg!(target_os = "macos")) {
-            self.scroll_to_bottom();
-            self.write(&bytes);
+            self.type_in(&bytes);
         }
     }
 
     /// Committed text (typing, input methods).
     pub fn text(&self, text: &str) {
-        self.scroll_to_bottom();
-        self.write(text.as_bytes());
+        self.type_in(text.as_bytes());
     }
 
     pub fn paste(&self, text: &str) {
         let bracketed = self.modes().bracketed_paste;
-        self.scroll_to_bottom();
-        self.write(&paste_bytes(text, bracketed));
+        self.type_in(&paste_bytes(text, bracketed));
     }
 
     /// Types `text` and Enter. Only for a shell at its prompt: the caller
     /// checks [`Self::at_prompt`] right before.
     pub fn run(&self, text: &str) {
         let bytes = command_bytes(text, self.modes().bracketed_paste);
-        self.scroll_to_bottom();
-        self.write(&bytes);
+        self.type_in(&bytes);
     }
 
     /// Sends a mouse event when the program asked for them; returns whether
@@ -372,7 +467,9 @@ impl Terminal {
             }
             *current = size;
         }
-        let _ = lock(&self.master).resize(pty_size(size));
+        if let Some(program) = self.program() {
+            let _ = lock(&program.master).resize(pty_size(size));
+        }
         self.term.lock().resize(GridSize {
             rows: usize::from(size.rows),
             cols: usize::from(size.cols),
@@ -428,7 +525,32 @@ impl Terminal {
     }
 
     pub fn modes(&self) -> Modes {
-        Modes::from_term(*self.term.lock().mode())
+        self.modes_of(*self.term.lock().mode())
+    }
+
+    /// Without a program there is no one to ask for input.
+    fn modes_of(&self, mode: TermMode) -> Modes {
+        let modes = Modes::from_term(mode);
+        if self.is_output() {
+            return Modes {
+                alt_screen: modes.alt_screen,
+                ..Modes::default()
+            };
+        }
+        modes
+    }
+
+    /// The history holds no more: the first lines may be gone.
+    pub fn history_is_full(&self) -> bool {
+        self.term.lock().history_size() >= SCROLLBACK_LINES
+    }
+
+    /// All the text, history and screen, as plain text; wrapped lines are
+    /// one.
+    pub fn all_text(&self) -> String {
+        let lines = text::all_lines(self.term.lock().grid());
+        let lines: Vec<String> = lines.into_iter().map(|l| l.text).collect();
+        lines.join("\n").trim_end().to_owned()
     }
 
     /// A copy of what is on screen now.
@@ -454,7 +576,8 @@ impl Terminal {
                 grid[row as usize][col] = screen::view_cell(indexed.cell, &palette);
             }
         }
-        let cursor = screen::cursor_shape(content.cursor.shape).and_then(|shape| {
+        let shape = screen::cursor_shape(content.cursor.shape).filter(|_| !self.is_output());
+        let cursor = shape.and_then(|shape| {
             let row = content.cursor.point.line.0 + offset as i32;
             let col = content.cursor.point.column.0;
             ((0..rows as i32).contains(&row) && col < cols).then_some(CursorView {
@@ -481,7 +604,7 @@ impl Terminal {
             selection,
             matches,
             display_offset: offset,
-            modes: Modes::from_term(content.mode),
+            modes: self.modes_of(content.mode),
         }
     }
 
@@ -567,39 +690,48 @@ impl Terminal {
     // Process
 
     pub fn exit(&self) -> Option<ExitState> {
-        lock(&self.exit).clone()
+        lock(&self.program()?.exit).clone()
     }
 
     /// The program in the foreground of this terminal.
     pub fn foreground(&self) -> Foreground {
-        let leader = lock(&self.master)
+        let Some(program) = self.program() else {
+            return Foreground {
+                name: String::new(),
+                is_shell: false,
+            };
+        };
+        let leader = lock(&program.master)
             .process_group_leader()
             .and_then(|p| u32::try_from(p).ok())
             .filter(|&p| p != 0);
-        let is_shell = leader.is_none_or(|p| p == self.shell_pid);
+        let is_shell = leader.is_none_or(|p| p == program.shell_pid);
         let name = leader
             .filter(|_| !is_shell)
             .and_then(process_name)
-            .unwrap_or_else(|| self.shell_name.clone());
+            .unwrap_or_else(|| program.shell_name.clone());
         Foreground { name, is_shell }
     }
 
     /// Whether this was started as a shell and that shell has the terminal:
     /// what is typed now reaches it and no other program (`071` R12).
     pub fn at_prompt(&self) -> bool {
-        let leader = lock(&self.master)
+        let Some(program) = self.program() else {
+            return false;
+        };
+        let leader = lock(&program.master)
             .process_group_leader()
             .and_then(|p| u32::try_from(p).ok());
-        self.started_as_shell
+        program.started_as_shell
             && self.exit().is_none()
-            && leader == Some(self.shell_pid)
+            && leader == Some(program.shell_pid)
             && !self.modes().alt_screen
             // `exec claude` keeps the shell's process. Linux cuts names, and
             // on macOS `/bin/sh` is one of three shells.
-            && process_name(self.shell_pid).is_some_and(|name| {
-                name == self.shell_name
-                    || (name.len() == 15 && self.shell_name.starts_with(&name))
-                    || (self.shell_name == "sh"
+            && process_name(program.shell_pid).is_some_and(|name| {
+                name == program.shell_name
+                    || (name.len() == 15 && program.shell_name.starts_with(&name))
+                    || (program.shell_name == "sh"
                         && matches!(name.as_str(), "bash" | "dash" | "zsh"))
             })
     }
@@ -618,7 +750,9 @@ impl Terminal {
     pub fn kill(&self) {
         #[cfg(unix)]
         self.signal(nix::sys::signal::Signal::SIGKILL);
-        let _ = lock(&self.killer).kill();
+        if let Some(program) = self.program() {
+            let _ = lock(&program.killer).kill();
+        }
     }
 
     /// Signals the foreground process group, and the started program's group
@@ -627,11 +761,13 @@ impl Terminal {
     fn signal(&self, signal: nix::sys::signal::Signal) {
         use nix::sys::signal::killpg;
         use nix::unistd::Pid;
-        if lock(&self.exit).is_some() {
+        let Some(program) = self.program().filter(|p| lock(&p.exit).is_none()) else {
             return;
-        }
-        let started = i32::try_from(self.shell_pid).ok().filter(|&p| p > 0);
-        let foreground = lock(&self.master).process_group_leader().filter(|&p| p > 0);
+        };
+        let started = i32::try_from(program.shell_pid).ok().filter(|&p| p > 0);
+        let foreground = lock(&program.master)
+            .process_group_leader()
+            .filter(|&p| p > 0);
         for group in [foreground, started.filter(|p| Some(*p) != foreground)]
             .into_iter()
             .flatten()
@@ -648,9 +784,9 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        if lock(&self.exit).is_none() {
+        if let Some(program) = self.program().filter(|p| lock(&p.exit).is_none()) {
             // Hang up the shell; the system hangs up its foreground programs.
-            let _ = lock(&self.killer).kill();
+            let _ = lock(&program.killer).kill();
         }
     }
 }
@@ -702,6 +838,10 @@ fn process_name(pid: u32) -> Option<String> {
 /// The folder process `pid` is in now, when the system tells it.
 pub fn folder_of(pid: u32) -> Option<PathBuf> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    // A terminal without a program.
+    if pid == 0 {
+        return None;
+    }
     let pid = Pid::from_u32(pid);
     let mut system = System::new();
     system.refresh_processes_specifics(

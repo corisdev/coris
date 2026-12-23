@@ -4,11 +4,12 @@
 //! ```text
 //! coris-fake-agent [--script <file|demo>] [--idle-secs <n>] [--no-load]
 //!                  [--fail-start] [--spawn-child <pid file>]
+//!                  [--replay <recording>]
 //! ```
 
 use std::path::PathBuf;
 
-use coris_agent::testing::{Script, serve_stdio};
+use coris_agent::testing::{Script, replay_stdio, serve_stdio};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -28,6 +29,14 @@ fn main() {
                         std::process::exit(2);
                     })
                 });
+            }
+            "--replay" => {
+                let path = PathBuf::from(args.next().unwrap_or_default());
+                if let Err(e) = replay_stdio(&path) {
+                    eprintln!("Error: cannot play {}: {e}", path.display());
+                    std::process::exit(2);
+                }
+                return;
             }
             "--idle-secs" => idle_secs = args.next().and_then(|v| v.parse().ok()),
             "--no-load" => no_load = true,

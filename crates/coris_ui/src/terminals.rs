@@ -278,8 +278,7 @@ impl Shell {
     /// The Terminal tab on the selected chat session's CLI, opened when it
     /// has none; only when asked, never by selecting the tab (`012` US1).
     pub(crate) fn show_session_cli(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_center(CenterTab::Terminal, cx);
-        if !self.open_session_cli(window, cx) {
+        if !self.open_session_cli(false, window, cx) {
             self.show_terminal(window, cx);
         }
     }

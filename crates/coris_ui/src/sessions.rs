@@ -127,6 +127,8 @@ struct Row {
     /// (`049` US5).
     subagents: usize,
     live: Vec<crate::subagents::Subagent>,
+    /// Background tasks that run (`073`).
+    tasks: usize,
     /// A fork listed under its parent: indented (`064` US4.8).
     fork: bool,
     /// An idle attempt's state in the design's words: "Done · 4m", or its
@@ -206,6 +208,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                     }),
                     attempt_note: attempt_note(shell, s),
                     subagents: s.conversation.subagents().len(),
+                    tasks: s.tasks.running_count(),
                     live: s
                         .conversation
                         .running_subagents()
@@ -665,6 +668,7 @@ fn session_row(
                             None => session.info.title.clone(),
                         }),
                 )
+                .children(tasks(session))
                 .child(state(session)),
         )
         .child(detail(session, mono))
@@ -689,7 +693,7 @@ fn session_row(
                         cx.stop_propagation();
                         this.select_session(&sid, window, cx);
                         this.agents
-                            .update(cx, |a, cx| a.reveal_subagent(&sid, &child, cx));
+                            .update(cx, |a, cx| a.reveal_call(&sid, &child, cx));
                     }))
                     .test_support()
             }))
@@ -717,9 +721,9 @@ fn session_row(
                         theme::ICON_SIZE_SMALL,
                         theme::MUTED,
                     ))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        this.remove_session(&id, false, cx);
+                        this.close_session(&id, window, cx);
                     }))
                     .test_support(),
             )
@@ -918,6 +922,35 @@ fn attempt_group_row(
         })
         .test_support()
         .into_any_element()
+}
+
+/// The session's background tasks, also while it is Idle (`073` US1.5).
+fn tasks(session: &Row) -> Option<AnyElement> {
+    let tip = match session.tasks {
+        0 => return None,
+        1 => "1 background task".to_owned(),
+        n => format!("{n} background tasks"),
+    };
+    Some(
+        div()
+            .id(row_id("session-tasks", &session.info.id))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_4))
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::MUTED))
+            .child(codicon(
+                Codicon::Terminal,
+                theme::TASK_ROW_ICON,
+                theme::PRIMARY,
+            ))
+            .child(session.tasks.to_string())
+            .aria_label(tip.clone())
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .test_support()
+            .into_any_element(),
+    )
 }
 
 fn state(session: &Row) -> AnyElement {

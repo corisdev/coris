@@ -719,8 +719,9 @@ impl Shell {
         let id = id.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (merged, when, size, changed) = task.await;
-            this.update_in(cx, |_, window, cx| {
+            this.update_in(cx, |this, window, cx| {
                 let shell = cx.entity().downgrade();
+                let tasks = this.agents.read(cx).ending_tasks(std::slice::from_ref(&id));
                 let merged_text =
                     merged.then(|| when.map_or_else(|| SharedString::from(""), |t| ago(t).into()));
                 let labels = runs.iter().map(|r| SharedString::from(r.label())).collect();
@@ -739,6 +740,7 @@ impl Shell {
                         }),
                         changed,
                         runs: labels,
+                        tasks,
                         on_archive: Rc::new(move |choice, window, cx| {
                             let (id, runs, b, p, w) =
                                 (id.clone(), runs.clone(), b.clone(), p.clone(), w.clone());
@@ -1712,6 +1714,8 @@ mod tests {
         wait_idle(cx, &o, &id);
         let tree = worktree_of(cx, &o, &id);
         write(&tree, "draft.txt", "x\n");
+        // Named in the same question (`073` FR-007).
+        crate::background_tasks::tests::give_task(cx, &o, &id);
         let shell = o.shell.clone();
         let target = id.clone();
         with(cx, o.window, move |w, cx| {
@@ -1720,6 +1724,10 @@ mod tests {
         wait_until(cx, "the dialog", |cx| {
             present(cx, o.window, "dialog-archive-not-merged")
         });
+        assert_eq!(
+            label(cx, o.window, "dialog-tasks"),
+            "1 background task will stop: pnpm dev."
+        );
         assert!(!present(cx, o.window, "dialog-archive-branch"));
         let note = label(cx, o.window, "dialog-archive-worktree");
         assert_eq!(note, "Remove the worktree");

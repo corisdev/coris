@@ -1157,6 +1157,7 @@ impl Shell {
             CenterTab::File(id) => self.editors.read(cx).doc(id).is_some(),
             CenterTab::Diff(id) => self.diffs.read(cx).tab(id).is_some(),
             CenterTab::Merge(id) => self.merge(id).is_some(),
+            CenterTab::TaskOutput(id) => self.task_output(id).is_some(),
             CenterTab::Settings => self.settings_tab,
             CenterTab::Rebase => self.rebase.is_some(),
             CenterTab::Compare => self.compare.is_some(),

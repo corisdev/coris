@@ -175,6 +175,7 @@ A server Coris passed needs sign-in; the agent asks for it as the session starts
 - Output opens Settings › MCP servers with the log open: Coris has no bottom panel (`051`, R6).
 - “Updated <time> ago”, “After this turn” and “Not updated · Retry” are not in the design: they cover a running turn and a failed status read.
 - Add server in the popover trusts on its own button, without `051`'s trust dialog: the design's “Trust and add” is that consent, and the form shows the command or URL and the file.
+- Since `073` Claude Code is connected with version 2 of the protocol, which sends no report at the start of a turn. The servers come from the hidden `/mcp` alone, read as FR-004 says: name, status, error and the number of tools. So a connected server's page shows "N tools" and not the tools as chips (US2.1), and a server Claude Code loaded itself reads "from Claude Code's own settings", also when it came from `.mcp.json`. Over version 1 nothing changes.
 
 ## Success Criteria *(mandatory)*
 

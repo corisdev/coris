@@ -89,6 +89,7 @@ impl Shell {
             tab.pane
                 .update(cx, |pane, cx| pane.set_font_size(terminal, cx));
         }
+        self.task_outputs.set_font_size(terminal, cx);
         let chat = f32::from(all.chat.font_size.px());
         self.agents.update(cx, |a, cx| {
             a.set_chat_font_size(chat);
@@ -622,6 +623,17 @@ impl Shell {
         self.resolve_unsaved(ids, done, window, cx);
     }
 
+    /// What stops when this window goes.
+    pub(crate) fn running(&self, cx: &App) -> dialog::Running {
+        let agents = self.agents.read(cx);
+        dialog::Running {
+            agents: agents.live_count(),
+            working: agents.running_titles().len(),
+            tasks: agents.task_count(),
+            terminals: self.busy_terminals(cx),
+        }
+    }
+
     /// Asks about this window's unsaved files, then its running sessions and
     /// busy terminals (one question for both), then an Untitled workspace,
     /// and runs `then` once all are confirmed (`036` US4.1). Cancel at any
@@ -636,17 +648,15 @@ impl Shell {
         self.resolve_unsaved(
             ids,
             Rc::new(move |this, window, cx| {
-                let agents = this.agents.read(cx).live_count();
-                let terminals = this.busy_terminals(cx);
-                if agents == 0 && terminals == 0 {
+                let running = this.running(cx);
+                if running.is_empty() {
                     this.resolve_untitled(then.clone(), window, cx);
                     return;
                 }
                 let shell = cx.entity().downgrade();
                 let then = then.clone();
                 dialog::close_window(
-                    agents,
-                    terminals,
+                    running,
                     Rc::new(move |window, cx| {
                         let then = then.clone();
                         shell
@@ -729,11 +739,7 @@ impl Shell {
     pub(crate) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = !self.editors.read(cx).modified_ids().is_empty()
             && self.editor_settings().confirm_close_unsaved;
-        if !unsaved
-            && self.agents.read(cx).live_count() == 0
-            && self.busy_terminals(cx) == 0
-            && !self.workspace.is_unsaved()
-        {
+        if !unsaved && self.running(cx).is_empty() && !self.workspace.is_unsaved() {
             self.finish_close(cx);
             return true;
         }

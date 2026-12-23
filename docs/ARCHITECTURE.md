@@ -34,8 +34,8 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
-| `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`). | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`), the agent's plans: which choice is the most careful, their parts, what changed between two and the comments on them (`plan`, `069`). | no |
+| `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`); a screen without a program, for the output of background tasks (`Terminal::output`, `073`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), background tasks with their output and what a question names of them (`tasks`, `073`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`), the agent's plans: which choice is the most careful, their parts, what changed between two and the comments on them (`plan`, `069`). | no |
 
 ## Dependencies
 
@@ -58,7 +58,7 @@ added by the milestone that first uses it.
 | Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell), `regex` 1 (the forms of a position in output, `071`) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push, clone | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
-| Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_session_rewind` (cut a conversation before a message, `064`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, kept with the session's usage) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
+| Agents | `agent-client-protocol` 5.9 with `unstable_protocol_v2` (version 2 of the protocol, for Claude Code, `073`), `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_session_rewind` (cut a conversation before a message, `064`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, kept with the session's usage) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
 | Plans | `markdown` 1.0, only inside `coris_agent::plan`: splits an agent's plan into headings, paragraphs, steps and code blocks, with the parser and options of the text component, so nothing new is compiled (`069`) | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
@@ -500,6 +500,24 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   `(change, entry)` events the UI mirrors, a batch per frame. A crash
   disconnects only that agent's sessions; the next message restarts the
   process and resumes them (`session/load`, else `session/resume`).
+- **Two protocol versions (`073`).** `coris_agent::acp` speaks ACP version 1
+  (`acp/v1.rs`) and version 2 (`acp/v2.rs`, a preview); `Conn` gives the driver
+  the same types for both. Claude Code gets version 2, the only one that
+  reports background work, and is started again with version 1 when it answers
+  that it has no other. Codex stays on version 1 until recordings show that
+  nothing else changes; agents the user added stay on it too, and neither
+  shows tasks. Over version 2 a turn ends with the agent's `idle` state, not
+  with the answer to the prompt. Coris announces version 2 with form and url
+  elicitation, terminal sign-in, `session.rewind` and prompt suggestions, and
+  over version 1 also `subagents` and `plan`. It never announces another client's
+  extension: with one, the adapters leave out the output of Read calls and a
+  sub-agent's type and Stop. `tests/acp_versions.rs` compares recordings of
+  the same prompts over both versions.
+- **Idle stop.** A process with no live turn for 30 minutes is stopped when its
+  agent can load conversations. `IdleClock` also counts sessions with Remote
+  Control on (`040`), background tasks, and sub-agents that go on in the
+  background (`073`): while there is one, `idle_for` is zero, and the 30
+  minutes start when the last ends. `replace_outdated` reads the same clock.
 - **Permissions.** The driver first decides each request with the session's
   `Policy` (`coris_agent::permissions`, `015`), built by `coris_ui` from the
   `permissions` settings of the folder and the trusted folders, and re-sent
@@ -511,7 +529,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   options. Answers from the settings are recorded with their reason.
   "Allow always" adds Allow rules to the user's settings, pinned to the
   folder.
-- **Plan review** (`069`). Coris announces the ACP `plan` capability. A plan
+- **Plan review** (`069`). Coris announces the ACP `plan` capability (version 2 has none: plans always come). A plan
   arrives as a `switch_mode` permission request that holds it, as a
   `plan_update` of type `markdown`, or both: `Conversation` joins them in one
   `Entry::PlanReview`. `PermissionKind::Plan` is allowed by no rule and no
@@ -533,10 +551,12 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   side chat declines at once. The card's choices live in `QuestionDraft` and
   `FormDraft` (core), and `coris_ui::question_card` only renders them.
 - **Remote turns** (`040`). A turn another device starts (Remote Control)
-  shows as `user_message_chunk` and agent updates outside any prompt. The
+  shows as `user_message_chunk` and agent updates outside any prompt. Over
+  version 1 the
   driver opens a remote turn on the first such update (Running, a turn
   footer at the end) and closes it on the usage report or after a quiet
-  time. While Remote Control is on, the idle stop never ends the adapter.
+  time; over version 2 the agent says when work starts and ends (`073`).
+  While Remote Control is on, the idle stop never ends the adapter.
 - **Hidden local commands** (`040`). `AgentProcess::hidden` sends one of the
   agent's local commands (`/context`) without a turn: the
   answer is gathered apart, never joins the conversation, and is refused
@@ -582,8 +602,9 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
 - **Saved sessions.** Transcripts and review stores are saved as JSON in the
   state database and listed at once on the next start, without contacting
   an agent. A session is stored in parts (`070`, schema 13): `session_head`,
-  a row per entry in `session_entry` and a row per changed file and turn in
-  `session_file`. `Conversation` and `ReviewStore` mark what changed;
+  a row per entry in `session_entry`, a row per changed file and turn in
+  `session_file` and a row per background task, with the last 200 lines of its
+  output, in `session_task` (`073`, schema 14). `Conversation` and `ReviewStore` mark what changed;
   `coris_agent::SaveState` copies the marked parts in steps of about 1 ms,
   and the window's `SessionWriter` makes the JSON and writes it on the
   background executor, about a second after a change, also while a turn runs.
@@ -679,6 +700,25 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   `session/cancel` for the child alone when it can be, else cancels the
   turn. Adapters without the capability still mark calls with
   `_meta.claudeCode.parentToolUseId` (`037`), which gives the same model.
+- **Background tasks (`073`).** What the agent leaves running comes from the
+  `background` list of a version 2 session: a command, a monitor or another
+  call, never read out of text. `coris_agent::tasks::TaskList`, one per
+  session, holds each task's state, times and at most the last 1 MB of its
+  output; the driver keeps a list without output, for the idle stop and for
+  Stop. Stop sends `terminal/cancel` or `tool_call/cancel` for that task alone.
+  Coris reads no output file: the agent sends the text. An end without a
+  result is "Ended", never "Finished". End session, Clear and the like send
+  `session/close`, since the process is shared and the work would go on; the
+  questions before them name the tasks (`tasks::ending`). `background_tasks.rs`
+  draws the card, the composer's chip and the list, redrawn for output at most
+  ten times a second. `task_output.rs` is the read-only tab: a `TerminalPane`
+  over `Terminal::output`, the emulator without a program, so links and find of
+  `071` work while keys, pastes, replies and clipboard writes go nowhere. The
+  protocol log holds a task's name and output by their length only, and a
+  notification holds neither.
+- **Turns the agent starts (`073`).** Work that starts over version 2 with no
+  prompt of Coris open is a turn like any other, with an `Entry::SelfStarted`
+  line: Running, the queue, Stop and the same `Policy`.
 - **MCP servers (`051`).** `coris_agent::mcp` owns the model; ACP's
   `McpServer` stays in `acp.rs`. `mcp.servers` is read from the User,
   Workspace and Project layers and merged by name: the nearest level's
@@ -695,7 +735,8 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   it to `AgentSessions`, which passes it on `session/new`, load, resume,
   fork and clear and records the list with the session (`SessionInfo.mcp`)
   to show "Servers changed". The driver drops HTTP and SSE servers the
-  agent's `mcpCapabilities` do not accept. Unticked tools go to Claude Code
+  agent's `mcpCapabilities` do not accept; over version 2 of the protocol
+  that is every SSE server (`073`). Unticked tools go to Claude Code
   as `_meta.claudeCode.options.disallowedTools`; for other agents the
   driver refuses a permission request for them before the `Policy`,
   matching `toolName` or the title forms `mcp__<server>__<tool>`,
@@ -708,7 +749,8 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
     from the agent: `mcp()` always asks the adapter for the raw
     `system/init` message (`_meta.claudeCode.emitRawSDKMessages`), which
     arrives as `_claude/sdkMessage` at the start of each turn and becomes
-    `SessionEvent::McpInit` (servers, status, source, tools), and from a
+    `SessionEvent::McpInit` (servers, status, source, tools; not sent over
+    version 2, `073`, so the tools are a number without names), and from a
     hidden `/mcp` (the hidden-command path of `040`, zero model tokens)
     whose Markdown gives the errors. Reconnect, Turn off and Turn on for
     this session are hidden `/mcp reconnect|disable|enable <name>`, run

@@ -541,7 +541,13 @@ impl Shell {
         let candidates: Vec<_> = coris_agent::worktrees_to_check(&infos)
             .into_iter()
             .map(|c| {
+                // A background task may work in it (`073`).
+                let used = self
+                    .agents
+                    .read(cx)
+                    .ending_tasks(std::slice::from_ref(&c.id));
                 let remove = !reopened.contains(&c.id)
+                    && used.is_none()
                     && self
                         .settings
                         .resolve(Some(&c.folder))
@@ -2963,7 +2969,10 @@ pub(crate) mod tests {
             let (_, worktree) = merged_session(cx, &o, "one");
             let (_, dirty) = merged_session(cx, &o, "two");
             write(&dirty, "scratch.txt", "not committed\n");
+            let (served, used) = merged_session(cx, &o, "three");
+            crate::background_tasks::tests::give_task(cx, &o, &served);
             sweep(cx, &o);
+            assert!(used.exists(), "a background task runs in it");
             assert!(!worktree.exists(), "the merged worktree is removed");
             assert!(dirty.exists(), "a worktree with changes is kept");
             let branches = std::process::Command::new("git")

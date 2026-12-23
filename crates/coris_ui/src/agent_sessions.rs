@@ -260,6 +260,8 @@ pub struct SessionView {
     pub subagents_toggled: BTreeSet<String>,
     /// The sub-agent whose transcript is open beside the chat.
     pub subagent_pane: Option<String>,
+    /// The commands and monitors the agent leaves running (`073`).
+    pub tasks: coris_agent::TaskList,
     /// The next message the agent suggests (`059`); never saved.
     pub suggestion: coris_agent::NextMessage,
     /// The message being edited in place (`064` US2).
@@ -344,6 +346,7 @@ impl SessionView {
             mcp: crate::mcp_popover::McpLive::default(),
             subagents_toggled: BTreeSet::new(),
             subagent_pane: None,
+            tasks: coris_agent::TaskList::default(),
             suggestion: coris_agent::NextMessage::default(),
             editing: None,
             after_cut: None,
@@ -502,6 +505,7 @@ impl SessionView {
                 if i > 0 {
                     self.list.remeasure_items(i - 1..i);
                 }
+                self.prune_tasks();
                 continue;
             }
             if let Change::Changed(i) = change
@@ -565,6 +569,53 @@ impl SessionView {
         for i in blocks {
             self.list.remeasure_items(i..i + 1);
         }
+    }
+
+    /// Forgets old ended tasks whose card is gone (`073`).
+    fn prune_tasks(&mut self) {
+        let conversation = &self.conversation;
+        self.tasks
+            .prune(|call| conversation.tool_call(call).is_some());
+    }
+
+    /// Takes a change of a background task and measures its card again. One
+    /// that starts or ends also moves the tool calls around it, which it
+    /// leaves or whose turn it is in. Whether the user can see it.
+    fn task_changed(&mut self, change: coris_agent::TaskChange) -> bool {
+        use coris_agent::TaskChange;
+        let id = change.id().clone();
+        let (output, ended) = (
+            matches!(change, TaskChange::Output { .. }),
+            matches!(change, TaskChange::Ended { .. }),
+        );
+        if !self.tasks.apply(change) {
+            return false;
+        }
+        if ended {
+            self.prune_tasks();
+        }
+        let entries = self.conversation.entries();
+        let tool = |i: usize| matches!(entries.get(i), Some(Entry::Tool(_)));
+        let card = self
+            .tasks
+            .get(&id)
+            .and_then(|t| t.call.as_deref())
+            .and_then(|call| {
+                entries
+                    .iter()
+                    .rposition(|e| matches!(e, Entry::Tool(t) if t.id == call))
+            });
+        if let Some(at) = card {
+            let rows = if output {
+                at..at + 1
+            } else {
+                let first = (0..at).rev().take_while(|&i| tool(i)).last();
+                let last = (at + 1..).take_while(|&i| tool(i)).last();
+                first.unwrap_or(at)..last.unwrap_or(at) + 1
+            };
+            self.list.remeasure_items(rows);
+        }
+        true
     }
 
     /// Whether these changes bring a question that now waits.
@@ -698,6 +749,11 @@ pub struct AgentSessions {
     /// The server lists whose "Servers changed" bar was dismissed, by
     /// session (`051` US7.2).
     mcp_dismissed: HashMap<SessionId, Vec<coris_agent::mcp::SessionServer>>,
+    /// A redraw for what background tasks write is on its way (`073`).
+    task_redraw: bool,
+    /// The time of a running task was drawn since the last second, so it
+    /// has to count.
+    task_clock: std::cell::Cell<bool>,
     /// Open side chats by their main session (`029` R2): never in
     /// `sessions`, so the sidebar, counts and saving do not see them.
     side: HashMap<SessionId, SideChat>,
@@ -759,6 +815,8 @@ impl AgentSessions {
             mcp_known: BTreeMap::new(),
             mcp_places: Vec::new(),
             mcp_dismissed: HashMap::new(),
+            task_redraw: false,
+            task_clock: std::cell::Cell::new(false),
             side: HashMap::new(),
             hidden_forks: BTreeSet::new(),
             resolvers: HashMap::new(),
@@ -1244,6 +1302,32 @@ impl AgentSessions {
             .count()
     }
 
+    /// The background tasks that run, of all sessions.
+    pub fn task_count(&self) -> usize {
+        self.sessions.iter().map(|s| s.tasks.running_count()).sum()
+    }
+
+    /// The background tasks that stop when these sessions end, for the
+    /// question about it (`073` FR-006).
+    pub fn ending_tasks(&self, ids: &[SessionId]) -> Option<coris_agent::EndingTasks> {
+        let names: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.session(id))
+            .flat_map(|s| s.tasks.running())
+            .map(|task| task.name.clone())
+            .collect();
+        coris_agent::ending(&names)
+    }
+
+    /// Coris goes: what the sessions' tasks read when they are shown again.
+    fn tasks_end_with_coris(&mut self) {
+        for session in &mut self.sessions {
+            session
+                .tasks
+                .close(coris_agent::End::CorisClosed, now_millis());
+        }
+    }
+
     /// Sessions waiting for the user, oldest request first (`027` US9).
     pub fn waiting(&self) -> Vec<&SessionId> {
         let mut waiting: Vec<_> = self
@@ -1482,10 +1566,15 @@ impl AgentSessions {
                     batch.push(event);
                 }
                 let alive = this.update(cx, |this, cx| {
+                    let output = batch.iter().all(is_task_output);
                     for event in batch {
                         this.on_event(&agent, generation, event, cx);
                     }
-                    cx.notify();
+                    if output {
+                        this.redraw_tasks_soon(cx);
+                    } else {
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -1493,6 +1582,46 @@ impl AgentSessions {
             }
         })
         .detach();
+    }
+
+    /// A task may write thousands of lines a second: its output is drawn at
+    /// most ten times a second (`073` FR-008).
+    fn redraw_tasks_soon(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.task_redraw, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TASK_REDRAW).await;
+            this.update(cx, |this, cx| {
+                this.task_redraw = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The time of a running task is on screen.
+    pub(crate) fn count_task_time(&self) {
+        self.task_clock.set(true);
+    }
+
+    /// A second passed: whether something shown or to be saved changed with
+    /// it.
+    fn tick(&mut self) -> bool {
+        let mut tick = self.task_clock.take();
+        for s in &self.sessions {
+            if s.running_since.is_some() {
+                s.redraw_status();
+                tick = true;
+            }
+            // Output waits for its turn to be saved, also of a task that
+            // writes no more.
+            if s.tasks.has_unsaved() && self.dirty.insert(s.info.id.clone()) {
+                tick = true;
+            }
+        }
+        tick
     }
 
     pub(crate) fn on_event(
@@ -1775,6 +1904,11 @@ impl AgentSessions {
             SessionEvent::Commands(commands) => {
                 session.info.commands = commands;
                 self.dirty.insert(id.clone());
+            }
+            SessionEvent::Task(change) => {
+                if session.task_changed(change) && session.tasks.has_unsaved() {
+                    self.dirty.insert(id.clone());
+                }
             }
             SessionEvent::Suggestion(text) => {
                 if suggests {
@@ -2380,6 +2514,13 @@ impl AgentSessions {
         }
     }
 
+    /// Asks the agent to stop one background task (`073` US2).
+    pub fn stop_task(&self, id: &SessionId, task: &coris_agent::TaskId) {
+        if let Some(process) = self.process_of(id) {
+            process.stop_task(id, task);
+        }
+    }
+
     /// Folds or opens a sub-agent's block.
     pub fn toggle_subagent(&mut self, id: &SessionId, child: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.session_mut(id) {
@@ -2412,7 +2553,6 @@ impl AgentSessions {
         closed
     }
 
-    /// Scrolls the chat to a sub-agent's block (`049` US5).
     /// Scrolls the session's chat to the end of `turn`, where its changes
     /// are summed up (`034` Open Session).
     pub fn reveal_turn(&mut self, id: &SessionId, turn: u32, cx: &mut Context<Self>) {
@@ -2428,14 +2568,18 @@ impl AgentSessions {
         }
     }
 
-    pub fn reveal_subagent(&mut self, id: &SessionId, child: &str, cx: &mut Context<Self>) {
+    /// Scrolls the chat to a tool call: a sub-agent's block (`049` US5), a
+    /// background task's card (`073`).
+    pub fn reveal_call(&mut self, id: &SessionId, call: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.session_mut(id)
             && let Some(at) = s
                 .conversation
                 .entries()
                 .iter()
-                .position(|e| matches!(e, Entry::Tool(t) if t.id == child))
+                .position(|e| matches!(e, Entry::Tool(t) if t.id == call))
         {
+            // A list that follows its end would jump back to it.
+            s.list.pause_following_tail();
             s.list.scroll_to_reveal_item(at);
             cx.notify();
         }
@@ -2949,6 +3093,9 @@ impl AgentSessions {
         let mut view = SessionView::new(copy.info, copy.entries, copy_composer);
         view.review = copy.review;
         view.plan_comments = plan_comments;
+        // Their cards are in the copy; the agent starts again without them.
+        view.tasks = session.tasks.clone();
+        view.tasks.close(coris_agent::End::ByUser, now_millis());
         self.dirty.insert(copy_id.clone());
         self.sessions.push(view);
         let connected = self.session(id).is_some_and(|s| s.info.connected);
@@ -2965,6 +3112,7 @@ impl AgentSessions {
         session.info.queue.clear();
         session.info.agent_session_id = None;
         session.reset_transcript();
+        session.tasks.clear();
         session.suggestion.spend();
         if connected {
             session.info.state = SessionState::Starting;
@@ -3083,6 +3231,7 @@ impl AgentSessions {
                 &mut s.conversation,
                 &mut s.review,
                 (&s.comments, &s.plan_comments),
+                &mut s.tasks,
                 budget,
             ) {
                 Collected::Busy => {}
@@ -3117,7 +3266,8 @@ impl AgentSessions {
             return s.save.saved();
         };
         let missing = matches!(error, StateError::SessionMissing);
-        s.save.failed(missing, &mut s.conversation, &mut s.review);
+        s.save
+            .failed(missing, &mut s.conversation, &mut s.review, &mut s.tasks);
         if missing {
             self.dirty.insert(id.clone());
         }
@@ -3179,6 +3329,7 @@ impl AgentSessions {
             view.review = saved.review;
             view.comments = saved.comments;
             view.plan_comments = saved.plan_comments;
+            view.tasks = coris_agent::TaskList::from_saved(saved.tasks);
             view.info.connected = false;
             view.save = save;
             self.sessions.push(view);
@@ -3219,6 +3370,17 @@ pub enum SaveStep {
     Delete(Vec<SessionId>),
 }
 
+/// Whether an event only brings more of what a background task writes.
+fn is_task_output(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::Session {
+            event: SessionEvent::Task(coris_agent::TaskChange::Output { .. }),
+            ..
+        }
+    )
+}
+
 /// The rows of a save as the state database takes them.
 fn rows_to_store(rows: coris_agent::SavedRows) -> SessionRows {
     SessionRows {
@@ -3227,6 +3389,7 @@ fn rows_to_store(rows: coris_agent::SavedRows) -> SessionRows {
         len: rows.len,
         entries: rows.entries,
         files: rows.files,
+        tasks: rows.tasks,
     }
 }
 
@@ -3238,6 +3401,7 @@ fn stored_rows(rows: SessionRows) -> coris_agent::SavedRows {
         len: rows.len,
         entries: rows.entries,
         files: rows.files,
+        tasks: rows.tasks,
     }
 }
 
@@ -3356,6 +3520,8 @@ mod tests {
 /// How long a change waits before it is saved, and how far apart the saves
 /// of a session are (`070` R8).
 const SAVE_DELAY: Duration = Duration::from_secs(1);
+/// Between two redraws for the output of background tasks (`073` FR-008).
+const TASK_REDRAW: Duration = Duration::from_millis(100);
 /// How long a save may hold the interface's thread at a time (`070` R4).
 const SAVE_BUDGET: Duration = Duration::from_millis(1);
 /// Between two such steps, for the window to draw and take input.
@@ -3483,14 +3649,7 @@ impl crate::Shell {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let ticked = running.update(cx, |agents, cx| {
-                    let mut tick = false;
-                    for s in &agents.sessions {
-                        if s.running_since.is_some() {
-                            s.redraw_status();
-                            tick = true;
-                        }
-                    }
-                    if tick {
+                    if agents.tick() {
                         cx.notify();
                     }
                 });
@@ -4173,8 +4332,18 @@ impl crate::Shell {
             MenuAction::OpenInTerminal => self.open_cli_terminal(id, None, window, cx),
             MenuAction::ShowLog => self.show_acp_log(id, window, cx),
             MenuAction::End => {
-                self.stop_session_runs(id, cx);
-                self.agents.update(cx, |a, cx| a.end(id, cx))
+                let title = self.about_session("End", id, cx);
+                let ended = id.clone();
+                self.ask_about_tasks(
+                    std::slice::from_ref(id),
+                    (title, "End session"),
+                    Rc::new(move |this, _, cx| {
+                        this.stop_session_runs(&ended, cx);
+                        this.agents.update(cx, |a, cx| a.end(&ended, cx))
+                    }),
+                    window,
+                    cx,
+                );
             }
             MenuAction::Reconnect => {
                 let result = self.agents.update(cx, |a, cx| a.reconnect(id, true, cx));
@@ -4183,10 +4352,102 @@ impl crate::Shell {
                 }
             }
             MenuAction::RemoveWorktree => self.confirm_remove_worktree(id, window, cx),
-            MenuAction::Close => self.remove_session(id, false, cx),
+            MenuAction::Close => self.close_session(id, window, cx),
             MenuAction::Delete => self.remove_session(id, true, cx),
         }
         cx.notify();
+    }
+
+    /// "End “Add refund endpoint”?"
+    pub(crate) fn about_session(
+        &self,
+        verb: &str,
+        id: &SessionId,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::SharedString {
+        let agents = self.agents.read(cx);
+        let title = agents.session(id).map_or("", |s| s.info.title.as_str());
+        format!("{verb} \u{201c}{title}\u{201d}?").into()
+    }
+
+    /// Close session, in the sidebar.
+    pub(crate) fn close_session(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closed = id.clone();
+        self.ask_to_close(
+            id,
+            ("Close", "Close session"),
+            Rc::new(move |this, _, cx| this.remove_session(&closed, false, cx)),
+            window,
+            cx,
+        );
+    }
+
+    /// Close or Archive: a session is not closed during a turn, and then
+    /// there is nothing to ask.
+    pub(crate) fn ask_to_close(
+        &mut self,
+        id: &SessionId,
+        (verb, button): (&str, &'static str),
+        then: crate::editing::Done,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.agents.read(cx).session(id);
+        if session.is_some_and(|s| s.info.state.is_live_turn()) {
+            then(self, window, cx);
+            return;
+        }
+        let title = self.about_session(verb, id, cx);
+        self.ask_about_tasks(std::slice::from_ref(id), (title, button), then, window, cx);
+    }
+
+    /// `then` ends these sessions. With background tasks it runs once the
+    /// user agreed that they stop, without any it runs at once (`073`
+    /// FR-006). For the actions that ask nothing else; `question` is its
+    /// title and its button.
+    pub(crate) fn ask_about_tasks(
+        &mut self,
+        ids: &[SessionId],
+        question: (gpui_kit::SharedString, &'static str),
+        then: crate::editing::Done,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agents = self.agents.read(cx);
+        let tasks = agents.ending_tasks(ids);
+        if tasks.is_none() {
+            then(self, window, cx);
+            return;
+        }
+        let works = ids
+            .iter()
+            .filter_map(|id| agents.session(id))
+            .any(|s| s.info.state.is_live_turn());
+        let shell = cx.entity().downgrade();
+        crate::dialog::destructive_with(
+            crate::dialog::Destructive {
+                typed: None,
+                title: question.0,
+                names: Vec::new(),
+                consequence: if works {
+                    "It is still working.".into()
+                } else {
+                    "".into()
+                },
+                confirm: question.1.into(),
+                on_confirm: Rc::new(move |window, cx| {
+                    shell.update(cx, |this, cx| then(this, window, cx)).ok();
+                }),
+            },
+            tasks,
+            window,
+            cx,
+        );
     }
 
     /// The redacted traffic of the session's agent process (R16).
@@ -4216,8 +4477,9 @@ impl crate::Shell {
 
     /// Remove worktree: confirmed, refused while it has changes; the branch
     /// is kept (US4.8, FR-014).
-    /// Mark as done (`027` US8): a session in the middle of a turn asks
-    /// first, since marking it ends the session.
+    /// Mark as done (`027` US8): a session in the middle of a turn, or with
+    /// background tasks (`073`), asks first, since marking it ends the
+    /// session.
     pub(crate) fn mark_session_done(
         &mut self,
         id: &SessionId,
@@ -4232,17 +4494,22 @@ impl crate::Shell {
         else {
             return;
         };
-        if !live {
+        let tasks = self.agents.read(cx).ending_tasks(std::slice::from_ref(id));
+        if !live && tasks.is_none() {
             self.agents.update(cx, |a, cx| a.mark_done(id, cx));
             return;
         }
         let (shell, id) = (cx.entity().downgrade(), id.clone());
-        crate::dialog::destructive(
+        crate::dialog::destructive_with(
             crate::dialog::Destructive {
                 typed: None,
                 title: "Mark as done?".into(),
-                names: vec![title.into()],
-                consequence: " is still working. Marking it done ends the session.".into(),
+                names: live.then(|| title.into()).into_iter().collect(),
+                consequence: if live {
+                    " is still working. Marking it done ends the session.".into()
+                } else {
+                    "Marking it done ends the session.".into()
+                },
                 confirm: "Mark as done".into(),
                 on_confirm: Rc::new(move |_, cx| {
                     shell
@@ -4252,6 +4519,7 @@ impl crate::Shell {
                         .ok();
                 }),
             },
+            tasks,
             window,
             cx,
         );
@@ -4816,6 +5084,7 @@ impl crate::Shell {
     /// session is selected, or it runs in a terminal anyway.
     pub(crate) fn open_session_cli(
         &mut self,
+        tasks_asked: bool,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -4833,6 +5102,7 @@ impl crate::Shell {
             .find(|t| t.bound && t.session.as_ref() == Some(&info.id))
             .map(|t| t.id);
         if let Some(own) = own {
+            self.select_center(crate::CenterTab::Terminal, cx);
             self.select_terminal(own, window, cx);
             return true;
         }
@@ -4850,6 +5120,28 @@ impl crate::Shell {
         let note = launch
             .bar_text(&info.agent_name)
             .map(gpui_kit::SharedString::from);
+        // The CLI takes the session, and its background tasks stop.
+        let id = info.id.clone();
+        if matches!(launch, coris_agent::CliLaunch::Resume(_))
+            && !tasks_asked
+            && agents.ending_tasks(std::slice::from_ref(&id)).is_some()
+        {
+            let title = self.about_session("Open", &id, cx);
+            let title = format!("{} in the terminal?", title.trim_end_matches('?'));
+            self.ask_about_tasks(
+                &[id],
+                (title.into(), "Open in terminal"),
+                Rc::new(|this, window, cx| {
+                    this.open_session_cli(true, window, cx);
+                }),
+                window,
+                cx,
+            );
+            return true;
+        }
+        if !matches!(launch, coris_agent::CliLaunch::Unchanged) {
+            self.select_center(crate::CenterTab::Terminal, cx);
+        }
         let cli_spawn = |c: Command| coris_terminal::SpawnCommand {
             program: program.clone(),
             args: c.args,
@@ -5132,7 +5424,10 @@ impl crate::Shell {
     /// Saves every session, then gives each agent the stop sequence.
     pub(crate) fn stop_agents(&mut self, cx: &mut Context<Self>) {
         self.stop_all_runs(cx);
-        self.agents.update(cx, |a, _| a.mark_all_dirty());
+        self.agents.update(cx, |a, _| {
+            a.tasks_end_with_coris();
+            a.mark_all_dirty();
+        });
         self.flush_sessions(cx);
         self.agents.update(cx, |a, _| a.shutdown_all());
         crate::adapter_updates::sweep_later(cx);
@@ -8876,6 +9171,47 @@ pub(crate) mod window_tests {
         assert_eq!(agent_texts(cx, &o, &id), ["ok", "cli answer"]);
         wait_idle(cx, &o, &id);
         assert!(!present(cx, o.window, "composer-show-terminal"));
+    }
+
+    /// `073` R10: the CLI takes the session, so its background tasks are
+    /// named first.
+    #[gpui_kit::test]
+    fn the_cli_takes_a_session_with_tasks_only_when_the_user_agrees(cx: &mut TestAppContext) {
+        let mut script = Script::new().supports_load(true, Vec::new()).on_prompt(
+            "*",
+            vec![
+                Step::in_background("t", "pnpm dev"),
+                Step::background(&["t"]),
+            ],
+        );
+        script.v2 = true;
+        let o = open_resumable(cx, script);
+        let id = start(cx, &o, "task");
+        wait_until(cx, "the task", |cx| present(cx, o.window, "task-card-t"));
+        wait_idle(cx, &o, &id);
+        let show = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, cx| {
+                o.shell.update(cx, |s, cx| s.show_session_cli(w, cx))
+            });
+            cx.run_until_parked();
+        };
+        let center = |cx: &mut TestAppContext| cx.update(|cx| o.shell.read(cx).center);
+        show(cx);
+        assert_eq!(
+            label(cx, o.window, "dialog-tasks"),
+            "1 background task will stop: pnpm dev."
+        );
+        click(cx, o.window, "dialog-cancel");
+        assert_eq!(center(cx), crate::CenterTab::Chat);
+        assert!(!in_terminal(cx, &o, &id));
+        show(cx);
+        click(cx, o.window, "dialog-confirm");
+        assert_eq!(center(cx), crate::CenterTab::Terminal);
+        assert!(in_terminal(cx, &o, &id));
+        let agents = agents(cx, &o);
+        wait_until(cx, "the end", |cx| {
+            cx.update(|cx| agents.read(cx).task_count()) == 0
+        });
     }
 
     /// The Terminal tab follows the selected session: its latest terminal, or

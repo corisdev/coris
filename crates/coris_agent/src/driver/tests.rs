@@ -1,4 +1,6 @@
 //! The driver against the scripted fake agent, in process (research R3).
+//! Compiled twice: as `tests` over version 1 of the protocol and as
+//! `tests_v2` over version 2.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -9,6 +11,11 @@ use crate::{
     Attachment, AttachmentSource, AttachmentState, Command, Notice, OutgoingMessage,
     PermissionOptionKind, PlanStatus, SendState, ToolCall, ToolKind, ToolStatus, TurnRecord,
 };
+
+/// The run over version 2.
+fn over_v2() -> bool {
+    module_path!().ends_with("tests_v2")
+}
 
 fn agent() -> AgentDefinition {
     AgentDefinition {
@@ -27,6 +34,7 @@ fn fast() -> Timeouts {
         file_answer: Duration::from_millis(200),
         cancel_end: Duration::from_millis(300),
         remote_quiet: Duration::from_millis(400),
+        task_stop: Duration::from_millis(300),
     }
 }
 
@@ -37,6 +45,7 @@ struct Harness {
     seen: Vec<AgentEvent>,
     mirrors: HashMap<SessionId, Conversation>,
     states: HashMap<SessionId, SessionState>,
+    tasks: HashMap<SessionId, crate::TaskList>,
 }
 
 impl Harness {
@@ -44,7 +53,8 @@ impl Harness {
         Self::with(script, fast())
     }
 
-    fn with(script: Script, timeouts: Timeouts) -> Self {
+    fn with(mut script: Script, timeouts: Timeouts) -> Self {
+        script.v2 = over_v2();
         let (process, events) = AgentProcess::in_process_with(agent(), script, (timeouts, true));
         Harness {
             process,
@@ -52,6 +62,7 @@ impl Harness {
             seen: Vec::new(),
             mirrors: HashMap::new(),
             states: HashMap::new(),
+            tasks: HashMap::new(),
         }
     }
 
@@ -74,6 +85,10 @@ impl Harness {
                 }
                 SessionEvent::State(state) => {
                     self.states.insert(session.clone(), state.clone());
+                }
+                SessionEvent::Task(change) => {
+                    let list = self.tasks.entry(session.clone()).or_default();
+                    list.apply(change.clone());
                 }
                 SessionEvent::Cleared => {
                     self.mirrors
@@ -226,10 +241,40 @@ fn updates_before_the_session_id_are_buffered() {
     assert_eq!(h.agent_text(&id), ["early"]);
 }
 
+/// FR-014: an agent that answers version 1 starts once more with it, and
+/// what was asked meanwhile is not lost.
+#[test]
+fn an_agent_of_version_1_is_started_again_with_it() {
+    let tmp = dir();
+    let mut script = Script::new().on_prompt("go", vec![Step::say("a1", &["ok"])]);
+    script.only_v1 = true;
+    let mut h = Harness::new(script.clone());
+    // Before the agent is ready.
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    assert_eq!(h.agent_text(&id), ["ok"]);
+    let versions: Vec<String> = h
+        .process
+        .traffic()
+        .iter()
+        .filter(|l| l.contains("\"initialize\""))
+        .map(|l| l[l.find("protocolVersion").unwrap()..][..18].to_owned())
+        .collect();
+    let want: &[&str] = if over_v2() {
+        &["protocolVersion\":2", "protocolVersion\":1"]
+    } else {
+        &["protocolVersion\":1"]
+    };
+    assert_eq!(versions, want);
+    let ready = |e: &&AgentEvent| **e == AgentEvent::Process(ProcessEvent::Ready);
+    assert_eq!(h.seen.iter().filter(ready).count(), 1);
+}
+
 #[test]
 fn another_protocol_version_is_refused() {
     let mut script = Script::new();
-    script.protocol_version = Some(2);
+    let other = if over_v2() { 3 } else { 2 };
+    script.protocol_version = Some(other);
     let mut h = Harness::new(script);
     let event = h.until("crash", |e| {
         matches!(e, AgentEvent::Process(ProcessEvent::Crashed { .. }))
@@ -237,13 +282,14 @@ fn another_protocol_version_is_refused() {
     let AgentEvent::Process(ProcessEvent::Crashed { reason, .. }) = event else {
         unreachable!()
     };
-    assert!(reason.contains("version 2"), "{reason}");
+    assert!(reason.contains(&format!("version {other}")), "{reason}");
 }
 
 #[test]
 fn a_session_opened_while_starting_fails_with_the_process() {
     let mut script = Script::new();
-    script.protocol_version = Some(2);
+    let other = if over_v2() { 3 } else { 2 };
+    script.protocol_version = Some(other);
     let mut h = Harness::new(script);
     let id = SessionId::new();
     h.process.open(id.clone(), "/".into(), None);
@@ -651,6 +697,10 @@ fn reads_outside_the_folder_are_refused() {
 
 #[test]
 fn a_read_gets_the_unsaved_buffer_or_the_disk_after_the_wait() {
+    // Version 2 has no files of the client.
+    if over_v2() {
+        return;
+    }
     let tmp = dir();
     let file = tmp.path().join("a.txt");
     std::fs::write(&file, "1\n2\n3\n").unwrap();
@@ -680,6 +730,10 @@ fn a_read_gets_the_unsaved_buffer_or_the_disk_after_the_wait() {
 
 #[test]
 fn writes_land_and_are_reported_and_outside_writes_are_refused() {
+    // Version 2 has no files of the client.
+    if over_v2() {
+        return;
+    }
     let tmp = dir();
     let outside = dir();
     let inside = tmp.path().join("src/new.txt");
@@ -811,6 +865,10 @@ fn load_drops_the_replayed_history() {
 
 #[test]
 fn resume_is_used_without_load() {
+    // Every agent of version 2 replays.
+    if over_v2() {
+        return;
+    }
     let mut script = Script::new();
     script.resume = true;
     let (h, id) = resume(script.clone());
@@ -824,6 +882,10 @@ fn resume_is_used_without_load() {
 
 #[test]
 fn an_agent_that_cannot_resume_starts_a_new_conversation() {
+    // Every agent of version 2 resumes.
+    if over_v2() {
+        return;
+    }
     let (h, id) = resume(Script::new());
     assert_eq!(
         h.entries(&id),
@@ -1588,6 +1650,10 @@ fn a_steer_joins_the_running_turn_without_stopping_it() {
 
 #[test]
 fn a_steer_on_an_agent_that_does_not_steer_is_not_sent() {
+    // A prompt steers every agent of version 2.
+    if over_v2() {
+        return;
+    }
     let tmp = dir();
     let script = steer_script(false);
     let log = script.clone();
@@ -1747,6 +1813,10 @@ fn clear_closes_the_old_session_and_opens_a_new_one_for_the_same_id() {
 
 #[test]
 fn clear_sends_no_close_when_the_agent_does_not_offer_it() {
+    // Every agent of version 2 closes sessions.
+    if over_v2() {
+        return;
+    }
     let tmp = dir();
     let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
     let log = script.clone();
@@ -2101,6 +2171,10 @@ fn a_turn_the_client_did_not_start_runs_and_ends() {
 
 #[test]
 fn a_quiet_remote_turn_ends_after_the_quiet_time() {
+    // Version 2 says when a turn ends.
+    if over_v2() {
+        return;
+    }
     let tmp = dir();
     let script = Script::new()
         .on_prompt("go", vec![Step::say("a1", &["ok"])])
@@ -2120,6 +2194,10 @@ fn a_quiet_remote_turn_ends_after_the_quiet_time() {
 
 #[test]
 fn the_tail_of_a_local_turn_does_not_open_a_remote_one() {
+    // Version 2 says when a turn runs.
+    if over_v2() {
+        return;
+    }
     let tmp = dir();
     // A late tool update right after the turn ended.
     let script = Script::new()
@@ -2871,6 +2949,10 @@ fn mcp_servers_go_with_new_fork_and_clear_without_what_the_agent_lacks() {
 #[test]
 fn mcp_servers_go_with_load_and_resume_and_none_without_set_mcp() {
     for load in [true, false] {
+        // Every agent of version 2 replays.
+        if over_v2() && !load {
+            continue;
+        }
         let mut script = Script::new();
         script.load = load;
         script.resume = !load;
@@ -2891,13 +2973,17 @@ fn mcp_servers_go_with_load_and_resume_and_none_without_set_mcp() {
         let other = h.open(tmp.path());
         let sent = mcp_sent(&script, "new");
         assert_eq!(sent["servers"], serde_json::json!([]));
-        // Only Claude Code's `system/init` forwarding: no tool is hidden.
-        assert_eq!(
-            sent["meta"],
-            serde_json::json!({ "claudeCode": {
-                "emitRawSDKMessages": [{ "type": "system", "subtype": "init" }]
-            } })
-        );
+        // Only Claude Code's `system/init` forwarding, which version 2 does
+        // not have: no tool is hidden.
+        let init = serde_json::json!({ "claudeCode": {
+            "emitRawSDKMessages": [{ "type": "system", "subtype": "init" }]
+        } });
+        let want = if over_v2() {
+            serde_json::Value::Null
+        } else {
+            init
+        };
+        assert_eq!(sent["meta"], want);
         h.process.close(&other);
     }
 }
@@ -2991,16 +3077,26 @@ fn a_hidden_mcp_reads_the_servers_and_stays_out_of_the_conversation() {
     h.ready();
     let id = h.open(tmp.path());
     let new = mcp_sent(&log, "new");
-    assert_eq!(
-        new["meta"]["claudeCode"]["emitRawSDKMessages"],
-        serde_json::json!([{ "type": "system", "subtype": "init" }])
-    );
+    let raw = &new["meta"]["claudeCode"]["emitRawSDKMessages"];
+    if over_v2() {
+        assert!(raw.is_null());
+    } else {
+        assert_eq!(
+            *raw,
+            serde_json::json!([{ "type": "system", "subtype": "init" }])
+        );
+    }
     h.turn(&id, "go");
-    // The turn's own init: three servers, with their tools.
+    // The turn's own init, which version 2 does not send: three servers,
+    // with their tools.
     let inits = init_events(&h);
-    assert_eq!(inits.len(), 1);
-    assert_eq!(inits[0].servers.len(), 3);
-    assert!(inits[0].tools.contains(&"mcp__files__read".to_owned()));
+    if over_v2() {
+        assert!(inits.is_empty());
+    } else {
+        assert_eq!(inits.len(), 1);
+        assert_eq!(inits[0].servers.len(), 3);
+        assert!(inits[0].tools.contains(&"mcp__files__read".to_owned()));
+    }
 
     std::thread::sleep(Duration::from_millis(100));
     while let Ok(event) = h.events.try_recv() {
@@ -3018,7 +3114,8 @@ fn a_hidden_mcp_reads_the_servers_and_stays_out_of_the_conversation() {
         entries,
         "nothing joins the transcript"
     );
-    assert_eq!(init_events(&h).len(), 2, "its init reaches the UI");
+    let inits = if over_v2() { 0 } else { 2 };
+    assert_eq!(init_events(&h).len(), inits, "its init reaches the UI");
     assert!(!h.seen[seen..].iter().any(|e| matches!(
         e,
         AgentEvent::Session {
@@ -3165,6 +3262,10 @@ fn a_hand_off_forgets_the_session_and_closes_it_when_offered() {
 
 #[test]
 fn a_hand_off_sends_no_close_when_the_agent_does_not_offer_it() {
+    // Every agent of version 2 closes sessions.
+    if over_v2() {
+        return;
+    }
     let tmp = dir();
     let script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
     let log = script.clone();
@@ -3318,6 +3419,7 @@ fn the_capability_follows_the_setting_at_start() {
             seen: Vec::new(),
             mirrors: HashMap::new(),
             states: HashMap::new(),
+            tasks: HashMap::new(),
         };
         h.ready();
         let declared = script
@@ -3814,18 +3916,27 @@ fn a_mode_request_without_a_plan_is_a_permission_of_kind_plan() {
 fn a_remote_turn_waits_while_its_plan_is_read() {
     use crate::testing::codex_plan_options;
     let dir = tempfile::tempdir().unwrap();
+    let mut steps = vec![
+        // The prompt's turn is over by then.
+        Step::Sleep(100),
+        Step::UserSay {
+            id: "remote".into(),
+            chunks: vec!["plan it".into()],
+        },
+        Step::ask_plan("t1", PLAN, &codex_plan_options()),
+    ];
+    // Version 2 says when the turn ends; the quiet is for version 1.
+    if over_v2() {
+        steps.push(Step::Usage {
+            used: 1,
+            size: 2,
+            cost_cents: None,
+        });
+    }
     let mut h = Harness::with(
         Script::new()
             .on_prompt("*", vec![Step::say("m", &["ok"])])
-            .after_prompt(vec![
-                // The prompt's turn is over by then.
-                Step::Sleep(100),
-                Step::UserSay {
-                    id: "remote".into(),
-                    chunks: vec!["plan it".into()],
-                },
-                Step::ask_plan("t1", PLAN, &codex_plan_options()),
-            ]),
+            .after_prompt(steps),
         Timeouts {
             remote_quiet: Duration::from_millis(100),
             ..fast()
@@ -3898,4 +4009,746 @@ fn refusing_a_plan_outside_a_turn_still_lets_the_changes_go() {
             }
         )
     });
+}
+
+// Background tasks (`073`).
+
+impl Harness {
+    /// Reads events until the session's tasks are as `pred` wants them.
+    fn until_tasks(
+        &mut self,
+        id: &SessionId,
+        what: &str,
+        pred: impl Fn(&crate::TaskList) -> bool,
+    ) -> crate::TaskList {
+        loop {
+            if let Some(list) = self.tasks.get(id).filter(|list| pred(list)) {
+                return list.clone();
+            }
+            assert!(self.next().is_some(), "no `{what}`; saw {:#?}", self.seen);
+        }
+    }
+}
+
+/// A prompt that leaves `pnpm dev` running, call `t1`.
+fn leaves_running() -> Script {
+    Script::new().on_prompt(
+        "*",
+        vec![
+            Step::in_background("t1", "pnpm dev"),
+            Step::background(&["t1"]),
+            Step::say("", &["It runs."]),
+        ],
+    )
+}
+
+#[test]
+fn a_command_in_the_background_outlives_its_turn_and_tells_its_end() {
+    let tmp = dir();
+    let script = leaves_running().after_prompt(vec![
+        Step::task_output("t1", "ready\n"),
+        Step::WaitFor("end".into()),
+        Step::task_exit("t1", Some(0)),
+        Step::background(&[]),
+    ]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    if !over_v2() {
+        // An agent of version 1 reports none.
+        assert!(h.tasks.is_empty());
+        return;
+    }
+    // The turn is over and the task runs on.
+    let list = h.until_tasks(&id, "output", |l| {
+        l.of_call("t1").is_some_and(|t| t.output.is_shared())
+    });
+    let task = list.of_call("t1").unwrap();
+    assert_eq!((task.name.as_str(), task.can_stop), ("pnpm dev", true));
+    assert_eq!(task.output.bytes(), b"ready\n");
+    assert_eq!(task.owner, None);
+    assert_eq!(h.states[&id], SessionState::Idle);
+    script.release("end");
+    let list = h.until_tasks(&id, "the end", |l| l.running_count() == 0);
+    assert_eq!(
+        list.of_call("t1").unwrap().state,
+        crate::TaskState::Finished
+    );
+}
+
+#[test]
+fn a_command_that_failed_says_its_code() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let script = leaves_running().after_prompt(vec![Step::task_exit("t1", Some(3))]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    let list = h.until_tasks(&id, "the end", |l| l.running_count() == 0 && !l.is_empty());
+    let task = list.of_call("t1").unwrap();
+    assert_eq!(task.state, crate::TaskState::Failed);
+    assert_eq!(task.reason.as_deref(), Some("exit code 3"));
+}
+
+#[test]
+fn a_childs_task_is_its_roots_with_the_childs_id() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::child("c1", "Run the tests", "general-purpose", running()),
+            Step::in_background("t9", "cargo test").on("c1"),
+            Step::background(&["t9"]).on("c1"),
+            Step::say("", &["done"]),
+        ],
+    );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    let list = h.until_tasks(&id, "the task", |l| l.running_count() == 1);
+    let task = list.of_call("t9").unwrap();
+    assert_eq!(task.owner.as_deref(), Some("c1"));
+    assert_eq!(task.name, "cargo test");
+}
+
+/// A script whose first turn leaves the commands `ids` running.
+fn leaves(ids: &[&str]) -> Script {
+    let mut steps: Vec<Step> = ids
+        .iter()
+        .map(|id| Step::in_background(id, &format!("run {id}")))
+        .collect();
+    steps.push(Step::background(ids));
+    steps.push(Step::say("", &["They run."]));
+    Script::new().on_prompt("*", steps)
+}
+
+fn task_id(id: &str) -> crate::TaskId {
+    crate::TaskId(id.into())
+}
+
+/// The requests to stop a task the fake got.
+fn stops(log: &Script) -> Vec<String> {
+    let calls = log.calls();
+    calls
+        .into_iter()
+        .filter(|c| c.starts_with("task/stop:"))
+        .collect()
+}
+
+impl Harness {
+    fn task_state(&self, id: &SessionId, task: &str) -> crate::TaskState {
+        self.tasks[id].get(&task_id(task)).unwrap().state
+    }
+
+    /// A session whose first turn left these commands running.
+    fn left_running(&mut self, dir: &Path, ids: &[&str]) -> SessionId {
+        let id = self.open(dir);
+        self.turn(&id, "go");
+        self.until_tasks(&id, "the tasks", |l| l.running_count() == ids.len());
+        id
+    }
+
+    fn until_task(&mut self, id: &SessionId, task: &str, state: crate::TaskState) {
+        let task = task_id(task);
+        self.until_tasks(id, &format!("{state:?}"), |l| {
+            l.get(&task).is_some_and(|t| t.state == state)
+        });
+    }
+}
+
+/// US2.1 and SC-003: only the task asked for stops.
+#[test]
+fn stop_ends_that_task_and_no_other() {
+    if !over_v2() {
+        return;
+    }
+    use crate::{StoppedBy, TaskState};
+    let tmp = dir();
+    let script = leaves(&["a", "b", "c"]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    for n in 1..=100 {
+        let id = h.left_running(tmp.path(), &["a", "b", "c"]);
+        h.process.stop_task(&id, &task_id("b"));
+        h.until_task(&id, "b", TaskState::Stopping);
+        h.until_task(&id, "b", TaskState::Stopped(StoppedBy::User));
+        for other in ["a", "c"] {
+            assert_eq!(h.task_state(&id, other), TaskState::Running);
+        }
+        let asked = stops(&script);
+        assert_eq!(asked.len(), n);
+        assert_eq!(asked[n - 1], format!("task/stop:fake-{n}:b"));
+    }
+}
+
+#[test]
+fn a_childs_task_is_stopped_in_the_childs_session() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::child("c1", "Run the tests", "general-purpose", running()),
+            Step::in_background("t9", "cargo test").on("c1"),
+            Step::background(&["t9"]).on("c1"),
+            Step::say("", &["done"]),
+        ],
+    );
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.left_running(tmp.path(), &["t9"]);
+    h.process.stop_task(&id, &task_id("t9"));
+    let stopped = crate::TaskState::Stopped(crate::StoppedBy::User);
+    h.until_task(&id, "t9", stopped);
+    assert_eq!(stops(&script), ["task/stop:c1:t9"]);
+}
+
+/// US2.3: refused, not done, or not even answered.
+#[test]
+fn a_task_that_does_not_stop_runs_again_and_says_so() {
+    use crate::TaskState;
+    use crate::testing::StopTask;
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    for how in [StopTask::Refuses, StopTask::Silent, StopTask::NoAnswer] {
+        let mut script = leaves(&["t"]).after_prompt(vec![
+            Step::WaitFor("late".into()),
+            Step::task_exit("t", Some(0)),
+        ]);
+        script.stop_task = how;
+        let mut h = Harness::new(script.clone());
+        h.ready();
+        let id = h.left_running(tmp.path(), &["t"]);
+        // The first counts, however often it is pressed.
+        h.process.stop_task(&id, &task_id("t"));
+        h.process.stop_task(&id, &task_id("t"));
+        let failed = |l: &crate::TaskList| {
+            let task = l.of_call("t").unwrap();
+            task.state == TaskState::Running && task.stop_failed
+        };
+        h.until_tasks(&id, "the failure", failed);
+        assert_eq!(stops(&script).len(), 1, "{how:?}");
+        // It can be asked again.
+        h.process.stop_task(&id, &task_id("t"));
+        h.until_task(&id, "t", TaskState::Stopping);
+        h.until_tasks(&id, "the second failure", failed);
+        assert_eq!(stops(&script).len(), 2, "{how:?}");
+        // An end that comes later is the agent's own.
+        script.release("late");
+        h.until_task(&id, "t", TaskState::Finished);
+        // It is over: nothing is asked.
+        h.process.stop_task(&id, &task_id("t"));
+        h.turn(&id, "more");
+        assert_eq!(stops(&script).len(), 2, "{how:?}");
+    }
+}
+
+/// US2.4: Stop of the turn is not a stop of what runs beside it.
+#[test]
+fn stopping_the_turn_leaves_the_tasks() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::in_background("t", "pnpm dev"),
+            Step::background(&["t"]),
+            Step::WaitCancel,
+        ],
+    );
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    h.until_state(&id, SessionState::Running);
+    if over_v2() {
+        h.until_tasks(&id, "the task", |l| l.running_count() == 1);
+    }
+    h.process.cancel(&id);
+    h.until_state(&id, SessionState::Idle);
+    if over_v2() {
+        assert_eq!(h.task_state(&id, "t"), crate::TaskState::Running);
+    } else {
+        // An agent that reports none is never asked about one.
+        h.process.stop_task(&id, &task_id("t"));
+        assert!(h.tasks.is_empty());
+    }
+    assert_eq!(stops(&script), Vec::<String>::new());
+}
+
+/// US3.1: the clock of the idle stop, which the automatic update reads too,
+/// stands still while a task of any session runs, then starts again.
+#[test]
+fn a_task_keeps_the_agent_from_the_idle_stop() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let mut h = Harness::new(leaves(&["t"]));
+    h.ready();
+    let a = h.left_running(tmp.path(), &["t"]);
+    let b = h.left_running(tmp.path(), &["t"]);
+    let pause = Duration::from_millis(150);
+    let stopped = crate::TaskState::Stopped(crate::StoppedBy::User);
+    std::thread::sleep(pause);
+    assert_eq!(h.process.idle_for(), Duration::ZERO);
+    h.process.stop_task(&a, &task_id("t"));
+    h.until_task(&a, "t", stopped);
+    std::thread::sleep(pause);
+    assert_eq!(h.process.idle_for(), Duration::ZERO, "the other session's");
+    h.process.stop_task(&b, &task_id("t"));
+    h.until_task(&b, "t", stopped);
+    assert!(h.process.idle_for() < pause, "the time starts at the end");
+    std::thread::sleep(pause);
+    assert!(h.process.idle_for() >= pause);
+}
+
+/// A sub-agent in the background is no task, but it is work.
+#[test]
+fn a_sub_agent_in_the_background_holds_the_agent_too() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let list = |agents: &[&str]| Step::Background {
+        commands: Vec::new(),
+        calls: Vec::new(),
+        agents: agents.iter().map(|a| a.to_string()).collect(),
+    };
+    let script = Script::new()
+        .on_prompt("*", vec![list(&["c1"]), Step::say("", &["ok"])])
+        .after_prompt(vec![Step::WaitFor("end".into()), list(&[])]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(h.process.idle_for(), Duration::ZERO);
+    script.release("end");
+    let limit = Instant::now() + Duration::from_secs(5);
+    while h.process.idle_for() < Duration::from_millis(50) {
+        assert!(Instant::now() < limit, "the agent stays held");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Closing or handing off a session ends its tasks, not those of the
+/// process's other session (R7).
+#[test]
+fn ending_a_session_ends_its_tasks_only() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let script = leaves(&["t"]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let (a, b) = (
+        h.left_running(tmp.path(), &["t"]),
+        h.left_running(tmp.path(), &["t"]),
+    );
+    let c = h.left_running(tmp.path(), &["t"]);
+    let stopped = crate::TaskState::Stopped(crate::StoppedBy::User);
+    h.process.close(&a);
+    h.until_task(&a, "t", stopped);
+    h.process.hand_off(&b);
+    h.until_task(&b, "t", stopped);
+    assert_eq!(h.task_state(&c, "t"), crate::TaskState::Running);
+    assert_eq!(h.process.idle_for(), Duration::ZERO);
+    let limit = Instant::now() + Duration::from_secs(5);
+    for session in ["session/close:fake-1", "session/close:fake-2"] {
+        while !script.calls().iter().any(|call| call == session) {
+            assert!(Instant::now() < limit, "no {session}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(!script.calls().contains(&"session/close:fake-3".to_owned()));
+}
+
+/// End session closes it with the agent when the agent offers that.
+#[test]
+fn closing_a_session_tells_an_agent_that_offers_it() {
+    let tmp = dir();
+    for offered in [true, false] {
+        // Every agent of version 2 closes sessions.
+        if over_v2() && !offered {
+            continue;
+        }
+        let mut script = Script::new().on_prompt("*", vec![Step::say("", &["ok"])]);
+        script.close = offered;
+        let mut h = Harness::new(script.clone());
+        h.ready();
+        let id = h.open(tmp.path());
+        h.turn(&id, "go");
+        h.process.close(&id);
+        h.until("the end", |e| {
+            matches!(
+                e,
+                AgentEvent::Session {
+                    event: SessionEvent::Ended { .. },
+                    ..
+                }
+            )
+        });
+        // What the agent got before this is in its log.
+        h.open(tmp.path());
+        let closed = script
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("session/close:"));
+        assert_eq!(closed, offered);
+    }
+}
+
+/// US3.6: the process goes by itself, or Coris stops it.
+#[test]
+fn the_end_of_the_process_says_what_is_known_of_its_tasks() {
+    use crate::{StoppedBy, TaskState};
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let script = leaves(&["t"]).after_prompt(vec![Step::WaitFor("die".into()), Step::Exit(1)]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.left_running(tmp.path(), &["t"]);
+    script.release("die");
+    h.until_task(&id, "t", TaskState::NotKnown);
+    h.until("the crash", |e| {
+        matches!(e, AgentEvent::Process(ProcessEvent::Crashed { .. }))
+    });
+    // It holds nothing.
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(h.process.idle_for() > Duration::ZERO);
+
+    let mut h = Harness::new(leaves(&["t"]));
+    h.ready();
+    let id = h.left_running(tmp.path(), &["t"]);
+    let Harness {
+        process,
+        events,
+        mut tasks,
+        ..
+    } = h;
+    process.shutdown();
+    let rest: Vec<AgentEvent> = futures::executor::block_on(events.collect());
+    for event in rest {
+        if let AgentEvent::Session {
+            event: SessionEvent::Task(change),
+            ..
+        } = event
+        {
+            tasks.get_mut(&id).unwrap().apply(change);
+        }
+    }
+    let task = tasks[&id].of_call("t").unwrap();
+    assert_eq!(task.state, TaskState::Stopped(StoppedBy::User));
+}
+
+// Turns the agent starts by itself (`073` US5).
+
+/// "go" ends at once; then the agent goes on by itself with these steps.
+fn goes_on(steps: Vec<Step>) -> Script {
+    Script::new()
+        .on_prompt("go", vec![Step::say("a1", &["ok"])])
+        .after_prompt(vec![Step::SelfTurn(steps)])
+}
+
+/// The transcript in short.
+fn outline(h: &Harness, id: &SessionId) -> Vec<String> {
+    h.entries(id)
+        .iter()
+        .map(|e| match e {
+            Entry::User { message, .. } => format!("you:{}", message.text),
+            Entry::Agent { text, .. } => format!("agent:{text}"),
+            Entry::SelfStarted { .. } => "by itself".into(),
+            Entry::Notice(notice) => format!("{notice:?}"),
+            Entry::TurnSummary { turn } => format!("summary:{turn}"),
+            Entry::TurnEnd { .. } => "end".into(),
+            Entry::Permission(_) => "permission".into(),
+            _ => "step".into(),
+        })
+        .collect()
+}
+
+fn turn_ends(h: &Harness) -> Vec<TurnOutcome> {
+    h.seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                event: SessionEvent::TurnEnded(outcome),
+                ..
+            } => Some(*outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+/// US5.1 and US5.4: a line, then a turn like any other. The idle clock
+/// stands still while it runs, however quiet it is.
+#[test]
+fn a_turn_the_agent_starts_runs_and_ends() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let file = tmp.path().canonicalize().unwrap().join("notes.md");
+    let script = goes_on(vec![
+        Step::say("a2", &["The build failed."]),
+        Step::EditBehindBack {
+            tool_call: "e1".into(),
+            path: file.clone(),
+            text: "fixed\n".into(),
+        },
+        Step::WaitFor("end".into()),
+    ]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    h.until_state(&id, SessionState::Running);
+    // Longer than the quiet time that ends a guessed turn.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(h.process.idle_for(), Duration::ZERO);
+    assert_eq!(h.states[&id], SessionState::Running);
+    script.release("end");
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(
+        outline(&h, &id),
+        [
+            "you:go",
+            "agent:ok",
+            "end",
+            "by itself",
+            "agent:The build failed.",
+            "step",
+            "summary:2",
+            "end"
+        ]
+    );
+    assert!(h.seen.iter().any(|e| matches!(e,
+        AgentEvent::Session { event: SessionEvent::FileChanged { turn: 2, path, .. }, .. }
+            if *path == file)));
+    let tokens = h.seen.iter().rev().find_map(|e| match e {
+        AgentEvent::Session {
+            event: SessionEvent::Usage(usage),
+            ..
+        } => usage.tokens,
+        _ => None,
+    });
+    assert_eq!(tokens, Some((3, 2)));
+}
+
+/// US5.3: Stop asks the agent, and a turn that does not stop is let go.
+#[test]
+fn stop_ends_a_turn_the_agent_started() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    for deaf in [false, true] {
+        let wait = if deaf {
+            Step::WaitFor("never".into())
+        } else {
+            Step::WaitCancel
+        };
+        let script = goes_on(vec![Step::say("a2", &["Looking."]), wait]);
+        let mut h = Harness::new(script.clone());
+        h.ready();
+        let id = h.open(tmp.path());
+        h.turn(&id, "go");
+        h.until_state(&id, SessionState::Running);
+        h.process.cancel(&id);
+        h.until("the end", |e| {
+            matches!(
+                e,
+                AgentEvent::Session {
+                    event: SessionEvent::TurnEnded(TurnOutcome::Stopped),
+                    ..
+                }
+            )
+        });
+        let cancels = |c: &&String| c.starts_with("session/cancel");
+        assert_eq!(script.calls().iter().filter(cancels).count(), 1);
+        let shown = outline(&h, &id);
+        assert_eq!(shown[shown.len() - 2..], ["Stopped", "end"]);
+        script.release("never");
+    }
+}
+
+/// US5.2: a request in such a turn is answered as in any other (`015`).
+#[test]
+fn a_turn_the_agent_starts_asks_as_any_other() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let policies = [
+        (serde_json::json!({}), None),
+        (
+            serde_json::json!({ "run_command": "deny" }),
+            Some(PermissionOptionKind::RejectOnce),
+        ),
+        (
+            serde_json::json!({ "rules": [{ "kind": "allow", "pattern": "cargo *" }] }),
+            Some(PermissionOptionKind::AllowOnce),
+        ),
+        (
+            serde_json::json!({ "mode": "auto" }),
+            Some(PermissionOptionKind::AllowOnce),
+        ),
+    ];
+    for (permissions, answer) in policies {
+        let script = goes_on(vec![
+            Step::WaitFor("ask".into()),
+            Step::ask_command("t1", "cargo test"),
+        ]);
+        let mut h = Harness::new(script.clone());
+        h.ready();
+        let id = h.open(tmp.path());
+        h.process
+            .set_policy(&id, policy_with(tmp.path(), permissions.clone()));
+        h.turn(&id, "go");
+        h.until_state(&id, SessionState::Running);
+        script.release("ask");
+        if answer.is_none() {
+            let request = h.pending_request(&id);
+            h.process.decide(&id, request.id, Some("allow".into()));
+            h.until_state(&id, SessionState::Running);
+        }
+        h.until_state(&id, SessionState::Idle);
+        let kind = answer.unwrap_or(PermissionOptionKind::AllowOnce);
+        let calls = script.calls();
+        assert!(
+            calls.contains(&format!("permission:{kind:?}")),
+            "{permissions}: {calls:?}"
+        );
+    }
+}
+
+/// A prompt sent before Coris knew of the agent's turn goes out, and what
+/// follows is its turn.
+#[test]
+fn a_prompt_sent_as_the_agent_starts_a_turn_is_not_lost() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let script = goes_on(vec![
+        Step::say("a2", &["Looking."]),
+        Step::WaitFor("itself".into()),
+    ])
+    .on_prompt(
+        "more",
+        vec![Step::WaitFor("mine".into()), Step::say("a3", &["Sure."])],
+    );
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    h.until_state(&id, SessionState::Running);
+    h.process.prompt(&id, "more".into());
+    h.until("the turn", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::TurnStarted(3),
+                ..
+            }
+        )
+    });
+    script.release("itself");
+    std::thread::sleep(Duration::from_millis(100));
+    script.release("mine");
+    h.until("the end", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::TurnEnded(_),
+                ..
+            }
+        )
+    });
+    // The agent's own turn became the message's: one end for both.
+    assert_eq!(turn_ends(&h), [TurnOutcome::Ended, TurnOutcome::Ended]);
+    let shown = outline(&h, &id);
+    assert_eq!(shown[3], "by itself");
+    assert_eq!(shown[shown.len() - 2..], ["agent:Sure.", "end"]);
+    assert!(shown.contains(&"you:more".to_owned()));
+}
+
+/// A hidden command and another client's message are not the agent's own.
+#[test]
+fn only_the_agents_own_turns_have_the_line() {
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt(
+            "go",
+            vec![
+                Step::Commands(vec![("context".into(), String::new(), None)]),
+                Step::say("a1", &["ok"]),
+            ],
+        )
+        .on_prompt("/context", vec![Step::say("c", &["half full"])])
+        .on_prompt("phone", vec![Step::say("a2", &["ok"])]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    answer_of(h.process.hidden(&id, "/context")).unwrap();
+    h.turn(&id, "phone");
+    assert!(!outline(&h, &id).contains(&"by itself".to_owned()));
+
+    let script = Script::new()
+        .on_prompt("go", vec![Step::say("a1", &["ok"])])
+        .after_prompt(vec![
+            Step::Sleep(100),
+            Step::user_say("r1", &["from the phone"]),
+            Step::say("a2", &["on it"]),
+            Step::Usage {
+                used: 1,
+                size: 2,
+                cost_cents: None,
+            },
+        ]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    h.until_state(&id, SessionState::Running);
+    h.until_state(&id, SessionState::Idle);
+    let shown = outline(&h, &id);
+    assert_eq!(shown[3..], ["you:from the phone", "agent:on it", "end"]);
+}
+
+/// An agent that dies during such a turn leaves the session usable.
+#[test]
+fn a_crash_ends_a_turn_the_agent_started() {
+    if !over_v2() {
+        return;
+    }
+    let tmp = dir();
+    let script = goes_on(vec![Step::WaitFor("die".into()), Step::Exit(1)]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    h.until_state(&id, SessionState::Running);
+    script.release("die");
+    h.until("the crash", |e| {
+        matches!(e, AgentEvent::Process(ProcessEvent::Crashed { .. }))
+    });
+    assert_eq!(h.states[&id], SessionState::Idle);
+    assert_eq!(turn_ends(&h), [TurnOutcome::Ended, TurnOutcome::Failed]);
 }

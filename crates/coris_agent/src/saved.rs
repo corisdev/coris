@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::review::FileChange;
 use crate::{
-    AgentError, Comments, Conversation, Entry, PlanComments, ReviewStore, RunMode, SessionInfo,
-    SessionState,
+    AgentError, BackgroundTask, Comments, Conversation, Entry, PlanComments, ReviewStore, RunMode,
+    SessionInfo, SessionState, TaskId, TaskList,
 };
 
 /// The newest version of a session in one text. Version 1 still loads.
@@ -49,6 +49,9 @@ pub struct SavedSession {
     /// Comments on the agent's plans (`069`); the caller sets them.
     #[serde(default)]
     pub plan_comments: PlanComments,
+    /// The background tasks (`073`), for [`TaskList::from_saved`].
+    #[serde(default)]
+    pub tasks: Vec<BackgroundTask>,
 }
 
 impl SavedSession {
@@ -69,6 +72,7 @@ impl SavedSession {
             review: review.clone(),
             comments: Comments::default(),
             plan_comments: PlanComments::default(),
+            tasks: Vec::new(),
         }
     }
 
@@ -120,6 +124,13 @@ impl SavedSession {
             .map(|(turn, path, json)| Ok((turn, path.into(), serde_json::from_str(&json)?)))
             .collect::<Result<_, _>>()
             .map_err(unreadable)?;
+        let tasks = rows
+            .tasks
+            .iter()
+            .filter_map(|(_, json)| json.as_deref())
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()
+            .map_err(unreadable)?;
         let review = ReviewStore::from_files(head.turns, files).ok_or_else(missing)?;
         let mut saved = SavedSession {
             version: VERSION,
@@ -128,6 +139,7 @@ impl SavedSession {
             review,
             comments: head.comments,
             plan_comments: head.plan_comments,
+            tasks,
         };
         saved.info.queue.restored();
         if let Some(turn) = interrupted_turn(&saved.entries, &saved.review) {
@@ -171,9 +183,7 @@ fn saved_info(info: &SessionInfo) -> SessionInfo {
 /// changes to decide on: it has no summary, where the chat offers Review,
 /// Keep and Reject (`070` R10).
 fn interrupted_turn(entries: &[Entry], review: &ReviewStore) -> Option<u32> {
-    let asked = entries
-        .iter()
-        .rposition(|e| matches!(e, Entry::User { steered: false, .. }))?;
+    let asked = entries.iter().rposition(Entry::begins_turn)?;
     let ended = entries[asked..]
         .iter()
         .any(|e| matches!(e, Entry::TurnEnd { .. }));
@@ -211,6 +221,8 @@ pub struct SavedRows {
     pub entries: Vec<(usize, String)>,
     /// By turn and path; `None` is a file no longer in the review.
     pub files: Vec<(u32, String, Option<String>)>,
+    /// By the task's id; `None` is a task no longer kept.
+    pub tasks: Vec<(String, Option<String>)>,
 }
 
 /// The parts of one save, all as they were at one moment.
@@ -222,6 +234,7 @@ pub struct SessionSave {
     turns: Vec<u32>,
     len: usize,
     parts: Parts,
+    tasks: Vec<(TaskId, Option<BackgroundTask>)>,
 }
 
 impl SessionSave {
@@ -257,6 +270,15 @@ impl SessionSave {
                     Ok((turn, path, change.transpose().map_err(unsavable)?))
                 })
                 .collect::<Result<_, AgentError>>()?,
+            tasks: self
+                .tasks
+                .into_iter()
+                .map(|(id, task)| {
+                    let json = task.map(|t| serde_json::to_string(&t));
+                    Ok((id.0, json.transpose()?))
+                })
+                .collect::<Result<_, _>>()
+                .map_err(unsavable)?,
         })
     }
 }
@@ -283,6 +305,7 @@ struct Writing {
     len: usize,
     entries: Vec<usize>,
     files: Vec<(u32, PathBuf)>,
+    tasks: Vec<TaskId>,
 }
 
 /// What a step of [`SaveState::collect`] came to.
@@ -328,6 +351,7 @@ impl SaveState {
         conversation: &mut Conversation,
         review: &mut ReviewStore,
         (comments, plan_comments): (&Comments, &PlanComments),
+        tasks: &mut TaskList,
         budget: Duration,
     ) -> Collected {
         if self.writing.is_some() {
@@ -339,6 +363,7 @@ impl SaveState {
                 Form::Parts { entries } => entries,
                 Form::New | Form::Old => {
                     review.mark_all_unsaved();
+                    tasks.mark_all_unsaved();
                     0
                 }
             };
@@ -361,10 +386,12 @@ impl SaveState {
         let len = conversation.entries().len();
         // Copied before a cut.
         parts.entries.split_off(&len);
+        let tasks = tasks.take_unsaved();
         self.writing = Some(Writing {
             len,
             entries: parts.entries.keys().copied().collect(),
             files: parts.files.keys().cloned().collect(),
+            tasks: tasks.iter().map(|(id, _)| id.clone()).collect(),
         });
         Collected::Ready(Box::new(SessionSave {
             whole: !matches!(self.form, Form::Parts { .. }),
@@ -374,6 +401,7 @@ impl SaveState {
             turns: review.turns(),
             len,
             parts,
+            tasks,
         }))
     }
 
@@ -393,10 +421,12 @@ impl SaveState {
         missing: bool,
         conversation: &mut Conversation,
         review: &mut ReviewStore,
+        tasks: &mut TaskList,
     ) {
         if let Some(writing) = self.writing.take() {
             conversation.mark_unsaved(writing.entries);
             review.mark_unsaved(writing.files);
+            tasks.mark_unsaved(writing.tasks);
             if missing {
                 self.form = Form::New;
             }
@@ -548,6 +578,7 @@ pub(crate) mod tests {
             review: Default::default(),
             comments: Default::default(),
             plan_comments: Default::default(),
+            tasks: Vec::new(),
         };
         let back = SavedSession::from_json(&saved.to_json()).unwrap();
         // The first of each stays, even without a title.
@@ -870,6 +901,7 @@ pub(crate) mod tests {
         review: ReviewStore,
         comments: Comments,
         plan_comments: PlanComments,
+        tasks: TaskList,
         state: SaveState,
         stored: Option<SavedRows>,
     }
@@ -888,6 +920,7 @@ pub(crate) mod tests {
                 &mut self.conversation,
                 &mut self.review,
                 (&self.comments, &self.plan_comments),
+                &mut self.tasks,
                 budget,
             )
         }
@@ -906,11 +939,15 @@ pub(crate) mod tests {
         fn store(&mut self, rows: SavedRows) {
             let mut entries = BTreeMap::new();
             let mut files = BTreeMap::new();
+            let mut tasks = BTreeMap::new();
             if !rows.whole {
                 let stored = self.stored.take().expect("a session to add to");
                 entries.extend(stored.entries);
                 files.extend(stored.files.into_iter().map(|(t, p, j)| ((t, p), j)));
+                tasks.extend(stored.tasks);
             }
+            tasks.extend(rows.tasks);
+            tasks.retain(|_, json| json.is_some());
             entries.extend(rows.entries);
             entries.split_off(&rows.len);
             files.extend(rows.files.into_iter().map(|(t, p, j)| ((t, p), j)));
@@ -919,6 +956,7 @@ pub(crate) mod tests {
                 whole: true,
                 entries: entries.into_iter().collect(),
                 files: files.into_iter().map(|((t, p), j)| (t, p, j)).collect(),
+                tasks: tasks.into_iter().collect(),
                 ..rows
             });
         }
@@ -944,6 +982,7 @@ pub(crate) mod tests {
                 review: self.review.clone(),
                 comments: self.comments.clone(),
                 plan_comments: self.plan_comments.clone(),
+                tasks: self.tasks.clone(),
                 ..Live::default()
             };
             other.save();
@@ -1104,17 +1143,77 @@ pub(crate) mod tests {
         write(&mut live.review, 1, "/w/a.rs", "ONE\n");
         live.rows();
         live.push(said("2"));
-        live.state
-            .failed(false, &mut live.conversation, &mut live.review);
+        live.state.failed(
+            false,
+            &mut live.conversation,
+            &mut live.review,
+            &mut live.tasks,
+        );
         let next = live.save();
         assert_eq!((indexes(&next), next.files.len()), (vec![1, 2], 1));
         assert_eq!(live.load(), live.whole());
         // Nothing stored any more: the next save is whole.
         live.rows();
-        live.state
-            .failed(true, &mut live.conversation, &mut live.review);
+        live.state.failed(
+            true,
+            &mut live.conversation,
+            &mut live.review,
+            &mut live.tasks,
+        );
         let whole = live.save();
         assert!(whole.whole && whole.entries.len() == 3 && whole.files.len() == 1);
+    }
+
+    fn started(id: &str) -> crate::TaskChange {
+        crate::TaskChange::Started(BackgroundTask {
+            id: TaskId(id.into()),
+            owner: None,
+            name: "pnpm dev".into(),
+            kind: crate::TaskKind::Command,
+            call: Some(id.into()),
+            can_stop: true,
+            state: crate::TaskState::Running,
+            started_at: 5,
+            ended_at: None,
+            reason: None,
+            stop_failed: false,
+            output: crate::TaskOutput::default(),
+        })
+    }
+
+    #[test]
+    fn only_the_tasks_that_changed_are_saved() {
+        let mut live = Live::new();
+        live.tasks.apply(started("a"));
+        live.tasks.apply(started("b"));
+        assert_eq!(live.save().tasks.len(), 2);
+        assert!(live.save().tasks.is_empty());
+        let ended = |id: &str| crate::TaskChange::Ended {
+            id: TaskId(id.into()),
+            state: crate::TaskState::Finished,
+            reason: None,
+            at: 9,
+        };
+        live.tasks.apply(ended("a"));
+        // The save fails: the next one has the task again.
+        assert_eq!(live.rows().tasks.len(), 1);
+        live.state.failed(
+            false,
+            &mut live.conversation,
+            &mut live.review,
+            &mut live.tasks,
+        );
+        assert_eq!(live.save().tasks[0].0, "a");
+        let loaded = TaskList::from_saved(live.load().tasks);
+        let state = |id: &str| loaded.get(&TaskId(id.into())).unwrap().state;
+        assert_eq!(state("a"), crate::TaskState::Finished);
+        let closed = crate::TaskState::Stopped(crate::StoppedBy::CorisClosed);
+        assert_eq!(state("b"), closed);
+        // One that is gone is deleted.
+        live.tasks.clear();
+        let gone = live.save();
+        assert!(gone.tasks.len() == 2 && gone.tasks.iter().all(|(_, json)| json.is_none()));
+        assert!(live.load().tasks.is_empty());
     }
 
     /// FR-011: after any series of changes, what is stored reads as the
@@ -1193,8 +1292,12 @@ pub(crate) mod tests {
                     }
                     2 => {
                         live.rows();
-                        live.state
-                            .failed(false, &mut live.conversation, &mut live.review);
+                        live.state.failed(
+                            false,
+                            &mut live.conversation,
+                            &mut live.review,
+                            &mut live.tasks,
+                        );
                     }
                     _ => {}
                 }
@@ -1294,6 +1397,43 @@ pub(crate) mod tests {
         live.push(asked("again"));
         live.save();
         assert_eq!(summary(&live.load()), 0);
+    }
+
+    /// `073` US5: the line of a turn the agent began, and one cut by a crash.
+    #[test]
+    fn a_turn_the_agent_began_is_saved() {
+        let line = |reason: Option<&str>| Entry::SelfStarted {
+            reason: reason.map(str::to_owned),
+            at: 5,
+        };
+        let end = Entry::TurnEnd {
+            at: 9,
+            record: Default::default(),
+        };
+        let mut live = Live::new();
+        live.push(asked("go"));
+        live.push(end);
+        live.push(line(Some("a command ended")));
+        live.push(line(None));
+        write(&mut live.review, 2, "/w/a.rs", "ONE\n");
+        live.save();
+        let back = live.load().entries;
+        assert_eq!(
+            back[2..],
+            [
+                line(Some("a command ended")),
+                line(None),
+                Entry::TurnSummary { turn: 2 }
+            ]
+        );
+        // Neither field is needed to read one.
+        assert_eq!(
+            serde_json::from_str::<Entry>(r#"{"SelfStarted":{}}"#).unwrap(),
+            Entry::SelfStarted {
+                reason: None,
+                at: 0
+            }
+        );
     }
 
     /// FR-010 for the parts: what `no_environment_is_saved` and

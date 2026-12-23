@@ -230,7 +230,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // The close items act on the tabs of the menu's group, in the bar's
-        // order: files, diffs, then plans.
+        // order: files, diffs, plans, then outputs.
         let group = self.groups.owner(&tab);
         let mut tabs: Vec<(CenterTab, bool)> = self
             .editors
@@ -248,6 +248,11 @@ impl Shell {
             self.plan_tab_infos()
                 .into_iter()
                 .map(|t| (CenterTab::Plan(t.id), false)),
+        );
+        tabs.extend(
+            self.output_tabs(cx)
+                .into_iter()
+                .map(|t| (CenterTab::TaskOutput(t.id), false)),
         );
         tabs.retain(|(t, _)| self.group_owns(group, *t));
         let pinned = tabs.iter().any(|(t, p)| *t == tab && *p);
@@ -352,6 +357,13 @@ impl Shell {
                 _ => None,
             })
             .collect();
+        let outputs: Vec<_> = closing
+            .iter()
+            .filter_map(|t| match t {
+                CenterTab::TaskOutput(o) => Some(*o),
+                _ => None,
+            })
+            .collect();
         // Close All and Close Saved take the group's merge tabs too (`032`).
         let merges: Vec<_> = self
             .merge_tabs(cx)
@@ -375,6 +387,9 @@ impl Shell {
                 }
                 for plan in &plans {
                     this.close_plan_tab(*plan, cx);
+                }
+                for output in &outputs {
+                    this.close_task_output(*output, cx);
                 }
                 match keep {
                     Some(CenterTab::File(id)) => this.select_doc(id, window, cx),

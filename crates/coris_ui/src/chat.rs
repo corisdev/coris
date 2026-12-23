@@ -41,6 +41,7 @@ pub struct GroupBar<'a> {
     pub diff_tabs: &'a [DiffTabInfo],
     pub merge_tabs: &'a [crate::merge_view::MergeTabInfo],
     pub plan_tabs: &'a [crate::plan_tab::PlanTabInfo],
+    pub output_tabs: &'a [crate::task_output::OutputTabInfo],
     /// The active merge or diff tab's title toolbar (`032`, `041`).
     pub title_toolbar: Option<AnyElement>,
     /// The Chat tab shows the new session draft.
@@ -113,6 +114,7 @@ fn tab_bar(
         diff_tabs,
         merge_tabs,
         plan_tabs,
+        output_tabs,
         title_toolbar,
         draft,
         graph,
@@ -144,6 +146,9 @@ fn tab_bar(
     for tab in plan_tabs {
         let base = center_tab(CenterTab::Plan(tab.id), active, focused, cx);
         files = files.child(crate::plan_tab::tab(tab, base, cx));
+    }
+    for tab in output_tabs {
+        files = files.child(output_tab(tab, active, focused, cx));
     }
     // "Split right" acts on the group's active tab; on Chat it is the
     // session split of User Story 1.
@@ -593,6 +598,50 @@ fn merge_tab(
         .test_support()
 }
 
+/// The tab of a background task's output (`073` US4).
+fn output_tab(
+    tab: &crate::task_output::OutputTabInfo,
+    active: CenterTab,
+    focused: bool,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let id = tab.id;
+    center_tab(CenterTab::TaskOutput(id), active, focused, cx)
+        .on_mouse_down(
+            gpui_kit::MouseButton::Middle,
+            cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                this.close_task_output(id, cx)
+            }),
+        )
+        .map(|el| crate::groups_view::draggable_tab(el, CenterTab::TaskOutput(id), &tab.title))
+        .aria_label(tab.title.clone())
+        .child(codicon(
+            Codicon::Output,
+            theme::ICON_SIZE_SMALL,
+            theme::PRIMARY,
+        ))
+        .child(
+            div()
+                .max_w(size(theme::OUTPUT_TAB_MAX_WIDTH))
+                .truncate()
+                .child(tab.title.clone()),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("close-output-{}", id.0).into()))
+                .ml(size(theme::SPACE_4))
+                .text_color(color(theme::MUTED))
+                .cursor_pointer()
+                .child("\u{d7}")
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.close_task_output(id, cx);
+                }))
+                .test_support(),
+        )
+        .test_support()
+}
+
 /// A tab of the center column: bright with a top bar when active.
 fn center_tab(
     tab: CenterTab,
@@ -681,6 +730,8 @@ struct Item {
     /// Over the first sub-agent of a turn that started two or more: all of
     /// them.
     subagent_group: Option<Vec<crate::subagents::Subagent>>,
+    /// For the call of a background task: its card (`073`).
+    task: Option<crate::background_tasks::Shown>,
     /// For a user message: what its toolbar offers (`064` FR-004).
     actions: MessageActions,
     /// The message is being edited in place (`064` US2).
@@ -710,17 +761,23 @@ struct TurnHeader {
     folded: bool,
 }
 
+/// What follows is not part of the turn before: a message, or the agent
+/// going on by itself (`073` US5).
+fn opens_turn(entry: &Entry) -> bool {
+    matches!(entry, Entry::User { .. } | Entry::SelfStarted { .. })
+}
+
 /// The finished turn a tool call at `ix` belongs to: its first tool call
 /// and its `TurnEnd`. None while the turn runs.
 fn turn_tools(entries: &[Entry], ix: usize) -> Option<(usize, usize)> {
     let start = entries[..ix]
         .iter()
-        .rposition(|e| matches!(e, Entry::User { .. }))
+        .rposition(opens_turn)
         .map_or(0, |i| i + 1);
     let end = ix
         + entries[ix..]
             .iter()
-            .position(|e| matches!(e, Entry::User { .. } | Entry::TurnEnd { .. }))?;
+            .position(|e| opens_turn(e) || matches!(e, Entry::TurnEnd { .. }))?;
     matches!(entries[end], Entry::TurnEnd { .. }).then_some(())?;
     // A sub-agent's own calls are drawn in its block (`049`), a plan's with
     // the plan (`069`).
@@ -804,11 +861,18 @@ pub(crate) fn chat(
     let view = chat_view(agents.clone(), id, kind, cx);
     // A sub-agent's transcript takes the side chat's place (`049` US4).
     let subagent = id.filter(|_| kind != ChatKind::Side).and_then(|id| {
-        let s = agents.read(cx).session(id)?;
+        let a = agents.read(cx);
+        let s = a.session(id)?;
         let call = s.conversation.tool_call(s.subagent_pane.as_deref()?)?;
-        crate::subagents::Subagent::of(call, &s.conversation, false).map(|a| (id.clone(), a))
+        let agent = crate::subagents::Subagent::of(call, &s.conversation, false)?;
+        let tasks: Vec<_> = agent
+            .steps
+            .iter()
+            .filter_map(|step| crate::background_tasks::card_of(a, s, &step.id))
+            .collect();
+        Some((id.clone(), agent, tasks))
     });
-    if let Some((main, agent)) = subagent {
+    if let Some((main, agent, tasks)) = subagent {
         let (shell, mono) = (cx.entity().downgrade(), Fonts::mono(cx));
         return div()
             .id("chat-with-subagent")
@@ -827,7 +891,7 @@ pub(crate) fn chat(
                     .bg(color(theme::PANEL))
                     .border_l_1()
                     .border_color(color(theme::BORDER))
-                    .child(crate::subagents::pane(&agent, &shell, &main, &mono))
+                    .child(crate::subagents::pane(&agent, &tasks, &shell, &main, &mono))
                     .test_support(),
             )
             .into_any_element();
@@ -912,6 +976,7 @@ fn chat_view(
                     .into_iter()
                     .filter_map(|c| crate::subagents::Subagent::of(c, &s.conversation, false))
                     .collect::<Vec<_>>(),
+                s.tasks.running_count(),
             )
         })
     };
@@ -924,6 +989,7 @@ fn chat_view(
         (pick, scroll),
         (selection, attached, mention, gone),
         subagents,
+        running_tasks,
     )) = data
     else {
         return div()
@@ -1037,6 +1103,12 @@ fn chat_view(
                 crate::mcp_popover::mcp_slash_menu(&agents, &info.id, &text, pick, cx)
             })
             .flatten(),
+    };
+    let tasks_open = menu == Some(composer::ComposerMenu::Tasks);
+    let tasks = composer::TaskParts {
+        chip: (running_tasks > 0)
+            .then(|| crate::background_tasks::chip(&info.id, running_tasks, tasks_open, cx)),
+        list: tasks_open.then(|| crate::background_tasks::list(&agents, &info.id, &mono, cx)),
     };
     let context = {
         let a = agents.read(cx);
@@ -1163,8 +1235,16 @@ fn chat_view(
             if hidden(ix) {
                 return None;
             }
+            // A command in the background has its own card, out of the groups
+            // and of a folded turn (`073`).
+            let is_card = |i: usize| {
+                matches!(entries.get(i), Some(Entry::Tool(t))
+                    if crate::background_tasks::has_card(&s.tasks, &t.id))
+            };
             let plain = |i: usize| {
-                matches!(entries.get(i), Some(Entry::Tool(t)) if t.subagent.is_none()) && !hidden(i)
+                matches!(entries.get(i), Some(Entry::Tool(t)) if t.subagent.is_none())
+                    && !hidden(i)
+                    && !is_card(i)
             };
             let in_run = |i: usize| plain(i) || hidden(i);
             let group = plain(ix).then(|| {
@@ -1208,11 +1288,11 @@ fn chat_view(
             let subagent_group = subagent.as_ref().and_then(|_| {
                 let start = entries[..ix]
                     .iter()
-                    .rposition(|e| matches!(e, Entry::User { .. }))
+                    .rposition(opens_turn)
                     .map_or(0, |i| i + 1);
                 let end = entries[ix..]
                     .iter()
-                    .position(|e| matches!(e, Entry::User { .. }))
+                    .position(opens_turn)
                     .map_or(entries.len(), |n| ix + n);
                 let calls: Vec<(usize, &ToolCall)> = (start..end)
                     .filter_map(|i| match &entries[i] {
@@ -1251,7 +1331,7 @@ fn chat_view(
                         folded,
                     });
                 }
-                if folded && ix != first {
+                if folded && ix != first && !is_card(ix) {
                     return None;
                 }
             }
@@ -1316,10 +1396,15 @@ fn chat_view(
                 _ => (0, 0),
             };
             let asked = entry.pending_request().map(|r| r.id);
+            let task = match &entry {
+                Entry::Tool(call) => crate::background_tasks::card_of(a, s, &call.id),
+                _ => None,
+            };
             Some(Item {
                 plan: crate::plan_card::CardState::of(s, ix),
                 plan_menu: asked.is_some() && s.plans.menu == asked,
                 actions,
+                task,
                 editing: s.editing.as_ref().filter(|e| e.ix == ix).cloned(),
                 attempt_lines,
                 entry,
@@ -1662,7 +1747,7 @@ fn chat_view(
                 .child(composer::render(
                     &info,
                     &composer,
-                    (menu, &subagents, context, mcp),
+                    (menu, &subagents, context, mcp, tasks),
                     (pick, &scroll),
                     (mention.as_ref(), &gone),
                     (side, font, agent_rows, suggestion),
@@ -2340,6 +2425,9 @@ fn timeline_dot(item: &Item) -> Mark {
     if item.subagent.is_some() {
         return Mark::Dot(theme::SUBAGENT);
     }
+    if let Some(task) = &item.task {
+        return Mark::Dot(task.token());
+    }
     match (&item.entry, &item.group) {
         (Entry::Agent { .. }, _) => Mark::Dot(theme::SUBTLE),
         (_, Some(GroupPlace::First { group, calls, .. })) => {
@@ -2696,7 +2784,7 @@ fn entry_element(
         }
         Entry::Tool(call) => match item.header.clone() {
             Some(header) => {
-                let folded = header.folded;
+                let folded = header.folded && item.task.is_none();
                 div()
                     .flex()
                     .flex_col()
@@ -2740,6 +2828,7 @@ fn entry_element(
             mono,
         ),
         Entry::Notice(notice) => notice_element(ix, &notice, &item, shell, sid),
+        Entry::SelfStarted { reason, .. } => self_started_element(ix, reason.as_deref()),
         Entry::TurnSummary { .. } => summary_element(ix, &item, shell, sid),
         Entry::Compaction {
             status,
@@ -3652,7 +3741,7 @@ fn is_last_reply(entries: &[Entry], ix: usize) -> bool {
     matches!(entries.get(ix), Some(Entry::Agent { .. }))
         && !entries[ix + 1..]
             .iter()
-            .take_while(|e| !matches!(e, Entry::User { .. }))
+            .take_while(|e| !opens_turn(e))
             .any(|e| matches!(e, Entry::Agent { .. }))
 }
 
@@ -3691,6 +3780,13 @@ fn tool_element(
                     .map(|all| crate::subagents::group_header(ix, all, shell, sid)),
             )
             .child(crate::subagents::block(ix, agent, shell, sid, mono))
+            .test_support()
+            .into_any_element();
+    }
+    if let Some(task) = &item.task {
+        return div()
+            .id(eid("entry", ix))
+            .child(crate::background_tasks::card(task, shell, sid, mono))
             .test_support()
             .into_any_element();
     }
@@ -3761,6 +3857,33 @@ fn line_counts(added: usize, removed: usize) -> Vec<AnyElement> {
         );
     }
     out
+}
+
+/// The line over a turn the agent began by itself (`BackgroundTasks.dc.html`
+/// card 4).
+fn self_started_element(ix: usize, reason: Option<&str>) -> AnyElement {
+    let text = coris_agent::self_started_text(reason);
+    let rule = || div().flex_1().h(size(1.)).bg(color(theme::BORDER_STRONG));
+    div()
+        .id(eid("self-started", ix))
+        .aria_label(text.clone())
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_10))
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .child(rule())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_6))
+                .child(codicon(Codicon::Sync, theme::TASK_ROW_ICON, theme::PRIMARY))
+                .child(text),
+        )
+        .child(rule())
+        .test_support()
+        .into_any_element()
 }
 
 /// "Context compacted · 180k → 21k tokens ⌄": counts only when both are
@@ -4924,6 +5047,13 @@ mod tests {
             .map(|ix| is_last_reply(&entries, ix))
             .collect();
         assert_eq!(pinned, [false, false, true, false, false, true]);
+        // The agent going on by itself (`073`) is no part of the turn before.
+        let itself = Entry::SelfStarted {
+            reason: None,
+            at: 0,
+        };
+        let entries = [user(), agent("done"), itself, agent("more")];
+        assert!(is_last_reply(&entries, 1));
     }
 
     #[test]

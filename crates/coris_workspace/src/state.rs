@@ -11,7 +11,7 @@ use crate::session_writer::{SessionRows, SessionWriter};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -124,6 +124,14 @@ CREATE TABLE IF NOT EXISTS session_file (
   path          TEXT NOT NULL,
   json          TEXT NOT NULL,
   PRIMARY KEY (workspace_key, id, turn, path)
+);
+-- Version 14: a session's background tasks (073).
+CREATE TABLE IF NOT EXISTS session_task (
+  workspace_key TEXT NOT NULL,
+  id            TEXT NOT NULL,
+  task          TEXT NOT NULL,
+  json          TEXT NOT NULL,
+  PRIMARY KEY (workspace_key, id, task)
 );
 ";
 
@@ -669,6 +677,8 @@ impl StateStore {
              SELECT ?2, id, ix, json FROM session_entry WHERE workspace_key = ?1",
             "INSERT INTO session_file (workspace_key, id, turn, path, json)
              SELECT ?2, id, turn, path, json FROM session_file WHERE workspace_key = ?1",
+            "INSERT INTO session_task (workspace_key, id, task, json)
+             SELECT ?2, id, task, json FROM session_task WHERE workspace_key = ?1",
             "INSERT INTO palette_recent (workspace_key, key, opened_at)
              SELECT ?2, key, opened_at FROM palette_recent WHERE workspace_key = ?1",
         ] {
@@ -748,6 +758,10 @@ impl StateStore {
             "SELECT turn, path, json FROM session_file WHERE workspace_key = ?1 AND id = ?2
              ORDER BY turn, path",
         )?;
+        let mut tasks = self.conn.prepare(
+            "SELECT task, json FROM session_task WHERE workspace_key = ?1 AND id = ?2
+             ORDER BY task",
+        )?;
         for (position, id, head) in heads {
             let entries: Vec<(usize, String)> = entries
                 .query_map(params![key.as_str(), id], |r| {
@@ -765,6 +779,11 @@ impl StateStore {
                 len: entries.len(),
                 entries,
                 files,
+                tasks: tasks
+                    .query_map(params![key.as_str(), id], |r| {
+                        Ok((r.get(0)?, Some(r.get(1)?)))
+                    })?
+                    .collect::<Result<_, _>>()?,
             };
             found.push((position, StoredSession::Parts { id, rows }));
         }
@@ -844,6 +863,7 @@ fn forget_rows(conn: &Connection, key: &WorkspaceKey) -> Result<(), StateError> 
         "DELETE FROM session_head WHERE workspace_key = ?1",
         "DELETE FROM session_entry WHERE workspace_key = ?1",
         "DELETE FROM session_file WHERE workspace_key = ?1",
+        "DELETE FROM session_task WHERE workspace_key = ?1",
         "DELETE FROM palette_recent WHERE workspace_key = ?1",
     ] {
         conn.execute(sql, params![key.as_str()])?;
@@ -892,7 +912,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         for table in [
             "recent",
             "layout",
@@ -910,6 +930,7 @@ mod tests {
             "session_head",
             "session_entry",
             "session_file",
+            "session_task",
         ] {
             store
                 .conn
@@ -1287,6 +1308,7 @@ mod tests {
             len: 1,
             entries: vec![(0, text.into())],
             files: vec![(1, "/a".into(), Some(text.into()))],
+            tasks: vec![("t".into(), Some(text.into()))],
         };
         writer.push(crate::session_writer::Job::Save {
             key: key.clone(),
@@ -1327,6 +1349,38 @@ mod tests {
             &store.load_sessions(&a).unwrap()[1],
             StoredSession::Old { json, .. } if json == "two"
         ));
+    }
+
+    /// Every table of version 13 is there and only the tasks' is new.
+    #[test]
+    fn a_version_13_database_gains_the_tasks_and_keeps_its_sessions() {
+        let key = WorkspaceKey::folder(Path::new("/nowhere/a"));
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = StateStore::open(dir.path()).unwrap();
+            save_parts(&store, &key, "s-1", 0, "one");
+            store
+                .conn
+                .execute_batch("DROP TABLE session_task; PRAGMA user_version = 13;")
+                .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        let tasks = |store: &StateStore, key: &WorkspaceKey| {
+            let mut all = store.load_sessions(key).unwrap();
+            match all.pop().unwrap() {
+                StoredSession::Parts { rows, .. } => rows.tasks,
+                StoredSession::Old { .. } => panic!("an old session"),
+            }
+        };
+        assert!(tasks(&store, &key).is_empty());
+        save_parts(&store, &key, "s-1", 0, "two");
+        let two = [("t".to_owned(), Some("two".to_owned()))];
+        assert_eq!(tasks(&store, &key), two);
+        // A workspace saved under a new name takes them along.
+        let copy = WorkspaceKey::folder(Path::new("/nowhere/b"));
+        store.copy_workspace(&key, &copy).unwrap();
+        assert_eq!(tasks(&store, &copy), two);
+        assert_eq!(tasks(&store, &key), two);
     }
 
     /// `070` US4: opening leaves the sessions of an earlier Coris alone.

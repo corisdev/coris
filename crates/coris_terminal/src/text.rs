@@ -3,9 +3,15 @@
 
 use std::ops::Range;
 
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{EventListener, VoidListener};
 use alacritty_terminal::grid::{Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::Config;
 use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::vte::ansi::Processor;
+
+use crate::GridSize;
 
 /// How many rows a line is followed past the place it is looked at.
 pub(crate) const MAX_ROWS: i32 = 1000;
@@ -109,6 +115,56 @@ pub(crate) fn all_lines(grid: &Grid<Cell>) -> Vec<Printed> {
         first = line.last + 1;
         lines.push(line);
     }
+    lines
+}
+
+/// Sends output that did not come through a PTY: its lines may end with a
+/// line feed alone.
+pub(crate) fn print<T: EventListener>(parser: &mut Processor, term: &mut Term<T>, bytes: &[u8]) {
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        parser.advance(term, line);
+        if line.ends_with(b"\n") {
+            parser.advance(term, b"\r");
+        }
+    }
+}
+
+/// Bytes read for [`plain_tail`]: enough for a few long lines.
+const TAIL_BYTES: usize = 8 * 1024;
+
+/// The last `n` lines that are not blank, as plain text: the end of a
+/// program's output as a terminal would show it, so colors go and a progress
+/// line reads as its last state (`073` R9).
+pub fn plain_tail(bytes: &[u8], n: usize) -> Vec<String> {
+    let cut = bytes.len().saturating_sub(TAIL_BYTES);
+    let mut tail = &bytes[cut..];
+    if cut > 0 {
+        // Not from inside a character or an escape sequence.
+        let starts = |set: &[u8]| tail.iter().position(|b| set.contains(b));
+        let at = starts(b"\n").or_else(|| starts(b"\r\x1b "));
+        tail = &tail[at.unwrap_or(0)..];
+    }
+    // All of it on the screen: a history, however short, takes 1,000 rows at
+    // once, about 5 MB for each drawing of a card.
+    let config = Config {
+        scrolling_history: 0,
+        ..Config::default()
+    };
+    let grid = GridSize {
+        rows: TAIL_BYTES / 200 + 8,
+        cols: 200,
+    };
+    let mut term = Term::new(config, &grid, VoidListener);
+    let mut parser: Processor = Processor::new();
+    print(&mut parser, &mut term, tail);
+    let mut lines: Vec<String> = all_lines(term.grid())
+        .into_iter()
+        .rev()
+        .map(|line| line.text)
+        .filter(|text| !text.is_empty())
+        .take(n)
+        .collect();
+    lines.reverse();
     lines
 }
 
@@ -255,5 +311,50 @@ pub(crate) mod tests {
         let t = term(5, 10, &"x".repeat(10 * 3000));
         let line = line_at(t.grid(), Line(-1500));
         assert_eq!(line.last.0 - line.first.0, 2 * MAX_ROWS);
+    }
+
+    #[test]
+    fn a_tail_is_what_the_terminal_shows() {
+        let tail = |text: &str, n| plain_tail(text.as_bytes(), n);
+        assert_eq!(
+            tail("\x1b[32mok\x1b[0m one\r\n\x1b[1;31mtwo\x1b[0m", 5),
+            ["ok one", "two"]
+        );
+        // Line feeds alone, and blank lines at the end and between.
+        assert_eq!(tail("a\nb\n\nc\n  \n\n", 2), ["b", "c"]);
+        // A progress line that is written again and again.
+        assert_eq!(tail("start\n 10%\r 50%\r100%", 2), ["start", "100%"]);
+        assert_eq!(tail("long text\r\x1b[Kdone", 1), ["done"]);
+        assert_eq!(tail("日本 e\u{301}!\n", 1), ["日本 e\u{301}!"]);
+        assert!(tail("", 3).is_empty() && tail("a", 0).is_empty());
+    }
+
+    #[test]
+    fn a_long_line_is_one_line() {
+        let long = "x".repeat(450);
+        assert_eq!(plain_tail(long.as_bytes(), 2), [long]);
+        // Also the longest that is read.
+        let long = "x".repeat(TAIL_BYTES);
+        assert_eq!(plain_tail(long.as_bytes(), 2), [long]);
+    }
+
+    #[test]
+    fn a_tail_cut_from_long_output_starts_clean() {
+        // Cut in a line: that line goes.
+        let mut text = "é\x1b[31m".repeat(TAIL_BYTES);
+        text.push_str("\x1b[0m\nlast\n");
+        assert_eq!(plain_tail(text.as_bytes(), 3), ["last"]);
+        // Nothing but one line, cut at every place of its parts.
+        for shift in 0..8 {
+            let text = format!("{}{}", "é\x1b[31m".repeat(TAIL_BYTES), "z".repeat(shift));
+            let shown = plain_tail(text.as_bytes(), 1).remove(0);
+            assert!(
+                shown.trim_end_matches('z').chars().all(|c| c == 'é'),
+                "{shift}: {shown}"
+            );
+        }
+        // The end is inside a character and inside a sequence.
+        assert_eq!(plain_tail(&"abé".as_bytes()[..3], 1), ["ab"]);
+        assert_eq!(plain_tail(b"ab\x1b[3", 1), ["ab"]);
     }
 }

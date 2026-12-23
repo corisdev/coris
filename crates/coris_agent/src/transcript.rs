@@ -23,6 +23,14 @@ pub struct Collapsed {
     pub last: String,
 }
 
+/// The line of a turn the agent began by itself (`073` US5).
+pub fn self_started_text(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("Went on by itself \u{b7} {reason}"),
+        None => "Went on by itself".to_owned(),
+    }
+}
+
 /// A message or reply as Markdown, for Copy; none for other entries.
 pub fn entry_markdown(entry: &Entry) -> Option<String> {
     match entry {
@@ -507,6 +515,9 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
+            Entry::SelfStarted { reason, .. } => {
+                format!("_{}_", self_started_text(reason.as_deref()))
+            }
             Entry::TurnEnd { record, .. } => {
                 let mut parts = vec![format!("{} steps", record.steps)];
                 if let Some(model) = &record.model {
@@ -742,6 +753,15 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_the_agent_began_says_so() {
+        assert_eq!(self_started_text(None), "Went on by itself");
+        assert_eq!(
+            self_started_text(Some("a command ended")),
+            "Went on by itself \u{b7} a command ended"
+        );
+    }
+
+    #[test]
     fn only_messages_and_replies_have_markdown() {
         assert_eq!(
             entry_markdown(&Entry::Agent {
@@ -765,6 +785,7 @@ mod tests {
             review: Default::default(),
             plan_comments: Default::default(),
             comments: Default::default(),
+            tasks: Vec::new(),
         }
     }
 

@@ -26,6 +26,8 @@ pub struct SessionRows {
     pub entries: Vec<(usize, String)>,
     /// By turn and path; `None` deletes the row.
     pub files: Vec<(u32, String, Option<String>)>,
+    /// Background tasks by id; `None` deletes the row (`073`).
+    pub tasks: Vec<(String, Option<String>)>,
 }
 
 /// Makes a save's rows, off the interface's thread.
@@ -172,6 +174,7 @@ fn delete_rows(conn: &Connection, table: &str, key: &str, id: &str) -> rusqlite:
 fn delete_parts(conn: &Connection, key: &str, id: &str) -> rusqlite::Result<()> {
     delete_rows(conn, "session_entry", key, id)?;
     delete_rows(conn, "session_file", key, id)?;
+    delete_rows(conn, "session_task", key, id)?;
     Ok(())
 }
 
@@ -190,6 +193,7 @@ fn save(conn: &mut Connection, at: &Place, rows: &SessionRows) -> Result<(), Sta
             if !rows.whole
                 && rows.entries.is_empty()
                 && rows.files.is_empty()
+                && rows.tasks.is_empty()
                 && position == at.position
                 && head == rows.head =>
         {
@@ -206,6 +210,7 @@ fn save(conn: &mut Connection, at: &Place, rows: &SessionRows) -> Result<(), Sta
             for (turn, path, json) in &rows.files {
                 put_file(&tx, at, *turn, path, json.as_deref())?;
             }
+            put_tasks(&tx, at, rows)?;
             tx.execute(
                 "DELETE FROM session_entry WHERE workspace_key = ?1 AND id = ?2 AND ix >= ?3",
                 params![at.key, at.id, rows.len as i64],
@@ -258,6 +263,7 @@ fn save_first(conn: &mut Connection, at: &Place, rows: &SessionRows) -> Result<(
         tx.commit()?;
         tx = begin(conn)?;
     }
+    put_tasks(&tx, at, rows)?;
     tx.execute(
         "INSERT INTO session_head (workspace_key, id, position, json) VALUES (?1, ?2, ?3, ?4)",
         params![at.key, at.id, at.position, rows.head],
@@ -295,6 +301,23 @@ fn put_file(
     .execute(params![at.key, at.id, turn, path, json])
 }
 
+fn put_tasks(conn: &Connection, at: &Place, rows: &SessionRows) -> rusqlite::Result<()> {
+    for (task, json) in &rows.tasks {
+        match json {
+            Some(json) => conn.execute(
+                "INSERT OR REPLACE INTO session_task (workspace_key, id, task, json)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![at.key, at.id, task, json],
+            )?,
+            None => conn.execute(
+                "DELETE FROM session_task WHERE workspace_key = ?1 AND id = ?2 AND task = ?3",
+                params![at.key, at.id, task],
+            )?,
+        };
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -316,6 +339,7 @@ mod tests {
             len,
             entries: entries.iter().map(|(i, j)| (*i, (*j).into())).collect(),
             files: vec![],
+            tasks: vec![],
         }
     }
 
@@ -363,15 +387,26 @@ mod tests {
             (1, "/x".into(), Some("x1".into())),
             (2, "/x".into(), Some("x2".into())),
         ];
+        first.tasks = vec![
+            ("a".into(), Some("a1".into())),
+            ("b".into(), Some("b1".into())),
+        ];
         save(&writer, "s", 0, first);
         // One entry changed, one came, a file went and one changed.
         let mut next = rows(false, "h2", 4, &[(1, "B"), (3, "d")]);
         next.files = vec![(1, "/x".into(), None), (2, "/x".into(), Some("X2".into()))];
+        next.tasks = vec![("a".into(), None), ("b".into(), Some("B".into()))];
         save(&writer, "s", 0, next);
         let now = stored(&store, "s").unwrap();
         assert_eq!((now.head.as_str(), now.len), ("h2", 4));
         assert_eq!(texts(&now), ["a", "B", "c", "d"]);
         assert_eq!(now.files, [(2, "/x".to_owned(), Some("X2".to_owned()))]);
+        assert_eq!(now.tasks, [("b".to_owned(), Some("B".to_owned()))]);
+        // A task alone is written too.
+        let mut task = rows(false, "h2", 4, &[]);
+        task.tasks = vec![("c".into(), Some("c1".into()))];
+        save(&writer, "s", 0, task);
+        assert_eq!(stored(&store, "s").unwrap().tasks.len(), 2);
         // Cut to two, then a new third.
         save(&writer, "s", 0, rows(false, "h3", 2, &[]));
         assert_eq!(texts(&stored(&store, "s").unwrap()), ["a", "B"]);

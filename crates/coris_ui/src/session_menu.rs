@@ -297,8 +297,18 @@ impl Shell {
                 if worktree {
                     self.archive_session(id, window, cx);
                 } else {
-                    self.stop_session_runs(id, cx);
-                    self.agents.update(cx, |agents, cx| agents.close(id, cx));
+                    let archived = id.clone();
+                    self.ask_to_close(
+                        id,
+                        ("Archive", "Archive"),
+                        Rc::new(move |this, _, cx| {
+                            this.stop_session_runs(&archived, cx);
+                            this.agents
+                                .update(cx, |agents, cx| agents.close(&archived, cx));
+                        }),
+                        window,
+                        cx,
+                    );
                 }
             }
             Item::Delete => {
@@ -445,6 +455,7 @@ impl Shell {
             .session(id)
             .map(|s| s.info.agent_name.clone())
             .unwrap_or_default();
+        let tasks = agents.ending_tasks(std::slice::from_ref(id));
         let this = cx.entity().downgrade();
         let id = id.clone();
         let on_confirm: dialog::Action = Rc::new(move |window, cx| {
@@ -452,7 +463,7 @@ impl Shell {
             this.update(cx, |this, cx| this.clear_session(&id, window, cx))
                 .ok();
         });
-        dialog::destructive(
+        dialog::destructive_with(
             Destructive {
                 typed: None,
                 title: "Clear this conversation?".into(),
@@ -464,6 +475,7 @@ impl Shell {
                 confirm: "Clear".into(),
                 on_confirm,
             },
+            tasks,
             window,
             cx,
         );

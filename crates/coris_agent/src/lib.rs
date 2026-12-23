@@ -32,6 +32,7 @@ mod registry;
 mod review;
 mod saved;
 pub mod suggestion;
+pub mod tasks;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod transcript;
@@ -82,10 +83,14 @@ pub use review::{
 };
 pub use saved::{Collected, SaveState, SavedRows, SavedSession, SessionSave};
 pub use suggestion::{Moment, NextMessage, one_line};
+pub use tasks::{
+    BackgroundTask, End, EndingTasks, OutputPlace, StoppedBy, TaskChange, TaskId, TaskKind,
+    TaskList, TaskOutput, TaskState, ending,
+};
 pub use transcript::{
     CacheClock, Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy,
     cache_clock, collapse, context_fill, context_report, entry_markdown, fork_summary,
-    reopen_notice, session_cache_clock, session_context, to_markdown,
+    reopen_notice, self_started_text, session_cache_clock, session_context, to_markdown,
 };
 pub use worktree::{expand_home, suggest_branch, worktree_dir};
 

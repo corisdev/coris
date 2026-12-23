@@ -73,6 +73,16 @@ pub enum Entry {
     /// A question, form or link the agent or an MCP server asks (`040` R4).
     Question(crate::QuestionRequest),
     Notice(Notice),
+    /// The agent began a turn no one asked for, such as when a background
+    /// task ended (`073` US5): what follows is that turn.
+    SelfStarted {
+        /// Why, when the agent says it.
+        #[serde(default)]
+        reason: Option<String>,
+        /// Unix milliseconds.
+        #[serde(default)]
+        at: u64,
+    },
     /// The end of a turn that changed files; the UI draws Review, Keep all
     /// and Reject all from the session's review store.
     TurnSummary {
@@ -101,6 +111,17 @@ pub enum Entry {
     /// The plan the agent wrote, with its question if it asked one (`069`).
     /// [`Entry::Plan`] is the to-do list, another thing.
     PlanReview(Box<PlanReview>),
+}
+
+impl Entry {
+    /// A turn begins here: a message that was not sent into a running one,
+    /// or the agent going on by itself.
+    pub(crate) fn begins_turn(&self) -> bool {
+        matches!(
+            self,
+            Entry::User { steered: false, .. } | Entry::SelfStarted { .. }
+        )
+    }
 }
 
 /// A checkpoint of the working copy, as a transcript holds it (`064`).
@@ -805,6 +826,10 @@ pub enum Update {
         state: crate::QuestionState,
     },
     Notice(Notice),
+    /// Stamped with the time it is applied.
+    SelfStarted {
+        reason: Option<String>,
+    },
     TurnSummary {
         turn: u32,
     },
@@ -1250,6 +1275,7 @@ impl Conversation {
                 }
             }
             Update::Notice(notice) => self.push(Entry::Notice(notice)),
+            Update::SelfStarted { reason } => self.push(Entry::SelfStarted { reason, at: now }),
             Update::TurnSummary { turn } => self.push(Entry::TurnSummary { turn }),
             Update::TurnEnd { model, cost } => {
                 let record = self.turn_record(now, model, cost);
@@ -1353,14 +1379,11 @@ impl Conversation {
         model: Option<String>,
         cost: Option<(u64, String)>,
     ) -> TurnRecord {
-        let began = self
-            .entries
-            .iter()
-            .rposition(|e| matches!(e, Entry::User { steered: false, .. }));
+        let began = self.entries.iter().rposition(Entry::begins_turn);
         let (started_at, steps) = match began {
             Some(i) => {
                 let at = match &self.entries[i] {
-                    Entry::User { at, .. } => *at,
+                    Entry::User { at, .. } | Entry::SelfStarted { at, .. } => *at,
                     _ => now,
                 };
                 let steps = self.entries[i..]
@@ -2468,6 +2491,27 @@ mod tests {
         assert_eq!(record.duration_ms(), 72_000);
         assert_eq!(record.model.as_deref(), Some("Opus"));
         assert_eq!(record.cost, Some((12, "USD".into())));
+    }
+
+    /// `073` US5: the turn the agent began by itself is counted from its line.
+    #[test]
+    fn a_turn_the_agent_began_has_its_own_record() {
+        let mut c = Conversation::default();
+        c.apply_at(Update::UserPrompt("first".into()), 1_000);
+        c.apply_at(Update::ToolCall(tool("old")), 1_100);
+        c.apply_at(Update::SelfStarted { reason: None }, 10_000);
+        c.apply_at(Update::ToolCall(tool("t1")), 10_100);
+        c.apply_at(
+            Update::TurnEnd {
+                model: None,
+                cost: None,
+            },
+            12_000,
+        );
+        let Some(Entry::TurnEnd { record, .. }) = c.entries().last() else {
+            panic!("no turn end");
+        };
+        assert_eq!((record.started_at, record.steps), (10_000, 1));
     }
 
     #[test]

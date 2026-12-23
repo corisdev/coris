@@ -2,13 +2,18 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|find=<file>:<text>|references[=word]|theme-picker|appearance][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|theme-picker|appearance][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
 //! and `toasts` shows the three toasts of `Notifications.dc.html`, with the
 //! design's sample content (`013`). `banners` ignores the folder: a 400 wide
 //! column with a window, a region and a panel banner.
+//!
+//! `tasks-running` is `chat` with background tasks in every state and their
+//! list, `tasks-running=cards` without the list and with the line of a turn
+//! the agent began by itself (`073`). `task-output` opens the output of one
+//! of them, `task-output=none` of one that does not share it.
 //!
 //! `@<theme>` after any view draws it with that colour theme (`016`), as in
 //! `"chat=review@Just Black"`.
@@ -247,7 +252,10 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     // The fake agent, for the agent views only.
     std::fs::create_dir_all(&user_dir).expect("the shot's user folder");
     let settings = user_dir.join("settings.json");
-    if matches!(view, "chat" | "new-session" | "plan") {
+    if matches!(
+        view,
+        "chat" | "new-session" | "plan" | "tasks-running" | "task-output"
+    ) {
         let fake = std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.parent()?.join("coris-fake-agent")))
@@ -872,7 +880,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     }
     // `chat` stops at the demo's edit permission; `chat=review` allows each
     // request and opens the turn's review.
-    if view == "chat" {
+    if matches!(view, "chat" | "tasks-running" | "task-output") {
         let folder = folder.canonicalize().expect("the folder exists");
         let id = cx
             .update_window(window.into(), |_, window, cx| {
@@ -919,6 +927,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             "context" => Some(crate::composer::ComposerMenu::Context),
             "more" => Some(crate::composer::ComposerMenu::Session),
             "subagents" => Some(crate::composer::ComposerMenu::AgentMap),
+            _ if view == "tasks-running" && query != "cards" => {
+                Some(crate::composer::ComposerMenu::Tasks)
+            }
             _ => None,
         };
         // `chat=subagents` adds two sub-agents and opens the Agent map;
@@ -1000,6 +1011,93 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                     }
                 })
             });
+        }
+        // `tasks-running`: cards in every state, the list and the chip
+        // (`073`, `BackgroundTasks.dc.html` cards 1, 2 and 6).
+        if matches!(view, "tasks-running" | "task-output") {
+            use coris_agent::{
+                BackgroundTask, StoppedBy, TaskChange, TaskId, TaskKind, TaskOutput, TaskState,
+                ToolCallFields, ToolKind, ToolStatus, Update,
+            };
+            let now = coris_agent::now_millis();
+            let samples = [
+                ("Watch the deploy log", TaskState::Running, 676, ""),
+                (
+                    "pnpm dev",
+                    TaskState::Running,
+                    252,
+                    "ready on http://localhost:5173\npage reload src/cart.tsx\n",
+                ),
+                ("cargo test --workspace", TaskState::Finished, 363, ""),
+                ("pnpm e2e", TaskState::Failed, 48, ""),
+                ("pnpm lint", TaskState::Ended, 12, "No problems found.\n"),
+                (
+                    "pnpm storybook",
+                    TaskState::Stopped(StoppedBy::CorisClosed),
+                    7_800,
+                    "",
+                ),
+                ("pnpm preview", TaskState::NotKnown, 90, ""),
+            ];
+            cx.update(|cx| {
+                agents.update(cx, |a, _| {
+                    let Some(s) = a.session_mut(&id) else { return };
+                    for (n, (name, state, secs, text)) in samples.into_iter().enumerate() {
+                        let monitor = n == 0;
+                        let call = format!("t{n}");
+                        if !monitor {
+                            s.conversation.apply(Update::ToolCall(ToolCallFields {
+                                id: call.clone(),
+                                kind: Some(ToolKind::Run),
+                                title: Some(name.into()),
+                                status: Some(ToolStatus::Completed),
+                                ..ToolCallFields::default()
+                            }));
+                        }
+                        let started_at = now - secs * 1000;
+                        let mut output = TaskOutput::default();
+                        if !text.is_empty() {
+                            output.push(text.as_bytes());
+                        }
+                        s.tasks.apply(TaskChange::Started(BackgroundTask {
+                            id: TaskId(call.clone()),
+                            owner: None,
+                            name: name.into(),
+                            kind: if monitor {
+                                TaskKind::Monitor
+                            } else {
+                                TaskKind::Command
+                            },
+                            call: (!monitor).then_some(call),
+                            can_stop: !monitor,
+                            state,
+                            started_at,
+                            ended_at: (!state.is_running()).then_some(now),
+                            reason: (state == TaskState::Failed).then(|| "exit code 1".into()),
+                            stop_failed: false,
+                            output,
+                        }));
+                    }
+                    // The turn the agent begins by itself (card 4).
+                    if query == "cards" {
+                        s.conversation.apply(Update::SelfStarted { reason: None });
+                        s.conversation.apply(Update::AgentChunk {
+                            text: "The end-to-end run failed. I will look at its log.".into(),
+                            message_id: None,
+                        });
+                    }
+                    s.list.reset(s.conversation.entries().len() + 1);
+                })
+            });
+        }
+        // `task-output`: what `pnpm dev` wrote (card 3); `task-output=none`
+        // a task whose output is not shared.
+        if view == "task-output" {
+            let task = coris_agent::TaskId(if query == "none" { "t2" } else { "t1" }.into());
+            cx.update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |s, cx| s.open_task_output(&id, &task, window, cx))
+            })
+            .expect("the window is open");
         }
         // `chat=queue` queues two messages and fills the context to 90%.
         if query == "queue" {

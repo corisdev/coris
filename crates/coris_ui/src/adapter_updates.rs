@@ -992,6 +992,49 @@ mod tests {
         assert!(line(cx, &o).ends_with("Used from the next session"));
     }
 
+    /// `073` US3.4: the new version waits for the background tasks, also
+    /// when the user asked for it.
+    #[gpui_kit::test]
+    fn a_background_task_keeps_its_process(cx: &mut TestAppContext) {
+        use coris_agent::testing::Step;
+        let o = open(cx, &[&pin()], Ok(NEW));
+        let mut script = Script::new().supports_load(true, Vec::new()).on_prompt(
+            "*",
+            vec![
+                Step::in_background("t", "pnpm dev"),
+                Step::background(&["t"]),
+            ],
+        );
+        script.v2 = true;
+        let started = count_starts(cx, &o, script);
+        let first = start_session(cx, &o, "go");
+        let all = agents(cx, &o.shell);
+        let tasks = |cx: &mut TestAppContext| cx.update(|cx| all.read(cx).task_count());
+        crate::agent_sessions::window_tests::wait_until(cx, "the task", |cx| tasks(cx) == 1);
+        settle(cx, &o, &first, "Idle");
+        settings(cx, &o);
+        click(cx, o.window, "adapters-check");
+        click(cx, o.window, "adapter-claude-code-update");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert_eq!(in_use_next(cx, &o.shell).as_deref(), Some(NEW));
+        let second = start_session(cx, &o, "");
+        settle(cx, &o, &second, "Idle");
+        assert_eq!((started.borrow().len(), tasks(cx)), (1, 1));
+
+        // It ends: the next session starts the new version.
+        cx.update(|cx| {
+            let all = all.read(cx);
+            let task = all.session(&first).unwrap().tasks.running()[0].id.clone();
+            all.stop_task(&first, &task);
+        });
+        crate::agent_sessions::window_tests::wait_until(cx, "the end", |cx| tasks(cx) == 0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let third = start_session(cx, &o, "");
+        settle(cx, &o, &third, "Idle");
+        assert_eq!(started.borrow().len(), 2);
+    }
+
     #[gpui_kit::test]
     fn without_claude_the_adapters_own_is_used(cx: &mut TestAppContext) {
         let o = open(cx, &[&pin()], Ok(NEW));

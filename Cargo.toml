@@ -26,9 +26,9 @@ coris_workspace = { path = "crates/coris_workspace" }
 gpui-kit = { version = "0.13", features = ["tree-sitter", "tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown", "tree-sitter-yaml", "tree-sitter-bash", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-html", "tree-sitter-css", "tree-sitter-go", "tree-sitter-c", "tree-sitter-cpp"] }
 
 # Core
-# ACP v1 client SDK. No features: Coris spawns adapters itself and bridges
+# ACP client SDK, versions 1 and 2 (`073`). Coris spawns adapters itself and bridges
 # their pipes to the SDK's `Lines` transport, so no async runtime is pulled in.
-agent-client-protocol = { version = "5.9", features = ["unstable_end_turn_token_usage", "unstable_quota", "unstable_session_fork", "unstable_session_cursors", "unstable_prompt_suggestions", "unstable_session_rewind"] }
+agent-client-protocol = { version = "5.9", features = ["unstable_end_turn_token_usage", "unstable_quota", "unstable_session_fork", "unstable_session_cursors", "unstable_prompt_suggestions", "unstable_session_rewind", "unstable_protocol_v2"] }
 # Base64 for images sent in prompts (already in the lock file through gpui).
 base64 = "0.22"
 futures = "0.3"

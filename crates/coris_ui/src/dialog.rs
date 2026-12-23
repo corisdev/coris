@@ -14,6 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use coris_agent::EndingTasks;
 use coris_git::{RemoteEdit, ResetMode, is_valid_branch_name, is_valid_tag_name};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{AppContext as _, ElementId, base::Disableable as _};
@@ -107,6 +108,50 @@ pub struct Failure {
 }
 
 pub fn destructive(d: Destructive, window: &mut Window, cx: &mut App) {
+    destructive_with(d, None, window, cx);
+}
+
+/// The most of a task's name in a question: a command can be a whole
+/// script.
+const TASK_NAME_CHARS: usize = 60;
+
+/// "5 background tasks will stop: a, b, c and 2 more." (`073`), on a line
+/// of its own.
+fn tasks_line(tasks: &EndingTasks, cx: &App) -> AnyElement {
+    let count = tasks.names.len() + tasks.more;
+    let before = if count == 1 {
+        "1 background task will stop: ".to_owned()
+    } else {
+        format!("{count} background tasks will stop: ")
+    };
+    let names: Vec<String> = tasks
+        .names
+        .iter()
+        .map(|name| match name.char_indices().nth(TASK_NAME_CHARS) {
+            Some((end, _)) => format!("{}\u{2026}", &name[..end]),
+            None => name.clone(),
+        })
+        .collect();
+    let names = SharedString::from(names.join(", "));
+    let after = match tasks.more {
+        0 => ".".to_owned(),
+        more => format!(" and {more} more."),
+    };
+    div()
+        .id("dialog-tasks")
+        .aria_label(format!("{before}{names}{after}"))
+        .child(named_text(&before, &[names], &after, cx))
+        .test_support()
+        .into_any_element()
+}
+
+/// [`destructive`] for what also stops background tasks: it names them.
+pub fn destructive_with(
+    d: Destructive,
+    tasks: Option<EndingTasks>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Destructive {
         title,
         names,
@@ -142,7 +187,18 @@ pub fn destructive(d: Destructive, window: &mut Window, cx: &mut App) {
             let body = div()
                 .flex()
                 .flex_col()
-                .child(named_text("", &names, &consequence, cx))
+                .gap(size(theme::SPACE_8))
+                .when(!names.is_empty() || !consequence.is_empty(), |body| {
+                    let text = format!("{} {consequence}", names.join(" "));
+                    body.child(
+                        div()
+                            .id("dialog-text")
+                            .aria_label(text.trim().replace("  ", " "))
+                            .child(named_text("", &names, &consequence, cx))
+                            .test_support(),
+                    )
+                })
+                .children(tasks.as_ref().map(|tasks| tasks_line(tasks, cx)))
                 .when_some(field.clone(), |this, field| {
                     this.child(
                         div()
@@ -430,11 +486,60 @@ fn terminals_line(count: usize) -> String {
     }
 }
 
-/// The running agent sessions and the terminals with a program, whichever
-/// there are; empty when nothing runs.
-fn running_lines(agents: usize, terminals: usize) -> String {
+/// What stops when a window or all of Coris goes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Running {
+    /// The agent sessions open with their agent.
+    pub agents: usize,
+    /// Those with a turn.
+    pub working: usize,
+    /// Background tasks (`073`).
+    pub tasks: usize,
+    /// Terminals with a program.
+    pub terminals: usize,
+}
+
+impl Running {
+    pub fn is_empty(&self) -> bool {
+        self.agents + self.tasks + self.terminals == 0
+    }
+
+    pub fn add(&mut self, other: Running) {
+        self.agents += other.agents;
+        self.working += other.working;
+        self.tasks += other.tasks;
+        self.terminals += other.terminals;
+    }
+}
+
+/// "2 sessions are working and 3 background tasks run. All of them will
+/// stop." (`073`)
+fn tasks_and_sessions_line(working: usize, tasks: usize) -> String {
+    let run = match tasks {
+        1 => "1 background task runs".to_owned(),
+        _ => format!("{tasks} background tasks run"),
+    };
+    match (working, tasks) {
+        (0, 1) => format!("{run} and will stop."),
+        (0, _) => format!("{run}. All of them will stop."),
+        (1, 1) => format!("1 session is working and {run}. Both will stop."),
+        (1, _) => format!("1 session is working and {run}. All of them will stop."),
+        _ => format!("{working} sessions are working and {run}. All of them will stop."),
+    }
+}
+
+/// What runs, whichever there is; empty when nothing runs. With background
+/// tasks the sessions named are those at work: the others lose nothing.
+fn running_lines(running: Running) -> String {
+    let Running {
+        agents,
+        working,
+        tasks,
+        terminals,
+    } = running;
     [
-        (agents > 0).then(|| agents_line(agents)),
+        (tasks > 0).then(|| tasks_and_sessions_line(working, tasks)),
+        (tasks == 0 && agents > 0).then(|| agents_line(agents)),
         (terminals > 0).then(|| terminals_line(terminals)),
     ]
     .into_iter()
@@ -443,20 +548,13 @@ fn running_lines(agents: usize, terminals: usize) -> String {
     .join(" ")
 }
 
-/// "Close window?" with the running agent sessions and the terminals with a
-/// program of that window (`036` US4.1).
-pub fn close_window(
-    agents: usize,
-    terminals: usize,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// "Close window?" with what runs in that window (`036` US4.1).
+pub fn close_window(running: Running, on_confirm: Action, window: &mut Window, cx: &mut App) {
     destructive(
         Destructive {
             title: "Close window?".into(),
             names: Vec::new(),
-            consequence: running_lines(agents, terminals).into(),
+            consequence: running_lines(running).into(),
             confirm: "Close".into(),
             on_confirm,
             typed: None,
@@ -473,14 +571,13 @@ pub fn close_window(
 /// update" (`045` FR-007): "Restart" in place of "Quit", the version above
 /// what runs, and never "Don't ask again".
 pub fn quit(
-    agents: usize,
-    terminals: usize,
+    running: Running,
     restart: Option<SharedString>,
     on_confirm: Confirmed,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let running = running_lines(agents, terminals);
+    let running = running_lines(running);
     let (title, verb): (SharedString, SharedString) = if restart.is_some() {
         ("Restart Coris?".into(), "Restart".into())
     } else {
@@ -526,7 +623,7 @@ pub fn quit(
 /// (`027` US5.6): opening another workspace stops them as quitting does.
 pub fn open_with_agents(
     workspace: &str,
-    count: usize,
+    running: Running,
     on_confirm: Action,
     window: &mut Window,
     cx: &mut App,
@@ -535,7 +632,7 @@ pub fn open_with_agents(
         Destructive {
             title: format!("Open {workspace}?").into(),
             names: Vec::new(),
-            consequence: agents_line(count).into(),
+            consequence: running_lines(running).into(),
             confirm: "Open".into(),
             on_confirm,
             typed: None,
@@ -2315,6 +2412,8 @@ pub struct ArchiveSession {
     pub changed: usize,
     /// "api :8081" for each running command.
     pub runs: Vec<SharedString>,
+    /// The background tasks that stop with the session (`073` FR-007).
+    pub tasks: Option<EndingTasks>,
     pub on_archive: ArchiveAction,
 }
 
@@ -2328,6 +2427,7 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
         worktree,
         changed,
         runs,
+        tasks,
         on_archive,
     } = d;
     // Uncommitted changes are kept unless the user ticks their loss.
@@ -2417,6 +2517,7 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
                     flag,
                 ));
             }
+            body = body.children(tasks.as_ref().map(|tasks| tasks_line(tasks, cx)));
             let (click, enter) = (on_archive.clone(), on_archive.clone());
             let footer = vec![
                 cancel_button("Cancel", &cancel_focus),
@@ -3330,6 +3431,36 @@ mod tests {
                 .into(),
             next: next.map(|action| ("Pull and retry".into(), action)),
         }
+    }
+
+    #[test]
+    fn what_runs_is_told_with_its_numbers() {
+        let line = |agents, working, tasks, terminals| {
+            running_lines(Running {
+                agents,
+                working,
+                tasks,
+                terminals,
+            })
+        };
+        assert_eq!(line(0, 0, 0, 0), "");
+        assert_eq!(
+            line(2, 1, 0, 1),
+            "2 agent sessions are running and will be stopped. 1 terminal has a running program."
+        );
+        assert_eq!(line(1, 0, 1, 0), "1 background task runs and will stop.");
+        assert_eq!(
+            line(3, 0, 2, 0),
+            "2 background tasks run. All of them will stop."
+        );
+        assert_eq!(
+            line(1, 1, 1, 0),
+            "1 session is working and 1 background task runs. Both will stop."
+        );
+        assert_eq!(
+            line(4, 2, 3, 0),
+            "2 sessions are working and 3 background tasks run. All of them will stop."
+        );
     }
 
     #[gpui_kit::test]

@@ -14,6 +14,7 @@ mod agent_sessions;
 mod agent_usage;
 mod appearance_view;
 mod assets;
+mod background_tasks;
 mod banner;
 mod blame_view;
 mod branch_picker;
@@ -87,6 +88,7 @@ mod subagents;
 mod syntax;
 mod syntax_tokens;
 mod tab_menu;
+mod task_output;
 mod tasking;
 mod tasks_panel;
 mod terminal_commands;
@@ -167,6 +169,8 @@ pub enum CenterTab {
     Compare,
     /// An agent's plan (`069`).
     Plan(plan_tab::PlanTabId),
+    /// The output of a background task (`073` US4).
+    TaskOutput(task_output::OutputId),
 }
 
 /// Tabs of the right sidebar.
@@ -499,6 +503,8 @@ pub struct Shell {
     /// The open merge editor tabs (`032`), and the next id.
     merges: Vec<(merge_view::MergeId, Entity<merge_view::MergeView>)>,
     next_merge: usize,
+    /// The open outputs of background tasks (`073`).
+    pub(crate) task_outputs: task_output::TaskOutputs,
     /// The open Create Pull Request dialog (`031`), and the last id given.
     pull_request: Option<(Entity<pull_request::PullRequest>, Subscription)>,
     next_pull_request: u64,
@@ -681,6 +687,7 @@ impl Shell {
         Self::init_agents(&agents, window, cx);
         cx.observe(&agents, |this, _, cx| {
             this.agent_lines_follow(cx);
+            this.task_outputs_follow(cx);
             this.timeline_edits(cx);
         })
         .detach();
@@ -819,6 +826,7 @@ impl Shell {
             editors,
             diffs,
             merges: Vec::new(),
+            task_outputs: Default::default(),
             next_merge: 0,
             pull_request: None,
             next_pull_request: 0,
@@ -1191,7 +1199,10 @@ impl Shell {
         self.groups_show(tab);
         if matches!(
             tab,
-            CenterTab::Diff(_) | CenterTab::Merge(_) | CenterTab::Plan(_)
+            CenterTab::Diff(_)
+                | CenterTab::Merge(_)
+                | CenterTab::Plan(_)
+                | CenterTab::TaskOutput(_)
         ) {
             self.scroll_to_tab(tab, cx);
         }
@@ -1269,6 +1280,7 @@ impl Render for Shell {
                     | CenterTab::Settings
                     | CenterTab::Compare
                     | CenterTab::Plan(_)
+                    | CenterTab::TaskOutput(_)
             );
         let merge_active = matches!(self.center, CenterTab::Merge(_));
         let has_repo = !self.git.read(cx).repos.is_empty();
@@ -1453,6 +1465,9 @@ impl Render for Shell {
                         this.focus_center(window, cx);
                     } else if let CenterTab::Merge(id) = this.center {
                         this.request_close_merges(vec![id], window, cx);
+                    } else if let CenterTab::TaskOutput(id) = this.center {
+                        this.close_task_output(id, cx);
+                        this.focus_center(window, cx);
                     } else if this.center == CenterTab::Rebase {
                         this.close_rebase_tab(cx);
                         this.focus_center(window, cx);

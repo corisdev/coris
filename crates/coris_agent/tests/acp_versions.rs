@@ -1,0 +1,272 @@
+//! FR-002 of `073`: a built-in agent reads the same over both versions of
+//! the protocol. The recordings in `fixtures/acp` are the same prompts sent
+//! to the real adapters over each version; played back, they must become
+//! the same conversation but for ids and the agent's own words.
+//!
+//! To record again (it uses the plan of whoever runs it):
+//!
+//! ```sh
+//! CORIS_RECORD=claude-code CORIS_RECORD_ADAPTER=<path of claude-agent-acp> \
+//!   cargo test -p coris_agent --features test-support --test acp_versions -- --ignored
+//! ```
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use coris_agent::{
+    AgentDefinition, AgentEvent, AgentProcess, Conversation, Entry, PermissionOptionKind,
+    ResolvedCommand, SessionEvent, SessionId, SessionModes, SessionState, Spawn, ToolKind, Via,
+    builtin_agents,
+};
+use futures::channel::mpsc::UnboundedReceiver;
+
+const FAKE: &str = env!("CARGO_BIN_EXE_coris-fake-agent");
+
+const PROMPTS: [&str; 5] = [
+    "Read the file a.txt with your file reading tool, not with a shell command. Then answer with its first word only.",
+    "In a.txt replace the word alpha with omega, with your file editing tool. Then answer: done",
+    "Run exactly this shell command, once, in the foreground: echo hi; exit 3\nThen answer: done",
+    "Start one sub-agent whose whole task is to answer with the word ok. Wait for it. Then answer: done",
+    "Write a plan of two steps, named one and two, with your plan or to-do tool. Do not carry it out. Then answer: done",
+];
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp")
+}
+
+fn recording(agent: &str, version: u8) -> PathBuf {
+    fixtures().join(format!("{agent}-v{version}.jsonl"))
+}
+
+/// Version 2 is for agents Coris installs, version 1 for all others.
+fn definition(agent: &str, version: u8) -> AgentDefinition {
+    let mut definition = builtin_agents()
+        .into_iter()
+        .find(|a| a.id == agent)
+        .expect("a built-in agent");
+    if version == 1 {
+        definition.install = None;
+    }
+    definition
+}
+
+struct Seen {
+    entries: Vec<Entry>,
+    modes: Option<SessionModes>,
+}
+
+/// Sends the prompts, allowing once whatever is asked, then changes the mode.
+fn play(agent: &str, version: u8, program: &str, args: Vec<String>, dir: &Path) -> Seen {
+    let (process, mut events) = AgentProcess::start(Spawn {
+        agent: definition(agent, version),
+        command: ResolvedCommand {
+            program: program.into(),
+            args,
+            via: Via::Path,
+        },
+        env: std::env::vars_os().collect(),
+        cwd: dir.to_path_buf(),
+        suggestions: false,
+    });
+    let id = SessionId::new();
+    process.open(id.clone(), dir.to_path_buf(), None);
+    let mut seen = Seen {
+        entries: Vec::new(),
+        modes: None,
+    };
+    let mut mirror = Conversation::default();
+    let mut turn = |events: &mut UnboundedReceiver<AgentEvent>,
+                    until: &dyn Fn(&SessionEvent) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(240);
+        loop {
+            let Ok(event) = events.try_recv() else {
+                assert!(Instant::now() < deadline, "no end; {:#?}", mirror.entries());
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let AgentEvent::Session { event, .. } = event else {
+                assert!(!format!("{event:?}").contains("Crashed"), "{event:?}");
+                continue;
+            };
+            match &event {
+                SessionEvent::Conversation(changes) => {
+                    for (change, entry) in changes {
+                        mirror.mirror(*change, entry.clone());
+                        if let Some(p) = entry.pending_request()
+                            && let Some(allow) = p
+                                .options
+                                .iter()
+                                .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+                        {
+                            process.decide(&id, p.id, Some(allow.id.clone()));
+                        }
+                    }
+                }
+                SessionEvent::Modes(modes) => seen.modes = Some(modes.clone()),
+                _ => {}
+            }
+            if until(&event) {
+                break;
+            }
+        }
+    };
+    let idle = |e: &SessionEvent| *e == SessionEvent::State(SessionState::Idle);
+    turn(&mut events, &idle);
+    for prompt in PROMPTS {
+        process.prompt(&id, prompt.into());
+        turn(&mut events, &|e| matches!(e, SessionEvent::TurnEnded(_)));
+    }
+    process.set_mode(&id, "plan".into());
+    let done = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < done {
+        match events.try_recv() {
+            Ok(AgentEvent::Session {
+                event: SessionEvent::Modes(modes),
+                ..
+            }) => {
+                let changed = modes.current.as_deref() == Some("plan");
+                seen.modes = Some(modes);
+                if changed {
+                    break;
+                }
+            }
+            _ => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    process.shutdown();
+    seen.entries = mirror.entries().to_vec();
+    seen
+}
+
+fn unfenced(text: &str) -> String {
+    let inner = text
+        .strip_prefix("```\n")
+        .and_then(|t| t.strip_suffix("\n```"));
+    inner.unwrap_or(text).to_owned()
+}
+
+/// An entry without ids, times and the agent's own words; `None` for one
+/// that is nothing else.
+fn shape(entry: &Entry) -> Option<String> {
+    Some(match entry {
+        Entry::User { message, .. } => format!("user: {message:?}"),
+        Entry::Agent { .. } => "agent".into(),
+        Entry::Thought { .. } => return None,
+        Entry::Plan { items } => {
+            let states: Vec<_> = items.iter().map(|i| i.status).collect();
+            format!("plan: {states:?}")
+        }
+        Entry::Tool(t) => {
+            // The name of a call is the agent's own, but for files.
+            let file = matches!(t.kind, ToolKind::Read | ToolKind::Edit);
+            // A plan is the agent's own text; a command's output has the
+            // code fence of the adapter around it over version 1 only.
+            let own = matches!(t.kind, ToolKind::Other | ToolKind::Create);
+            let output: Vec<String> = match own {
+                true => t.output.iter().map(|_| String::new()).collect(),
+                false => t.output.iter().map(|o| unfenced(o)).collect(),
+            };
+            let diffs: Vec<_> = t
+                .diffs
+                .iter()
+                .map(|d| (file.then_some(&d.path), d.old_text.is_some()))
+                .collect();
+            format!(
+                "tool: {:?} {:?} title {:?} at {:?}:{:?} command {:?} output {:?} diffs {diffs:?} \
+                 +{} -{} sub-agent {:?} of a call {}",
+                t.kind,
+                t.status,
+                file.then_some(&t.title),
+                (!own).then_some(&t.locations),
+                t.line,
+                t.command,
+                t.subagent.is_none().then_some(&output),
+                if own { 0 } else { t.added },
+                if own { 0 } else { t.removed },
+                t.subagent
+                    .as_ref()
+                    .map(|s| (&s.kind, s.cancel, s.state.is_some())),
+                t.parent.is_some(),
+            )
+        }
+        Entry::Permission(p) => {
+            let options: Vec<_> = p.options.iter().map(|o| (o.kind, &o.label)).collect();
+            format!(
+                "permission: {:?} {:?} {options:?} +{} files",
+                p.kind,
+                p.command,
+                p.diffs.len()
+            )
+        }
+        Entry::PlanReview(plan) => {
+            let options = plan.request.as_ref().map(|p| {
+                let options = p.options.iter().map(|o| (o.kind, &o.label));
+                options.collect::<Vec<_>>()
+            });
+            format!("plan review: {:?} {options:?}", plan.state())
+        }
+        Entry::Question(q) => format!("question: {:?}", q.message),
+        Entry::Notice(n) => format!("notice: {n:?}"),
+        Entry::TurnEnd { .. } => "end".into(),
+        other => format!("{other:?}"),
+    })
+}
+
+fn compare(agent: &str) {
+    let [one, two] = [1, 2].map(|version| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = recording(agent, version);
+        let args = vec!["--replay".to_owned(), file.display().to_string()];
+        play(agent, version, FAKE, args, dir.path())
+    });
+    let shapes = |seen: &Seen| {
+        let mut shapes: Vec<String> = seen.entries.iter().filter_map(shape).collect();
+        // How the agent cuts its answer into messages is its own.
+        shapes.dedup_by(|a, b| a == b && a == "agent");
+        shapes
+    };
+    assert_eq!(shapes(&one), shapes(&two));
+    assert_eq!(one.modes, two.modes);
+}
+
+#[test]
+fn claude_code_reads_the_same_over_both_versions() {
+    compare("claude-code");
+}
+
+#[test]
+#[ignore = "not recorded yet (`073` T011)"]
+fn codex_reads_the_same_over_both_versions() {
+    compare("codex");
+}
+
+/// Sends the prompts to a real adapter, over both versions, and keeps what
+/// was said.
+#[test]
+#[ignore = "uses the plan of whoever runs it"]
+fn record() {
+    let agent = std::env::var("CORIS_RECORD").expect("CORIS_RECORD: claude-code or codex");
+    let adapter = std::env::var("CORIS_RECORD_ADAPTER").expect("CORIS_RECORD_ADAPTER: its program");
+    for version in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha beta\ngamma\n").unwrap();
+        let script = fixtures().join("record.py");
+        let raw = tempfile::NamedTempFile::new().unwrap();
+        let text = |p: &Path| p.display().to_string();
+        let args = vec![
+            text(&script),
+            "record".into(),
+            text(raw.path()),
+            adapter.clone(),
+        ];
+        play(&agent, version, "python3", args, dir.path());
+        let cleaned = std::process::Command::new("python3")
+            .arg(&script)
+            .arg("clean")
+            .args([raw.path(), &recording(&agent, version), dir.path()])
+            .status()
+            .unwrap();
+        assert!(cleaned.success());
+    }
+}

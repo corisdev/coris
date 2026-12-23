@@ -53,6 +53,11 @@ use serde::{Deserialize, Serialize};
 use crate::conversation::{PermissionOptionKind, PlanStatus, ToolKind, ToolStatus};
 use crate::process::{Pipes, TrafficLog};
 
+mod replay;
+mod wire_v2;
+
+pub use replay::replay_stdio;
+
 /// One step the fake agent plays during a prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Step {
@@ -210,9 +215,67 @@ pub enum Step {
         server: String,
         url: String,
     },
+    /// The session's background work, all of it (`073`): the tool calls whose
+    /// command went on, those that are tasks themselves, and sub-agents by
+    /// their session. Version 1 has
+    /// no such report: there this and the two below send nothing.
+    Background {
+        commands: Vec<String>,
+        calls: Vec<String>,
+        agents: Vec<String>,
+    },
+    /// What a background command wrote: the whole of it, or more of it.
+    TaskOutput {
+        id: String,
+        text: String,
+        replace: bool,
+    },
+    /// A background command ended; Claude Code gives no code.
+    TaskExit {
+        id: String,
+        code: Option<i32>,
+    },
+    /// The agent goes on by itself: these steps are a turn no prompt asked
+    /// for. Version 1 does not say so: there only the steps show.
+    SelfTurn(Vec<Step>),
+    /// Waits for [`Script::release`] with this name.
+    WaitFor(String),
+    /// These steps this many times.
+    Repeat(usize, Vec<Step>),
 }
 
 impl Step {
+    /// The background work of the session is these commands and no other.
+    pub fn background(commands: &[&str]) -> Step {
+        Step::Background {
+            commands: commands.iter().map(|c| c.to_string()).collect(),
+            calls: Vec::new(),
+            agents: Vec::new(),
+        }
+    }
+
+    /// The steps of a command the agent sends to the background: its call
+    /// ends at once. A [`Step::Background`] has to list it.
+    pub fn in_background(id: &str, command: &str) -> Step {
+        Step::tool(id, ToolKind::Run, command, ToolStatus::Completed).command(command)
+    }
+
+    /// A background command's whole output.
+    pub fn task_output(id: &str, text: &str) -> Step {
+        Step::TaskOutput {
+            id: id.into(),
+            text: text.into(),
+            replace: true,
+        }
+    }
+
+    pub fn task_exit(id: &str, code: Option<i32>) -> Step {
+        Step::TaskExit {
+            id: id.into(),
+            code,
+        }
+    }
+
     pub fn say(id: &str, chunks: &[&str]) -> Step {
         Step::Say {
             id: (!id.is_empty()).then(|| id.to_owned()),
@@ -529,6 +592,19 @@ pub fn codex_plan_options() -> Vec<PlanOption> {
     ]
 }
 
+/// What the fake agent does when asked to stop a background task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopTask {
+    /// Takes the request, then reports the end.
+    #[default]
+    Ends,
+    Refuses,
+    /// Takes the request and reports nothing.
+    Silent,
+    /// Never answers.
+    NoAnswer,
+}
+
 /// What the fake agent plays.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Script {
@@ -543,6 +619,15 @@ pub struct Script {
     pub load_fails: bool,
     /// The protocol version `initialize` answers with.
     pub protocol_version: Option<u16>,
+    /// Played in process, the agent is asked for version 2, as a built-in.
+    #[serde(default)]
+    pub v2: bool,
+    /// The agent answers version 1 to a client that asks for 2.
+    #[serde(default)]
+    pub only_v1: bool,
+    /// Recorded as `task/stop:<session>:<task>`.
+    #[serde(default)]
+    pub stop_task: StopTask,
     /// `session/new` answers `auth_required` until `authenticate` succeeds.
     pub login: bool,
     /// Steps played before answering `session/new` (updates for a session
@@ -663,6 +748,7 @@ struct LiveState {
     servers: Vec<FakeMcp>,
     emit_init: bool,
     finished: Vec<String>,
+    released: Vec<String>,
     /// Steps played after the current turn's response.
     after_turn: Vec<Step>,
 }
@@ -812,6 +898,12 @@ impl Script {
             .expect("live state")
             .finished
             .push(server.to_owned());
+    }
+
+    /// Lets a [`Step::WaitFor`] of this name go on.
+    pub fn release(&self, name: &str) {
+        let mut live = self.live.lock().expect("live state");
+        live.released.push(name.to_owned());
     }
 
     /// The fake's server `name` as it is now.
@@ -1120,19 +1212,41 @@ fn serve(script: Script, wire: Wire) -> std::thread::JoinHandle<()> {
         },
     };
     let sink_side = outgoing;
+    let translate = Arc::new(Mutex::new(wire_v2::WireV2::default()));
+    let to_client = translate.clone();
     let sink = futures::sink::unfold((), move |(), line: String| {
+        let lines = to_client.lock().expect("translation lock").agent_line(line);
         let sink_side = sink_side.clone();
         async move {
             let guard = sink_side.lock().expect("wire lock");
-            match guard.as_ref() {
-                Some(tx) => tx
-                    .unbounded_send(Ok(line))
-                    .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
-                None => Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+            let gone = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+            let tx = guard.as_ref().ok_or_else(gone)?;
+            for line in lines {
+                tx.unbounded_send(Ok(line)).map_err(|_| gone())?;
             }
+            Ok(())
         }
     });
-    let transport = Lines::new(Box::pin(sink), incoming.map(Ok));
+    let script = fake.script.clone();
+    let stopped = fake.wire.outgoing.clone();
+    let incoming = incoming.filter_map(move |line| {
+        let mut translate = translate.lock().expect("translation lock");
+        // Version 1 has no such request: it is answered here.
+        let line = match translate.stop_task(&line, script.stop_task) {
+            Some((asked, answer)) => {
+                script.record(asked);
+                if let Some(tx) = stopped.lock().expect("wire lock").as_ref() {
+                    for line in answer {
+                        let _ = tx.unbounded_send(Ok(line));
+                    }
+                }
+                None
+            }
+            None => Some(Ok(translate.client_line(line, script.only_v1))),
+        };
+        futures::future::ready(line)
+    });
+    let transport = Lines::new(Box::pin(sink), incoming);
     if let Some(secs) = fake.script.idle_secs {
         let f = fake.clone();
         std::thread::spawn(move || {
@@ -1773,6 +1887,14 @@ impl Fake {
         }
     }
 
+    /// A message only version 2 has, for the translation on the wire.
+    fn notify_v2(&self, cx: &ConnectionTo<Client>, session: &str, message: serde_json::Value) {
+        let params = serde_json::json!({ "sessionId": session, "message": message });
+        if let Ok(message) = UntypedMessage::new(wire_v2::ONLY_V2, params) {
+            let _ = cx.send_notification(message);
+        }
+    }
+
     fn notify(&self, cx: &ConnectionTo<Client>, session: &str, update: SessionUpdate) {
         let _ = cx.send_notification(SessionNotification::new(session.to_owned(), update));
     }
@@ -1833,6 +1955,16 @@ impl Fake {
                 );
             }
         }
+        self.play_queue(cx, session, queue).await
+    }
+
+    /// The steps left, last first.
+    async fn play_queue(
+        &self,
+        cx: &ConnectionTo<Client>,
+        session: &str,
+        mut queue: Vec<Step>,
+    ) -> Result<AcpStopReason, agent_client_protocol::Error> {
         let root = session;
         while let Some(step) = queue.pop() {
             let (here, step) = match step {
@@ -2051,7 +2183,8 @@ impl Fake {
             }
             // Only to a client that says it shows plans, as Codex.
             Step::PlanText { id, text } => {
-                if self.script.calls().iter().any(|c| c == "init:plan") {
+                // Version 2 has no such capability: it always comes.
+                if self.script.v2 || self.script.calls().iter().any(|c| c == "init:plan") {
                     self.notify(
                         cx,
                         session,
@@ -2129,6 +2262,8 @@ impl Fake {
                         "subagent_type": kind,
                     }));
                     code.insert("toolName".into(), "Agent".into());
+                } else if title == "Monitor" {
+                    code.insert("toolName".into(), "Monitor".into());
                 }
                 if let Some(parent) = parent {
                     code.insert("parentToolUseId".into(), parent.clone().into());
@@ -2245,6 +2380,53 @@ impl Fake {
                 let _ = cx.send_notification(CompleteElicitationNotification::new(id.clone()));
             }
             Step::Exit(code) => (self.wire.exit)(*code),
+            Step::Background {
+                commands,
+                calls,
+                agents,
+            } => {
+                let list = serde_json::json!(
+                    { "commands": commands, "calls": calls, "agents": agents });
+                self.notify_v2(cx, session, serde_json::json!({ "background": list }));
+            }
+            Step::TaskOutput { id, text, replace } => {
+                let output = serde_json::json!({ "id": id, "text": text, "replace": replace });
+                self.notify_v2(cx, session, serde_json::json!({ "output": output }));
+            }
+            Step::TaskExit { id, code } => {
+                let exit = serde_json::json!({ "id": id, "code": code });
+                self.notify_v2(cx, session, serde_json::json!({ "exit": exit }));
+            }
+            Step::SelfTurn(steps) => {
+                self.cancels
+                    .lock()
+                    .expect("cancel lock")
+                    .insert(session.to_owned(), CancelSignal::default());
+                self.notify_v2(cx, session, serde_json::json!({ "turn": "begins" }));
+                let queue = steps.iter().rev().cloned().collect();
+                let end = Box::pin(self.play_queue(cx, session, queue)).await;
+                let stop = end.unwrap_or(AcpStopReason::Cancelled);
+                self.notify_v2(cx, session, serde_json::json!({ "turn": stop }));
+            }
+            Step::Repeat(times, steps) => {
+                for _ in 0..*times {
+                    for step in steps {
+                        Box::pin(self.play_step(cx, session, step)).await;
+                    }
+                }
+            }
+            Step::WaitFor(name) => {
+                let released = || {
+                    let live = self.script.live.lock().expect("live state");
+                    live.released.contains(name)
+                };
+                for _ in 0..3000 {
+                    if released() {
+                        break;
+                    }
+                    let _ = crate::sleep(Duration::from_millis(10)).await;
+                }
+            }
             Step::WaitCancel
             | Step::EndCancelled
             | Step::AbortError

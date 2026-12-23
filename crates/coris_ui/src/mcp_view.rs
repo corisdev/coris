@@ -1348,11 +1348,6 @@ impl Shell {
             .filter(|e| e.is_found())
             .map(|e| e.definition.name.clone())
             .collect();
-        let list = |names: &[String]| match names {
-            [] => "no agent found".to_owned(),
-            [one] => one.clone(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        };
         if !row.server.entry.tools_off.is_empty() {
             return "Unticked tools: Claude Code never sees them. Other agents still see them, \
                     and Coris refuses their calls without asking, like a Deny rule."
@@ -1373,6 +1368,21 @@ impl Shell {
             .cloned()
             .collect();
         let kind = row.server.entry.transport_label();
+        // Known without a session: Codex takes no SSE server, and version 2
+        // of the protocol, which Claude Code speaks, has none (`073`).
+        let refuse: Vec<String> = agents
+            .registry()
+            .entries()
+            .iter()
+            .filter(|e| e.is_found() && e.definition.install.is_some())
+            .map(|e| e.definition.name.clone())
+            .collect();
+        if row.server.entry.transport == Some(mcp::Transport::Sse)
+            && takers.is_empty()
+            && let Some(line) = no_sse(&refuse)
+        {
+            return line;
+        }
         match (takers.is_empty(), others.is_empty()) {
             (true, _) => format!(
                 "Passed to agents that accept {kind} servers; none has said so in a session yet."
@@ -1387,6 +1397,25 @@ impl Shell {
             ),
         }
     }
+}
+
+fn list(names: &[String]) -> String {
+    match names {
+        [] => "no agent found".to_owned(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The agents that do not accept a server of type SSE, if any.
+fn no_sse(agents: &[String]) -> Option<String> {
+    let verb = if agents.len() == 1 { "does" } else { "do" };
+    (!agents.is_empty()).then(|| {
+        format!(
+            "{} {verb} not accept SSE servers: sessions start without it.",
+            list(agents)
+        )
+    })
 }
 
 #[cfg(test)]
@@ -1612,6 +1641,20 @@ pub(crate) mod tests {
     }
 
     /// The agents line lists the agents found, as the page does.
+    #[test]
+    fn an_sse_server_names_the_agents_that_do_not_accept_it() {
+        assert_eq!(super::no_sse(&[]), None);
+        assert_eq!(
+            super::no_sse(&["Claude Code".into(), "Codex".into()]).unwrap(),
+            "Claude Code and Codex do not accept SSE servers: sessions start without it."
+        );
+        assert!(
+            super::no_sse(&["Claude Code".into()])
+                .unwrap()
+                .starts_with("Claude Code does not")
+        );
+    }
+
     fn agents_list(cx: &mut TestAppContext, o: &Opened) -> String {
         cx.update(|cx| {
             let names: Vec<String> = o

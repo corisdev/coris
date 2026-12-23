@@ -662,6 +662,7 @@ pub(crate) fn block(
 /// while it runs and ×.
 pub(crate) fn pane(
     agent: &Subagent,
+    tasks: &[crate::background_tasks::Shown],
     shell: &WeakEntity<Shell>,
     sid: &SessionId,
     mono: &SharedString,
@@ -749,62 +750,65 @@ pub(crate) fn pane(
             )
             .test_support()
     });
-    let body = div()
-        .id("subagent-pane-body")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .px(size(theme::SPACE_12))
-        .py(size(theme::SPACE_10))
-        .flex()
-        .flex_col()
-        .gap(size(theme::SPACE_8))
-        .child(
-            div()
-                .text_size(size(theme::TEXT_SM))
-                .text_color(color(theme::SUBTLE))
-                .child(format!("Started at {started} \u{b7} own context")),
-        )
-        .when(!agent.prompt.is_empty(), |b| {
-            b.child(
+    let body =
+        div()
+            .id("subagent-pane-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(size(theme::SPACE_12))
+            .py(size(theme::SPACE_10))
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_8))
+            .child(
                 div()
-                    .id("subagent-pane-prompt")
-                    .px(size(theme::SPACE_10))
-                    .py(size(theme::SPACE_7))
-                    .rounded(size(theme::RADIUS_CARD))
-                    .bg(color(theme::ELEVATED))
-                    .flex()
-                    .flex_col()
-                    .gap(size(theme::SPACE_4))
-                    .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(
-                        div()
-                            .text_size(size(theme::TEXT_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color(theme::MUTED))
-                            .child("TASK FROM THE MAIN AGENT"),
-                    )
-                    .child(agent.prompt.clone())
-                    .test_support(),
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::SUBTLE))
+                    .child(format!("Started at {started} \u{b7} own context")),
             )
-        })
-        .child(
-            div().flex().flex_col().gap(size(1.)).children(
-                agent
-                    .steps
-                    .iter()
-                    .enumerate()
-                    .map(|(n, call)| step_row(usize::MAX, n, call, mono)),
-            ),
-        )
-        .children(messages)
-        .children(agent.error.as_ref().map(|e| {
-            div()
-                .text_size(size(theme::TEXT_SM))
-                .text_color(color(theme::DANGER))
-                .child(e.clone())
-        }));
+            .when(!agent.prompt.is_empty(), |b| {
+                b.child(
+                    div()
+                        .id("subagent-pane-prompt")
+                        .px(size(theme::SPACE_10))
+                        .py(size(theme::SPACE_7))
+                        .rounded(size(theme::RADIUS_CARD))
+                        .bg(color(theme::ELEVATED))
+                        .flex()
+                        .flex_col()
+                        .gap(size(theme::SPACE_4))
+                        .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(
+                            div()
+                                .text_size(size(theme::TEXT_XS))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(theme::MUTED))
+                                .child("TASK FROM THE MAIN AGENT"),
+                        )
+                        .child(agent.prompt.clone())
+                        .test_support(),
+                )
+            })
+            .child(div().flex().flex_col().gap(size(1.)).children(
+                agent.steps.iter().enumerate().map(|(n, call)| {
+                    match tasks.iter().find(|t| t.call.as_ref() == Some(&call.id)) {
+                        Some(task) => div()
+                            .py(size(theme::SPACE_4))
+                            .child(crate::background_tasks::card(task, shell, sid, mono))
+                            .into_any_element(),
+                        None => step_row(usize::MAX, n, call, mono),
+                    }
+                }),
+            ))
+            .children(messages)
+            .children(agent.error.as_ref().map(|e| {
+                div()
+                    .text_size(size(theme::TEXT_SM))
+                    .text_color(color(theme::DANGER))
+                    .child(e.clone())
+            }));
     div()
         .id("subagent-pane")
         .size_full()

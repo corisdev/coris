@@ -82,6 +82,7 @@ fn save_for_ever(dir: &Path) {
                 len: ENTRIES,
                 entries,
                 files: vec![],
+                tasks: vec![],
             };
             save(&writer, &id, rows);
         }

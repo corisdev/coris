@@ -9,7 +9,7 @@ use coris_terminal::{LinkTarget, command_bytes, is_executable, quote_path};
 use coris_workspace::command::FileTarget;
 use gpui_kit::base::input;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Context, Div, InteractiveElement as _, Stateful, Window};
+use gpui_kit::{App, Context, Div, Entity, InteractiveElement as _, Stateful, Window};
 
 use crate::editor::DocId;
 use crate::git_panel::unique_names;
@@ -83,7 +83,7 @@ impl Shell {
         let has_text = self.front(cx).text;
         let can_run = self.active_command(cx).is_some();
         // The palette has the focus the terminal had (FR-008).
-        let find = self.palette.is_some() && self.center == CenterTab::Terminal;
+        let find = self.palette.is_some().then(|| self.text_pane(cx)).flatten();
         el.when(can_split, |el| {
             el.on_action(
                 cx.listener(|this, _: &SplitTerminal, window, cx| this.split_terminal(window, cx)),
@@ -131,14 +131,20 @@ impl Shell {
                 cx.listener(|this, _: &RunActiveFile, window, cx| this.run_active_file(window, cx)),
             )
         })
-        .when(find, |el| {
-            el.on_action(cx.listener(|this, _: &input::Search, window, cx| {
-                if let Some(tab) = this.terminals.active_tab() {
-                    let pane = tab.pane.clone();
-                    pane.update(cx, |pane, cx| pane.open_find(window, cx));
-                }
+        .when_some(find, |el, pane| {
+            el.on_action(cx.listener(move |_, _: &input::Search, window, cx| {
+                pane.update(cx, |pane, cx| pane.open_find(window, cx));
             }))
         })
+    }
+
+    /// The terminal, or the task's output, that the center shows.
+    fn text_pane(&self, cx: &App) -> Option<Entity<TerminalPane>> {
+        match self.center {
+            CenterTab::Terminal => Some(self.terminals.active_tab()?.pane.clone()),
+            CenterTab::TaskOutput(id) => Some(self.task_output(id)?.read(cx).pane().clone()),
+            _ => None,
+        }
     }
 
     /// The palette's "New Terminal in Folder", one for each folder.
@@ -322,7 +328,7 @@ fn file_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use gpui_kit::{
@@ -357,7 +363,11 @@ mod tests {
     }
 
     /// The middle of the first character of `needle` on the screen.
-    fn place(cx: &mut TestAppContext, p: &Entity<TerminalPane>, needle: &str) -> Point<Pixels> {
+    pub(crate) fn place(
+        cx: &mut TestAppContext,
+        p: &Entity<TerminalPane>,
+        needle: &str,
+    ) -> Point<Pixels> {
         cx.update(|cx| {
             let p = p.read(cx);
             let text = p.terminal.screen().text();
@@ -401,7 +411,12 @@ mod tests {
     }
 
     /// Holds the key over `needle`, waits for the link and clicks it.
-    fn follow(cx: &mut TestAppContext, o: &Opened, p: &Entity<TerminalPane>, needle: &str) {
+    pub(crate) fn follow(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        p: &Entity<TerminalPane>,
+        needle: &str,
+    ) {
         let (at, held) = (place(cx, p, needle), held(cx));
         move_to(cx, o, at, held);
         wait_until(cx, "the underline", |cx| underlined(cx, o));
@@ -410,7 +425,7 @@ mod tests {
     }
 
     /// The file in front, and its cursor's line and column from 0.
-    fn in_front(cx: &mut TestAppContext, o: &Opened) -> Option<(String, u32, u32)> {
+    pub(crate) fn in_front(cx: &mut TestAppContext, o: &Opened) -> Option<(String, u32, u32)> {
         cx.update(|cx| {
             let shell = o.shell.read(cx);
             let CenterTab::File(id) = shell.center else {

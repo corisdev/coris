@@ -19,7 +19,10 @@ use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
 
 use crate::CompactionStatus;
-use crate::acp::{self, AcpError, AgentInfo, AgentUpdate, Conn, FsError, Incoming, Opened, Reply};
+use crate::acp::{
+    self, AcpError, AgentInfo, AgentUpdate, Conn, FsError, Incoming, Initialized, Opened, Reply,
+    TurnChange, Version,
+};
 use crate::compose::{OutgoingMessage, compose_prompt};
 use crate::conversation::{
     Change, CheckpointRef, Conversation, Entry, Notice, PermissionKind, PermissionOptionKind,
@@ -127,6 +130,9 @@ pub enum SessionEvent {
     /// A cut asked with [`AgentProcess::cut`] is done, or was refused with
     /// the agent's reason (`064`).
     Cut(Result<(), String>),
+    /// A background task of the session or of its sub-agents (`073`), for
+    /// [`crate::TaskList::apply`].
+    Task(crate::TaskChange),
     Ended {
         reason: Option<String>,
     },
@@ -187,6 +193,10 @@ enum AgentCommand {
     StopSubagent {
         session: SessionId,
         subagent: Option<String>,
+    },
+    StopTask {
+        session: SessionId,
+        task: crate::TaskId,
     },
     Open {
         session: SessionId,
@@ -321,6 +331,8 @@ pub(crate) struct Timeouts {
     /// A turn another client started ends after this long without an update
     /// (040 R3).
     pub remote_quiet: Duration,
+    /// A task asked to stop runs again after this long (`073` R6).
+    pub task_stop: Duration,
 }
 
 impl Default for Timeouts {
@@ -330,16 +342,20 @@ impl Default for Timeouts {
             file_answer: Duration::from_secs(2),
             cancel_end: Duration::from_secs(10),
             remote_quiet: Duration::from_secs(120),
+            task_stop: Duration::from_secs(10),
         }
     }
 }
 
-/// Time since the last live turn (R9 idle stop).
+/// Time since the last live turn or background work (R9 idle stop).
 #[derive(Debug)]
 struct IdleClock {
     live: AtomicUsize,
     /// Sessions with Remote Control on: the agent stays while it is (040 R3).
     remote: AtomicUsize,
+    /// Background tasks, and sub-agents in the background: what the agent
+    /// leaves running ends with its process (`073` R7).
+    work: AtomicUsize,
     since: Mutex<Instant>,
 }
 
@@ -363,8 +379,16 @@ impl IdleClock {
         }
     }
 
+    fn set_work(&self, work: usize) {
+        let before = self.work.swap(work, Ordering::Relaxed);
+        if before > 0 && work == 0 {
+            self.touch();
+        }
+    }
+
     fn idle_for(&self) -> Duration {
-        if self.live.load(Ordering::Relaxed) > 0 || self.remote.load(Ordering::Relaxed) > 0 {
+        let busy = [&self.live, &self.remote, &self.work];
+        if busy.iter().any(|n| n.load(Ordering::Relaxed) > 0) {
             Duration::ZERO
         } else {
             self.since.lock().expect("idle clock lock").elapsed()
@@ -403,10 +427,12 @@ impl AgentProcess {
         let log = traffic.clone();
         let agent = spawn.agent.clone();
         let suggestions = spawn.suggestions;
+        let version = Self::version(&agent);
         Self::drive(
             agent,
             traffic,
             (timeouts, suggestions),
+            version,
             move || match process::spawn(&spawn, &log) {
                 Ok((child, pipes)) => Ok((Some(child), pipes)),
                 Err(e) => Err(format!(
@@ -436,28 +462,55 @@ impl AgentProcess {
     ) -> (AgentProcess, UnboundedReceiver<AgentEvent>) {
         let traffic = TrafficLog::new(Vec::new());
         let log = traffic.clone();
-        Self::drive(agent, traffic, options, move || {
-            Ok((None, crate::testing::serve_in_process(script, log)))
+        let version = match script.v2 {
+            true => Version::V2,
+            false => Self::version(&agent),
+        };
+        Self::drive(agent, traffic, options, version, move || {
+            let pipes = crate::testing::serve_in_process(script.clone(), log.clone());
+            Ok((None, pipes))
         })
+    }
+
+    /// Background work is reported over version 2 only. Claude Code has it;
+    /// Codex waits until its recordings show that nothing else changes, and
+    /// an agent the user added stays as it was (`073` R1).
+    fn version(agent: &AgentDefinition) -> Version {
+        if agent.id == "claude-code" && agent.install.is_some() {
+            Version::V2
+        } else {
+            Version::V1
+        }
     }
 
     fn drive(
         agent: AgentDefinition,
         traffic: TrafficLog,
         (timeouts, suggestions): (Timeouts, bool),
-        connect: impl FnOnce() -> Result<(Option<AgentChild>, Pipes), String> + Send + 'static,
+        version: Version,
+        connect: impl FnMut() -> Result<(Option<AgentChild>, Pipes), String> + Send + 'static,
     ) -> (AgentProcess, UnboundedReceiver<AgentEvent>) {
         let (commands, command_rx) = mpsc::unbounded();
         let (events, event_rx) = mpsc::unbounded();
         let idle = Arc::new(IdleClock {
             live: AtomicUsize::new(0),
             remote: AtomicUsize::new(0),
+            work: AtomicUsize::new(0),
             since: Mutex::new(Instant::now()),
         });
         let clock = idle.clone();
         let thread = std::thread::Builder::new()
             .name(format!("coris-acp-{}", agent.id))
-            .spawn(move || run(connect, command_rx, events, clock, (timeouts, suggestions)))
+            .spawn(move || {
+                run(
+                    connect,
+                    version,
+                    command_rx,
+                    events,
+                    clock,
+                    (timeouts, suggestions),
+                )
+            })
             .expect("spawn the driver thread");
         (
             AgentProcess {
@@ -750,6 +803,15 @@ impl AgentProcess {
         });
     }
 
+    /// Asks the agent to stop this background task only (`073` US2). What
+    /// comes of it is told as [`SessionEvent::Task`].
+    pub fn stop_task(&self, session: &SessionId, task: &crate::TaskId) {
+        self.send(AgentCommand::StopTask {
+            session: session.clone(),
+            task: task.clone(),
+        });
+    }
+
     /// The user's answer to a permission request: one of its options, or
     /// `None` to refuse where the agent offers no option for that.
     pub fn decide(&self, session: &SessionId, request: RequestId, option: Option<String>) {
@@ -821,6 +883,8 @@ impl AgentProcess {
         });
     }
 
+    /// Zero while a turn, Remote Control or background work of any session
+    /// runs.
     pub fn idle_for(&self) -> Duration {
         self.idle.idle_for()
     }
@@ -859,67 +923,90 @@ impl Drop for AgentProcess {
 
 /// The driver thread.
 fn run(
-    connect: impl FnOnce() -> Result<(Option<AgentChild>, Pipes), String>,
+    mut connect: impl FnMut() -> Result<(Option<AgentChild>, Pipes), String>,
+    mut version: Version,
     mut commands: UnboundedReceiver<AgentCommand>,
     events: UnboundedSender<AgentEvent>,
     idle: Arc<IdleClock>,
     (timeouts, suggestions): (Timeouts, bool),
 ) {
     let _ = events.unbounded_send(AgentEvent::Process(ProcessEvent::Starting));
-    let (child, pipes) = match connect() {
-        Ok(connected) => connected,
-        Err(reason) => {
-            fail_queued(&mut commands, &events, &reason, None);
-            let _ = events.unbounded_send(AgentEvent::Process(ProcessEvent::Crashed {
-                reason,
-                stderr_hint: None,
-            }));
-            return;
+    // Commands that came while a connection was tried in vain.
+    let mut early = Vec::new();
+    loop {
+        let (child, pipes) = match connect() {
+            Ok(connected) => connected,
+            Err(reason) => {
+                fail_early(early, &events, &reason);
+                fail_queued(&mut commands, &events, &reason, None);
+                let _ = events.unbounded_send(AgentEvent::Process(ProcessEvent::Crashed {
+                    reason,
+                    stderr_hint: None,
+                }));
+                return;
+            }
+        };
+        let child = Arc::new(Mutex::new(child));
+        let (incoming_tx, incoming) = mpsc::unbounded();
+        let outcome = futures::executor::block_on(acp::connect(pipes, version, incoming_tx, {
+            let (child, events, idle) = (child.clone(), events.clone(), idle.clone());
+            async move |conn: Conn| {
+                let mut driver = Driver {
+                    conn,
+                    info: AgentInfo::default(),
+                    sessions: BTreeMap::new(),
+                    by_acp: HashMap::new(),
+                    children: HashMap::new(),
+                    forks: HashMap::new(),
+                    mcp: HashMap::new(),
+                    buffered: HashMap::new(),
+                    permissions: HashMap::new(),
+                    questions: HashMap::new(),
+                    reads: HashMap::new(),
+                    writes: HashMap::new(),
+                    next_request: 0,
+                    events,
+                    pending: FuturesUnordered::new(),
+                    idle,
+                    child,
+                    timeouts,
+                    suggestions,
+                };
+                let again = driver.run(&mut commands, early, incoming).await;
+                (commands, again)
+            }
+        }));
+        let child = child.lock().expect("child lock").take();
+        let again = match outcome {
+            Ok((left, Some(queued))) => Some((left, queued)),
+            Ok((mut commands, None)) => {
+                fail_queued(&mut commands, &events, "the agent stopped", None);
+                None
+            }
+            Err(e) => {
+                let hint = child.as_ref().and_then(AgentChild::stderr_hint);
+                let _ = events.unbounded_send(AgentEvent::Process(ProcessEvent::Crashed {
+                    reason: e.message,
+                    stderr_hint: hint,
+                }));
+                None
+            }
+        };
+        if let Some(child) = child {
+            child.stop();
         }
-    };
-    let child = Arc::new(Mutex::new(child));
-    let (incoming_tx, incoming) = mpsc::unbounded();
-    let outcome = futures::executor::block_on(acp::connect(pipes, incoming_tx, {
-        let (child, events) = (child.clone(), events.clone());
-        async move |conn: Conn| {
-            let mut driver = Driver {
-                conn,
-                info: AgentInfo::default(),
-                sessions: BTreeMap::new(),
-                by_acp: HashMap::new(),
-                children: HashMap::new(),
-                forks: HashMap::new(),
-                mcp: HashMap::new(),
-                buffered: HashMap::new(),
-                permissions: HashMap::new(),
-                questions: HashMap::new(),
-                reads: HashMap::new(),
-                writes: HashMap::new(),
-                next_request: 0,
-                events,
-                pending: FuturesUnordered::new(),
-                idle,
-                child,
-                timeouts,
-                suggestions,
-            };
-            driver.run(&mut commands, incoming).await;
-            commands
-        }
-    }));
-    let child = child.lock().expect("child lock").take();
-    match outcome {
-        Ok(mut commands) => fail_queued(&mut commands, &events, "the agent stopped", None),
-        Err(e) => {
-            let hint = child.as_ref().and_then(AgentChild::stderr_hint);
-            let _ = events.unbounded_send(AgentEvent::Process(ProcessEvent::Crashed {
-                reason: e.message,
-                stderr_hint: hint,
-            }));
-        }
+        let Some((left, queued)) = again else { return };
+        // The agent only speaks version 1: once more, with that.
+        (commands, early, version) = (left, queued, Version::V1);
     }
-    if let Some(child) = child {
-        child.stop();
+}
+
+/// Sessions asked for before the process could start fail with it.
+fn fail_early(early: Vec<AgentCommand>, events: &UnboundedSender<AgentEvent>, reason: &str) {
+    for command in early {
+        if let AgentCommand::Open { session, .. } = command {
+            fail_session(events, &session, reason, None);
+        }
     }
 }
 
@@ -959,6 +1046,14 @@ fn fail_session(
             event,
         });
     }
+}
+
+/// What `initialize` led to, with the commands that came meanwhile.
+enum Start {
+    Ready(Vec<AgentCommand>),
+    /// The agent only speaks version 1.
+    Again(Vec<AgentCommand>),
+    Stop,
 }
 
 /// How a session is being opened.
@@ -1019,6 +1114,11 @@ enum Done {
         session: SessionId,
         turn: u32,
     },
+    /// The agent refused to stop a task, or it still runs after a while.
+    TaskNotStopped {
+        session: SessionId,
+        task: crate::TaskId,
+    },
     /// Checks a turn another client started for quiet.
     RemoteQuiet {
         session: SessionId,
@@ -1051,8 +1151,9 @@ struct Session {
     turn: u32,
     turn_changes: usize,
     prompting: bool,
-    /// A turn another client started (Remote Control): when its latest
-    /// update came (040 R3).
+    /// A turn no prompt of Coris began, of another client (Remote Control)
+    /// or of the agent itself (`073` R5): when its latest update came
+    /// (040 R3).
     remote_turn: Option<Instant>,
     /// When the last turn ended, so a late trailing update does not open a
     /// remote one.
@@ -1112,6 +1213,17 @@ struct Session {
     checkpoints: bool,
     /// A cut asked and not yet answered (`064`).
     cut: Option<PendingCut>,
+    /// The background tasks, without their output (`073`).
+    tasks: crate::TaskList,
+    /// Sub-agents that run in the background.
+    background_agents: usize,
+}
+
+impl Session {
+    /// A turn runs, whoever began it.
+    fn in_turn(&self) -> bool {
+        self.prompting || self.remote_turn.is_some()
+    }
 }
 
 /// A cut on its way: where it cuts and what the restore records.
@@ -1179,19 +1291,24 @@ struct Driver {
 }
 
 impl Driver {
+    /// Runs until the driver must stop. Gives back the commands that came
+    /// so far when the agent needs a new connection, with version 1.
     async fn run(
         &mut self,
         commands: &mut UnboundedReceiver<AgentCommand>,
+        early: Vec<AgentCommand>,
         mut incoming: UnboundedReceiver<Incoming>,
-    ) {
+    ) -> Option<Vec<AgentCommand>> {
         let mut closed = self.conn.closed().fuse();
-        let Some(queued) = self.initialize(commands, &mut closed).await else {
-            return;
+        let queued = match self.initialize(commands, early, &mut closed).await {
+            Start::Ready(queued) => queued,
+            Start::Again(queued) => return Some(queued),
+            Start::Stop => return None,
         };
         self.emit_process(ProcessEvent::Ready);
         for command in queued {
             if self.command(command) {
-                return;
+                return None;
             }
         }
         loop {
@@ -1200,27 +1317,27 @@ impl Driver {
             futures::select_biased! {
                 request = incoming.select_next_some() => self.incoming(request),
                 done = self.pending.select_next_some() => self.done(done),
-                () = closed => { self.crashed(); return }
+                () = closed => { self.crashed(); return None }
                 command = commands.next() => match command {
-                    Some(command) => if self.command(command) { return },
-                    None => { self.shutdown(false); return }
+                    Some(command) => if self.command(command) { return None },
+                    None => { self.shutdown(false); return None }
                 },
             }
         }
     }
 
-    /// `initialize`, racing the process exit and the commands. Returns the
-    /// commands that arrived meanwhile, or `None` when the driver must stop.
+    /// `initialize`, racing the process exit and the commands, which are
+    /// kept after those of `queued`.
     async fn initialize(
         &mut self,
         commands: &mut UnboundedReceiver<AgentCommand>,
+        mut queued: Vec<AgentCommand>,
         mut closed: &mut futures::future::Fuse<BoxFuture<'static, ()>>,
-    ) -> Option<Vec<AgentCommand>> {
+    ) -> Start {
         let conn = self.conn.clone();
         let suggestions = self.suggestions;
         let mut init = Box::pin(async move { conn.initialize(suggestions).await }.fuse());
         let mut still_starting = sleep(self.timeouts.still_starting).fuse();
-        let mut queued = Vec::new();
         let result = loop {
             futures::select! {
                 result = init => break result,
@@ -1228,11 +1345,11 @@ impl Driver {
                 command = commands.next() => match command {
                     Some(AgentCommand::Shutdown { idle }) => {
                         self.stop_starting(idle, &mut queued);
-                        return None;
+                        return Start::Stop;
                     }
                     None => {
                         self.stop_starting(false, &mut queued);
-                        return None;
+                        return Start::Stop;
                     }
                     Some(command) => queued.push(command),
                 },
@@ -1243,11 +1360,12 @@ impl Driver {
             }
         };
         match result {
-            Ok(info) => {
+            Ok(Initialized::OnlyV1) => Start::Again(queued),
+            Ok(Initialized::Ready(info)) => {
                 self.info = info;
                 // The snapshot the agent holds now; later ones are pushed.
                 self.quota();
-                Some(queued)
+                Start::Ready(queued)
             }
             Err(error) => {
                 let (reason, hint) = self.exit_report(error.to_string());
@@ -1260,7 +1378,7 @@ impl Driver {
                     reason,
                     stderr_hint: hint,
                 });
-                None
+                Start::Stop
             }
         }
     }
@@ -1324,14 +1442,20 @@ impl Driver {
             session.state = state.clone();
             self.emit(id, SessionEvent::State(state));
         }
-        let live = self
-            .sessions
-            .values()
-            .filter(|s| s.state.is_live_turn())
-            .count();
+        self.count_work();
+    }
+
+    /// Tells the idle clock what runs in every session.
+    fn count_work(&self) {
+        let sessions = || self.sessions.values();
+        let live = sessions().filter(|s| s.state.is_live_turn()).count();
         self.idle.set_live(live);
-        let remote = self.sessions.values().filter(|s| s.remote_control).count();
+        let remote = sessions().filter(|s| s.remote_control).count();
         self.idle.set_remote(remote);
+        let work = sessions()
+            .map(|s| s.tasks.running_count() + s.background_agents)
+            .sum();
+        self.idle.set_work(work);
     }
 
     /// Running, Needs approval or Idle, from the turn and the pending
@@ -1413,6 +1537,7 @@ impl Driver {
             }
             AgentCommand::Clear { session } => self.clear(&session),
             AgentCommand::Cancel { session } => self.cancel(&session),
+            AgentCommand::StopTask { session, task } => self.stop_task(&session, task),
             AgentCommand::StopSubagent { session, subagent } => {
                 self.stop_subagent(&session, subagent.as_deref());
             }
@@ -1626,6 +1751,8 @@ impl Driver {
                 checkpoints: false,
                 cut: None,
                 draft: false,
+                tasks: crate::TaskList::default(),
+                background_agents: 0,
             },
         );
     }
@@ -2022,10 +2149,20 @@ impl Driver {
             }
             return;
         }
-        if session.state != SessionState::Idle {
+        // Sent just as a turn that is not Coris's began: from here on the
+        // turn is this message's (`073` R5).
+        let foreign = session.remote_turn.is_some();
+        if session.state != SessionState::Idle && !foreign {
             return;
         }
+        if foreign && session.turn_changes > 0 {
+            let turn = session.turn;
+            self.apply(id, Update::TurnSummary { turn });
+        }
         self.begin_turn(id, message, true);
+        if foreign {
+            self.refresh_state(id);
+        }
     }
 
     /// A message for the running turn. Without steering, or when no turn
@@ -2481,25 +2618,41 @@ impl Driver {
             }
             None => {}
         }
-        if let Ok(acp::Prompted {
+        self.count_tokens(&id, &result);
+        let notice = self.ending_notice(result, cancelled);
+        self.end_turn(&id, notice);
+    }
+
+    /// Adds what a turn used to the session's count.
+    fn count_tokens(&mut self, id: &SessionId, end: &Result<acp::Prompted, AcpError>) {
+        let Ok(acp::Prompted {
             tokens: Some(tokens),
             ..
-        }) = &result
-        {
-            let total = self.sessions.get_mut(&id).map(|session| {
-                let total = session.session_tokens.unwrap_or_default().plus(*tokens);
-                session.session_tokens = Some(total);
-                total
-            });
-            let usage = SessionUsage {
-                tokens: Some((tokens.input, tokens.output)),
-                last_turn: Some(*tokens),
-                session_tokens: total,
-                ..SessionUsage::default()
-            };
-            self.emit(&id, SessionEvent::Usage(usage));
-        }
-        let notice = match result.map(|p| p.stop) {
+        }) = end
+        else {
+            return;
+        };
+        let total = self.sessions.get_mut(id).map(|session| {
+            let total = session.session_tokens.unwrap_or_default().plus(*tokens);
+            session.session_tokens = Some(total);
+            total
+        });
+        let usage = SessionUsage {
+            tokens: Some((tokens.input, tokens.output)),
+            last_turn: Some(*tokens),
+            session_tokens: total,
+            ..SessionUsage::default()
+        };
+        self.emit(id, SessionEvent::Usage(usage));
+    }
+
+    /// What the transcript says of a turn's end, if anything.
+    fn ending_notice(
+        &self,
+        result: Result<acp::Prompted, AcpError>,
+        cancelled: bool,
+    ) -> Option<Notice> {
+        match result.map(|p| p.stop) {
             Ok(acp::StopReason::EndTurn) => None,
             Ok(acp::StopReason::Cancelled) => Some(Notice::Stopped),
             Ok(acp::StopReason::Other(reason)) => Some(Notice::TurnEnded { reason }),
@@ -2512,8 +2665,7 @@ impl Driver {
                 reason: e.message,
                 stderr_hint: None,
             }),
-        };
-        self.end_turn(&id, notice);
+        }
     }
 
     /// Ends the session's turn: open requests are cancelled, the notice and
@@ -2621,7 +2773,7 @@ impl Driver {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
-        if !session.prompting {
+        if !session.in_turn() {
             return;
         }
         session.cancel_requested = true;
@@ -2662,6 +2814,71 @@ impl Driver {
         if whole_turn {
             self.cancel(id);
         }
+    }
+
+    /// Asks the agent to stop one task; it runs again, "could not be
+    /// stopped", when the agent refuses or nothing ends (`073` R6).
+    fn stop_task(&mut self, id: &SessionId, task: crate::TaskId) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let Some(known) = session.tasks.get(&task) else {
+            return;
+        };
+        let owner = known.owner.clone().or(session.acp.clone());
+        let (Some(owner), true, crate::TaskState::Running) = (owner, known.can_stop, known.state)
+        else {
+            return;
+        };
+        self.task(id, None, crate::TaskChange::Stopping(task.clone()));
+        let answer = self.conn.stop_task(&owner, &task.0);
+        let limit = sleep(self.timeouts.task_stop);
+        let session = id.clone();
+        self.pending.push(
+            async move {
+                // An agent that takes the request has the rest of the time.
+                let taken = async move {
+                    if answer.await.is_ok() {
+                        futures::future::pending::<()>().await;
+                    }
+                };
+                futures::future::select(taken.boxed(), limit.boxed()).await;
+                Done::TaskNotStopped { session, task }
+            }
+            .boxed(),
+        );
+    }
+
+    /// Every running task of the session is over, for one reason.
+    fn end_tasks(&mut self, id: &SessionId, why: crate::End) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let running: Vec<crate::TaskId> = session
+            .tasks
+            .running()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        let at = crate::now_millis();
+        session.tasks.close(why, at);
+        session.background_agents = 0;
+        let ended: Vec<crate::TaskChange> = running
+            .into_iter()
+            .filter_map(|task| {
+                let state = session.tasks.get(&task)?.state;
+                Some(crate::TaskChange::Ended {
+                    id: task,
+                    state,
+                    reason: None,
+                    at,
+                })
+            })
+            .collect();
+        for change in ended {
+            self.emit(id, SessionEvent::Task(change));
+        }
+        self.count_work();
     }
 
     fn decide(&mut self, id: &SessionId, request: RequestId, option: Option<String>) {
@@ -2751,6 +2968,7 @@ impl Driver {
         }
         let acp = session.acp.clone();
         self.cancel_requests(id);
+        self.end_tasks(id, crate::End::ByUser);
         self.sessions.remove(id);
         self.children.retain(|_, root| root != id);
         if let Some(acp) = acp {
@@ -2767,51 +2985,52 @@ impl Driver {
         self.emit(id, SessionEvent::Connected(false));
     }
 
+    /// Ends the session here, and with the agent when it offers that: the
+    /// process goes on for its other sessions, and so would the tasks of
+    /// this one (`073` R7).
     fn close(&mut self, id: &SessionId) {
+        self.close_session(id, false);
+    }
+
+    fn close_session(&mut self, id: &SessionId, delete: bool) {
         self.cancel_requests(id);
+        self.end_tasks(id, crate::End::ByUser);
         self.mcp.remove(id);
         if let Some(session) = self.sessions.remove(id) {
-            if session.prompting
+            if session.in_turn()
                 && let Some(acp) = &session.acp
             {
                 self.conn.cancel(acp);
             }
             if let Some(acp) = session.acp {
                 self.by_acp.remove(&acp);
+                self.pending.push(
+                    self.conn
+                        .close_and_delete(acp, self.info.close, delete)
+                        .map(|()| Done::Nothing)
+                        .boxed(),
+                );
             }
         }
         self.children.retain(|_, root| root != id);
         self.emit(id, SessionEvent::Ended { reason: None });
-        let live = self
-            .sessions
-            .values()
-            .filter(|s| s.state.is_live_turn())
-            .count();
-        self.idle.set_live(live);
+        self.count_work();
     }
 
     /// Closes a side chat's fork here and with the agent (`029` R5).
     fn close_side(&mut self, id: &SessionId) {
-        let acp = self.sessions.get(id).and_then(|s| s.acp.clone());
-        self.close(id);
-        if let Some(acp) = acp {
-            self.pending.push(
-                self.conn
-                    .close_and_delete(acp, self.info.close, self.info.delete)
-                    .map(|()| Done::Nothing)
-                    .boxed(),
-            );
-        }
+        self.close_session(id, self.info.delete);
     }
 
     fn shutdown(&mut self, idle: bool) {
         let ids: Vec<SessionId> = self.sessions.keys().cloned().collect();
         for id in &ids {
             self.cancel_requests(id);
-            let live = self.sessions.get(id).is_some_and(|s| s.prompting);
+            let live = self.sessions.get(id).is_some_and(Session::in_turn);
             if live {
                 self.end_turn(id, Some(Notice::Stopped));
             }
+            self.end_tasks(id, crate::End::ByUser);
             self.emit(id, SessionEvent::Connected(false));
         }
         self.idle.set_live(0);
@@ -2825,6 +3044,7 @@ impl Driver {
         let ids: Vec<SessionId> = self.sessions.keys().cloned().collect();
         for id in &ids {
             self.withdraw_questions(id);
+            self.end_tasks(id, crate::End::AgentGone);
             for (_, p) in self.permissions.drain().filter(|(_, p)| p.session == *id) {
                 p.abort.abort();
             }
@@ -2850,9 +3070,10 @@ impl Driver {
                 fail_session(&self.events, id, &reason, hint.clone());
                 continue;
             }
-            if session.prompting {
-                session.prompting = false;
-                let unaccepted = !std::mem::replace(&mut session.accepted, true);
+            if session.in_turn() {
+                session.remote_turn = None;
+                let prompting = std::mem::take(&mut session.prompting);
+                let unaccepted = !std::mem::replace(&mut session.accepted, true) && prompting;
                 session.conversation.cancel_pending();
                 if unaccepted {
                     self.apply(
@@ -2910,6 +3131,9 @@ impl Driver {
                 kept,
                 result,
             } => self.rewound(&session, kept, result),
+            Done::TaskNotStopped { session, task } => {
+                self.task(&session, None, crate::TaskChange::StopFailed(task));
+            }
             Done::Hidden { session, result } => self.hidden_done(&session, result),
             Done::Steered {
                 session,
@@ -2989,7 +3213,7 @@ impl Driver {
                 let stuck = self
                     .sessions
                     .get(&session)
-                    .is_some_and(|s| s.turn == turn && s.prompting);
+                    .is_some_and(|s| s.turn == turn && s.in_turn());
                 if stuck {
                     self.end_turn(&session, Some(Notice::Stopped));
                 }
@@ -3227,6 +3451,7 @@ impl Driver {
                 return self.subagent_update(id, child, update);
             }
             AgentUpdate::Conversation(update) => update,
+            AgentUpdate::Task(change) => return self.task(id, Some(child), change),
             _ => return,
         };
         let (replaying, shown) = self
@@ -3273,6 +3498,24 @@ impl Driver {
         }
     }
 
+    /// A background task changed; `child` is the sub-agent that has it. What
+    /// runs now counts also while history replays.
+    fn task(&mut self, id: &SessionId, child: Option<&str>, mut change: crate::TaskChange) {
+        if let crate::TaskChange::Started(task) = &mut change {
+            task.owner = child.map(str::to_owned);
+        }
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let output = matches!(change, crate::TaskChange::Output { .. });
+        if output || session.tasks.apply(change.clone()) {
+            self.emit(id, SessionEvent::Task(change));
+        }
+        if !output {
+            self.count_work();
+        }
+    }
+
     fn update(&mut self, id: &SessionId, from: &str, update: AgentUpdate) {
         if matches!(
             update,
@@ -3297,6 +3540,12 @@ impl Driver {
                     self.emit(id, SessionEvent::Title(title));
                 }
                 return;
+            }
+            AgentUpdate::BackgroundAgents(n) => {
+                if let Some(session) = self.sessions.get_mut(id) {
+                    session.background_agents = n;
+                }
+                return self.count_work();
             }
             AgentUpdate::McpInit(init) => return self.emit(id, SessionEvent::McpInit(init)),
             AgentUpdate::McpNotice(notice) => {
@@ -3324,6 +3573,13 @@ impl Driver {
                 }
                 return;
             }
+            AgentUpdate::Task(change) => return self.task(id, None, change),
+            AgentUpdate::Turn(change) => {
+                if !replaying {
+                    self.foreign_turn(id, change);
+                }
+                return;
+            }
             update => update,
         };
         if replaying && !shown {
@@ -3339,7 +3595,9 @@ impl Driver {
         self.idle.touch();
         if !replaying {
             self.mark_accepted(id);
-            self.note_remote_turn(id, &update);
+            if !self.info.reports_turns {
+                self.note_remote_turn(id, &update);
+            }
         }
         let usage_report = matches!(update, AgentUpdate::Usage { .. });
         match update {
@@ -3435,10 +3693,13 @@ impl Driver {
             | AgentUpdate::McpInit(_)
             | AgentUpdate::McpNotice(_)
             | AgentUpdate::Suggestion(_)
+            | AgentUpdate::Turn(_)
+            | AgentUpdate::Task(_)
+            | AgentUpdate::BackgroundAgents(_)
             | AgentUpdate::Rewound(_) => {}
         }
         // The agent reports usage when a turn it ran for another client ends.
-        if usage_report && !replaying {
+        if usage_report && !replaying && !self.info.reports_turns {
             self.end_remote_turn(id);
         }
     }
@@ -3478,19 +3739,64 @@ impl Driver {
         if trailing && !from_user {
             return;
         }
-        session.remote_turn = Some(Instant::now());
-        session.turn += 1;
-        session.turn_changes = 0;
-        session.cost_before = session.last_cost.clone();
-        let turn = session.turn;
-        self.emit(id, SessionEvent::TurnStarted(turn));
-        self.refresh_state(id);
+        let Some(turn) = self.begin_foreign_turn(id) else {
+            return;
+        };
         let session = id.clone();
         self.pending.push(
             sleep(quiet)
                 .map(move |_| Done::RemoteQuiet { session, turn })
                 .boxed(),
         );
+    }
+
+    /// The session runs without a prompt of Coris; the turn's number.
+    fn begin_foreign_turn(&mut self, id: &SessionId) -> Option<u32> {
+        let session = self.sessions.get_mut(id)?;
+        session.remote_turn = Some(Instant::now());
+        session.turn += 1;
+        session.turn_changes = 0;
+        session.cancel_requested = false;
+        session.cost_before = session.last_cost.clone();
+        let turn = session.turn;
+        self.emit(id, SessionEvent::TurnStarted(turn));
+        self.refresh_state(id);
+        Some(turn)
+    }
+
+    /// The agent says that it works, or stopped working, without a prompt
+    /// of Coris (`073` R5).
+    fn foreign_turn(&mut self, id: &SessionId, change: TurnChange) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        self.idle.touch();
+        let runs = session.remote_turn.is_some();
+        match change {
+            TurnChange::Started { by_user } => {
+                let ours = session.prompting || session.hidden.is_some() || session.read_only;
+                if !ours && !runs {
+                    self.begin_foreign_turn(id);
+                    if !by_user {
+                        self.apply(id, Update::SelfStarted { reason: None });
+                    }
+                }
+            }
+            // The answer that follows finds it done.
+            TurnChange::PromptEnded(end) if session.hidden.is_some() => self.hidden_done(id, end),
+            TurnChange::PromptEnded(end) => {
+                let turn = session.turn;
+                self.prompted(id.clone(), turn, end);
+            }
+            TurnChange::Ended(end) => {
+                if runs && !session.prompting {
+                    let cancelled = session.cancel_requested;
+                    self.count_tokens(id, &end);
+                    let notice = self.ending_notice(end, cancelled);
+                    self.end_turn(id, notice);
+                }
+            }
+        }
     }
 
     fn end_remote_turn(&mut self, id: &SessionId) {
@@ -3965,3 +4271,9 @@ fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> Result<Stri
 
 #[cfg(test)]
 mod tests;
+
+/// The same tests over version 2 of the protocol (`073` FR-002).
+#[cfg(test)]
+#[path = "driver/tests.rs"]
+#[allow(clippy::duplicate_mod)]
+mod tests_v2;

@@ -892,6 +892,14 @@ pub const CONTEXT_RING_BUTTON: f32 = 28.;
 pub const CONTEXT_RING: f32 = 18.;
 pub const CONTEXT_RING_STROKE: f32 = 2.4;
 
+// Background tasks (`BackgroundTasks.dc.html` @ `b882446`, `073`).
+pub const TASK_ICON: f32 = 15.;
+/// The terminal icon of a session's row.
+pub const TASK_ROW_ICON: f32 = 13.;
+/// The command in the tab of its output; a longer one is cut.
+pub const OUTPUT_TAB_MAX_WIDTH: f32 = 220.;
+pub const OUTPUT_STOP_HEIGHT: f32 = 28.;
+
 // Sub-agents (`Subagents.dc.html`, `Main.dc.html` @ `adafc19`, `049`).
 pub const SUBAGENT: u32 = PURPLE;
 pub const SUBAGENT_BLOCK: u32 = 0x252a33;

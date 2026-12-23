@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 
 use coris_agent::SessionId;
-use coris_agent::mcp::session::{Init, LiveServer, McpAction, live_servers, parse_status_markdown};
+use coris_agent::mcp::session::{
+    Init, LiveServer, McpAction, live_servers, parse_server_list, parse_status_markdown,
+};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
@@ -32,6 +34,8 @@ pub enum McpPage {
 pub struct McpLive {
     /// The last `system/init`, and the errors of the last `/mcp` answer.
     pub init: Option<Init>,
+    /// The agent sends no `system/init`: `init` is its `/mcp` answer (`073`).
+    pub from_answer: bool,
     pub errors: BTreeMap<String, String>,
     pub servers: Vec<LiveServer>,
     /// Unix milliseconds of the last report.
@@ -107,7 +111,7 @@ impl McpLive {
             servers
                 .iter()
                 .find(|l| l.name == name && l.status == LiveStatus::Connected)
-                .map(|l| tools_count(l.tools.len()))
+                .map(|l| tools_count(l.tool_count))
         };
         self.say_signed_in();
         if std::mem::take(&mut self.notice_reconnect) {
@@ -151,7 +155,7 @@ impl McpLive {
         };
         match live.status {
             LiveStatus::Connected => {
-                let n = tools_count(live.tools.len());
+                let n = tools_count(live.tool_count);
                 self.toast = Some(format!("Signed in to {server} \u{b7} {n} ready"));
             }
             LiveStatus::NeedsSignIn | LiveStatus::Connecting => self.announce = Some(server),
@@ -221,6 +225,7 @@ impl AgentSessions {
         let (passed, off) = self.mcp_passed(id);
         if let Some(s) = self.session_mut(id) {
             s.mcp.init = Some(init);
+            s.mcp.from_answer = false;
             s.mcp.read_at = Some(crate::agent_sessions::now_ms());
             s.mcp.rebuild(&passed, &off);
             s.mcp.say_signed_in();
@@ -555,6 +560,12 @@ impl AgentSessions {
             .extend(busy.into_iter().filter(|a| *a != McpAction::Read));
         if let Some(text) = text {
             s.mcp.errors = parse_status_markdown(&text);
+            if (s.mcp.init.is_none() || s.mcp.from_answer)
+                && let Some(list) = parse_server_list(&text)
+            {
+                s.mcp.init = Some(list);
+                s.mcp.from_answer = true;
+            }
             s.mcp.read_at = Some(crate::agent_sessions::now_ms());
             s.mcp.rebuild(&passed, &off);
             s.mcp.say_what_changed();
@@ -668,6 +679,7 @@ fn named(name: &str, status: LiveStatus) -> LiveServer {
         status,
         source: LiveSource::Passed,
         tools: Vec::new(),
+        tool_count: 0,
         tools_off: Vec::new(),
         error: None,
         also_claude: false,
@@ -1320,7 +1332,7 @@ fn server_page(
                 }),
         );
     }
-    let note = |text: &'static str| {
+    let note = |text: SharedString| {
         div()
             .text_size(size(theme::TEXT_SM))
             .line_height(gpui_kit::relative(1.5))
@@ -1353,7 +1365,9 @@ fn server_page(
     let live_actions = offers && !waits;
     match (&server.status, row.off_in_settings, signing) {
         _ if row.added => {
-            body = body.child(note("Joins new sessions; reload this one to use it."));
+            body = body.child(note(
+                "Joins new sessions; reload this one to use it.".into(),
+            ));
         }
         (LiveStatus::Connected, ..) => {
             if !server.tools.is_empty() {
@@ -1385,6 +1399,8 @@ fn server_page(
                             .child(SharedString::from(t.clone()))
                     }),
                 ));
+            } else if server.tool_count > 0 {
+                body = body.child(note(tools_count(server.tool_count).into()));
             }
             if live_actions {
                 actions = actions
@@ -1413,13 +1429,16 @@ fn server_page(
                 }
             };
             let refused = matches!(sign.state, SignInState::Refused { .. });
-            body = body.child(note(if refused {
-                "Coris opens only http and https pages."
-            } else if url.is_some() {
-                "Waiting for you in the browser\u{2026}"
-            } else {
-                "Signing in\u{2026}"
-            }));
+            body = body.child(note(
+                if refused {
+                    "Coris opens only http and https pages."
+                } else if url.is_some() {
+                    "Waiting for you in the browser\u{2026}"
+                } else {
+                    "Signing in\u{2026}"
+                }
+                .into(),
+            ));
             if let Some(url) = url.clone() {
                 body = body.child(
                     div()
@@ -1452,7 +1471,8 @@ fn server_page(
         }
         (LiveStatus::NeedsSignIn, ..) => {
             body = body.child(note(
-                "Its tools stay off until you sign in. The sign-in page opens in your browser.",
+                "Its tools stay off until you sign in. The sign-in page opens in your browser."
+                    .into(),
             ));
             if live_actions {
                 actions = actions.child(act(
@@ -1495,7 +1515,7 @@ fn server_page(
                             .unwrap_or_else(|| "It did not start.".into()),
                     )),
             );
-            body = body.child(note("Its tools are unavailable in this session."));
+            body = body.child(note("Its tools are unavailable in this session.".into()));
             if live_actions {
                 actions = actions.child(act(
                     "Reconnect",
@@ -1509,7 +1529,7 @@ fn server_page(
         }
         (LiveStatus::Off, true, _) => {
             body = body.child(note(
-                "Off in Settings, so this session started without it. Turn it on there, then reload the session.",
+                "Off in Settings, so this session started without it. Turn it on there, then reload the session.".into(),
             ));
             actions = actions.child(go(
                 "Turn on in Settings",
@@ -1519,7 +1539,7 @@ fn server_page(
             ));
         }
         (LiveStatus::Off, false, _) => {
-            body = body.child(note("Turned off for this session."));
+            body = body.child(note("Turned off for this session.".into()));
             if live_actions {
                 actions = actions.child(act(
                     "Turn on for this session",
@@ -2446,6 +2466,46 @@ mod tests {
         assert!(present(cx, o.window, "mcp-popover"));
         press(cx, &o, "escape");
         assert!(!present(cx, o.window, "mcp-popover"));
+    }
+
+    /// Over version 2 of the protocol (`073`) no turn tells the servers:
+    /// the popover's own read does, with the number of tools only.
+    #[gpui_kit::test]
+    fn without_an_init_the_answer_is_the_list(cx: &mut TestAppContext) {
+        use coris_agent::SessionState;
+        use coris_agent::mcp::session::{LiveStatus, McpAction};
+        let mut script = live_script();
+        script.v2 = true;
+        let (o, id) = idle(cx, script);
+        slash_mcp(cx, &o);
+        press(cx, &o, "enter");
+        wait_until(cx, "the read", |cx| {
+            let sessions = agents(cx, &o);
+            let running = cx.update(|cx| {
+                sessions.read(cx).session(&id).unwrap().info.state != SessionState::Idle
+            });
+            assert!(!running, "a read is no turn");
+            live(cx, &o, &id, |m| !m.reading && m.servers.len() == 2)
+        });
+        let rows = live(cx, &o, &id, |m| m.servers.clone());
+        let docs = rows.iter().find(|s| s.name == "docs").unwrap();
+        assert_eq!((docs.tool_count, docs.tools.len()), (1, 0));
+        let linear = rows.iter().find(|s| s.name == "linear").unwrap();
+        assert_eq!(linear.status, LiveStatus::NeedsSignIn);
+        // A later read replaces it.
+        let sessions = agents(cx, &o);
+        cx.update(|cx| {
+            sessions.update(cx, |a, cx| {
+                a.mcp_act(&id, McpAction::Disable("docs".into()), cx)
+            })
+        });
+        wait_until(cx, "off", |cx| {
+            live(cx, &o, &id, |m| {
+                m.servers
+                    .iter()
+                    .any(|s| s.name == "docs" && s.status == LiveStatus::Off)
+            })
+        });
     }
 
     #[gpui_kit::test]

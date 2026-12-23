@@ -39,6 +39,10 @@ path = "src/bin/coris-fake-mcp-server.rs"
 required-features = ["test-support"]
 
 [[test]]
+name = "acp_versions"
+required-features = ["test-support"]
+
+[[test]]
 name = "process"
 required-features = ["test-support"]
 

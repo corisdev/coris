@@ -372,6 +372,7 @@ impl Shell {
         for tab in &self.terminals.tabs {
             tab.pane.update(cx, |pane, cx| pane.recolor(cx));
         }
+        self.task_outputs.recolor(cx);
         self.editors.update(cx, |editors, cx| editors.recolor(cx));
         self.diffs.update(cx, |diffs, cx| diffs.recolor(cx));
         for (_, merge) in &self.merges {

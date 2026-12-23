@@ -252,6 +252,7 @@ impl Shell {
         self.center = CenterTab::Chat;
         self.previous = CenterTab::Chat;
         self.groups = Default::default();
+        self.task_outputs = Default::default();
         self.nav.clear();
         self.reset_references(cx);
         // The sessions are saved under the old workspace's key, before it goes.
@@ -633,20 +634,24 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let live = self.agents.read(cx).live_count();
+        // The terminals stay open.
+        let running = crate::dialog::Running {
+            terminals: 0,
+            ..self.running(cx)
+        };
         let name = workspace.name();
         let open: Done = Rc::new(move |this, window, cx| {
             this.open_workspace(workspace.clone(), window, cx);
             then(this, window, cx);
         });
-        if live == 0 {
+        if running.is_empty() {
             self.resolve_untitled(open, window, cx);
             return;
         }
         let shell = cx.entity().downgrade();
         crate::dialog::open_with_agents(
             &name,
-            live,
+            running,
             Rc::new(move |window, cx| {
                 let open = open.clone();
                 shell

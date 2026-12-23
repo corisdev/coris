@@ -321,6 +321,13 @@ pub struct McpParts {
     pub slash: Option<gpui_kit::Div>,
 }
 
+/// What background tasks add to the composer (`073`): the chip while one
+/// runs, and the list the chip opens.
+pub struct TaskParts {
+    pub chip: Option<gpui_kit::AnyElement>,
+    pub list: Option<gpui_kit::AnyElement>,
+}
+
 /// Which composer popup is open; one at a time (`Main.dc.html` @ `c31c1b2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerMenu {
@@ -337,6 +344,8 @@ pub enum ComposerMenu {
     Mention,
     /// The Agent map: the main agent and its running sub-agents (`049`).
     AgentMap,
+    /// The background tasks of the session (`073`).
+    Tasks,
     /// The MCP servers popover of `/mcp` (`052`).
     Mcp,
     /// The agent control's menu: another agent takes the draft to a New
@@ -775,12 +784,14 @@ pub fn styled_input(input: Textarea, chat_font_size: f32) -> Textarea {
 pub fn render(
     info: &SessionInfo,
     input: &Entity<TextareaState>,
-    // The open popup, the running sub-agents, and the Context popover's data.
-    (menu, subagents, context, mcp): (
+    // The open popup, the running sub-agents, the Context popover's data,
+    // and what `/mcp` and background tasks add.
+    (menu, subagents, context, mcp, tasks): (
         Option<ComposerMenu>,
         &[crate::subagents::Subagent],
         Option<crate::context_panel::PopoverData>,
         McpParts,
+        TaskParts,
     ),
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
@@ -1148,6 +1159,7 @@ pub fn render(
                 .children(commands_popup)
                 .children(mcp_popover)
                 .children(agent_map_popup)
+                .children(tasks.list)
                 .children(mention_popup)
                 .child(
                     div()
@@ -1209,6 +1221,7 @@ pub fn render(
                         })
                         .child(agent_control)
                         .children(agent_map_control)
+                        .children(tasks.chip)
                         .children(model_control.filter(|_| !side))
                         .child(div().flex_1())
                         .children(hint.map(|hint| {
@@ -1836,7 +1849,7 @@ fn mode_letter(mode: &ModeChoice) -> String {
 }
 
 /// A 28 px high labelled control, such as the agent selector.
-fn control() -> gpui_kit::Div {
+pub(crate) fn control() -> gpui_kit::Div {
     div()
         .h(size(theme::CONTROL_HEIGHT))
         .px(size(theme::SPACE_8))

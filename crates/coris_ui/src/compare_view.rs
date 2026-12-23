@@ -4,6 +4,7 @@
 //! from `coris_git` and the sessions; `coris_agent::attempts` shapes them.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use coris_agent::attempts::{self, FileRow, FileSize};
 use coris_agent::{SessionId, SessionWorkdir};
@@ -402,14 +403,32 @@ impl Shell {
             .filter(|c| c.id != *id)
             .map(|c| c.id.clone())
             .collect();
+        let title = self.about_session("Keep", id, cx);
+        let (id, archived) = (id.clone(), others.clone());
+        self.ask_about_tasks(
+            &others,
+            (title, "Keep"),
+            Rc::new(move |this, window, cx| this.keep_only(&id, &archived, window, cx)),
+            window,
+            cx,
+        );
+    }
+
+    fn keep_only(
+        &mut self,
+        id: &SessionId,
+        others: &[SessionId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let kept = id.clone();
         self.agents
             .update(cx, |a, cx| a.set_attempt(&kept, None, cx));
         for other in others {
-            let info = self.agents.read(cx).session(&other).map(|s| s.info.clone());
+            let info = self.agents.read(cx).session(other).map(|s| s.info.clone());
             let Some(info) = info else { continue };
             self.agents
-                .update(cx, |a, cx| a.set_attempt(&other, None, cx));
+                .update(cx, |a, cx| a.set_attempt(other, None, cx));
             let SessionWorkdir::Worktree {
                 project,
                 worktree,
@@ -424,7 +443,7 @@ impl Shell {
                 .read(cx)
                 .runs
                 .iter()
-                .filter(|r| r.session == other)
+                .filter(|r| r.session == *other)
                 .cloned()
                 .collect();
             let changed = coris_git::changed_files(&worktree).unwrap_or(0);
@@ -434,7 +453,7 @@ impl Shell {
                 stop: (0..runs.len()).collect(),
             };
             self.run_archive(
-                &other,
+                other,
                 choice,
                 &runs,
                 (project, worktree, branch),
@@ -1020,7 +1039,17 @@ mod window_tests {
         });
         assert!(present(cx, o.window, "compare-pane-2"));
 
+        // B's background task is named first (`073` FR-006).
+        crate::background_tasks::tests::give_task(cx, &o, &b.0);
         click(cx, o.window, "compare-keep-A");
+        assert_eq!(
+            label(cx, o.window, "dialog-tasks"),
+            "1 background task will stop: pnpm dev."
+        );
+        click(cx, o.window, "dialog-cancel");
+        assert!(present(cx, o.window, "compare-view"));
+        click(cx, o.window, "compare-keep-A");
+        click(cx, o.window, "dialog-confirm");
         wait_until(cx, "B archived", |cx| {
             let agents = agents(cx, &o);
             cx.update(|cx| agents.read(cx).session(&b.0).unwrap().info.done)

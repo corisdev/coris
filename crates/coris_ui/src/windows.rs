@@ -328,15 +328,14 @@ fn quit_step(
 /// runs (`036` FR-007). With nothing running, "Don't ask again" may have
 /// turned it off; a Restart does not ask then, whatever it says.
 fn quit_after_files(quitting: Quitting, cx: &mut App) {
-    let (mut agents, mut terminals) = (0, 0);
+    let mut running = dialog::Running::default();
     let mut ask = quitting.restart.is_none();
     for (_, shell) in Windows::shells(cx) {
         let shell = shell.read(cx);
-        agents += shell.agents.read(cx).live_count();
-        terminals += shell.busy_terminals(cx);
+        running.add(shell.running(cx));
         ask &= shell.settings.resolve(None).startup.confirm_quit;
     }
-    if !ask && agents == 0 && terminals == 0 {
+    if !ask && running.is_empty() {
         return finish_quit(quitting, cx);
     }
     let Some((handle, shell)) = Windows::shells(cx)
@@ -349,8 +348,7 @@ fn quit_after_files(quitting: Quitting, cx: &mut App) {
     handle
         .update(cx, |_, window, cx| {
             dialog::quit(
-                agents,
-                terminals,
+                running,
                 quitting.restart.clone(),
                 Rc::new(move |dont_ask, window, cx| {
                     if dont_ask {
@@ -1451,5 +1449,92 @@ mod tests {
             assert!(file.exists());
             assert!(state.load_layout(key).unwrap().is_some());
         }
+    }
+
+    /// US3.3 and R10: what ends every session of a window gives the number
+    /// of tasks, also when no turn runs.
+    #[gpui_kit::test]
+    fn leaving_coris_gives_the_number_of_tasks(cx: &mut TestAppContext) {
+        use crate::git_panel::tests::{click, label};
+        let agent = "1 agent session is running and will be stopped.";
+        let cases = [
+            ((false, false), agent),
+            ((true, false), agent),
+            ((false, true), "1 background task runs and will stop."),
+            (
+                (true, true),
+                "1 session is working and 1 background task runs. Both will stop.",
+            ),
+        ];
+        for ((turn, task), text) in cases {
+            let mut steps = Vec::new();
+            if task {
+                steps.push(Step::in_background("t", "pnpm dev"));
+                steps.push(Step::background(&["t"]));
+            }
+            if turn {
+                steps.push(Step::WaitCancel);
+            }
+            let mut script = Script::new().on_prompt("*", steps);
+            script.v2 = true;
+            let o = open_with(cx, script, "", |_| {});
+            let id = start(cx, &o, "go");
+            let sessions = agents(cx, &o);
+            wait_until(cx, "the work", |cx| {
+                let live = state(cx, &o, &id).is_live_turn();
+                let tasks = cx.update(|cx| sessions.read(cx).task_count());
+                live == turn && tasks == usize::from(task)
+            });
+            let started = crate::update_model::tests::ready_to_install(cx, &o.proj().join(".."));
+            let next = o.dir.path().join("next");
+            std::fs::create_dir_all(&next).unwrap();
+            type Leave<'a> = Box<dyn Fn(&mut TestAppContext) + 'a>;
+            let shell = |cx: &mut TestAppContext,
+                         f: &dyn Fn(&mut Shell, &mut Window, &mut gpui_kit::Context<Shell>)| {
+                with(cx, o.window, |w, cx| o.shell.update(cx, |s, cx| f(s, w, cx)));
+            };
+            let leave: [Leave; 4] = [
+                Box::new(|cx| cx.update(quit)),
+                Box::new(|cx| cx.update(restart_for_update)),
+                Box::new(|cx| shell(cx, &|s, w, cx| s.close_window(w, cx))),
+                Box::new(|cx| shell(cx, &|s, w, cx| s.open_path_or_notify(&next, w, cx))),
+            ];
+            for (n, leave) in leave.iter().enumerate() {
+                leave(cx);
+                cx.run_until_parked();
+                assert!(present(cx, o.window, "dialog-confirm"), "{n} {turn} {task}");
+                // A restart says first what it installs.
+                let shown = label(cx, o.window, "dialog-text");
+                assert!(shown.ends_with(text), "{n}: {shown}");
+                click(cx, o.window, "dialog-cancel");
+                cx.run_until_parked();
+                assert!(!present(cx, o.window, "dialog-confirm"));
+                assert!(live(cx, &o, &id));
+                assert_eq!(state(cx, &o, &id).is_live_turn(), turn);
+                let tasks = cx.update(|cx| sessions.read(cx).task_count());
+                assert_eq!(tasks, usize::from(task));
+            }
+            assert!(modes(&started).is_empty());
+
+            // US3.5: saved with the time they stopped at.
+            let (state, key) = (
+                cx.update(|cx| o.shell.read(cx).state.clone()),
+                key_of(cx, &o),
+            );
+            leave[0](cx);
+            cx.run_until_parked();
+            click(cx, o.window, "dialog-confirm");
+            cx.run_until_parked();
+            let saved = state.load_sessions(&key).unwrap();
+            let json = format!("{saved:?}");
+            assert_eq!(json.contains("CorisClosed"), task, "{json}");
+            return_to_no_window(cx, &o);
+        }
+    }
+
+    fn return_to_no_window(cx: &mut TestAppContext, o: &Opened) {
+        let window = o.window.into();
+        let _ = gpui_kit::AppContext::update_window(cx, window, |_, w, _| w.remove_window());
+        cx.run_until_parked();
     }
 }
