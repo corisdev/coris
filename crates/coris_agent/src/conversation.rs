@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::compose::{OutgoingMessage, prompt_text};
+use crate::saved::Marks;
 use crate::{RequestId, now_millis};
 
 /// One entry of the transcript.
@@ -224,6 +225,58 @@ struct CursorRecord {
 }
 
 impl Entry {
+    /// Ends what still waits or runs; false when nothing did.
+    fn cancel(&mut self) -> bool {
+        match self {
+            Entry::Permission(p) if p.state == PermissionState::Pending => {
+                p.state = PermissionState::Cancelled;
+            }
+            Entry::Tool(t)
+                if t.subagent_state().is_some_and(SubagentState::is_live)
+                    || !t.status.is_finished() =>
+            {
+                // A sub-agent may still run in the agent: not known.
+                if let Some(agent) = t
+                    .subagent
+                    .as_mut()
+                    .filter(|a| a.state.is_none_or(SubagentState::is_live))
+                {
+                    agent.state = Some(SubagentState::Unknown);
+                }
+                if !t.status.is_finished() {
+                    t.status = ToolStatus::Cancelled;
+                }
+            }
+            Entry::Question(q)
+                if matches!(
+                    q.state,
+                    crate::QuestionState::Pending | crate::QuestionState::Opened
+                ) =>
+            {
+                q.state = crate::QuestionState::Withdrawn;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The entry as it is saved. It depends on this entry alone, so each
+    /// can be saved by itself (`070` R3): what waits or runs is cancelled,
+    /// as nothing of it goes on after a restart.
+    pub(crate) fn to_saved(&self) -> Entry {
+        let mut entry = self.clone();
+        entry.cancel();
+        // A message not yet taken by the agent did not go out.
+        if let Entry::User { state, .. } = &mut entry
+            && *state == SendState::Sending
+        {
+            *state = SendState::Failed {
+                reason: "Coris was closed".into(),
+            };
+        }
+        entry
+    }
+
     /// The thought's duration in whole seconds.
     pub fn thought_secs(&self) -> Option<u64> {
         match self {
@@ -817,6 +870,10 @@ pub struct Conversation {
     /// Not saved: the agent announces them again.
     #[serde(skip)]
     cursors: Vec<CursorRecord>,
+    /// The entries [`mirror`](Self::mirror) changed since they were last
+    /// taken for saving (`070`).
+    #[serde(skip)]
+    unsaved: Marks<usize>,
 }
 
 impl Conversation {
@@ -824,7 +881,27 @@ impl Conversation {
         Conversation {
             entries,
             cursors: Vec::new(),
+            unsaved: Marks::default(),
         }
+    }
+
+    /// Removes every entry, as Clear does.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn mark_unsaved(&mut self, entries: impl IntoIterator<Item = usize>) {
+        self.unsaved.0.extend(entries);
+    }
+
+    /// The next entry to save, with its index; its mark goes.
+    pub(crate) fn take_unsaved(&mut self) -> Option<(usize, Entry)> {
+        while let Some(ix) = self.unsaved.0.pop_first() {
+            if let Some(entry) = self.entries.get(ix) {
+                return Some((ix, entry.to_saved()));
+            }
+        }
+        None
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -891,14 +968,22 @@ impl Conversation {
     }
 
     /// Applies a change made elsewhere (the driver's copy), so a mirror stays
-    /// in step: an append pushes, a change replaces.
+    /// in step: an append pushes, a change replaces. What it changes is
+    /// marked for the next save.
     pub fn mirror(&mut self, change: Change, entry: Entry) {
         match change {
-            Change::Truncated(i) => self.entries.truncate(i),
-            Change::Appended(i) if i >= self.entries.len() => self.entries.push(entry),
+            Change::Truncated(i) => {
+                self.entries.truncate(i);
+                self.unsaved.0.split_off(&i);
+            }
+            Change::Appended(i) if i >= self.entries.len() => {
+                self.unsaved.0.insert(self.entries.len());
+                self.entries.push(entry);
+            }
             Change::Appended(i) | Change::Changed(i) => {
                 if let Some(slot) = self.entries.get_mut(i) {
                     *slot = entry;
+                    self.unsaved.0.insert(i);
                 }
             }
         }
@@ -1770,43 +1855,10 @@ impl Conversation {
 
     /// Saved copies keep no pending request: each becomes Cancelled (R7).
     pub fn cancel_pending(&mut self) -> Vec<Change> {
-        let mut changes = Vec::new();
-        for (i, e) in self.entries.iter_mut().enumerate() {
-            match e {
-                Entry::Permission(p) if p.state == PermissionState::Pending => {
-                    p.state = PermissionState::Cancelled;
-                    changes.push(Change::Changed(i));
-                }
-                Entry::Tool(t)
-                    if t.subagent_state().is_some_and(SubagentState::is_live)
-                        || !t.status.is_finished() =>
-                {
-                    // A sub-agent may still run in the agent: not known.
-                    if let Some(agent) = t
-                        .subagent
-                        .as_mut()
-                        .filter(|a| a.state.is_none_or(SubagentState::is_live))
-                    {
-                        agent.state = Some(SubagentState::Unknown);
-                    }
-                    if !t.status.is_finished() {
-                        t.status = ToolStatus::Cancelled;
-                    }
-                    changes.push(Change::Changed(i));
-                }
-                Entry::Question(q)
-                    if matches!(
-                        q.state,
-                        crate::QuestionState::Pending | crate::QuestionState::Opened
-                    ) =>
-                {
-                    q.state = crate::QuestionState::Withdrawn;
-                    changes.push(Change::Changed(i));
-                }
-                _ => {}
-            }
-        }
-        changes
+        let entries = self.entries.iter_mut().enumerate();
+        entries
+            .filter_map(|(i, e)| e.cancel().then_some(Change::Changed(i)))
+            .collect()
     }
 }
 

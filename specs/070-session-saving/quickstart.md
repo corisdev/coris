@@ -16,12 +16,23 @@ before anything else and write both runs here, with the machine.
 
 | Measure | Before | After | Limit |
 |---|---|---|---|
-| Interface's thread, turn ends, 9.7 MB | | | 2 ms at a time (SC-001) |
-| The same, first save of an old session | | | 2 ms at a time (SC-001) |
-| Bytes written, rename, 9.7 MB | | | under 100 KB (SC-002) |
-| Quit, 5 × 9.7 MB, first quit after the update | | | not longer than before (SC-006) |
-| Quit, 5 × 9.7 MB, later | | | not longer than before (SC-006) |
-| Restored session shown, 9.7 MB | | | 200 ms (SC-007) |
+| Interface's thread, turn ends, 9.7 MB | median 45.42 ms, longest 124.75 ms | median 0.01 ms, longest 0.02 ms | 2 ms at a time (SC-001) |
+| The same, first save of an old session | 53.80 ms | longest step 1.03 ms | 2 ms at a time (SC-001) |
+| The same, a turn with an Earlier attempt of 5 MB | 53.54 ms | longest step 0.46 ms | 2 ms at a time (SC-001) |
+| The same, a message streams | not saved during a turn | longest step 0.02 ms | 2 ms at a time (SC-001) |
+| Rename, 9.7 MB | 54.51 ms | 0.01 ms | 2 ms at a time (SC-001) |
+| Bytes written, rename, 9.7 MB | 10,304,120 | 4,152 | under 100 KB (SC-002) |
+| Quit, 5 × 9.7 MB, first quit after the update, nothing changed | 239.2 ms | 0.1 ms | not longer than before (SC-006) |
+| The same, a turn in each session first | not measured | 137.9 and 140.1 ms | not longer than before (SC-006) |
+| Quit, 5 × 9.7 MB, later | 264.4 ms | 0.1 ms | not longer than before (SC-006) |
+| Restored session shown, 9.7 MB | 28.3 ms | 14.4 ms | 200 ms (SC-007) |
+
+Release build, Apple M6, macOS, 2026-12-23. "Before" is one run on the code of 16aee11, "After" the
+worse of two runs unless both are given. "Restored" is reading the session and listing it, without
+drawing it. The database write in "Before" is in line with the spec's Assumptions.
+
+With 0.6 and 3.2 MB a turn's end held the thread for 2.53 and 14.64 ms (median) before, and for
+0.01 ms after.
 
 ## 2. Automated checks
 
@@ -84,3 +95,14 @@ cargo test -p coris_ui saving
 3. Type in the editor while three sessions with long chats end their turns: no stutter.
 4. Start v0.1.0-alpha.20 on the converted copy: it opens, and the sessions in the new form are
    neither listed nor changed. Start this build again: all are there (US4.4).
+
+### Results (macOS, 2026-12-23)
+
+The walk-through in the running app has **not** been done. What stands in for it so far:
+
+| Step | Checked by | Still to do in the app |
+|---|---|---|
+| 1 | `sessions_of_an_earlier_coris_open_and_go_on`, on made-up sessions written with alpha.20's code | a copy of a real user data directory |
+| 2 | `kill.rs`: a process that saves, killed 20 times. `a_killed_coris_comes_back_with_the_running_turn`: a window opened on a copy of the database taken mid-turn, fake agent | 20 kills of Coris with a real agent, and how far behind the chat is (SC-003) |
+| 3 | `saving_time`: no step over 2 ms | typing while three turns end |
+| 4 | alpha.20's `StateStore` on a converted database: opens read-only, lists the seven sessions in the old form, refuses a save, leaves the content unchanged; this build then lists all eight | the alpha.20 app itself |

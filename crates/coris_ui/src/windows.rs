@@ -671,7 +671,7 @@ mod tests {
                 .load_sessions(&key)
                 .unwrap()
                 .into_iter()
-                .map(|(id, _)| id)
+                .map(|s| s.id().to_owned())
                 .collect()
         })
     }

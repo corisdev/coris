@@ -17,6 +17,7 @@ pub mod menu;
 pub mod nav;
 pub mod palette;
 mod paths;
+pub mod session_writer;
 mod state;
 pub mod timeline;
 pub mod updates;
@@ -26,7 +27,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use paths::{user_config_dir, user_data_dir};
-pub use state::{CachedTask, CachedTasks, OpenWindow, RecentWorkspace, StateError, StateStore};
+pub use state::{
+    CachedTask, CachedTasks, OpenWindow, RecentWorkspace, StateError, StateStore, StoredSession,
+};
 
 /// File extension of a saved workspace.
 pub const WORKSPACE_FILE_EXTENSION: &str = "coris-workspace";

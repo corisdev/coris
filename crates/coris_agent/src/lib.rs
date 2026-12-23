@@ -78,7 +78,7 @@ pub use review::{
     ChangeRef, ChangeSource, FileEdit, FileReview, HunkState, NoLongerApplies, PendingHunk,
     ReviewChange, ReviewStore,
 };
-pub use saved::SavedSession;
+pub use saved::{Collected, SaveState, SavedRows, SavedSession, SessionSave};
 pub use suggestion::{Moment, NextMessage, one_line};
 pub use transcript::{
     CacheClock, Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy,

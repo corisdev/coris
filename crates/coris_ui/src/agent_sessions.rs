@@ -16,13 +16,15 @@ use std::time::{Duration, Instant};
 use coris_agent::adapters::{self, AdapterInfo, Version};
 use coris_agent::permissions::Policy;
 use coris_agent::{
-    AgentDefinition, AgentEvent, AgentProcess, Change, Command, CommandLookup, Conversation, Entry,
-    ListedSession, OutgoingMessage, PermissionKind, PermissionOptionKind, PermissionState,
-    ProcessEvent, QueueKind, Registry, RequestId, ReviewStore, RunMode, SavedSession, SendState,
-    SessionEvent, SessionId, SessionInfo, SessionState, SessionWorkdir, Spawn, SubagentState,
-    builtin_agents, now_millis,
+    AgentDefinition, AgentEvent, AgentProcess, Change, Collected, Command, CommandLookup,
+    Conversation, Entry, ListedSession, OutgoingMessage, PermissionKind, PermissionOptionKind,
+    PermissionState, ProcessEvent, QueueKind, Registry, RequestId, ReviewStore, RunMode, SaveState,
+    SavedSession, SendState, SessionEvent, SessionId, SessionInfo, SessionSave, SessionState,
+    SessionWorkdir, Spawn, SubagentState, builtin_agents, now_millis,
 };
 use coris_settings::AgentSettings;
+use coris_workspace::session_writer::{Job, SessionRows};
+use coris_workspace::{StateError, StoredSession, WorkspaceKey};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui_kit::component::input::{InputState, TextareaState};
@@ -32,6 +34,8 @@ use gpui_kit::{
 
 mod checkpoints;
 mod drafts;
+#[cfg(test)]
+mod saving_tests;
 mod side_chat;
 #[cfg(test)]
 mod suggestion_tests;
@@ -270,6 +274,8 @@ pub struct SessionView {
     /// The worktree being set up, or set up with its commands skipped
     /// (`065` US1).
     pub setup: Option<crate::worktree_run::SetupView>,
+    /// What the session's next save needs (`070`).
+    save: SaveState,
 }
 
 /// The menu a right-click on a selection opens (US3).
@@ -339,6 +345,7 @@ impl SessionView {
             missing_checkpoints: None,
             fork_context: None,
             setup: None,
+            save: SaveState::default(),
         }
     }
 
@@ -350,7 +357,7 @@ impl SessionView {
 
     /// An empty transcript again, as after Clear.
     fn reset_transcript(&mut self) {
-        self.conversation = Conversation::default();
+        self.conversation.clear();
         self.base = 0;
         self.list.reset(1);
         self.expanded.clear();
@@ -621,10 +628,12 @@ pub struct AgentSessions {
     pub installer: Installer,
     sessions: Vec<SessionView>,
     selected: Option<SessionId>,
-    /// Sessions to save, by the debounced save.
+    /// Sessions that may differ from their saved copy.
     dirty: BTreeSet<SessionId>,
     /// Sessions removed from the list, to delete from the database.
     removed: Vec<SessionId>,
+    /// Those whose deletion failed: tried again with the next save.
+    not_deleted: Vec<SessionId>,
     /// What running agents answered to `session/list`, by agent and
     /// folder (FR-020).
     listed: BTreeMap<(String, PathBuf), Vec<ListedSession>>,
@@ -696,6 +705,7 @@ impl AgentSessions {
             selected: None,
             dirty: BTreeSet::new(),
             removed: Vec::new(),
+            not_deleted: Vec::new(),
             listed: BTreeMap::new(),
             policies: BTreeMap::new(),
             mcp: BTreeMap::new(),
@@ -1527,6 +1537,17 @@ impl AgentSessions {
         let suggests = self.suggest && !side && !self.resolvers.contains_key(id);
         let selected = side || self.selected.as_ref() == Some(id);
         let chosen = self.selected.as_ref() == Some(id);
+        // A running turn is saved as it goes (`070` FR-003).
+        if matches!(
+            event,
+            SessionEvent::Conversation(_)
+                | SessionEvent::FileChanged { .. }
+                | SessionEvent::Usage(_)
+                | SessionEvent::Modes(_)
+                | SessionEvent::Config(_)
+        ) {
+            self.dirty.insert(id.clone());
+        }
         let Some(session) = self
             .sessions
             .iter_mut()
@@ -2923,26 +2944,71 @@ impl AgentSessions {
         self.process_of(id).map(|p| p.traffic()).unwrap_or_default()
     }
 
-    /// The sessions changed since the last call, as `(id, position, json)`,
-    /// and the ids removed from the list.
-    pub fn take_dirty(&mut self) -> (Vec<(String, i64, String)>, Vec<String>) {
-        let dirty = std::mem::take(&mut self.dirty);
-        let saved = self
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| dirty.contains(&s.info.id))
-            .map(|(position, s)| {
-                let mut saved = SavedSession::from_live(&s.info, &s.conversation, &s.review);
-                saved.comments = s.comments.clone();
-                (s.info.id.0.clone(), position as i64, saved.to_json())
-            })
-            .collect();
-        let removed = std::mem::take(&mut self.removed)
-            .into_iter()
-            .map(|id| id.0)
-            .collect();
-        (saved, removed)
+    /// Works on the next save for about `budget`: a part of one session, or
+    /// the sessions removed from the list. `None` when nothing is left.
+    pub fn next_save(&mut self, budget: Duration) -> Option<SaveStep> {
+        for (position, s) in self.sessions.iter_mut().enumerate() {
+            if !self.dirty.contains(&s.info.id) {
+                continue;
+            }
+            match s.save.collect(
+                &s.info,
+                &mut s.conversation,
+                &mut s.review,
+                &s.comments,
+                budget,
+            ) {
+                Collected::Busy => {}
+                Collected::More => return Some(SaveStep::More),
+                Collected::Ready(save) => {
+                    self.dirty.remove(&s.info.id);
+                    return Some(SaveStep::Save {
+                        id: s.info.id.clone(),
+                        position: position as i64,
+                        save,
+                    });
+                }
+            }
+        }
+        // Only sessions of the list are saved.
+        let sessions = &self.sessions;
+        self.dirty
+            .retain(|id| sessions.iter().any(|s| s.info.id == *id));
+        let mut removed = std::mem::take(&mut self.not_deleted);
+        removed.append(&mut self.removed);
+        (!removed.is_empty()).then_some(SaveStep::Delete(removed))
+    }
+
+    /// How a save of `id` ended. One that failed is tried again with the
+    /// session's next change; one refused because nothing is stored of the
+    /// session, at once and whole.
+    pub fn save_ended(&mut self, id: &SessionId, result: Result<(), &StateError>) {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.info.id == *id) else {
+            return;
+        };
+        let Err(error) = result else {
+            return s.save.saved();
+        };
+        let missing = matches!(error, StateError::SessionMissing);
+        s.save.failed(missing, &mut s.conversation, &mut s.review);
+        if missing {
+            self.dirty.insert(id.clone());
+        }
+    }
+
+    /// The deletion of `id` from the database failed.
+    pub fn deletion_failed(&mut self, id: SessionId) {
+        self.not_deleted.push(id);
+    }
+
+    /// The workspace has another name, under which nothing is stored: every
+    /// session is saved whole.
+    pub fn save_anew(&mut self, cx: &mut Context<Self>) {
+        for s in &mut self.sessions {
+            s.save = SaveState::default();
+            self.dirty.insert(s.info.id.clone());
+        }
+        cx.notify();
     }
 
     /// Another workspace opens: the sessions, already saved and stopped,
@@ -2952,13 +3018,17 @@ impl AgentSessions {
         self.selected = None;
         self.dirty.clear();
         self.removed.clear();
+        self.not_deleted.clear();
         self.resolvers.clear();
         self.still_starting.clear();
     }
 
-    /// Marks every session for saving (at quit).
+    /// Marks the sessions for saving (at quit). One still as an earlier
+    /// Coris left it is saved only if it changed: converting them all would
+    /// make the first quit after an update wait (`070` R7).
     pub fn mark_all_dirty(&mut self) {
-        self.dirty = self.sessions.iter().map(|s| s.info.id.clone()).collect();
+        let sessions = self.sessions.iter().filter(|s| !s.save.is_old());
+        self.dirty.extend(sessions.map(|s| s.info.id.clone()));
     }
 
     pub fn has_dirty(&self) -> bool {
@@ -2967,30 +3037,27 @@ impl AgentSessions {
 
     /// Restores saved sessions, shown from the saved copy without
     /// contacting an agent (SC-011): Idle and not connected when they were
-    /// open with their agent, else as they ended (FR-005a). Unreadable ones
-    /// are skipped.
+    /// open with their agent, else as they ended (FR-005a).
     pub fn restore(
         &mut self,
-        saved: Vec<(String, String)>,
+        saved: Vec<(SavedSession, SaveState)>,
         mut composer: impl FnMut() -> Entity<TextareaState>,
-    ) -> Vec<String> {
-        let mut errors = Vec::new();
-        for (id, json) in saved {
-            match SavedSession::from_json(&json) {
-                Ok(saved) => {
-                    let mut view = SessionView::new(saved.info, saved.entries, composer());
-                    view.review = saved.review;
-                    view.comments = saved.comments;
-                    view.info.connected = false;
-                    self.sessions.push(view);
-                }
-                Err(e) => errors.push(format!("session {id}: {e}")),
-            }
+    ) {
+        for (saved, save) in saved {
+            let mut view = SessionView::new(saved.info, saved.entries, composer());
+            // A turn's number is not used twice: its changes would join
+            // those of the turn that has it (`070` R10).
+            let reviewed = saved.review.turns().into_iter().max();
+            view.turn = view.turn.max(reviewed.unwrap_or(0));
+            view.review = saved.review;
+            view.comments = saved.comments;
+            view.info.connected = false;
+            view.save = save;
+            self.sessions.push(view);
         }
         if self.selected.is_none() {
             self.selected = self.last_open();
         }
-        errors
     }
 
     /// The install of `version` of a built-in's adapter, to run on a
@@ -3009,6 +3076,40 @@ impl AgentSessions {
 
     pub(crate) fn mark_dirty(&mut self, id: &SessionId) {
         self.dirty.insert(id.clone());
+    }
+}
+
+/// What [`AgentSessions::next_save`] came to.
+pub enum SaveStep {
+    /// More of the same session is to be copied.
+    More,
+    Save {
+        id: SessionId,
+        position: i64,
+        save: Box<SessionSave>,
+    },
+    Delete(Vec<SessionId>),
+}
+
+/// The rows of a save as the state database takes them.
+fn rows_to_store(rows: coris_agent::SavedRows) -> SessionRows {
+    SessionRows {
+        whole: rows.whole,
+        head: rows.head,
+        len: rows.len,
+        entries: rows.entries,
+        files: rows.files,
+    }
+}
+
+/// The rows of the state database as a session is read from.
+fn stored_rows(rows: SessionRows) -> coris_agent::SavedRows {
+    coris_agent::SavedRows {
+        whole: rows.whole,
+        head: rows.head,
+        len: rows.len,
+        entries: rows.entries,
+        files: rows.files,
     }
 }
 
@@ -3124,8 +3225,13 @@ mod tests {
     }
 }
 
-/// How long a burst of changes waits before it is saved.
-const SAVE_DELAY: Duration = Duration::from_millis(800);
+/// How long a change waits before it is saved, and how far apart the saves
+/// of a session are (`070` R8).
+const SAVE_DELAY: Duration = Duration::from_secs(1);
+/// How long a save may hold the interface's thread at a time (`070` R4).
+const SAVE_BUDGET: Duration = Duration::from_millis(1);
+/// Between two such steps, for the window to draw and take input.
+const SAVE_PAUSE: Duration = Duration::from_millis(1);
 /// How often idle agents are looked at, and how long they may idle (US5.10).
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -3304,27 +3410,33 @@ impl crate::Shell {
         let Some(key) = self.workspace.key() else {
             return;
         };
-        let saved = self.state.load_sessions(&key).unwrap_or_default();
-        if saved.is_empty() {
+        let mut restored = Vec::new();
+        for stored in self.state.load_sessions(&key).unwrap_or_default() {
+            let id = stored.id().to_owned();
+            let session = match stored {
+                StoredSession::Old { json, .. } => {
+                    SavedSession::from_json(&json).map(|saved| (saved, SaveState::old()))
+                }
+                StoredSession::Parts { rows, .. } => SavedSession::from_rows(stored_rows(rows)),
+            };
+            match session {
+                Ok(session) => restored.push(session),
+                Err(e) => self.notices.push(format!("session {id}: {e}")),
+            }
+        }
+        if restored.is_empty() {
             return;
         }
-        let names: Vec<String> = saved
+        let mut composers: Vec<Entity<TextareaState>> = restored
             .iter()
-            .map(|(_, json)| {
-                SavedSession::from_json(json)
-                    .map(|s| s.info.agent_name)
-                    .unwrap_or_default()
-            })
-            .collect();
-        let mut composers: Vec<Entity<TextareaState>> = names
-            .iter()
-            .map(|name| self.new_composer(name, window, cx))
+            .map(|(saved, _)| self.new_composer(&saved.info.agent_name, window, cx))
             .collect();
         composers.reverse();
-        let errors = self.agents.update(cx, |agents, _| {
-            agents.restore(saved, || composers.pop().expect("one composer per session"))
+        self.agents.update(cx, |agents, _| {
+            agents.restore(restored, || {
+                composers.pop().expect("one composer per session")
+            })
         });
-        self.notices.extend(errors);
     }
 
     /// A composer for one session: ⏎ sends, ⇧⏎ adds a line (R15).
@@ -4759,36 +4871,103 @@ impl crate::Shell {
         self.open_terminal_with(command, window, cx);
     }
 
-    /// Saves the changed sessions after a short pause, off the hot path.
+    /// Saves the changed sessions after a short pause: copied here a little
+    /// at a time, written in the background (`070`).
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
-        if self.save_task.is_some() || !self.agents.read(cx).has_dirty() {
+        if self.save_task.is_some()
+            || !self.agents.read(cx).has_dirty()
+            // No workspace to save under: they wait for one.
+            || self.workspace.key().is_none()
+        {
             return;
         }
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
+            while let Ok(true) = this.update(cx, |this, cx| this.save_step(SAVE_BUDGET, cx)) {
+                cx.background_executor().timer(SAVE_PAUSE).await;
+            }
+            let Ok(writer) = this.update(cx, |this, _| this.session_writer.clone()) else {
+                return;
+            };
+            cx.background_executor()
+                .spawn(async move { writer.run() })
+                .await;
             this.update(cx, |this, cx| {
                 this.save_task = None;
-                this.flush_sessions(cx);
+                this.saves_ended(cx);
+                this.schedule_save(cx);
             })
             .ok();
         }));
     }
 
-    /// Writes the changed sessions to the state database now.
-    pub(crate) fn flush_sessions(&mut self, cx: &mut Context<Self>) {
+    /// One step of saving on the interface's thread; false when every
+    /// change is queued for the writer.
+    fn save_step(&mut self, budget: Duration, cx: &mut Context<Self>) -> bool {
         let Some(key) = self.workspace.key() else {
-            // No workspace to save under: drop the marks.
-            self.agents.update(cx, |a, _| a.take_dirty());
-            return;
+            return false;
         };
-        let (saved, removed) = self.agents.update(cx, |a, _| a.take_dirty());
-        for (id, position, json) in saved {
-            if let Err(e) = self.state.save_session(&key, &id, position, &json) {
-                self.error_toast(format!("Could not save a session: {e}"), cx);
+        let Some(step) = self.agents.update(cx, |a, _| a.next_save(budget)) else {
+            return false;
+        };
+        match step {
+            SaveStep::More => {}
+            SaveStep::Save { id, position, save } => self.session_writer.push(Job::Save {
+                key,
+                id: id.0,
+                position,
+                rows: Box::new(move || {
+                    let rows = save.into_rows().map_err(|e| e.to_string())?;
+                    Ok(rows_to_store(rows))
+                }),
+            }),
+            SaveStep::Delete(ids) => {
+                for id in ids {
+                    let key: WorkspaceKey = key.clone();
+                    self.session_writer.push(Job::Delete { key, id: id.0 });
+                }
             }
         }
-        for id in removed {
-            let _ = self.state.delete_session(&key, &id);
+        true
+    }
+
+    /// Takes in how the written saves ended. A failure is told once, until
+    /// a save works again (`070` FR-008).
+    fn saves_ended(&mut self, cx: &mut Context<Self>) {
+        for done in self.session_writer.take_done() {
+            let id = SessionId(done.id);
+            if done.deletion {
+                if done.result.is_err() {
+                    self.agents.update(cx, |a, _| a.deletion_failed(id));
+                }
+                continue;
+            }
+            self.agents.update(cx, |a, _| {
+                a.save_ended(&id, done.result.as_ref().map(|_| ()))
+            });
+            match done.result {
+                Ok(()) => self.save_failed = false,
+                Err(StateError::SessionMissing) => {}
+                Err(e) if !self.save_failed => {
+                    self.save_failed = true;
+                    self.error_toast(format!("Could not save a session: {e}"), cx);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Writes the changed sessions to the state database now, and waits.
+    pub(crate) fn flush_sessions(&mut self, cx: &mut Context<Self>) {
+        self.save_task = None;
+        // What is on its way first: the parts of a save that failed go with
+        // the next. Then a second time, for a session to be saved whole.
+        self.session_writer.run();
+        self.saves_ended(cx);
+        for _ in 0..2 {
+            while self.save_step(Duration::MAX, cx) {}
+            self.session_writer.run();
+            self.saves_ended(cx);
         }
     }
 
@@ -5030,7 +5209,7 @@ pub(crate) mod window_tests {
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present, with};
 
-    const FAKE: &str = r#""agents": { "fake": { "name": "Fake", "acp": { "program": "/bin/sh" }, "cli": { "program": "/bin/sh" } } }"#;
+    pub(crate) const FAKE: &str = r#""agents": { "fake": { "name": "Fake", "acp": { "program": "/bin/sh" }, "cli": { "program": "/bin/sh" } } }"#;
 
     /// A folder with the fake agent in the user settings, served by
     /// `script` in process. `settings` holds more members of the user
@@ -5059,7 +5238,7 @@ pub(crate) mod window_tests {
 
     /// Serves the fake agent of `o`'s user settings with `script`, and
     /// trusts its folder.
-    fn fake_agent(cx: &mut TestAppContext, o: &Opened, script: Script) {
+    pub(crate) fn fake_agent(cx: &mut TestAppContext, o: &Opened, script: Script) {
         let agents = cx.update(|cx| o.shell.read(cx).agents.clone());
         let user = cx.update(|cx| o.shell.read(cx).settings.agents());
         cx.update(|cx| {
@@ -6946,7 +7125,7 @@ pub(crate) mod window_tests {
     }
 
     /// A fake agent that forks, closes and deletes sessions (`029`).
-    fn side_script() -> Script {
+    pub(crate) fn side_script() -> Script {
         let mut script = Script::new()
             .on_prompt("wait", vec![Step::say("w", &["Waiting"]), Step::WaitCancel])
             .on_prompt("hello", vec![Step::say("h", &["Hi"])])
@@ -6956,7 +7135,7 @@ pub(crate) mod window_tests {
         script
     }
 
-    fn side_id(cx: &mut TestAppContext, o: &Opened, main: &SessionId) -> SessionId {
+    pub(crate) fn side_id(cx: &mut TestAppContext, o: &Opened, main: &SessionId) -> SessionId {
         let agents = agents(cx, o);
         cx.update(|cx| {
             agents
@@ -6970,7 +7149,7 @@ pub(crate) mod window_tests {
         })
     }
 
-    fn answered(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> bool {
+    pub(crate) fn answered(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> bool {
         entries(cx, o, id)
             .iter()
             .any(|e| matches!(e, Entry::Agent { text, .. } if text.contains("Because 402")))
@@ -8073,7 +8252,7 @@ pub(crate) mod window_tests {
         assert!(!cx.update(|cx| agents.read(cx).is_running("fake")));
         let saved = cx.update(|cx| shell.read(cx).state.load_sessions(&key).unwrap());
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].0, id.0);
+        assert_eq!(saved[0].id(), id.0);
     }
 
     #[gpui_kit::test]
@@ -8091,7 +8270,7 @@ pub(crate) mod window_tests {
         let key = cx.update(|cx| shell.read(cx).workspace.key().unwrap());
         let saved = cx.update(|cx| shell.read(cx).state.load_sessions(&key).unwrap());
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].0, id.0);
+        assert_eq!(saved[0].id(), id.0);
     }
 
     #[gpui_kit::test]

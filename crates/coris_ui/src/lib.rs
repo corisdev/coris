@@ -524,6 +524,10 @@ pub struct Shell {
     settings_section: settings_view::SettingsSection,
     /// The debounced save of changed sessions.
     save_task: Option<gpui_kit::Task<()>>,
+    /// Writes the sessions beside the interface (`070`).
+    session_writer: Arc<coris_workspace::session_writer::SessionWriter>,
+    /// The last save failed, and the user was told.
+    save_failed: bool,
     git: Entity<GitPanel>,
     files: Entity<FilesPanel>,
     search: Entity<SearchPanel>,
@@ -776,6 +780,8 @@ impl Shell {
             settings_tab: false,
             settings_section: settings_view::SettingsSection::default(),
             save_task: None,
+            session_writer: Arc::new(boot.state.session_writer()),
+            save_failed: false,
             git: cx.new(|cx| GitPanel::new(Vec::new(), window, cx)),
             files,
             search,

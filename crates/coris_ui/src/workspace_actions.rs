@@ -103,7 +103,7 @@ impl Shell {
                 // The recent list says how many folders there are.
                 .and_then(|()| startup::touch_recent(&self.state, &self.workspace))
         } else if self.workspace.is_unsaved() {
-            self.become_untitled(old)
+            self.become_untitled(old, cx)
         } else {
             Ok(())
         };
@@ -113,17 +113,21 @@ impl Shell {
         }
     }
 
-    fn become_untitled(&mut self, old: Option<WorkspaceKey>) -> Result<(), String> {
+    fn become_untitled(
+        &mut self,
+        old: Option<WorkspaceKey>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         self.workspace
             .make_untitled(&self.untitled_dir)
             .map_err(|e| e.to_string())?;
         self.settings
             .set_workspace(self.workspace.file.clone(), self.workspace.settings.clone());
         match (old, self.workspace.key()) {
-            (Some(old), Some(new)) => self
-                .state
-                .copy_workspace(&old, &new)
-                .map_err(|e| e.to_string()),
+            (Some(old), Some(new)) => self.state.copy_workspace(&old, &new).map_err(|e| {
+                self.agents.update(cx, |a, cx| a.save_anew(cx));
+                e.to_string()
+            }),
             _ => Ok(()),
         }
     }
@@ -182,13 +186,14 @@ impl Shell {
             path.set_extension(WORKSPACE_FILE_EXTENSION);
         }
         let untitled = self.workspace.untitled.then(|| self.workspace.clone());
-        if untitled.is_some() {
-            self.flush_sessions(cx);
-        }
+        self.flush_sessions(cx);
+        let old_key = self.workspace.key();
         match self.workspace.save_as(&path) {
             Ok(()) => {
                 if let Some(old) = untitled.filter(|_| !self.workspace.untitled) {
                     self.leave_untitled(&old, window, cx);
+                } else if self.workspace.key() != old_key {
+                    self.agents.update(cx, |a, cx| a.save_anew(cx));
                 }
                 self.settings
                     .set_workspace(self.workspace.file.clone(), self.workspace.settings.clone());
@@ -214,7 +219,10 @@ impl Shell {
         };
         match self.state.copy_workspace(&old_key, &new_key) {
             Ok(()) => self.forget_untitled(old),
-            Err(e) => crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx),
+            Err(e) => {
+                self.agents.update(cx, |a, cx| a.save_anew(cx));
+                crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx)
+            }
         }
     }
 
@@ -1277,7 +1285,20 @@ mod tests {
         with_shell(cx, &o, |s, w, cx| {
             let key = s.workspace.key().unwrap();
             // Not one of the window's own: it goes along all the same.
-            s.state.save_session(&key, "old", 0, "{}").unwrap();
+            let writer = s.state.session_writer();
+            writer.push(coris_workspace::session_writer::Job::Save {
+                key,
+                id: "old".into(),
+                position: 0,
+                rows: Box::new(|| {
+                    Ok(coris_workspace::session_writer::SessionRows {
+                        whole: true,
+                        head: "{}".into(),
+                        ..Default::default()
+                    })
+                }),
+            });
+            writer.run();
             s.add_folder(other, w, cx)
         });
         o

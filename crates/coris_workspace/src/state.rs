@@ -2,14 +2,16 @@
 //! folders the user trusts, in one SQLite file in the user data directory.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::palette::{ItemKey, PALETTE_RECENT_LIMIT};
+use crate::session_writer::{SessionRows, SessionWriter};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -99,6 +101,30 @@ CREATE TABLE IF NOT EXISTS folder_dialog (
   id   INTEGER PRIMARY KEY CHECK (id = 0),
   path TEXT NOT NULL
 );
+-- Version 13: agent sessions in parts (070). `agent_session` keeps those
+-- not changed since an earlier Coris saved them.
+CREATE TABLE IF NOT EXISTS session_head (
+  workspace_key TEXT NOT NULL,
+  id            TEXT NOT NULL,
+  position      INTEGER NOT NULL,
+  json          TEXT NOT NULL,
+  PRIMARY KEY (workspace_key, id)
+);
+CREATE TABLE IF NOT EXISTS session_entry (
+  workspace_key TEXT NOT NULL,
+  id            TEXT NOT NULL,
+  ix            INTEGER NOT NULL,
+  json          TEXT NOT NULL,
+  PRIMARY KEY (workspace_key, id, ix)
+);
+CREATE TABLE IF NOT EXISTS session_file (
+  workspace_key TEXT NOT NULL,
+  id            TEXT NOT NULL,
+  turn          INTEGER NOT NULL,
+  path          TEXT NOT NULL,
+  json          TEXT NOT NULL,
+  PRIMARY KEY (workspace_key, id, turn, path)
+);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -115,6 +141,12 @@ pub enum StateError {
     Layout(#[from] serde_json::Error),
     #[error("open windows: {0}")]
     OpenWindows(&'static str),
+    /// A session that could not be made into rows.
+    #[error("{0}")]
+    Session(String),
+    /// Parts were given of a session that is not stored; save it whole.
+    #[error("the session is not in the state database")]
+    SessionMissing,
 }
 
 /// One workspace in the recent list.
@@ -166,8 +198,44 @@ pub struct CachedTasks {
     pub tasks: Vec<CachedTask>,
 }
 
+/// A session as it is stored; the JSON is opaque here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredSession {
+    /// One text, as Coris wrote it before `070`.
+    Old {
+        id: String,
+        json: String,
+    },
+    Parts {
+        id: String,
+        rows: SessionRows,
+    },
+}
+
+impl StoredSession {
+    pub fn id(&self) -> &str {
+        match self {
+            StoredSession::Old { id, .. } | StoredSession::Parts { id, .. } => id,
+        }
+    }
+}
+
+/// Where the database is, for each connection to it.
+#[derive(Debug, Clone)]
+pub(crate) struct Database {
+    path: PathBuf,
+    flags: OpenFlags,
+}
+
+impl Database {
+    pub(crate) fn connect(&self) -> rusqlite::Result<Connection> {
+        Connection::open_with_flags(&self.path, self.flags)
+    }
+}
+
 pub struct StateStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
+    database: Database,
     read_only: bool,
 }
 
@@ -180,32 +248,62 @@ impl StateStore {
             source,
         })?;
         let file = dir.join("state.sqlite3");
-        let conn = Connection::open(&file)?;
+        let mut database = Database {
+            path: file,
+            flags: OpenFlags::default(),
+        };
+        let conn = database.connect()?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             drop(conn);
-            let conn = Connection::open_with_flags(&file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            database.flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
             return Ok(Self {
-                conn,
+                conn: database.connect()?,
+                database,
                 read_only: true,
             });
         }
-        Self::initialised(conn)
+        // Reads do not wait for a session being saved, nor writes for more
+        // than its transaction (`070` R6). Where the file system has no WAL,
+        // SQLite keeps the journal it had. The session writers copy the log
+        // back, off the interface's thread; what the last run left goes now.
+        for pragma in [
+            "PRAGMA journal_mode = WAL",
+            "PRAGMA wal_autocheckpoint = 0",
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+        ] {
+            let _ = conn.query_row(pragma, [], |_| Ok(()));
+        }
+        Self::initialised(conn, database)
     }
 
     /// A store that is forgotten on exit, for when the file cannot be opened.
     pub fn in_memory() -> Self {
-        let conn = Connection::open_in_memory().expect("in-memory SQLite opens");
-        Self::initialised(conn).expect("schema applies to an empty database")
+        // SQLite's shared in-memory file system: the session writers'
+        // connections find the same database by its name.
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let database = Database {
+            path: format!("file:/coris-{n}?vfs=memdb").into(),
+            flags: OpenFlags::default(),
+        };
+        let conn = database.connect().expect("in-memory SQLite opens");
+        Self::initialised(conn, database).expect("schema applies to an empty database")
     }
 
-    fn initialised(conn: Connection) -> Result<Self, StateError> {
+    fn initialised(conn: Connection, database: Database) -> Result<Self, StateError> {
         conn.execute_batch(SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn,
+            database,
             read_only: false,
         })
+    }
+
+    /// Writes this database's agent sessions, on a connection of its own.
+    pub fn session_writer(&self) -> SessionWriter {
+        SessionWriter::new(self.database.clone())
     }
 
     /// True when the database came from a newer Coris: reads work, writes fail.
@@ -565,6 +663,12 @@ impl StateStore {
             "INSERT INTO layout (key, json) SELECT ?2, json FROM layout WHERE key = ?1",
             "INSERT INTO agent_session (workspace_key, id, position, json)
              SELECT ?2, id, position, json FROM agent_session WHERE workspace_key = ?1",
+            "INSERT INTO session_head (workspace_key, id, position, json)
+             SELECT ?2, id, position, json FROM session_head WHERE workspace_key = ?1",
+            "INSERT INTO session_entry (workspace_key, id, ix, json)
+             SELECT ?2, id, ix, json FROM session_entry WHERE workspace_key = ?1",
+            "INSERT INTO session_file (workspace_key, id, turn, path, json)
+             SELECT ?2, id, turn, path, json FROM session_file WHERE workspace_key = ?1",
             "INSERT INTO palette_recent (workspace_key, key, opened_at)
              SELECT ?2, key, opened_at FROM palette_recent WHERE workspace_key = ?1",
         ] {
@@ -608,38 +712,63 @@ impl StateStore {
         Ok(())
     }
 
-    /// Saves one agent session of a workspace; the JSON is opaque here.
-    pub fn save_session(
-        &self,
-        key: &WorkspaceKey,
-        id: &str,
-        position: i64,
-        json: &str,
-    ) -> Result<(), StateError> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO agent_session (workspace_key, id, position, json)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![key.as_str(), id, position, json],
+    /// The workspace's sessions, in both forms, in sidebar order.
+    pub fn load_sessions(&self, key: &WorkspaceKey) -> Result<Vec<StoredSession>, StateError> {
+        let mut found: Vec<(i64, StoredSession)> = Vec::new();
+        let mut statement = self
+            .conn
+            .prepare("SELECT position, id, json FROM agent_session WHERE workspace_key = ?1")?;
+        for row in statement.query_map(params![key.as_str()], |r| {
+            Ok((
+                r.get(0)?,
+                StoredSession::Old {
+                    id: r.get(1)?,
+                    json: r.get(2)?,
+                },
+            ))
+        })? {
+            found.push(row?);
+        }
+        // A newer database may have no such tables.
+        let Ok(mut heads) = self
+            .conn
+            .prepare("SELECT position, id, json FROM session_head WHERE workspace_key = ?1")
+        else {
+            return Ok(in_order(found));
+        };
+        let heads: Vec<(i64, String, String)> = heads
+            .query_map(params![key.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut entries = self.conn.prepare(
+            "SELECT ix, json FROM session_entry WHERE workspace_key = ?1 AND id = ?2 ORDER BY ix",
         )?;
-        Ok(())
-    }
-
-    pub fn delete_session(&self, key: &WorkspaceKey, id: &str) -> Result<(), StateError> {
-        self.conn.execute(
-            "DELETE FROM agent_session WHERE workspace_key = ?1 AND id = ?2",
-            params![key.as_str(), id],
+        let mut files = self.conn.prepare(
+            "SELECT turn, path, json FROM session_file WHERE workspace_key = ?1 AND id = ?2
+             ORDER BY turn, path",
         )?;
-        Ok(())
-    }
-
-    /// The workspace's sessions as `(id, json)`, in sidebar order.
-    pub fn load_sessions(&self, key: &WorkspaceKey) -> Result<Vec<(String, String)>, StateError> {
-        let mut statement = self.conn.prepare(
-            "SELECT id, json FROM agent_session WHERE workspace_key = ?1
-             ORDER BY position, id",
-        )?;
-        let rows = statement.query_map(params![key.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        for (position, id, head) in heads {
+            let entries: Vec<(usize, String)> = entries
+                .query_map(params![key.as_str(), id], |r| {
+                    Ok((r.get::<_, i64>(0)? as usize, r.get(1)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            let files = files
+                .query_map(params![key.as_str(), id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, Some(r.get(2)?)))
+                })?
+                .collect::<Result<_, _>>()?;
+            let rows = SessionRows {
+                whole: true,
+                head,
+                len: entries.len(),
+                entries,
+                files,
+            };
+            found.push((position, StoredSession::Parts { id, rows }));
+        }
+        Ok(in_order(found))
     }
 
     /// Puts `item` at the top of the workspace's palette recents, which keep
@@ -703,10 +832,18 @@ impl StateStore {
 }
 
 /// Deletes the rows `copy_workspace` copies.
+fn in_order(mut found: Vec<(i64, StoredSession)>) -> Vec<StoredSession> {
+    found.sort_by(|(a, x), (b, y)| (a, x.id()).cmp(&(b, y.id())));
+    found.into_iter().map(|(_, s)| s).collect()
+}
+
 fn forget_rows(conn: &Connection, key: &WorkspaceKey) -> Result<(), StateError> {
     for sql in [
         "DELETE FROM layout WHERE key = ?1",
         "DELETE FROM agent_session WHERE workspace_key = ?1",
+        "DELETE FROM session_head WHERE workspace_key = ?1",
+        "DELETE FROM session_entry WHERE workspace_key = ?1",
+        "DELETE FROM session_file WHERE workspace_key = ?1",
         "DELETE FROM palette_recent WHERE workspace_key = ?1",
     ] {
         conn.execute(sql, params![key.as_str()])?;
@@ -755,7 +892,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         for table in [
             "recent",
             "layout",
@@ -770,6 +907,9 @@ mod tests {
             "command_link_notice",
             "worktree_commands",
             "folder_dialog",
+            "session_head",
+            "session_entry",
+            "session_file",
         ] {
             store
                 .conn
@@ -798,7 +938,7 @@ mod tests {
         assert!(!store.is_read_only());
         assert_eq!(store.trusted_folders().unwrap(), [PathBuf::from("/kept")]);
         let key = WorkspaceKey::folder(Path::new("/nowhere/a"));
-        store.save_session(&key, "s-1", 0, "{}").unwrap();
+        save_parts(&store, &key, "s-1", 0, "one");
         assert_eq!(store.load_sessions(&key).unwrap().len(), 1);
     }
 
@@ -1138,25 +1278,98 @@ mod tests {
         assert_eq!(store.update_record(), UpdateRecord::default());
     }
 
+    /// Saves a session whose head and one entry are `text`.
+    fn save_parts(store: &StateStore, key: &WorkspaceKey, id: &str, position: i64, text: &str) {
+        let writer = store.session_writer();
+        let rows = SessionRows {
+            whole: true,
+            head: text.into(),
+            len: 1,
+            entries: vec![(0, text.into())],
+            files: vec![(1, "/a".into(), Some(text.into()))],
+        };
+        writer.push(crate::session_writer::Job::Save {
+            key: key.clone(),
+            id: id.into(),
+            position,
+            rows: Box::new(move || Ok(rows)),
+        });
+        writer.run();
+        writer.take_done().pop().unwrap().result.unwrap();
+    }
+
+    /// Saves a session as Coris did before `070`.
+    fn save_old(conn: &Connection, key: &WorkspaceKey, id: &str, position: i64, json: &str) {
+        conn.execute(
+            "INSERT INTO agent_session (workspace_key, id, position, json) VALUES (?1, ?2, ?3, ?4)",
+            params![key.as_str(), id, position, json],
+        )
+        .unwrap();
+    }
+
+    fn ids(store: &StateStore, key: &WorkspaceKey) -> Vec<String> {
+        let all = store.load_sessions(key).unwrap();
+        all.iter().map(|s| s.id().to_owned()).collect()
+    }
+
     #[test]
-    fn sessions_round_trip_in_order_per_workspace() {
+    fn sessions_of_both_forms_load_in_order_per_workspace() {
         let store = StateStore::in_memory();
         let a = WorkspaceKey::folder(Path::new("/nowhere/a"));
         let b = WorkspaceKey::folder(Path::new("/nowhere/b"));
-        store.save_session(&a, "s-2", 1, "two").unwrap();
-        store.save_session(&a, "s-1", 0, "one").unwrap();
-        store.save_session(&b, "s-9", 0, "other").unwrap();
-        store.save_session(&a, "s-2", 1, "two again").unwrap();
-        assert_eq!(
-            store.load_sessions(&a).unwrap(),
-            [
-                ("s-1".to_owned(), "one".to_owned()),
-                ("s-2".to_owned(), "two again".to_owned())
-            ]
-        );
-        store.delete_session(&a, "s-1").unwrap();
-        assert_eq!(store.load_sessions(&a).unwrap().len(), 1);
-        assert_eq!(store.load_sessions(&b).unwrap()[0].1, "other");
+        save_parts(&store, &a, "s-3", 2, "three");
+        save_old(&store.conn, &a, "s-2", 1, "two");
+        save_parts(&store, &a, "s-1", 0, "one");
+        save_parts(&store, &b, "s-9", 0, "other");
+        assert_eq!(ids(&store, &a), ["s-1", "s-2", "s-3"]);
+        assert_eq!(ids(&store, &b), ["s-9"]);
+        assert!(matches!(
+            &store.load_sessions(&a).unwrap()[1],
+            StoredSession::Old { json, .. } if json == "two"
+        ));
+    }
+
+    /// `070` US4: opening leaves the sessions of an earlier Coris alone.
+    #[test]
+    fn databases_of_versions_11_and_12_gain_the_parts_and_keep_their_sessions() {
+        let key = WorkspaceKey::folder(Path::new("/nowhere/a"));
+        for version in [11, 12] {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE agent_session (workspace_key TEXT NOT NULL, id TEXT NOT NULL,
+                       position INTEGER NOT NULL, json TEXT NOT NULL,
+                       PRIMARY KEY (workspace_key, id));",
+                )
+                .unwrap();
+                conn.pragma_update(None, "user_version", version).unwrap();
+                save_old(&conn, &key, "s-1", 0, "one");
+            }
+            let store = StateStore::open(dir.path()).unwrap();
+            assert!(!store.is_read_only());
+            assert_eq!(
+                store.load_sessions(&key).unwrap(),
+                [StoredSession::Old {
+                    id: "s-1".into(),
+                    json: "one".into()
+                }]
+            );
+            let mode: String = store
+                .conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+        }
+    }
+
+    #[test]
+    fn stores_in_memory_do_not_see_each_other() {
+        let (one, two) = (StateStore::in_memory(), StateStore::in_memory());
+        let key = WorkspaceKey::folder(Path::new("/nowhere/a"));
+        save_parts(&one, &key, "s", 0, "x");
+        assert_eq!(ids(&one, &key), ["s"]);
+        assert!(ids(&two, &key).is_empty());
     }
 
     #[test]
@@ -1342,11 +1555,11 @@ mod tests {
                 ..Layout::default()
             };
             state.save_layout(key, &layout).unwrap();
-            state.save_session(key, name, 0, "{}").unwrap();
+            save_parts(&state, key, name, 0, name);
             state.touch_palette_recent(key, &item(name)).unwrap();
             state.touch_recent(&recent(name, 1)).unwrap();
         }
-        state.save_session(&old, "second", 1, "{ }").unwrap();
+        save_old(&state.conn, &old, "second", 1, "{ }");
         let kept = |key: &WorkspaceKey| {
             (
                 state.load_layout(key).unwrap(),

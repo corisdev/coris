@@ -33,6 +33,8 @@ workspace = true
 [dev-dependencies]
 coris_agent = { workspace = true, features = ["test-support"] }
 coris_lsp = { workspace = true, features = ["test-support"] }
+# Tests write and read the state database as another Coris would (`070`).
+rusqlite.workspace = true
 tempfile.workspace = true
 # The same pinned crate with its headless window harness, for window tests.
 gpui-kit = { workspace = true, features = ["test-support"] }

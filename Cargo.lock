@@ -1449,6 +1449,7 @@ dependencies = [
  "lsp-types",
  "notify-rust",
  "rfd",
+ "rusqlite",
  "serde_json",
  "tempfile",
 ]

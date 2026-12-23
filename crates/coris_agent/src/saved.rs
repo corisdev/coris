@@ -1,15 +1,38 @@
 //! The copy of a session Coris keeps, so a restored chat shows at once
 //! without contacting the agent (research R7).
+//!
+//! It is stored in parts (`070`): a head, one row per entry and one per file
+//! of the review. [`SaveState`] works out which parts a save needs. Sessions
+//! saved before that are one JSON text ([`SavedSession::from_json`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::review::FileChange;
 use crate::{
-    AgentError, Comments, Conversation, Entry, ReviewStore, RunMode, SendState, SessionInfo,
-    SessionState,
+    AgentError, Comments, Conversation, Entry, ReviewStore, RunMode, SessionInfo, SessionState,
 };
 
-/// The version written by this build. Version 1 files still load.
+/// The newest version of a session in one text. Version 1 still loads.
 const VERSION: u32 = 2;
+/// The version of a head, for a session in parts.
+const HEAD_VERSION: u32 = 3;
+
+/// Parts that differ from the saved copy. They say nothing of what a store
+/// holds, so any two are equal.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Marks<K>(pub(crate) BTreeSet<K>);
+
+impl<K> PartialEq for Marks<K> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl<K> Eq for Marks<K> {}
 
 /// A saved session: no environment and no stderr, only what the user saw.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,49 +58,22 @@ impl SavedSession {
         conversation: &Conversation,
         review: &ReviewStore,
     ) -> Self {
-        let mut info = info.clone();
-        if !info.state.is_ended() {
-            info.state = match info.run_mode {
-                RunMode::Chat => SessionState::Idle,
-                RunMode::Terminal => SessionState::Done,
-            };
-        }
-        info.connected = false;
-        info.queue.restored();
-        let mut conversation = conversation.clone();
-        conversation.cancel_pending();
-        let mut entries = conversation.entries().to_vec();
-        // A message not yet taken by the agent did not go out.
-        for entry in &mut entries {
-            if let Entry::User { state, .. } = entry
-                && *state == SendState::Sending
-            {
-                *state = SendState::Failed {
-                    reason: "Coris was closed".into(),
-                };
-            }
-        }
         SavedSession {
             version: VERSION,
-            info,
-            entries,
+            info: saved_info(info),
+            entries: conversation.entries().iter().map(Entry::to_saved).collect(),
             review: review.clone(),
             comments: Comments::default(),
         }
     }
 
-    pub fn to_json(&self) -> String {
+    #[cfg(test)]
+    pub(crate) fn to_json(&self) -> String {
         serde_json::to_string(self).expect("a saved session serialises")
     }
 
     pub fn from_json(json: &str) -> Result<Self, AgentError> {
-        #[derive(Deserialize)]
-        struct Version {
-            version: u32,
-        }
-        let version = serde_json::from_str::<Version>(json)
-            .map_err(|e| AgentError::Protocol(e.to_string()))?
-            .version;
+        let version = version(json)?;
         if version == 0 || version > VERSION {
             return Err(AgentError::SavedVersion(version));
         }
@@ -92,6 +88,308 @@ impl SavedSession {
         saved.info.queue.restored();
         drop_repeated_subagents(&mut saved.entries);
         Ok(saved)
+    }
+
+    /// A session stored in parts, and what its next save starts from.
+    pub fn from_rows(rows: SavedRows) -> Result<(Self, SaveState), AgentError> {
+        let unreadable = |e: serde_json::Error| AgentError::Protocol(e.to_string());
+        let version = version(&rows.head)?;
+        if version != HEAD_VERSION {
+            return Err(AgentError::SavedVersion(version));
+        }
+        let head: Head = serde_json::from_str(&rows.head).map_err(unreadable)?;
+        let missing = || AgentError::Protocol("its saved copy is not complete".into());
+        if !rows.entries.iter().map(|(ix, _)| *ix).eq(0..head.entries) {
+            return Err(missing());
+        }
+        let entries: Vec<Entry> = rows
+            .entries
+            .iter()
+            .map(|(_, json)| serde_json::from_str(json))
+            .collect::<Result<_, _>>()
+            .map_err(unreadable)?;
+        let files = rows
+            .files
+            .into_iter()
+            .filter_map(|(turn, path, json)| Some((turn, path, json?)))
+            .map(|(turn, path, json)| Ok((turn, path.into(), serde_json::from_str(&json)?)))
+            .collect::<Result<_, _>>()
+            .map_err(unreadable)?;
+        let review = ReviewStore::from_files(head.turns, files).ok_or_else(missing)?;
+        let mut saved = SavedSession {
+            version: VERSION,
+            info: head.info,
+            entries,
+            review,
+            comments: head.comments,
+        };
+        saved.info.queue.restored();
+        if let Some(turn) = interrupted_turn(&saved.entries, &saved.review) {
+            saved.entries.push(Entry::TurnSummary { turn });
+        }
+        let state = SaveState {
+            form: Form::Parts {
+                entries: head.entries,
+            },
+            ..SaveState::default()
+        };
+        Ok((saved, state))
+    }
+}
+
+fn version(json: &str) -> Result<u32, AgentError> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    serde_json::from_str::<Version>(json)
+        .map(|v| v.version)
+        .map_err(|e| AgentError::Protocol(e.to_string()))
+}
+
+/// See [`SavedSession::from_live`].
+fn saved_info(info: &SessionInfo) -> SessionInfo {
+    let mut info = info.clone();
+    if !info.state.is_ended() {
+        info.state = match info.run_mode {
+            RunMode::Chat => SessionState::Idle,
+            RunMode::Terminal => SessionState::Done,
+        };
+    }
+    info.connected = false;
+    info.queue.restored();
+    info
+}
+
+/// The turn that was running when the session was last saved, when it left
+/// changes to decide on: it has no summary, where the chat offers Review,
+/// Keep and Reject (`070` R10).
+fn interrupted_turn(entries: &[Entry], review: &ReviewStore) -> Option<u32> {
+    let asked = entries
+        .iter()
+        .rposition(|e| matches!(e, Entry::User { steered: false, .. }))?;
+    let ended = entries[asked..]
+        .iter()
+        .any(|e| matches!(e, Entry::TurnEnd { .. }));
+    let turn = *review.turns().last()?;
+    let summarised = entries.iter().any(|e| match e {
+        Entry::TurnSummary { turn: t } => *t == turn,
+        Entry::Restore(restore) => restore.turns().contains(&turn),
+        _ => false,
+    });
+    (!ended && !summarised && review.pending(turn) > 0).then_some(turn)
+}
+
+/// What a session in parts holds beside its entries and files.
+#[derive(Serialize, Deserialize)]
+struct Head {
+    version: u32,
+    info: SessionInfo,
+    comments: Comments,
+    /// How many entries there are: rows `0..entries`.
+    entries: usize,
+    /// The review's turns, in order, also one with no file left.
+    turns: Vec<u32>,
+}
+
+/// The rows of a session, or those a save writes; JSON texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedRows {
+    /// Every part is here: nothing stored before is kept.
+    pub whole: bool,
+    pub head: String,
+    /// Entries stored at or past it are gone.
+    pub len: usize,
+    pub entries: Vec<(usize, String)>,
+    /// By turn and path; `None` is a file no longer in the review.
+    pub files: Vec<(u32, String, Option<String>)>,
+}
+
+/// The parts of one save, all as they were at one moment.
+pub struct SessionSave {
+    whole: bool,
+    info: SessionInfo,
+    comments: Comments,
+    turns: Vec<u32>,
+    len: usize,
+    parts: Parts,
+}
+
+impl SessionSave {
+    /// The rows to write. Slow for a long session: not on the interface's
+    /// thread.
+    pub fn into_rows(self) -> Result<SavedRows, AgentError> {
+        let unsavable = |e: serde_json::Error| AgentError::Protocol(e.to_string());
+        let head = Head {
+            version: HEAD_VERSION,
+            info: self.info,
+            comments: self.comments,
+            entries: self.len,
+            turns: self.turns,
+        };
+        let entries = self.parts.entries.iter();
+        let files = self.parts.files.into_iter();
+        Ok(SavedRows {
+            whole: self.whole,
+            head: serde_json::to_string(&head).map_err(unsavable)?,
+            len: self.len,
+            entries: entries
+                .map(|(ix, entry)| Ok((*ix, serde_json::to_string(entry)?)))
+                .collect::<Result<_, _>>()
+                .map_err(unsavable)?,
+            files: files
+                .map(|((turn, path), change)| {
+                    let path = path.into_os_string().into_string().map_err(|path| {
+                        let path = PathBuf::from(path);
+                        AgentError::Protocol(format!("{} is not UTF-8", path.display()))
+                    })?;
+                    let change = change.map(|c| serde_json::to_string(&c));
+                    Ok((turn, path, change.transpose().map_err(unsavable)?))
+                })
+                .collect::<Result<_, AgentError>>()?,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Parts {
+    entries: BTreeMap<usize, Entry>,
+    files: BTreeMap<(u32, PathBuf), Option<FileChange>>,
+}
+
+/// How a session is stored now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Form {
+    #[default]
+    New,
+    /// One JSON text, from before `070`.
+    Old,
+    /// In parts, with rows for this many entries.
+    Parts { entries: usize },
+}
+
+/// The parts of the save under way.
+struct Writing {
+    len: usize,
+    entries: Vec<usize>,
+    files: Vec<(u32, PathBuf)>,
+}
+
+/// What a step of [`SaveState::collect`] came to.
+pub enum Collected {
+    /// A save of this session is still under way.
+    Busy,
+    /// Call again, after giving the thread back.
+    More,
+    Ready(Box<SessionSave>),
+}
+
+/// Works out a session's saves; one for each live session. The default is
+/// a session never saved.
+#[derive(Default)]
+pub struct SaveState {
+    form: Form,
+    /// The parts copied so far for the next save.
+    taking: Option<Parts>,
+    writing: Option<Writing>,
+}
+
+impl SaveState {
+    /// A session loaded with [`SavedSession::from_json`].
+    pub fn old() -> Self {
+        SaveState {
+            form: Form::Old,
+            ..Self::default()
+        }
+    }
+
+    /// Stored as an earlier Coris left it.
+    pub fn is_old(&self) -> bool {
+        self.form == Form::Old
+    }
+
+    /// Copies the parts that changed since the last save, for about
+    /// `budget`, at least one part a call. Parts that change between two
+    /// calls are copied again, so a save holds them all as they are when
+    /// it is [`Collected::Ready`].
+    pub fn collect(
+        &mut self,
+        info: &SessionInfo,
+        conversation: &mut Conversation,
+        review: &mut ReviewStore,
+        comments: &Comments,
+        budget: Duration,
+    ) -> Collected {
+        if self.writing.is_some() {
+            return Collected::Busy;
+        }
+        let begun = Instant::now();
+        if self.taking.is_none() {
+            let stored = match self.form {
+                Form::Parts { entries } => entries,
+                Form::New | Form::Old => {
+                    review.mark_all_unsaved();
+                    0
+                }
+            };
+            conversation.mark_unsaved(stored..conversation.entries().len());
+        }
+        let parts = self.taking.get_or_insert_default();
+        loop {
+            if let Some((ix, entry)) = conversation.take_unsaved() {
+                parts.entries.insert(ix, entry);
+            } else if let Some((file, change)) = review.take_unsaved() {
+                parts.files.insert(file, change);
+            } else {
+                break;
+            }
+            if begun.elapsed() >= budget {
+                return Collected::More;
+            }
+        }
+        let mut parts = self.taking.take().unwrap_or_default();
+        let len = conversation.entries().len();
+        // Copied before a cut.
+        parts.entries.split_off(&len);
+        self.writing = Some(Writing {
+            len,
+            entries: parts.entries.keys().copied().collect(),
+            files: parts.files.keys().cloned().collect(),
+        });
+        Collected::Ready(Box::new(SessionSave {
+            whole: !matches!(self.form, Form::Parts { .. }),
+            info: saved_info(info),
+            comments: comments.clone(),
+            turns: review.turns(),
+            len,
+            parts,
+        }))
+    }
+
+    /// The save under way was written.
+    pub fn saved(&mut self) {
+        if let Some(writing) = self.writing.take() {
+            self.form = Form::Parts {
+                entries: writing.len,
+            };
+        }
+    }
+
+    /// The save under way failed: its parts are for the next one. `missing`:
+    /// nothing is stored of the session, so the next save is whole.
+    pub fn failed(
+        &mut self,
+        missing: bool,
+        conversation: &mut Conversation,
+        review: &mut ReviewStore,
+    ) {
+        if let Some(writing) = self.writing.take() {
+            conversation.mark_unsaved(writing.entries);
+            review.mark_unsaved(writing.files);
+            if missing {
+                self.form = Form::New;
+            }
+        }
     }
 }
 
@@ -128,8 +426,8 @@ fn upgrade_v1(saved: &mut serde_json::Value) {
 pub(crate) mod tests {
     use super::*;
     use crate::{
-        ChangeTally, PermissionKind, PermissionRequest, PermissionState, RequestId, SessionId,
-        SessionWorkdir, Update,
+        ChangeTally, PermissionKind, PermissionRequest, PermissionState, RequestId, SendState,
+        SessionId, SessionWorkdir, Update,
     };
 
     pub(crate) fn info() -> SessionInfo {
@@ -451,5 +749,481 @@ pub(crate) mod tests {
                 .to_json();
         assert!(!json.contains("env"));
         assert!(!json.contains("stderr"));
+    }
+
+    // Sessions in parts (`070`).
+
+    /// A live session and what is stored of it.
+    #[derive(Default)]
+    struct Live {
+        info: Option<SessionInfo>,
+        conversation: Conversation,
+        review: ReviewStore,
+        comments: Comments,
+        state: SaveState,
+        stored: Option<SavedRows>,
+    }
+
+    impl Live {
+        fn new() -> Self {
+            Live {
+                info: Some(info()),
+                ..Live::default()
+            }
+        }
+
+        fn step(&mut self, budget: Duration) -> Collected {
+            self.state.collect(
+                self.info.as_ref().unwrap(),
+                &mut self.conversation,
+                &mut self.review,
+                &self.comments,
+                budget,
+            )
+        }
+
+        fn rows(&mut self) -> SavedRows {
+            loop {
+                match self.step(Duration::MAX) {
+                    Collected::Ready(save) => return save.into_rows().unwrap(),
+                    Collected::More => {}
+                    Collected::Busy => panic!("a save is under way"),
+                }
+            }
+        }
+
+        /// Stores `rows` as the database does.
+        fn store(&mut self, rows: SavedRows) {
+            let mut entries = BTreeMap::new();
+            let mut files = BTreeMap::new();
+            if !rows.whole {
+                let stored = self.stored.take().expect("a session to add to");
+                entries.extend(stored.entries);
+                files.extend(stored.files.into_iter().map(|(t, p, j)| ((t, p), j)));
+            }
+            entries.extend(rows.entries);
+            entries.split_off(&rows.len);
+            files.extend(rows.files.into_iter().map(|(t, p, j)| ((t, p), j)));
+            files.retain(|_, json| json.is_some());
+            self.stored = Some(SavedRows {
+                whole: true,
+                entries: entries.into_iter().collect(),
+                files: files.into_iter().map(|((t, p), j)| (t, p, j)).collect(),
+                ..rows
+            });
+        }
+
+        fn save(&mut self) -> SavedRows {
+            let rows = self.rows();
+            self.store(rows.clone());
+            self.state.saved();
+            rows
+        }
+
+        fn load(&self) -> SavedSession {
+            SavedSession::from_rows(self.stored.clone().unwrap())
+                .unwrap()
+                .0
+        }
+
+        /// The same session saved whole.
+        fn whole(&self) -> SavedSession {
+            let mut other = Live {
+                info: self.info.clone(),
+                conversation: self.conversation.clone(),
+                review: self.review.clone(),
+                comments: self.comments.clone(),
+                ..Live::default()
+            };
+            other.save();
+            other.load()
+        }
+
+        fn push(&mut self, entry: Entry) {
+            let at = self.conversation.entries().len();
+            self.conversation.mirror(Change::Appended(at), entry);
+        }
+    }
+
+    use crate::{Change, ChangeSource, ToolCall, ToolKind, ToolStatus};
+    use std::path::Path;
+
+    fn said(text: &str) -> Entry {
+        Entry::Agent {
+            text: text.into(),
+            message_id: None,
+            at: 1,
+        }
+    }
+
+    fn asked(text: &str) -> Entry {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt(crate::OutgoingMessage::text(text)));
+        c.apply(Update::Accepted);
+        c.entries()[0].clone()
+    }
+
+    fn tool(id: &str, status: ToolStatus) -> Entry {
+        Entry::Tool(ToolCall {
+            id: id.into(),
+            kind: ToolKind::Run,
+            title: "Run".into(),
+            status,
+            locations: vec![],
+            line: None,
+            command: None,
+            output: vec![],
+            diffs: vec![],
+            added: 0,
+            removed: 0,
+            started_at: 0,
+            ended_at: None,
+            subagent: None,
+            parent: None,
+        })
+    }
+
+    fn indexes(rows: &SavedRows) -> Vec<usize> {
+        rows.entries.iter().map(|(ix, _)| *ix).collect()
+    }
+
+    const TEXT: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
+
+    fn write(review: &mut ReviewStore, turn: u32, path: &str, after: &str) {
+        let source = ChangeSource::FsWrite;
+        review.record(turn, Path::new(path), Some(TEXT), Some(after), source);
+    }
+
+    #[test]
+    fn a_save_holds_only_the_parts_that_changed() {
+        let mut live = Live::new();
+        for i in 0..5 {
+            live.push(said(&format!("{i}")));
+        }
+        write(&mut live.review, 1, "/w/a.rs", "ONE\n");
+        write(&mut live.review, 1, "/w/b.rs", "ONE\n");
+        let first = live.save();
+        assert!(first.whole);
+        assert_eq!(indexes(&first), [0, 1, 2, 3, 4]);
+        // US1.2: a new name writes no entry and no file.
+        live.info.as_mut().unwrap().title = "Another".into();
+        let renamed = live.save();
+        assert!(!renamed.whole && renamed.entries.is_empty() && renamed.files.is_empty());
+        // US1.3: a new entry; then an early one that changes late.
+        live.push(said("5"));
+        assert_eq!(indexes(&live.save()), [5]);
+        live.conversation.mirror(Change::Changed(1), said("late"));
+        assert_eq!(indexes(&live.save()), [1]);
+        // A decision writes its file only; a file whose changes are gone is
+        // deleted.
+        live.review.keep(1, Path::new("/w/b.rs"), None);
+        let kept = live.save();
+        assert_eq!(kept.files.len(), 1);
+        assert_eq!(kept.files[0].1, "/w/b.rs");
+        write(&mut live.review, 1, "/w/a.rs", TEXT);
+        assert_eq!(live.save().files, [(1, "/w/a.rs".to_owned(), None)]);
+        let last = live.save();
+        assert!(last.entries.is_empty() && last.files.is_empty());
+        assert_eq!(live.load(), live.whole());
+        assert_eq!(live.load().info.title, "Another");
+    }
+
+    #[test]
+    fn a_cut_or_cleared_conversation_brings_nothing_back() {
+        let mut live = Live::new();
+        for i in 0..6 {
+            live.push(said(&format!("{i}")));
+        }
+        live.save();
+        live.conversation.mirror(Change::Changed(5), said("x"));
+        live.conversation.mirror(Change::Truncated(3), said(""));
+        assert!(live.save().entries.is_empty());
+        assert_eq!(live.load().entries.len(), 3);
+        live.push(said("new"));
+        live.save();
+        assert_eq!(live.load().entries[3], said("new"));
+        // Cut below what is stored and grown again before the save.
+        live.conversation.mirror(Change::Truncated(1), said(""));
+        live.push(said("again"));
+        assert_eq!(indexes(&live.save()), [1]);
+        assert_eq!(live.load().entries, [said("0"), said("again")]);
+        live.conversation.clear();
+        live.save();
+        assert!(live.load().entries.is_empty());
+        live.push(said("after"));
+        live.save();
+        assert_eq!(live.load(), live.whole());
+    }
+
+    #[test]
+    fn a_save_taken_in_steps_is_of_its_last_moment() {
+        let mut live = Live::new();
+        for i in 0..6 {
+            live.push(said(&format!("{i}")));
+        }
+        assert!(matches!(live.step(Duration::ZERO), Collected::More));
+        assert!(matches!(live.step(Duration::ZERO), Collected::More));
+        // An entry already copied changes, and the last two go.
+        live.conversation.mirror(Change::Changed(0), said("zero"));
+        live.conversation.mirror(Change::Truncated(4), said(""));
+        live.info.as_mut().unwrap().title = "Late".into();
+        let mut steps = 0;
+        let rows = loop {
+            match live.step(Duration::ZERO) {
+                Collected::Ready(save) => break save.into_rows().unwrap(),
+                _ => steps += 1,
+            }
+        };
+        assert!(steps <= 4, "{steps}");
+        live.store(rows);
+        assert_eq!(live.load(), live.whole());
+        // One save at a time.
+        live.push(said("next"));
+        assert!(matches!(live.step(Duration::MAX), Collected::Busy));
+        live.state.saved();
+        assert_eq!(indexes(&live.save()), [4]);
+    }
+
+    #[test]
+    fn a_failed_save_leaves_its_parts_to_the_next() {
+        let mut live = Live::new();
+        live.push(said("0"));
+        live.save();
+        live.push(said("1"));
+        write(&mut live.review, 1, "/w/a.rs", "ONE\n");
+        live.rows();
+        live.push(said("2"));
+        live.state
+            .failed(false, &mut live.conversation, &mut live.review);
+        let next = live.save();
+        assert_eq!((indexes(&next), next.files.len()), (vec![1, 2], 1));
+        assert_eq!(live.load(), live.whole());
+        // Nothing stored any more: the next save is whole.
+        live.rows();
+        live.state
+            .failed(true, &mut live.conversation, &mut live.review);
+        let whole = live.save();
+        assert!(whole.whole && whole.entries.len() == 3 && whole.files.len() == 1);
+    }
+
+    /// FR-011: after any series of changes, what is stored reads as the
+    /// session saved whole.
+    #[test]
+    fn any_series_of_changes_and_saves_reads_as_a_whole_save() {
+        for seed in 1..=60u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut random = |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % n as u64) as usize
+            };
+            let mut live = Live::new();
+            for step in 0..150 {
+                let len = live.conversation.entries().len();
+                let path = PathBuf::from(format!("/w/{}.rs", random(3)));
+                let turn = random(4) as u32 + 1;
+                match random(16) {
+                    0..=3 => live.push(said(&format!("{step}"))),
+                    4 => live.push(asked(&format!("{step}"))),
+                    5 => live.push(tool(&format!("{step}"), ToolStatus::Running)),
+                    6 if len > 0 => {
+                        let entry = tool(&format!("{step}"), ToolStatus::Completed);
+                        live.conversation
+                            .mirror(Change::Changed(random(len)), entry);
+                    }
+                    7 if len > 0 && random(3) == 0 => {
+                        let cut = Change::Truncated(random(len));
+                        live.conversation.mirror(cut, said(""));
+                    }
+                    8 if random(6) == 0 => live.conversation.clear(),
+                    9 | 10 => {
+                        let mut lines: Vec<String> = TEXT.lines().map(str::to_owned).collect();
+                        for _ in 0..random(3) {
+                            let at = random(lines.len());
+                            lines[at] = format!("{step}");
+                        }
+                        let after = lines.join("\n") + "\n";
+                        write(&mut live.review, turn, path.to_str().unwrap(), &after);
+                    }
+                    11 => live.review.keep(turn, &path, Some(random(2))),
+                    12 => {
+                        let text = live.review.file_edits(&path).last().cloned();
+                        let after = text.and_then(|e| e.after);
+                        let _ = live
+                            .review
+                            .reject(turn, &path, Some(random(2)), after.as_deref());
+                    }
+                    13 => {
+                        let _ = live.review.undo(turn, &path, random(2), Some(TEXT));
+                    }
+                    14 => {
+                        live.comments.add(
+                            path,
+                            crate::CommentSide::New,
+                            1..=1,
+                            "x".into(),
+                            &format!("{step}"),
+                        );
+                    }
+                    _ => live.info.as_mut().unwrap().title = format!("{step}"),
+                }
+                match random(8) {
+                    0 => {
+                        live.save();
+                        assert_eq!(live.load(), live.whole(), "seed {seed}, step {step}");
+                    }
+                    // A few parts are copied and the changes go on.
+                    1 => {
+                        if let Collected::Ready(save) = live.step(Duration::ZERO) {
+                            live.store(save.into_rows().unwrap());
+                            live.state.saved();
+                        }
+                    }
+                    2 => {
+                        live.rows();
+                        live.state
+                            .failed(false, &mut live.conversation, &mut live.review);
+                    }
+                    _ => {}
+                }
+            }
+            live.save();
+            assert_eq!(live.load(), live.whole(), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn a_session_loaded_from_parts_goes_on_in_parts() {
+        let mut live = Live::new();
+        live.push(said("0"));
+        write(&mut live.review, 1, "/w/a.rs", "ONE\n");
+        live.save();
+        let (saved, state) = SavedSession::from_rows(live.stored.clone().unwrap()).unwrap();
+        assert!(!state.is_old());
+        live.conversation = Conversation::from_entries(saved.entries);
+        live.review = saved.review;
+        live.state = state;
+        live.push(said("1"));
+        let rows = live.save();
+        assert!(!rows.whole && rows.files.is_empty());
+        assert_eq!(indexes(&rows), [1]);
+        assert_eq!(live.load(), live.whole());
+    }
+
+    #[test]
+    fn incomplete_or_newer_parts_are_refused() {
+        let mut live = Live::new();
+        live.push(said("0"));
+        live.push(said("1"));
+        write(&mut live.review, 1, "/w/a.rs", "ONE\n");
+        live.save();
+        let good = live.stored.unwrap();
+        let mut gap = good.clone();
+        gap.entries.remove(0);
+        assert!(SavedSession::from_rows(gap).is_err());
+        let mut stray = good.clone();
+        stray.files[0].0 = 7;
+        assert!(SavedSession::from_rows(stray).is_err());
+        let mut newer = good.clone();
+        newer.head = newer.head.replace("\"version\":3", "\"version\":4");
+        assert!(matches!(
+            SavedSession::from_rows(newer),
+            Err(AgentError::SavedVersion(4))
+        ));
+        assert!(SavedSession::from_rows(good).is_ok());
+    }
+
+    /// `070` US2.2, US2.3: a turn cut by a crash reads as cancelled and its
+    /// changes can be decided on.
+    #[test]
+    fn an_interrupted_turn_with_changes_gets_its_summary() {
+        let summary = |s: &SavedSession| {
+            s.entries
+                .iter()
+                .filter(|e| matches!(e, Entry::TurnSummary { .. }))
+                .count()
+        };
+        let mut live = Live::new();
+        live.push(asked("go"));
+        live.push(tool("t", ToolStatus::Running));
+        live.save();
+        assert_eq!(summary(&live.load()), 0, "nothing changed");
+        write(&mut live.review, 1, "/w/a.rs", "ONE\n");
+        live.save();
+        let back = live.load();
+        assert!(matches!(&back.entries[1], Entry::Tool(t) if t.status == ToolStatus::Cancelled));
+        assert_eq!(back.entries[2], Entry::TurnSummary { turn: 1 });
+        // The added entry is stored with the next save.
+        let (saved, state) = SavedSession::from_rows(live.stored.clone().unwrap()).unwrap();
+        let mut next = Live {
+            info: Some(saved.info),
+            conversation: Conversation::from_entries(saved.entries),
+            review: saved.review,
+            state,
+            stored: live.stored.clone(),
+            ..Live::default()
+        };
+        assert_eq!(indexes(&next.save()), [2]);
+        assert_eq!(summary(&next.load()), 1);
+        // A turn that ended has its own, also one a restore dropped.
+        live.push(Entry::TurnSummary { turn: 1 });
+        live.push(Entry::TurnEnd {
+            at: 1,
+            record: Default::default(),
+        });
+        live.push(asked("more"));
+        live.save();
+        assert_eq!(summary(&live.load()), 1);
+        live.conversation.mirror(Change::Truncated(0), said(""));
+        live.push(Entry::Restore(Box::new(crate::Restore {
+            dropped: vec![Entry::TurnSummary { turn: 1 }],
+            ..Default::default()
+        })));
+        live.push(asked("again"));
+        live.save();
+        assert_eq!(summary(&live.load()), 0);
+    }
+
+    /// FR-010 for the parts: what `no_environment_is_saved` and
+    /// `image_bytes_and_cursors_are_not_saved` hold for one text.
+    #[test]
+    fn parts_hold_no_environment_image_bytes_or_cursors() {
+        use crate::{Attachment, AttachmentSource, AttachmentState};
+        let mut message = crate::OutgoingMessage::text("look");
+        message.attachments.push(Attachment {
+            id: 1,
+            name: "a.png".into(),
+            size: 3,
+            source: AttachmentSource::Image {
+                mime: "image/png".into(),
+                bytes: Some(std::sync::Arc::from(&[1u8, 2, 3][..])),
+            },
+            state: AttachmentState::Ok,
+        });
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt(message));
+        let mut live = Live::new();
+        live.push(c.entries()[0].clone());
+        let rows = live.save();
+        assert!(!rows.head.contains("env") && !rows.head.contains("stderr"));
+        for word in ["bytes", "fork_cursor", "rewind_cursor"] {
+            assert!(!rows.entries[0].1.contains(word), "{word}");
+        }
+        assert!(rows.entries[0].1.contains("Coris was closed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_that_is_not_utf_8_is_an_error() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let mut live = Live::new();
+        let path = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]));
+        live.review
+            .record(1, &path, Some("a\n"), Some("b\n"), ChangeSource::FsWrite);
+        let Collected::Ready(save) = live.step(Duration::MAX) else {
+            panic!("a save");
+        };
+        assert!(save.into_rows().is_err());
     }
 }

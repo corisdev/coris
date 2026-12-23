@@ -1032,6 +1032,9 @@ impl AgentSessions {
             .rposition(|s| s.info.id == source || s.info.parent.as_ref() == Some(&source))
             .map_or(self.sessions.len(), |i| i + 1);
         self.sessions.insert(at, view);
+        // Those after it moved down: their place is saved too (`070`).
+        let moved = self.sessions[at + 1..].iter().map(|s| s.info.id.clone());
+        self.dirty.extend(moved);
         self.selected = Some(id.clone());
         self.send_mcp(&id);
         let dir = workdir.dir().to_path_buf();
@@ -1361,6 +1364,14 @@ mod tests {
             serde_json::Value::from(trees_path.display().to_string())
         );
         let (o, log, id) = edited(cx, &settings, true);
+        // Another session, saved in the place the fork takes (`070`).
+        let agents = agents(cx, &o);
+        let later = start(cx, &o, "");
+        wait_idle(cx, &o, &later);
+        cx.executor().advance_clock(super::super::SAVE_DELAY);
+        cx.run_until_parked();
+        cx.update(|cx| agents.update(cx, |a, cx| a.select(&id, cx)));
+        cx.run_until_parked();
         let ix = user(cx, &o, &id);
         click(cx, o.window, &format!("fork-message-{ix}"));
         wait_until(cx, "the dialog", |cx| {
@@ -1370,7 +1381,6 @@ mod tests {
         wait_until(cx, "the fork", |cx| selected(cx, &o) != id);
         let fork = selected(cx, &o);
         wait_idle(cx, &o, &fork);
-        let agents = agents(cx, &o);
         let info = cx.update(|cx| agents.read(cx).session(&fork).unwrap().info.clone());
         assert_eq!(info.parent.as_ref(), Some(&id));
         let SessionWorkdir::Worktree { worktree, .. } = &info.workdir else {
@@ -1403,6 +1413,15 @@ mod tests {
             .flat_map(|(_, rows)| rows.into_iter().map(|s| s.info.id.clone()))
             .collect()
         });
-        assert_eq!(order, [id.clone(), fork.clone()]);
+        assert_eq!(order, [later.clone(), id.clone(), fork.clone()]);
+        // Saved in the place it was inserted, those after it moved down.
+        cx.update(|cx| o.shell.update(cx, |s, cx| s.flush_sessions(cx)));
+        let saved: Vec<String> = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let key = shell.workspace.key().unwrap();
+            let all = shell.state.load_sessions(&key).unwrap();
+            all.iter().map(|s| s.id().to_owned()).collect()
+        });
+        assert_eq!(saved, [id.0, fork.0, later.0]);
     }
 }

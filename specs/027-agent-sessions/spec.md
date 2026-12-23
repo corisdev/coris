@@ -466,7 +466,7 @@ The developer sees, before typing, whether the next message will still use the a
 | Review | Review in a diff tab | Kept or rejected inline in the chat's turn summary, per hunk, file or turn | The diff tab for `Proposed` changes was not wired; inline covers the same choices. `030-agent-review` builds the tab (the Review diff) |
 | Show full diff | Opens a diff tab | The diff opens under the tool call's row (`33b7fe5`) | Same reason |
 | ACP log | A tab | A dialog with the redacted log | Smaller change; the log is read rarely |
-| Saving | Written in the background | Written on the main thread after an 800 ms debounce | Saves are small; SQLite access stays on one thread |
+| Saving | Written in the background | Written on the main thread after an 800 ms debounce | Saves are small; SQLite access stays on one thread. Replaced by `070-session-saving`: only what changed, written in the background |
 | Row menu | Rename | No Rename | Not needed for the done-when; left for later |
 | Row (`4ec2942`) | No close button | A × over the row's top right on hover, and "Close session" in the menu | Asked for by the user; the design has no way to take a session out of the sidebar without deleting it |
 | Editor | Keep / Reject next to each agent hunk, ⌘Y / ⌘N | Agent hunks are marked in the gutter and tinted; one bar above the text, "Agent change K of N" with Keep ⌘Y and Reject ⌥⌘N, acts on the hunk at or after the cursor. On Linux the keys are Ctrl+Shift+Y / Ctrl+Alt+N | One bar instead of buttons on each hunk; Ctrl+Y is Redo outside macOS; ⌘N / Ctrl N belong to New Session (`035` R4) |

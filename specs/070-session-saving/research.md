@@ -78,7 +78,7 @@ nothing to repair at start.
 ## R4. The interface's thread only copies, for at most 1 ms at a time
 
 **Decision.** `SaveState::collect(…, budget)` copies marked parts until 1 ms has passed and
-returns `More`, `Ready` or `Nothing`. After `More` the window gives the thread back and calls
+returns `More`, `Ready` or `Busy`. After `More` the window gives the thread back and calls
 again. Parts changed in between are marked again and taken again, so the last step holds every
 part as it is at that moment. Turning the copy into JSON and writing it happen on the background
 executor. One session is collected per step.

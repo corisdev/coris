@@ -6,14 +6,17 @@ to the other and decides nothing. Names may change while implementing; the guara
 ## `coris_agent::saved`
 
 ```rust
-pub enum Collected { Nothing, More, Ready(SessionSave) }
+pub enum Collected { Busy, More, Ready(Box<SessionSave>) }
 
-impl SaveState {
+impl SaveState {                  // the default: a session never saved
+    pub fn old() -> Self;         // loaded with `from_json`
     pub fn collect(&mut self, info: &SessionInfo, conversation: &mut Conversation,
                    review: &mut ReviewStore, comments: &Comments, budget: Duration) -> Collected;
     pub fn saved(&mut self);
     /// `missing`: the store has no such session, so the next save is whole.
-    pub fn failed(&mut self, missing: bool);
+    /// The marks go back to where they came from.
+    pub fn failed(&mut self, missing: bool, conversation: &mut Conversation,
+                  review: &mut ReviewStore);
 }
 
 impl SessionSave {
@@ -22,12 +25,13 @@ impl SessionSave {
 }
 
 impl SavedSession {
-    pub fn from_rows(rows: SavedRows) -> Result<Self, AgentError>;   // new form
-    pub fn from_json(json: &str) -> Result<Self, AgentError>;        // old form, unchanged
+    pub fn from_rows(rows: SavedRows) -> Result<(Self, SaveState), AgentError>; // new form
+    pub fn from_json(json: &str) -> Result<Self, AgentError>; // old form, unchanged
 }
 ```
 
-- `collect` takes at least one part per call, whatever the budget.
+- `collect` takes at least one part per call, whatever the budget. It is `Busy` while a save of the
+  session is under way.
 - A `Ready` save holds every part as it is at that call.
 - For any series of changes and saves, `from_rows` of what is stored equals `from_rows` of the
   same session saved whole.

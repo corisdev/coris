@@ -15,6 +15,7 @@ use coris_git::{FileDiff, Hunk, LineKind, diff_texts};
 use serde::{Deserialize, Serialize};
 
 use crate::ChangeTally;
+use crate::saved::Marks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HunkState {
@@ -33,7 +34,7 @@ pub enum ChangeSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct FileChange {
+pub(crate) struct FileChange {
     /// `None`: the turn created the file.
     before: Option<String>,
     /// `None`: the turn deleted the file.
@@ -110,6 +111,10 @@ pub struct ReviewStore {
     turns: Vec<TurnChanges>,
     #[serde(skip)]
     revision: Revision,
+    /// The files changed or decided on since they were last taken for
+    /// saving, by turn (`070`).
+    #[serde(skip)]
+    unsaved: Marks<(u32, PathBuf)>,
 }
 
 /// Counts the store's changes, so a view can tell when to look again; not
@@ -126,6 +131,46 @@ impl PartialEq for Revision {
 impl Eq for Revision {}
 
 impl ReviewStore {
+    /// The store with these files, its turns in the order of `turns`;
+    /// `None` when a file is of another turn.
+    pub(crate) fn from_files(
+        turns: Vec<u32>,
+        files: Vec<(u32, PathBuf, FileChange)>,
+    ) -> Option<Self> {
+        let mut store = ReviewStore::default();
+        store
+            .turns
+            .extend(turns.into_iter().map(|turn| TurnChanges {
+                turn,
+                files: BTreeMap::new(),
+            }));
+        for (turn, path, change) in files {
+            let turn = store.turns.iter_mut().find(|t| t.turn == turn)?;
+            turn.files.insert(path, change);
+        }
+        Some(store)
+    }
+
+    pub(crate) fn mark_unsaved(&mut self, files: impl IntoIterator<Item = (u32, PathBuf)>) {
+        self.unsaved.0.extend(files);
+    }
+
+    pub(crate) fn mark_all_unsaved(&mut self) {
+        let files = self.turns.iter().flat_map(|t| {
+            let turn = t.turn;
+            t.files.keys().map(move |path| (turn, path.clone()))
+        });
+        self.unsaved.0.extend(files);
+    }
+
+    /// The next file to save, `None` when it is no longer in the review; its
+    /// mark goes.
+    pub(crate) fn take_unsaved(&mut self) -> Option<((u32, PathBuf), Option<FileChange>)> {
+        let (turn, path) = self.unsaved.0.pop_first()?;
+        let change = self.turn(turn).and_then(|t| t.files.get(&path)).cloned();
+        Some(((turn, path), change))
+    }
+
     /// Records a change of `path` in `turn`. A later change of the same file
     /// in the same turn keeps the first `before`.
     pub fn record(
@@ -137,6 +182,7 @@ impl ReviewStore {
         source: ChangeSource,
     ) {
         self.revision.0 += 1;
+        self.unsaved.0.insert((turn, path.to_path_buf()));
         let index = match self.turns.iter().position(|t| t.turn == turn) {
             Some(i) => i,
             None => {
@@ -579,12 +625,16 @@ impl ReviewStore {
         self.turns.iter().find(|t| t.turn == turn)
     }
 
+    /// A file of a turn, to decide on its hunks: marked for the next save.
     fn change_mut(&mut self, turn: u32, path: &Path) -> Option<&mut FileChange> {
-        self.turns
+        let change = self
+            .turns
             .iter_mut()
             .find(|t| t.turn == turn)?
             .files
-            .get_mut(path)
+            .get_mut(path)?;
+        self.unsaved.0.insert((turn, path.to_path_buf()));
+        Some(change)
     }
 }
 

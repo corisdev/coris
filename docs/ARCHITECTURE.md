@@ -30,12 +30,12 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app; answers `--version` and runs the update helper (`--update-helper`, `045`) before any UI code. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the line and selection edits the editor component lacks (`edit`, `018`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions, worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`). | no |
 
 ## Dependencies
 
@@ -51,7 +51,7 @@ added by the milestone that first uses it.
 | UI tests | `gpui-kit` feature `test-support`, development only: headless windows for layout and interaction tests in `coris_ui` | in use |
 | File tree | `notify` 9 (non-recursive watches on the directories shown), `ignore` 0.4 (gitignore matching) | in use |
 | Explorer Delete | `trash` 5.4 with its default features, only inside `coris_project`: the context menu's Delete moves an entry to the system Trash (NSFileManager on macOS, so no AppleScript prompt; the freedesktop Trash on Linux), so it can be restored. Reveal in Finder / Open Containing Folder runs the system opener (`open -R`, `xdg-open`) with arguments, never through a shell | in use |
-| Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout and trusted folders | in use |
+| Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout, trusted folders and agent sessions, in WAL mode | in use |
 | UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
 | Text buffer | the `gpui-component` editor's own rope | M2 |
 | LSP | `lsp-types` 0.97 (the version `gpui-component` uses), only inside `coris_lsp` and the editor hooks of `coris_ui` (the component's own types); own stdio client on threads, no async runtime. `flate2` 1, only inside `coris_lsp::install`: the `.gz` release assets of rust-analyzer and taplo, downloaded with the `curl` CLI and checked against their SHA-256 before they are unpacked (`019`). `tar` 0.4, only inside `coris_lsp::install::node`: the pinned Node.js `.tar.gz` that npm servers run on when the machine has none, unpacked after its SHA-256 check, refusing entries outside the staging folder (`053`). Both also in `coris_workspace::updates::apply`, for the Linux update tarball, after its signature and SHA-256 checks (`056`) | in use |
@@ -75,7 +75,8 @@ added by the milestone that first uses it.
 Several windows can be open (`036-multi-window`); each shows one workspace
 (or the welcome screen) with its own `Shell`, sessions, terminals, editors and
 layout. They share one `StateStore` (one SQLite connection, opened once in
-`windows::AppState`), the `Windows` registry (`coris_ui::windows`, which finds
+`windows::AppState`; each window's `SessionWriter` has a second one to the same
+database, only for agent sessions, see "Saved sessions"), the `Windows` registry (`coris_ui::windows`, which finds
 the window already showing a workspace, so a workspace is never open twice) and
 the agents' quota. The `open_window` table keeps the windows to reopen at start-up
 (workspace key, path, which one was focused); it is written when the last window
@@ -508,7 +509,18 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   and the directory.
 - **Saved sessions.** Transcripts and review stores are saved as JSON in the
   state database and listed at once on the next start, without contacting
-  an agent.
+  an agent. A session is stored in parts (`070`, schema 13): `session_head`,
+  a row per entry in `session_entry` and a row per changed file and turn in
+  `session_file`. `Conversation` and `ReviewStore` mark what changed;
+  `coris_agent::SaveState` copies the marked parts in steps of about 1 ms,
+  and the window's `SessionWriter` makes the JSON and writes it on the
+  background executor, about a second after a change, also while a turn runs.
+  Quitting, closing the window, opening another workspace and a workspace
+  under a new name wait for the writer. A session of an earlier Coris stays
+  one row in `agent_session` until it changes; the transaction that writes
+  its head deletes that row. The database is in WAL mode: a killed Coris
+  loses nothing committed. Only the main connection, at start, moves the log
+  into the file.
 - **Terminal.** Any agent's CLI can also run in an embedded terminal, for
   features only its own interface has. This also works when an adapter breaks.
   For a chat session, `coris_agent::cli_launch` decides what the Terminal tab

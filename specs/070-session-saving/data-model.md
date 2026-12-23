@@ -58,7 +58,7 @@ If not, the session is reported as unreadable, as today, and its rows are left a
 
 | Field | Meaning |
 |---|---|
-| `form` | `New` (never saved), `Old` (loaded from `agent_session`), `Parts`. The next save is whole unless `Parts`. |
+| `form` | `New` (never saved), `Old` (loaded from `agent_session`), `Parts { entries }` (with rows for this many entries). The next save is whole unless `Parts`. |
 | `taking` | Parts copied so far for the save being built. |
 | `writing` | Marks of the save under way, put back when it fails. |
 
@@ -70,7 +70,7 @@ If not, the session is reported as unreadable, as today, and its rows are left a
                 SessionMissing: marks back, form = New
 ```
 
-While `writing` is set, `collect` returns `Nothing`: one save per session at a time. Otherwise a
+While `writing` is set, `collect` returns `Busy`: one save per session at a time. Otherwise a
 later save could succeed after an earlier one failed, and its head would count rows that are not
 there.
 
