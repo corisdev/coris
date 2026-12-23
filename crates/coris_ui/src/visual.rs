@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -21,6 +21,12 @@
 //! ```sh
 //! cargo build -p coris_agent --features test-support --bin coris-fake-agent
 //! ```
+//!
+//! `plan` shows a plan waiting in the chat, as `PlanReview.dc.html` draws it
+//! (`069`); `plan=menu` its ways to approve, `plan=tab` its tab with two
+//! comments, `plan=changes` the second plan with what changed,
+//! `plan=answered` plans after their answers, and `plan=shown` one the agent
+//! did not ask about.
 //!
 //! `lsp=<file>` turns the folder's language servers on with
 //! `coris-fake-lsp` serving `.rs` and `.toml` files, opens `<file>` with
@@ -162,7 +168,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     // The fake agent, for the agent views only.
     std::fs::create_dir_all(&user_dir).expect("the shot's user folder");
     let settings = user_dir.join("settings.json");
-    if matches!(view, "chat" | "new-session") {
+    if matches!(view, "chat" | "new-session" | "plan") {
         let fake = std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.parent()?.join("coris-fake-agent")))
@@ -970,6 +976,15 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             }
         }
     }
+    if view == "plan" {
+        let folder = folder.canonicalize().expect("the folder exists");
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                sample_plan(shell, query, folder, window, cx)
+            })
+        })
+        .expect("the window is open");
+    }
     if view == "dialog" {
         cx.update_window(window.into(), |_, window, cx| {
             sample_dialog(query, window, cx)
@@ -1019,6 +1034,165 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     cx.run_until_parked();
     let image = cx.capture_screenshot(window.into()).expect("a screenshot");
     image.save(out).expect("the screenshot is written");
+}
+
+/// The plans of `PlanReview.dc.html` in a session of the fake agent.
+fn sample_plan(
+    shell: &mut Shell,
+    query: &str,
+    folder: std::path::PathBuf,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<Shell>,
+) {
+    use coris_agent::{
+        OutgoingMessage, PermissionKind, PermissionOption, PermissionOptionKind, PermissionRequest,
+        PermissionState, RequestId, Update,
+    };
+    const FIRST: &str = "# Partial refunds\n\n## Steps\n\n\
+        1. Add `RefundRequest` with an optional amount\n   - `src/models.rs`\n\
+        2. Check the amount against what is left to refund\n   - `src/routes/orders.rs`\n\
+        3. Call the payment provider in a new module\n   - `src/routes/payments.rs`\n\
+        4. Cover full, partial and repeated refunds with tests\n   - `tests/refund.rs`\n\n\
+        ## Checks\n\nA refund is never more than what the customer paid.\n\n\
+        ```rust\nfn left_to_refund(order: &Order) -> Money\n```\n";
+    const SECOND: &str = "# Partial refunds\n\n## Steps\n\n\
+        1. Add `RefundRequest` with an optional amount\n   - `src/models.rs`\n\
+        2. Check the amount; answer 422 when it is more than what is left to refund\n   - `src/routes/orders.rs`\n\
+        3. Call the payment provider in `orders.rs`\n\
+        4. Cover full, partial and repeated refunds with tests\n   - `tests/refund.rs`\n\n\
+        ## Checks\n\nA refund is never more than what the customer paid.\n\n\
+        ```rust\nfn left_to_refund(order: &Order) -> Money\n```\n";
+    let option = |id: &str, name: &str, kind| PermissionOption {
+        id: id.into(),
+        label: name.into(),
+        kind,
+    };
+    let ask = |id: u64, text: &str| Update::PlanRequest {
+        request: PermissionRequest {
+            id: RequestId(id),
+            tool_call: format!("p{id}"),
+            title: "Approve Plan".into(),
+            kind: PermissionKind::Plan,
+            command: None,
+            diffs: Vec::new(),
+            options: vec![
+                option(
+                    "exit-plan-auto",
+                    "Yes, and use auto mode",
+                    PermissionOptionKind::AllowAlways,
+                ),
+                option(
+                    "exit-plan-bypass",
+                    "Yes, and bypass permissions",
+                    PermissionOptionKind::AllowAlways,
+                ),
+                option(
+                    "exit-plan-default",
+                    "Yes, manually approve edits",
+                    PermissionOptionKind::AllowOnce,
+                ),
+                option(
+                    "reject",
+                    "No, keep planning",
+                    PermissionOptionKind::RejectOnce,
+                ),
+            ],
+            state: PermissionState::Pending,
+            reason: None,
+        },
+        text: text.into(),
+    };
+    let decide = |id: u64, option: &str, kind| Update::PermissionState {
+        id: RequestId(id),
+        state: PermissionState::Decided {
+            option: option.into(),
+            kind,
+        },
+    };
+    let refuse = |id| decide(id, "reject", PermissionOptionKind::RejectOnce);
+
+    let composer = shell.new_composer("Fake", window, cx);
+    let start = crate::agent_sessions::StartSession {
+        agent_id: "fake".into(),
+        folder: folder.clone(),
+        workdir: coris_agent::SessionWorkdir::Project(folder),
+        run_mode: coris_agent::RunMode::Chat,
+        task: String::new(),
+        attachments: Vec::new(),
+        setup: None,
+        attempt: None,
+    };
+    let agents = shell.agents.clone();
+    let id = agents
+        .update(cx, |a, cx| a.start(start, composer, cx))
+        .expect("the fake agent starts");
+    let task = "Plan partial refunds before you change anything.";
+    let commented = matches!(query, "tab" | "changes" | "answered");
+    let plan = agents.update(cx, |a, cx| {
+        let s = a.session_mut(&id).expect("just started");
+        s.conversation
+            .apply(Update::UserPrompt(OutgoingMessage::text(task)));
+        s.conversation.apply(Update::Accepted);
+        s.conversation.apply(match query {
+            "shown" => Update::PlanText {
+                id: "p".into(),
+                text: FIRST.into(),
+            },
+            _ => ask(1, FIRST),
+        });
+        let plan = s.conversation.newest_plan().expect("a plan").1.at;
+        if commented {
+            for (quote, text) in [
+                (
+                    "Check the amount against what is left to refund",
+                    "Return 422 when it is too high, not 400.",
+                ),
+                (
+                    "Call the payment provider in a new module",
+                    "Keep it in orders.rs, one function is enough.",
+                ),
+            ] {
+                let read = s
+                    .plans
+                    .read(s.conversation.newest_plan().expect("a plan").1);
+                let part = read.parts.iter().position(|p| p.source.contains(quote));
+                s.plan_comments
+                    .add(plan, part.expect("a step"), quote.into(), text);
+            }
+        }
+        if matches!(query, "changes" | "answered") {
+            let message = s.plan_comments.message(plan).expect("two drafts");
+            s.plan_comments.mark_sent(plan);
+            s.conversation.apply(refuse(1));
+            s.conversation
+                .apply(Update::UserPrompt(OutgoingMessage::text(message)));
+            s.conversation.apply(Update::Accepted);
+            s.conversation.apply(ask(2, SECOND));
+        }
+        if query == "answered" {
+            s.conversation.apply(decide(
+                2,
+                "exit-plan-default",
+                PermissionOptionKind::AllowOnce,
+            ));
+        }
+        s.info.title = "Partial refunds".into();
+        s.list.reset(s.conversation.entries().len() + 1);
+        cx.notify();
+        plan
+    });
+    let (ix, newest) = agents
+        .read(cx)
+        .session(&id)
+        .and_then(|s| s.conversation.newest_plan())
+        .map(|(ix, p)| (ix, p.at))
+        .expect("a plan");
+    match query {
+        "menu" => shell.toggle_plan_menu(&id, RequestId(1), cx),
+        "changes" => shell.toggle_plan_changes(&id, ix, newest, cx),
+        "tab" => shell.open_plan(&id, plan, cx),
+        _ => {}
+    }
 }
 
 /// One dialog of `Dialogs.dc.html`, with the design's sample content.

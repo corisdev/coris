@@ -4,7 +4,9 @@ use crate::compose::prompt_text;
 use crate::conversation::{
     CompactionStatus, PermissionState, PlanStatus, SendState, ToolKind, ToolStatus,
 };
-use crate::{Entry, RunMode, SavedSession, SessionId, SessionInfo, SessionState, SessionUsage};
+use crate::{
+    Entry, PlanState, RunMode, SavedSession, SessionId, SessionInfo, SessionState, SessionUsage,
+};
 
 /// Longer user messages than this many lines are collapsed (FR-007).
 pub const COLLAPSE_AFTER_LINES: usize = 6;
@@ -40,6 +42,7 @@ pub fn entry_markdown(entry: &Entry) -> Option<String> {
             Some(text)
         }
         Entry::Agent { text, .. } => Some(text.clone()),
+        Entry::PlanReview(plan) => Some(plan.text.clone()),
         _ => None,
     }
 }
@@ -429,6 +432,7 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
         info.folder.display(),
         date_text(info.created_at)
     );
+    let plan_calls = crate::plan::plan_calls(entries);
     for entry in entries {
         let block = match entry {
             Entry::User { message, state, .. } => {
@@ -459,6 +463,8 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
                     .collect();
                 format!("Plan:\n\n{}", lines.join("\n"))
             }
+            // The plan itself is there.
+            Entry::Tool(call) if plan_calls.contains(&call.id.as_str()) => continue,
             Entry::Tool(call) => format!(
                 "- {} {} · {}",
                 call.kind.verb(),
@@ -477,6 +483,19 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
                 ),
                 _ => continue,
             },
+            Entry::PlanReview(plan) => {
+                let answer = match plan.state() {
+                    PlanState::Shown | PlanState::Waiting => None,
+                    PlanState::Approved => Some("Plan approved"),
+                    PlanState::ChangesAsked => Some("Changes asked"),
+                    PlanState::NotAnswered => Some("Plan not answered"),
+                };
+                let mut block = format!("## Plan\n\n{}", plan.text.trim());
+                if let Some(answer) = answer {
+                    block.push_str(&format!("\n\n_{answer}_"));
+                }
+                block
+            }
             Entry::Question(request) => {
                 let lines = request.folded_lines();
                 if lines.is_empty() {
@@ -629,7 +648,7 @@ pub fn collapse(text: &str, columns: usize) -> Option<Collapsed> {
 
 /// A line broken at spaces into pieces of at most `columns` characters; a
 /// word longer than that is cut.
-fn wrap(line: &str, columns: usize) -> Vec<String> {
+pub(crate) fn wrap(line: &str, columns: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for word in line.split(' ') {
@@ -744,6 +763,7 @@ mod tests {
             info,
             entries,
             review: Default::default(),
+            plan_comments: Default::default(),
             comments: Default::default(),
         }
     }
@@ -1154,5 +1174,39 @@ mod tests {
         let text = fork_summary("Long", &entries);
         assert!(text.len() <= 24 * 1024);
         assert!(text.contains("message 0"));
+    }
+
+    /// `069`: the plan and what was answered, without its call.
+    #[test]
+    fn a_plan_is_in_the_markdown_with_its_answer() {
+        let mut c = crate::Conversation::default();
+        c.apply(crate::Update::ToolCall(crate::ToolCallFields {
+            id: "t".into(),
+            title: Some("Approve Plan".into()),
+            ..Default::default()
+        }));
+        c.apply(crate::Update::PlanRequest {
+            request: crate::PermissionRequest {
+                id: crate::RequestId(1),
+                tool_call: "t".into(),
+                title: "Approve Plan".into(),
+                kind: crate::PermissionKind::Plan,
+                command: None,
+                diffs: vec![],
+                options: vec![],
+                state: PermissionState::Pending,
+                reason: None,
+            },
+            text: "# Refunds\n\n1. test\n".into(),
+        });
+        c.apply(crate::Update::PermissionDismissed {
+            id: crate::RequestId(1),
+        });
+        let text = to_markdown(&saved(vec![]).info, c.entries());
+        assert!(
+            text.ends_with("\n## Plan\n\n# Refunds\n\n1. test\n\n_Changes asked_\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Approve Plan"));
     }
 }

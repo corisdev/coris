@@ -268,7 +268,7 @@ enum AgentCommand {
     Decide {
         session: SessionId,
         request: RequestId,
-        option: String,
+        option: Option<String>,
     },
     /// The user answers a question, form or link (`040`).
     Answer {
@@ -750,7 +750,9 @@ impl AgentProcess {
         });
     }
 
-    pub fn decide(&self, session: &SessionId, request: RequestId, option: String) {
+    /// The user's answer to a permission request: one of its options, or
+    /// `None` to refuse where the agent offers no option for that.
+    pub fn decide(&self, session: &SessionId, request: RequestId, option: Option<String>) {
         self.send(AgentCommand::Decide {
             session: session.clone(),
             request,
@@ -1058,6 +1060,9 @@ struct Session {
     /// `/remote-control` was run and not turned off.
     remote_control: bool,
     cancel_requested: bool,
+    /// The user refused a plan in this turn: Claude Code ends it as
+    /// cancelled, which is no stop by the user (`069` R5).
+    plan_refused: bool,
     /// Updates of a `session/load` replay are dropped (R7), unless
     /// `show_replay`.
     replaying: bool,
@@ -1596,6 +1601,7 @@ impl Driver {
                 turn_ended: None,
                 remote_control: false,
                 cancel_requested: false,
+                plan_refused: false,
                 replaying: false,
                 show_replay,
                 tail_after: None,
@@ -2534,8 +2540,10 @@ impl Driver {
             Some(Notice::Stopped) => TurnOutcome::Stopped,
             Some(_) => TurnOutcome::Failed,
         };
+        let refused = std::mem::take(&mut session.plan_refused) && !session.cancel_requested;
         // The "Not sent" mark already says why the prompt failed.
         let notice = match notice {
+            Some(Notice::Stopped) if refused => None,
             Some(Notice::Failed { .. }) if unsent => None,
             other => other,
         };
@@ -2559,7 +2567,7 @@ impl Driver {
                 _ => None,
             })
             .collect();
-        if notice == Some(Notice::Stopped) {
+        if outcome == TurnOutcome::Stopped {
             for tool in running {
                 self.apply(
                     id,
@@ -2656,31 +2664,51 @@ impl Driver {
         }
     }
 
-    fn decide(&mut self, id: &SessionId, request: RequestId, option: String) {
-        let valid = self
-            .permissions
-            .get(&request)
-            .is_some_and(|p| p.session == *id && p.options.iter().any(|o| o.id == option));
-        if !valid {
+    fn decide(&mut self, id: &SessionId, request: RequestId, option: Option<String>) {
+        let Some(pending) = self.permissions.get(&request).filter(|p| p.session == *id) else {
             return;
-        }
+        };
+        let chosen = match &option {
+            Some(option) => match pending.options.iter().find(|o| o.id == *option) {
+                Some(o) => Some((o.id.clone(), o.kind)),
+                None => return,
+            },
+            None => None,
+        };
         let pending = self.permissions.remove(&request).expect("checked above");
-        let kind = pending
-            .options
-            .iter()
-            .find(|o| o.id == option)
-            .map(|o| o.kind)
-            .expect("checked above");
         pending.abort.abort();
-        (pending.reply)(Some(option.clone()));
+        (pending.reply)(option);
+        let refused = chosen.as_ref().is_none_or(|(_, kind)| !kind.allows());
         self.apply(
             id,
-            Update::PermissionState {
-                id: request,
-                state: PermissionState::Decided { option, kind },
+            match chosen {
+                Some((option, kind)) => Update::PermissionState {
+                    id: request,
+                    state: PermissionState::Decided { option, kind },
+                },
+                None => Update::PermissionDismissed { id: request },
             },
         );
+        let mut outside = false;
+        if let Some(session) = self.sessions.get_mut(id) {
+            // The answer took the user's time, not the agent's.
+            if let Some(last) = &mut session.remote_turn {
+                *last = Instant::now();
+            }
+            let plan = session
+                .conversation
+                .permission(request)
+                .is_some_and(|p| p.kind == PermissionKind::Plan);
+            if plan && refused {
+                outside = !session.prompting && session.remote_turn.is_none();
+                session.plan_refused = !outside;
+            }
+        }
         self.refresh_state(id);
+        // No turn is there to end, and the user's changes wait for one.
+        if outside {
+            self.emit(id, SessionEvent::TurnEnded(TurnOutcome::Stopped));
+        }
     }
 
     /// Shows the turns of `replayed` after its first `users` user
@@ -2937,7 +2965,15 @@ impl Driver {
                     .get(&session)
                     .filter(|s| s.turn == turn && !s.prompting)
                     .and_then(|s| s.remote_turn);
-                if let Some(last) = last {
+                // The user is reading what the agent asked.
+                let asked = self.permissions.values().any(|p| p.session == session);
+                if asked && last.is_some() {
+                    self.pending.push(
+                        sleep(quiet)
+                            .map(move |_| Done::RemoteQuiet { session, turn })
+                            .boxed(),
+                    );
+                } else if let Some(last) = last {
                     match quiet.checked_sub(last.elapsed()) {
                         // Still talking: look again when the quiet would be up.
                         Some(left) if !left.is_zero() => self.pending.push(
@@ -2999,6 +3035,7 @@ impl Driver {
                 session,
                 mut tool_call,
                 kind,
+                plan,
                 options,
                 reply,
                 cancelled,
@@ -3011,7 +3048,7 @@ impl Driver {
                 if self.children.contains_key(&session) {
                     tool_call.parent.get_or_insert(session);
                 }
-                self.permission(id, tool_call, kind, options, reply, cancelled);
+                self.permission(id, tool_call, (kind, plan), options, reply, cancelled);
             }
             Incoming::Question {
                 session,
@@ -3418,6 +3455,7 @@ impl Driver {
                     | Update::ThoughtChunk { .. }
                     | Update::ToolCall(_)
                     | Update::Plan(_)
+                    | Update::PlanText { .. }
             )
         );
         let from_user = matches!(update, AgentUpdate::Conversation(Update::UserChunk { .. }));
@@ -3525,7 +3563,7 @@ impl Driver {
         &mut self,
         id: SessionId,
         tool_call: ToolCallFields,
-        kind: PermissionKind,
+        (kind, plan): (PermissionKind, Option<String>),
         options: Vec<crate::PermissionOption>,
         reply: Reply<Option<String>>,
         cancelled: BoxFuture<'static, ()>,
@@ -3536,7 +3574,11 @@ impl Driver {
             .sessions
             .get(&id)
             .and_then(|s| s.conversation.tool_call(&tool_id).cloned());
-        // A new request on the same tool call replaces the pending one (R5).
+        // A sub-agent's plan is not reviewed (`049`): its request is drawn in
+        // its block, as any other.
+        let plan = plan.filter(|_| call.as_ref().is_none_or(|c| c.parent.is_none()));
+        // A new request on the same tool call replaces the pending one (R5),
+        // and a new plan the one that waits (`069`).
         let replaced: Vec<RequestId> = self
             .sessions
             .get(&id)
@@ -3544,14 +3586,11 @@ impl Driver {
                 s.conversation
                     .entries()
                     .iter()
-                    .filter_map(|e| match e {
-                        Entry::Permission(p)
-                            if p.tool_call == tool_id && p.state == PermissionState::Pending =>
-                        {
-                            Some(p.id)
-                        }
-                        _ => None,
+                    .filter(|e| {
+                        plan.is_some() && matches!(e, Entry::PlanReview(_))
+                            || e.request().is_some_and(|p| p.tool_call == tool_id)
                     })
+                    .filter_map(|e| e.pending_request().map(|p| p.id))
                     .collect()
             })
             .unwrap_or_default();
@@ -3580,7 +3619,10 @@ impl Driver {
         let refusal = if self.sessions.get(&id).is_some_and(|s| s.read_only)
             && matches!(
                 kind,
-                PermissionKind::Edit | PermissionKind::Command | PermissionKind::Other
+                PermissionKind::Edit
+                    | PermissionKind::Command
+                    | PermissionKind::Other
+                    | PermissionKind::Plan
             ) {
             Some(crate::READ_ONLY_REASON)
         } else if self
@@ -3682,9 +3724,13 @@ impl Driver {
                 abort,
             },
         );
+        let request = entry(PermissionState::Pending, None);
         self.apply(
             &id,
-            Update::Permission(entry(PermissionState::Pending, None)),
+            match plan {
+                Some(text) => Update::PlanRequest { request, text },
+                None => Update::Permission(request),
+            },
         );
         self.refresh_state(&id);
     }

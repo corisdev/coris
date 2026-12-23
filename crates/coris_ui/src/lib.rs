@@ -56,6 +56,10 @@ mod new_session;
 mod palette;
 mod panels;
 mod permissions_view;
+mod plan_card;
+mod plan_tab;
+#[cfg(test)]
+mod plan_tests;
 mod problems;
 mod pull_request;
 mod question_card;
@@ -153,6 +157,8 @@ pub enum CenterTab {
     Settings,
     /// Compare attempts of a task (`066`): one at a time.
     Compare,
+    /// An agent's plan (`069`).
+    Plan(plan_tab::PlanTabId),
 }
 
 /// Tabs of the right sidebar.
@@ -475,6 +481,9 @@ pub struct Shell {
     rebase: Option<(Entity<rebase_view::RebaseScreen>, Subscription)>,
     /// The open Compare tab (`066`).
     compare: Option<compare_view::CompareTab>,
+    /// The open plans (`069`), and the next tab's id.
+    plan_tabs: Vec<plan_tab::PlanTab>,
+    next_plan_tab: usize,
     /// Attempts that did not start, with why (`066` US1.6).
     failed_attempts: Vec<compare_view::FailedAttempt>,
     /// The open branch picker, over the window.
@@ -768,6 +777,8 @@ impl Shell {
             graph,
             rebase: None,
             compare: None,
+            plan_tabs: Vec::new(),
+            next_plan_tab: 0,
             failed_attempts: Vec::new(),
             picker: None,
             terminals: terminals::TerminalList::new(),
@@ -1121,7 +1132,10 @@ impl Shell {
         self.recent.retain(|t| *t != tab);
         self.recent.push(tab);
         self.groups_show(tab);
-        if matches!(tab, CenterTab::Diff(_) | CenterTab::Merge(_)) {
+        if matches!(
+            tab,
+            CenterTab::Diff(_) | CenterTab::Merge(_) | CenterTab::Plan(_)
+        ) {
             self.scroll_to_tab(tab, cx);
         }
         self.record_place(cx);
@@ -1197,6 +1211,7 @@ impl Render for Shell {
                     | CenterTab::Rebase
                     | CenterTab::Settings
                     | CenterTab::Compare
+                    | CenterTab::Plan(_)
             );
         let merge_active = matches!(self.center, CenterTab::Merge(_));
         let has_repo = !self.git.read(cx).repos.is_empty();
@@ -1376,6 +1391,9 @@ impl Render for Shell {
                         this.request_close_merges(vec![id], window, cx);
                     } else if this.center == CenterTab::Rebase {
                         this.close_rebase_tab(cx);
+                        this.focus_center(window, cx);
+                    } else if let CenterTab::Plan(id) = this.center {
+                        this.close_plan_tab(id, cx);
                         this.focus_center(window, cx);
                     } else if this.center == CenterTab::Compare {
                         this.close_compare(cx);

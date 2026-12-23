@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::compose::{OutgoingMessage, prompt_text};
+use crate::plan::{PlanReview, PlanState};
 use crate::saved::Marks;
 use crate::{RequestId, now_millis};
 
@@ -97,6 +98,9 @@ pub enum Entry {
     /// A restore to a checkpoint (`064` US3.7): the divider with Undo, and
     /// the part of the conversation it dropped, if any.
     Restore(Box<Restore>),
+    /// The plan the agent wrote, with its question if it asked one (`069`).
+    /// [`Entry::Plan`] is the to-do list, another thing.
+    PlanReview(Box<PlanReview>),
 }
 
 /// A checkpoint of the working copy, as a transcript holds it (`064`).
@@ -225,12 +229,37 @@ struct CursorRecord {
 }
 
 impl Entry {
+    /// The permission request of this entry, a plan's too.
+    pub fn request(&self) -> Option<&PermissionRequest> {
+        match self {
+            Entry::Permission(p) => Some(p),
+            Entry::PlanReview(p) => p.request.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn request_mut(&mut self) -> Option<&mut PermissionRequest> {
+        match self {
+            Entry::Permission(p) => Some(p),
+            Entry::PlanReview(p) => p.request.as_mut(),
+            _ => None,
+        }
+    }
+
+    pub fn pending_request(&self) -> Option<&PermissionRequest> {
+        self.request()
+            .filter(|p| p.state == PermissionState::Pending)
+    }
+
     /// Ends what still waits or runs; false when nothing did.
     fn cancel(&mut self) -> bool {
-        match self {
-            Entry::Permission(p) if p.state == PermissionState::Pending => {
-                p.state = PermissionState::Cancelled;
+        if self.pending_request().is_some() {
+            if let Some(request) = self.request_mut() {
+                request.state = PermissionState::Cancelled;
             }
+            return true;
+        }
+        match self {
             Entry::Tool(t)
                 if t.subagent_state().is_some_and(SubagentState::is_live)
                     || !t.status.is_finished() =>
@@ -618,6 +647,9 @@ pub enum PermissionKind {
     /// Fetching from the network.
     Fetch,
     Other,
+    /// Leaving or entering the agent's plan mode (`069`): only the user
+    /// allows it, never a setting, a stray key or a notification.
+    Plan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -744,11 +776,28 @@ pub enum Update {
     /// A `tool_call_update`: a patch.
     ToolCallUpdate(ToolCallFields),
     Plan(Vec<PlanItem>),
-    PlanRemoved,
+    /// The agent took back a plan: the to-do list, or a text.
+    PlanRemoved {
+        id: String,
+    },
+    /// The plan as text (`069`), without a question.
+    PlanText {
+        id: String,
+        text: String,
+    },
     Permission(PermissionRequest),
+    /// The agent asks whether it may start on this plan.
+    PlanRequest {
+        request: PermissionRequest,
+        text: String,
+    },
     PermissionState {
         id: RequestId,
         state: PermissionState,
+    },
+    /// The user refused where the agent offered no option for it.
+    PermissionDismissed {
+        id: RequestId,
     },
     Question(crate::QuestionRequest),
     QuestionState {
@@ -940,7 +989,7 @@ impl Conversation {
     pub fn pending_permissions(&self) -> usize {
         self.entries
             .iter()
-            .filter(|e| matches!(e, Entry::Permission(p) if p.state == PermissionState::Pending))
+            .filter(|e| e.pending_request().is_some())
             .count()
     }
 
@@ -1142,16 +1191,28 @@ impl Conversation {
                 }),
             }),
             Update::Plan(items) => self.plan(items),
-            Update::PlanRemoved => self.plan(Vec::new()),
+            Update::PlanRemoved { id } => {
+                // The user may still want to read a plan the agent wrote.
+                let text = self
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e, Entry::PlanReview(p) if p.agent_id.as_ref() == Some(&id)));
+                if text {
+                    Vec::new()
+                } else {
+                    self.plan(Vec::new())
+                }
+            }
+            Update::PlanText { id, text } => self.plan_text(id, text, now),
+            Update::PlanRequest { request, text } => self.plan_request(request, text, now),
             Update::Permission(request) => {
                 let mut changes = Vec::new();
                 // A new request on the same tool call replaces the pending one.
                 for (i, e) in self.entries.iter_mut().enumerate() {
-                    if let Entry::Permission(p) = e
-                        && p.tool_call == request.tool_call
-                        && p.state == PermissionState::Pending
+                    if e.pending_request()
+                        .is_some_and(|p| p.tool_call == request.tool_call)
+                        && e.cancel()
                     {
-                        p.state = PermissionState::Cancelled;
                         changes.push(Change::Changed(i));
                     }
                 }
@@ -1159,21 +1220,11 @@ impl Conversation {
                 changes
             }
             Update::PermissionState { id, state } => {
-                let found = self
-                    .entries
-                    .iter_mut()
-                    .enumerate()
-                    .find_map(|(i, e)| match e {
-                        Entry::Permission(p) if p.id == id => Some((i, p)),
-                        _ => None,
-                    });
-                match found {
-                    Some((i, p)) if p.state == PermissionState::Pending => {
-                        p.state = state;
-                        vec![Change::Changed(i)]
-                    }
-                    _ => Vec::new(),
-                }
+                let answered = matches!(state, PermissionState::Decided { .. });
+                self.answer(id, state, answered.then_some(now))
+            }
+            Update::PermissionDismissed { id } => {
+                self.answer(id, PermissionState::Cancelled, Some(now))
             }
             Update::Question(request) => self.push(Entry::Question(request)),
             Update::QuestionState { id, state } => {
@@ -1757,6 +1808,131 @@ impl Conversation {
         }
     }
 
+    /// Ends the pending request `id`; `at` when the user answered it.
+    fn answer(&mut self, id: RequestId, state: PermissionState, at: Option<u64>) -> Vec<Change> {
+        let Some(i) = self
+            .entries
+            .iter()
+            .position(|e| e.pending_request().is_some_and(|p| p.id == id))
+        else {
+            return Vec::new();
+        };
+        if let Some(request) = self.entries[i].request_mut() {
+            request.state = state;
+        }
+        if let Entry::PlanReview(plan) = &mut self.entries[i] {
+            plan.answered_at = at;
+        }
+        vec![Change::Changed(i)]
+    }
+
+    /// The newest plan, with its entry index.
+    pub fn newest_plan(&self) -> Option<(usize, &PlanReview)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, e)| match e {
+                Entry::PlanReview(p) => Some((i, &**p)),
+                _ => None,
+            })
+    }
+
+    /// The plan that waits for the user's answer: one at most.
+    pub fn waiting_plan(&self) -> Option<(usize, &PlanReview)> {
+        self.entries.iter().enumerate().find_map(|(i, e)| match e {
+            Entry::PlanReview(p) if p.state() == PlanState::Waiting => Some((i, &**p)),
+            _ => None,
+        })
+    }
+
+    /// The plan that arrived at `at`, which names it.
+    pub fn plan_at(&self, at: u64) -> Option<(usize, &PlanReview)> {
+        self.entries.iter().enumerate().find_map(|(i, e)| match e {
+            Entry::PlanReview(p) if p.at == at => Some((i, &**p)),
+            _ => None,
+        })
+    }
+
+    fn push_plan(
+        &mut self,
+        agent_id: Option<String>,
+        text: String,
+        request: Option<PermissionRequest>,
+        now: u64,
+    ) -> Vec<Change> {
+        let newest = self.newest_plan().map_or(0, |(_, p)| p.at);
+        self.push(Entry::PlanReview(Box::new(PlanReview {
+            at: now.max(newest + 1),
+            agent_id,
+            text,
+            request,
+            answered_at: None,
+        })))
+    }
+
+    /// A plan as text (`069` R3): the newest plan again, a new text for one
+    /// nobody was asked about, or a new plan.
+    fn plan_text(&mut self, id: String, text: String, now: u64) -> Vec<Change> {
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        if let Some((i, newest)) = self.newest_plan()
+            && newest.text.trim() == text.trim()
+        {
+            if newest.agent_id.as_ref() == Some(&id) {
+                return Vec::new();
+            }
+            if let Entry::PlanReview(plan) = &mut self.entries[i] {
+                plan.agent_id = Some(id);
+            }
+            return vec![Change::Changed(i)];
+        }
+        let shown = self.entries.iter().rposition(|e| {
+            matches!(e, Entry::PlanReview(p)
+                if p.request.is_none() && p.agent_id.as_ref() == Some(&id))
+        });
+        match shown {
+            Some(i) => {
+                if let Entry::PlanReview(plan) = &mut self.entries[i] {
+                    plan.text = text;
+                }
+                vec![Change::Changed(i)]
+            }
+            None => self.push_plan(Some(id), text, None, now),
+        }
+    }
+
+    /// The agent asks about a plan: the one it just sent as text, or a new
+    /// one. A plan still waiting ends unanswered.
+    fn plan_request(&mut self, request: PermissionRequest, text: String, now: u64) -> Vec<Change> {
+        let mut changes: Vec<Change> = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, e)| {
+                matches!(e, Entry::PlanReview(_))
+                    || e.request()
+                        .is_some_and(|p| p.tool_call == request.tool_call)
+            })
+            .filter_map(|(i, e)| e.cancel().then_some(Change::Changed(i)))
+            .collect();
+        let joined = self
+            .newest_plan()
+            .filter(|(_, p)| p.request.is_none() && p.text.trim() == text.trim())
+            .map(|(i, _)| i);
+        match joined {
+            Some(i) => {
+                if let Entry::PlanReview(plan) = &mut self.entries[i] {
+                    plan.request = Some(request);
+                }
+                changes.push(Change::Changed(i));
+            }
+            None => changes.extend(self.push_plan(None, text, Some(request), now)),
+        }
+        changes
+    }
+
     fn plan(&mut self, items: Vec<PlanItem>) -> Vec<Change> {
         match self
             .entries
@@ -1812,18 +1988,15 @@ impl Conversation {
     /// The pending permission request of sub-agent `id`: on its call or on
     /// one of the calls it made.
     pub fn subagent_request(&self, id: &str) -> Option<&PermissionRequest> {
-        self.entries.iter().find_map(|e| match e {
-            Entry::Permission(p)
-                if p.state == PermissionState::Pending
-                    && (p.tool_call == id
-                        || self
-                            .tool_call(&p.tool_call)
-                            .is_some_and(|t| t.parent.as_deref() == Some(id))) =>
-            {
-                Some(p)
-            }
-            _ => None,
-        })
+        self.entries
+            .iter()
+            .filter_map(Entry::pending_request)
+            .find(|p| {
+                p.tool_call == id
+                    || self
+                        .tool_call(&p.tool_call)
+                        .is_some_and(|t| t.parent.as_deref() == Some(id))
+            })
     }
 
     /// The tool calls the sub-agent of call `parent` made, in order.
@@ -1839,18 +2012,15 @@ impl Conversation {
 
     /// The permission request with this id.
     pub fn permission(&self, id: RequestId) -> Option<&PermissionRequest> {
-        self.entries.iter().find_map(|e| match e {
-            Entry::Permission(p) if p.id == id => Some(p),
-            _ => None,
-        })
+        self.entries
+            .iter()
+            .filter_map(Entry::request)
+            .find(|p| p.id == id)
     }
 
     /// The oldest pending permission request (US3.8).
     pub fn oldest_pending(&self) -> Option<&PermissionRequest> {
-        self.entries.iter().find_map(|e| match e {
-            Entry::Permission(p) if p.state == PermissionState::Pending => Some(p),
-            _ => None,
-        })
+        self.entries.iter().find_map(Entry::pending_request)
     }
 
     /// Saved copies keep no pending request: each becomes Cancelled (R7).
@@ -2453,7 +2623,7 @@ mod tests {
         ]));
         assert_eq!(changes, [Change::Changed(0)]);
         assert_eq!(texts(&c), ["plan:2", "A:working"]);
-        c.apply(Update::PlanRemoved);
+        c.apply(Update::PlanRemoved { id: "plan".into() });
         assert_eq!(texts(&c), ["plan:0", "A:working"]);
     }
 
@@ -2768,6 +2938,111 @@ mod tests {
         );
         assert_eq!(c.pending_permissions(), 1);
         assert_eq!(c.oldest_pending().unwrap().id, RequestId(2));
+    }
+
+    fn plan_request(id: u64, text: &str) -> Update {
+        Update::PlanRequest {
+            request: PermissionRequest {
+                kind: PermissionKind::Plan,
+                command: None,
+                ..request(id, &format!("t{id}"))
+            },
+            text: text.into(),
+        }
+    }
+
+    fn plan_text(id: &str, text: &str) -> Update {
+        Update::PlanText {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+
+    fn plans(c: &Conversation) -> Vec<(PlanState, String)> {
+        c.entries()
+            .iter()
+            .filter_map(|e| match e {
+                Entry::PlanReview(p) => Some((p.state(), p.text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `069` US6.2, US6.3: one plan, whichever comes first, also when the
+    /// agent sends the approved text again.
+    #[test]
+    fn a_plan_sent_as_text_and_asked_about_is_one_entry() {
+        let mut c = Conversation::default();
+        c.apply(plan_text("p1", "one"));
+        assert_eq!(plans(&c), [(PlanState::Shown, "one".into())]);
+        assert_eq!(c.pending_permissions(), 0);
+        assert_eq!(c.apply(plan_text("p1", "one, two\n")), [Change::Changed(0)]);
+        assert_eq!(c.apply(plan_request(1, "one, two")), [Change::Changed(0)]);
+        assert_eq!(plans(&c), [(PlanState::Waiting, "one, two\n".into())]);
+        assert_eq!(crate::plan::plan_calls(c.entries()), ["t1"]);
+        assert_eq!(c.oldest_pending().unwrap().id, RequestId(1));
+        c.apply(Update::PermissionState {
+            id: RequestId(1),
+            state: PermissionState::Decided {
+                option: "allow".into(),
+                kind: PermissionOptionKind::AllowOnce,
+            },
+        });
+        c.apply(plan_text("plan-mode", "one, two"));
+        assert_eq!(plans(&c), [(PlanState::Approved, "one, two\n".into())]);
+        // The same words again are another plan once the agent asks anew.
+        c.apply(plan_request(2, "one, two"));
+        assert_eq!(c.entries().len(), 2);
+        assert_eq!(c.waiting_plan().unwrap().0, 1);
+        // An asked plan is never rewritten.
+        c.apply(plan_text("plan-mode", "three"));
+        assert_eq!(c.entries().len(), 3);
+    }
+
+    #[test]
+    fn a_new_plan_request_ends_the_waiting_one_unanswered() {
+        let mut c = Conversation::default();
+        c.apply_at(plan_request(1, "a"), 5);
+        c.apply_at(plan_request(2, "b"), 5);
+        assert_eq!(
+            plans(&c),
+            [
+                (PlanState::NotAnswered, "a".into()),
+                (PlanState::Waiting, "b".into())
+            ]
+        );
+        assert_eq!(c.pending_permissions(), 1);
+        assert_eq!(c.newest_plan().unwrap().1.at, 6, "a plan is named by it");
+        c.apply_at(Update::PermissionDismissed { id: RequestId(2) }, 9);
+        let (_, plan) = c.newest_plan().unwrap();
+        assert_eq!(
+            (plan.state(), plan.answered_at),
+            (PlanState::ChangesAsked, Some(9))
+        );
+        assert!(
+            c.cancel_pending().is_empty(),
+            "an answered plan never changes"
+        );
+    }
+
+    /// `069` FR-013.
+    #[test]
+    fn the_to_do_list_and_the_plan_are_apart() {
+        let mut c = Conversation::default();
+        c.apply(Update::Plan(vec![PlanItem {
+            text: "do it".into(),
+            priority: "medium".into(),
+            status: PlanStatus::Pending,
+        }]));
+        c.apply(plan_text("text", "a plan"));
+        assert!(
+            c.apply(Update::PlanRemoved { id: "text".into() })
+                .is_empty()
+        );
+        assert_eq!(plans(&c).len(), 1);
+        c.apply(Update::PlanRemoved { id: "plan".into() });
+        assert_eq!(c.entries()[0], Entry::Plan { items: vec![] });
+        assert_eq!(plans(&c).len(), 1);
     }
 
     #[test]

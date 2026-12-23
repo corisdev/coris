@@ -668,6 +668,174 @@ pub fn agent_permission(d: AgentPermission, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The agent's plan, or a request about its plan mode, in a session no pane
+/// shows (`069` US2.2): it leads there and answers nothing.
+pub struct AgentPlan {
+    /// "<agent> has a plan", or the request's own title.
+    pub title: SharedString,
+    pub session: SharedString,
+    pub folder: SharedString,
+    /// The plan's title; `None` for a request without a plan.
+    pub plan: Option<SharedString>,
+    pub on_open: Action,
+}
+
+pub fn agent_plan(d: AgentPlan, window: &mut Window, cx: &mut App) {
+    let AgentPlan {
+        title,
+        session,
+        folder,
+        plan,
+        on_open,
+    } = d;
+    let [later_focus, open_focus] = handles(cx);
+    let opened = cx.background_executor().now();
+    open(
+        &open_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_10))
+                .child(named_text(
+                    &format!("In \u{201c}{session}\u{201d} \u{b7} "),
+                    std::slice::from_ref(&folder),
+                    ". The session is waiting for your answer.",
+                    cx,
+                ))
+                .children(plan.clone().map(|title| {
+                    div()
+                        .id("dialog-plan-title")
+                        .aria_label(title.clone())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(title)
+                        .test_support()
+                }));
+            let label = match plan {
+                Some(_) => "Read plan",
+                None => "Open session",
+            };
+            let (click, enter) = (on_open.clone(), on_open.clone());
+            let footer = vec![
+                cancel_button("Later", &later_focus),
+                (
+                    open_focus.clone(),
+                    button("dialog-read-plan", label.into(), theme::AGENT).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            click(window, cx);
+                        },
+                    ),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Plan,
+                    title: title.clone(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            // Not in the first moments: the dialog opened by itself, perhaps
+            // under a key meant for another field.
+            .on_ok(move |_, window, cx| {
+                if cx.background_executor().now().duration_since(opened) < PERMISSION_ENTER_DELAY {
+                    return false;
+                }
+                close(window, cx);
+                enter(window, cx);
+                false
+            })
+        },
+    );
+}
+
+/// "Approve without sending 2 comments?", or before a choice after which
+/// the agent asks nothing (`069` US1.6, US4.6). Enter cancels.
+pub struct ApprovePlan {
+    pub title: SharedString,
+    pub consequence: SharedString,
+    pub risky: bool,
+    /// Whether the request still waits: the dialog closes when it does not.
+    pub waits: Rc<dyn Fn(&App) -> bool>,
+    pub on_confirm: Action,
+}
+
+pub fn approve_plan(d: ApprovePlan, window: &mut Window, cx: &mut App) {
+    let ApprovePlan {
+        title,
+        consequence,
+        risky,
+        waits,
+        on_confirm,
+    } = d;
+    let [cancel_focus, confirm_focus] = handles(cx);
+    // Closed once: it is still drawn while it fades out.
+    let closing = Rc::new(Cell::new(false));
+    let close_once = move |window: &mut Window, cx: &mut App| {
+        if !closing.replace(true) {
+            close(window, cx);
+        }
+    };
+    open(
+        &cancel_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            if !waits(cx) {
+                let close = close_once.clone();
+                window.defer(cx, move |window, cx| close(window, cx));
+            }
+            let (level, fill) = match risky {
+                true => (Level::Destructive, theme::DANGER),
+                false => (Level::Plan, theme::AGENT),
+            };
+            let (cancel, enter, confirmed) =
+                (close_once.clone(), close_once.clone(), close_once.clone());
+            let on_confirm = on_confirm.clone();
+            let (focus, later) = cancel_button("Cancel", &cancel_focus);
+            let footer = vec![
+                (
+                    focus,
+                    later.on_click(move |_: &ClickEvent, window, cx| cancel(window, cx)),
+                ),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", "Approve".into(), fill).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            confirmed(window, cx);
+                            on_confirm(window, cx);
+                        },
+                    ),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level,
+                    title: title.clone(),
+                    body: div().child(consequence.clone()).into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            .on_ok(move |_, window, cx| {
+                enter(window, cx);
+                false
+            })
+        },
+    );
+}
+
 /// The warning before git first writes in a folder that is not trusted:
 /// "Trust and continue" runs `on_confirm`; Cancel is the default.
 pub fn trust_git(folder: SharedString, on_confirm: Action, window: &mut Window, cx: &mut App) {
@@ -2811,6 +2979,8 @@ enum Level {
     Destructive,
     Error,
     Permission,
+    /// About the agent's plan (`069`).
+    Plan,
 }
 
 /// What `frame` lays out.
@@ -2958,15 +3128,16 @@ fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
         Level::Destructive => Codicon::Warning,
         Level::Error => Codicon::Error,
         Level::Permission => Codicon::Terminal,
+        Level::Plan => Codicon::Checklist,
     };
     let (badge, tint) = match level {
         Level::Info | Level::Confirm => (theme::PRIMARY_TINT, theme::PRIMARY),
         Level::Warning => (theme::WARNING_TINT, theme::WARNING),
         Level::Destructive | Level::Error => (theme::REMOVED_BACKGROUND, theme::DANGER),
-        Level::Permission => (theme::APPROVAL_BACKGROUND, theme::AGENT),
+        Level::Permission | Level::Plan => (theme::APPROVAL_BACKGROUND, theme::AGENT),
     };
     let outline = match level {
-        Level::Permission => theme::APPROVAL_BORDER,
+        Level::Permission | Level::Plan => theme::APPROVAL_BORDER,
         _ => theme::BORDER_STRONG,
     };
     dialog

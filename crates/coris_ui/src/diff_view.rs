@@ -1141,6 +1141,7 @@ impl Shell {
             CenterTab::Settings => self.settings_tab,
             CenterTab::Rebase => self.rebase.is_some(),
             CenterTab::Compare => self.compare.is_some(),
+            CenterTab::Plan(id) => self.has_plan_tab(id),
             _ => true,
         };
         if open(tab) {

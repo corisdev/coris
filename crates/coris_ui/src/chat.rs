@@ -40,6 +40,7 @@ pub struct GroupBar<'a> {
     pub tabs: &'a [TabInfo],
     pub diff_tabs: &'a [DiffTabInfo],
     pub merge_tabs: &'a [crate::merge_view::MergeTabInfo],
+    pub plan_tabs: &'a [crate::plan_tab::PlanTabInfo],
     /// The active merge or diff tab's title toolbar (`032`, `041`).
     pub title_toolbar: Option<AnyElement>,
     /// The Chat tab shows the new session draft.
@@ -111,6 +112,7 @@ fn tab_bar(
         tabs,
         diff_tabs,
         merge_tabs,
+        plan_tabs,
         title_toolbar,
         draft,
         graph,
@@ -138,6 +140,10 @@ fn tab_bar(
     }
     for tab in merge_tabs {
         files = files.child(merge_tab(tab, active, focused, cx));
+    }
+    for tab in plan_tabs {
+        let base = center_tab(CenterTab::Plan(tab.id), active, focused, cx);
+        files = files.child(crate::plan_tab::tab(tab, base, cx));
     }
     // "Split right" acts on the group's active tab; on Chat it is the
     // session split of User Story 1.
@@ -677,6 +683,10 @@ struct Item {
     editing: Option<crate::agent_sessions::InlineEdit>,
     /// For an earlier attempt: the lines its turns added and removed.
     attempt_lines: (usize, usize),
+    /// For the agent's plan: what its card shows (`069`).
+    plan: Option<crate::plan_card::CardState>,
+    /// The other ways to approve the plan are listed.
+    plan_menu: bool,
 }
 
 /// The buttons a user message's toolbar shows besides Copy (`064`).
@@ -708,9 +718,13 @@ fn turn_tools(entries: &[Entry], ix: usize) -> Option<(usize, usize)> {
             .iter()
             .position(|e| matches!(e, Entry::User { .. } | Entry::TurnEnd { .. }))?;
     matches!(entries[end], Entry::TurnEnd { .. }).then_some(())?;
-    // A sub-agent's own calls are drawn in its block (`049`).
-    let first =
-        (start..end).find(|&i| matches!(&entries[i], Entry::Tool(t) if t.parent.is_none()))?;
+    // A sub-agent's own calls are drawn in its block (`049`), a plan's with
+    // the plan (`069`).
+    let plan_calls = coris_agent::plan::plan_calls(&entries[start..end]);
+    let first = (start..end).find(|&i| {
+        matches!(&entries[i], Entry::Tool(t)
+            if t.parent.is_none() && !plan_calls.contains(&t.id.as_str()))
+    })?;
     Some((first, end))
 }
 
@@ -752,7 +766,7 @@ pub(crate) fn eid(prefix: &str, ix: usize) -> ElementId {
     ElementId::Name(format!("{prefix}-{ix}").into())
 }
 
-fn link(id: ElementId, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(crate) fn link(id: ElementId, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
         .cursor_pointer()
@@ -1130,11 +1144,15 @@ fn chat_view(
                         .and_then(|t| t.parent.as_deref())
                         .is_some_and(|p| subagent_ids.contains(p))
             };
+            // A plan's own call is drawn as the plan (`069`).
+            let plan_calls = coris_agent::plan::plan_calls(entries);
             let hidden = |i: usize| match entries.get(i) {
-                Some(Entry::Tool(t)) => t
-                    .parent
-                    .as_deref()
-                    .is_some_and(|p| subagent_ids.contains(p)),
+                Some(Entry::Tool(t)) => {
+                    plan_calls.contains(&t.id.as_str())
+                        || t.parent
+                            .as_deref()
+                            .is_some_and(|p| subagent_ids.contains(p))
+                }
                 Some(Entry::Permission(p)) => of_subagent(&p.tool_call),
                 _ => false,
             };
@@ -1174,7 +1192,12 @@ fn chat_view(
                     call,
                     conversation,
                     s.subagents_toggled.contains(&call.id),
-                ),
+                )
+                .map(|mut agent| {
+                    let asked = agent.request.as_ref().map(|r| r.id);
+                    agent.plan_menu = asked.is_some() && s.plans.menu == asked;
+                    agent
+                }),
                 _ => None,
             };
             // The turn's sub-agents, over the first of two or more.
@@ -1288,7 +1311,10 @@ fn chat_view(
                     .fold((0, 0), |(a, r), f| (a + f.diff.added, r + f.diff.removed)),
                 _ => (0, 0),
             };
+            let asked = entry.pending_request().map(|r| r.id);
             Some(Item {
+                plan: crate::plan_card::CardState::of(s, ix),
+                plan_menu: asked.is_some() && s.plans.menu == asked,
                 actions,
                 editing: s.editing.as_ref().filter(|e| e.ix == ix).cloned(),
                 attempt_lines,
@@ -1409,6 +1435,12 @@ fn chat_view(
         .on_action({
             let (composer, id) = (composer.clone(), info.id.clone());
             cx.listener(move |this, _: &composer::SendAndFollow, window, cx| {
+                // With nothing to send, it answers a plan (`069` US1.9).
+                if composer.read(cx).value().is_empty()
+                    && this.approve_waiting_plan(&id, window, cx)
+                {
+                    return;
+                }
                 let on = this
                     .agents
                     .read(cx)
@@ -2373,17 +2405,20 @@ fn timeline_rail(above: bool, below: bool, top: f32, bottom: f32, mark: Mark) ->
 
 /// An agent's text: Markdown with the tables and inline code of a file
 /// preview (`050`).
-fn agent_markdown(id: ElementId, text: String, mono: &SharedString) -> TextView {
+pub(crate) fn agent_markdown(id: ElementId, text: String, mono: &SharedString) -> TextView {
+    markdown_style(TextView::markdown(id, text), mono)
+}
+
+pub(crate) fn markdown_style(view: TextView, mono: &SharedString) -> TextView {
     let (table, head, cell) = crate::widgets::markdown_table();
-    TextView::markdown(id, text)
-        .style(
-            gpui_kit::component::text::TextViewStyle::default()
-                .table(table)
-                .table_head(head)
-                .table_cell(cell),
-        )
-        .inline_code_style(crate::widgets::markdown_inline_code(mono.clone()))
-        .selectable(true)
+    view.style(
+        gpui_kit::component::text::TextViewStyle::default()
+            .table(table)
+            .table_head(head)
+            .table_cell(cell),
+    )
+    .inline_code_style(crate::widgets::markdown_inline_code(mono.clone()))
+    .selectable(true)
 }
 
 fn entry_element(
@@ -2670,6 +2705,27 @@ fn entry_element(
             None => tool_element(ix, &call, &item, shell, sid, mono),
         },
         Entry::Permission(request) => permission_element(ix, &request, &item, shell, sid, mono),
+        Entry::PlanReview(plan) => {
+            let Some(state) = &item.plan else {
+                return div().into_any_element();
+            };
+            let place = crate::plan_card::Place {
+                ix,
+                shell,
+                sid,
+                mono,
+                font,
+                line_height,
+            };
+            crate::plan_card::card(
+                &place,
+                &plan,
+                state,
+                item.expanded,
+                item.copied,
+                item.plan_menu,
+            )
+        }
         Entry::Question(request) => crate::question_card::question_element(
             ix,
             &request,
@@ -4077,7 +4133,10 @@ fn permission_element(
     }
     let mut buttons = div().flex().flex_wrap().gap(size(theme::SPACE_8));
     let first_allow = request.options.iter().position(|o| o.kind.allows());
-    for (n, option) in request.options.iter().enumerate() {
+    // One about the plan mode has the buttons and keys of a plan (`069`).
+    let about_plan = request.kind == PermissionKind::Plan;
+    let options = request.options.iter().filter(|_| !about_plan);
+    for (n, option) in options.enumerate() {
         let (sid, request_id, option_id) = (sid.clone(), request.id, option.id.clone());
         let primary = Some(n) == first_allow;
         let button = div()
@@ -4122,6 +4181,18 @@ fn permission_element(
             }
             .test_support(),
         );
+    }
+    if about_plan {
+        let refuse = request.options.iter().find(|o| !o.kind.allows());
+        let refuse = refuse.map(|o| o.label.clone());
+        buttons = buttons.child(crate::plan_card::answer_buttons(
+            ix,
+            request,
+            refuse,
+            item.plan_menu,
+            shell,
+            sid,
+        ));
     }
     // As the design words it: who asks, for what, then the command or the
     // file (relative to the session's folder); an edit's diff is in the
@@ -4557,6 +4628,15 @@ impl Shell {
             return false;
         };
         if let Some(request) = session.pending_request() {
+            // Enter and the numbers never answer a plan (`069` FR-006).
+            if request.kind == PermissionKind::Plan {
+                if key == "escape" {
+                    let request = request.id;
+                    self.keep_planning(id, request, window, cx);
+                    return true;
+                }
+                return false;
+            }
             let option = match key {
                 "enter" => request.options.iter().find(|o| o.kind.allows()),
                 "escape" => request.options.iter().find(|o| !o.kind.allows()),

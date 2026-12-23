@@ -35,6 +35,10 @@ pub struct QueuedMessage {
     /// Being sent now: it can no longer be edited.
     #[serde(default)]
     pub sending: bool,
+    /// The changes asked for a plan (`069`): the next message the agent
+    /// gets, however its turn ends.
+    #[serde(default)]
+    pub next: bool,
 }
 
 /// A row that is being sent cannot be edited.
@@ -74,7 +78,23 @@ impl MessageQueue {
             message,
             kind,
             sending: false,
+            next: false,
         });
+        id
+    }
+
+    /// Adds a row that goes out when the turn ends, however it ends and even
+    /// from a paused queue, before every other row (`069` FR-009).
+    pub fn push_next(&mut self, message: OutgoingMessage) -> u32 {
+        let id = self.push(message, QueueKind::AfterTurn);
+        let row = self.rows.last_mut().expect("just added");
+        row.next = true;
+        let at = self
+            .rows
+            .iter()
+            .take_while(|r| r.next && r.id != id)
+            .count();
+        self.move_to(id, at);
         id
     }
 
@@ -114,8 +134,11 @@ impl MessageQueue {
     /// otherwise, and the queue pauses (FR-002). A paused queue stays paused.
     pub fn after_turn(&mut self, outcome: TurnOutcome) -> Option<QueuedMessage> {
         if outcome != TurnOutcome::Ended {
-            self.paused = !self.rows.is_empty();
-            return None;
+            self.paused = self.rows.iter().any(|r| !r.next);
+        }
+        if let Some(row) = self.rows.iter_mut().find(|r| r.next && !r.sending) {
+            row.sending = true;
+            return Some(row.clone());
         }
         if self.paused {
             return None;
@@ -144,6 +167,8 @@ impl MessageQueue {
     pub fn send_failed(&mut self, id: u32) {
         if let Some(row) = self.rows.iter_mut().find(|r| r.id == id) {
             row.sending = false;
+            // Not handed out again by itself: the turn that failed ends too.
+            row.next = false;
             self.paused = true;
         }
     }
@@ -158,6 +183,7 @@ impl MessageQueue {
     pub fn restored(&mut self) {
         for row in &mut self.rows {
             row.sending = false;
+            row.next = false;
         }
         self.paused = !self.rows.is_empty();
     }
@@ -198,6 +224,49 @@ mod tests {
 
     fn texts(q: &MessageQueue) -> Vec<&str> {
         q.rows().iter().map(|r| r.message.text.as_str()).collect()
+    }
+
+    /// `069` FR-009: whatever the outcome, before the others.
+    #[test]
+    fn a_next_row_goes_first_however_the_turn_ends() {
+        for outcome in [
+            TurnOutcome::Ended,
+            TurnOutcome::Stopped,
+            TurnOutcome::Cancelled,
+            TurnOutcome::Failed,
+        ] {
+            let (mut q, _) = queue(&["a", "b"]);
+            let first = q.push_next(message("x"));
+            q.push_next(message("y"));
+            assert_eq!(texts(&q), ["x", "y", "a", "b"]);
+            assert_eq!(q.after_turn(outcome).unwrap().id, first);
+            assert_eq!(q.paused(), outcome != TurnOutcome::Ended);
+            q.sent(first);
+            let second = q.after_turn(TurnOutcome::Ended).unwrap();
+            assert_eq!(second.message.text, "y", "one row a turn, also paused");
+            q.sent(second.id);
+            let third = q.after_turn(TurnOutcome::Ended);
+            assert_eq!(third.is_some(), outcome == TurnOutcome::Ended);
+        }
+    }
+
+    #[test]
+    fn a_lone_next_row_leaves_no_pause_and_is_an_ordinary_row_after_a_restart() {
+        let mut q = MessageQueue::default();
+        let id = q.push_next(message("x"));
+        assert!(q.after_turn(TurnOutcome::Stopped).is_some());
+        assert!(!q.paused());
+        q.send_failed(id);
+        assert!(q.paused());
+        for outcome in [TurnOutcome::Failed, TurnOutcome::Ended] {
+            assert!(q.after_turn(outcome).is_none(), "never sent in a loop");
+        }
+
+        q.push(message("a"), QueueKind::AfterTurn);
+        q.restored();
+        assert_eq!(texts(&q), ["x", "a"]);
+        assert!(q.after_turn(TurnOutcome::Ended).is_none());
+        assert_eq!(q.resume().unwrap().id, id);
     }
 
     #[test]

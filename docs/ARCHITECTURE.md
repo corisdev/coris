@@ -35,7 +35,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
 | `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`). | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`), the agent's plans: which choice is the most careful, their parts, what changed between two and the comments on them (`plan`, `069`). | no |
 
 ## Dependencies
 
@@ -60,6 +60,7 @@ added by the milestone that first uses it.
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
 | Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_session_rewind` (cut a conversation before a message, `064`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, kept with the session's usage) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
+| Plans | `markdown` 1.0, only inside `coris_agent::plan`: splits an agent's plan into headings, paragraphs, steps and code blocks, with the parser and options of the text component, so nothing new is compiled (`069`) | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
 | Folder dialog | `rfd` 0.18 with its default features (NSOpenPanel on macOS, the desktop portal on Linux), only in `coris_ui::folder_dialog`: Open Folder and Add Folder to Workspace start beside the folder picked last (`067`); GPUI's own prompt, used for the other dialogs, takes no starting folder | in use |
@@ -470,6 +471,18 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   options. Answers from the settings are recorded with their reason.
   "Allow always" adds Allow rules to the user's settings, pinned to the
   folder.
+- **Plan review** (`069`). Coris announces the ACP `plan` capability. A plan
+  arrives as a `switch_mode` permission request that holds it, as a
+  `plan_update` of type `markdown`, or both: `Conversation` joins them in one
+  `Entry::PlanReview`. `PermissionKind::Plan` is allowed by no rule and no
+  mode; only the user answers it, on the plan's card. `coris_agent::plan`
+  orders the agent's choices by how careful they are, numbers the plans of a
+  round and compares two. A message sent instead of an answer goes to the
+  head of the queue (`MessageQueue::push_next`) before the request is
+  refused, so it is the next one the agent gets. The entry is saved with the
+  transcript; the comments (`PlanComments`) are saved in the session's head,
+  because the window's entries are a copy the driver replaces. The window
+  draws the card (`plan_card`) and the tab with the comments (`plan_tab`).
 - **Questions and forms** (`040`). Coris announces ACP form and url
   elicitation, so the Claude adapter sends AskUserQuestion as a form. The
   `acp/question.rs` module turns `elicitation/create` into a

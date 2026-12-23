@@ -18,8 +18,8 @@ use agent_client_protocol::v1::schema::{
     DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource, EnvVariable,
     FileSystemCapabilities, ForkSessionRequest, HttpHeader, ImageContent, InitializeRequest,
     ListSessionsRequest, LoadSessionRequest, McpServer, McpServerHttp, McpServerSse,
-    McpServerStdio, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanEntry,
-    PlanEntryStatus, PlanUpdateContent, PromptRequest, PromptSuggestionsCapabilities,
+    McpServerStdio, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanCapabilities,
+    PlanEntry, PlanEntryStatus, PlanUpdateContent, PromptRequest, PromptSuggestionsCapabilities,
     PromptSuggestionsUpdate, QuotaStatusRequest, QuotaStatusUpdateNotification,
     ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, ResourceLink, ResumeSessionRequest, RewindSessionRequest,
@@ -288,6 +288,8 @@ pub(crate) enum Incoming {
         session: String,
         tool_call: ToolCallFields,
         kind: PermissionKind,
+        /// The plan a [`PermissionKind::Plan`] request is about.
+        plan: Option<String>,
         options: Vec<PermissionOption>,
         /// `Some(option id)` selects; `None` answers Cancelled.
         reply: Reply<Option<String>>,
@@ -400,6 +402,9 @@ pub(crate) async fn connect<R>(
             async move |r: RequestPermissionRequest, responder, _cx| {
                 let cancellation = responder.cancellation();
                 let kind = permission_kind(&r);
+                let plan = (kind == PermissionKind::Plan)
+                    .then(|| plan_text(&r))
+                    .flatten();
                 let options = r
                     .options
                     .iter()
@@ -432,6 +437,7 @@ pub(crate) async fn connect<R>(
                     session: r.session_id.0.to_string(),
                     tool_call: fields,
                     kind,
+                    plan,
                     options,
                     reply,
                     cancelled: async move { cancellation.cancelled().await }.boxed(),
@@ -533,6 +539,8 @@ impl Conn {
             .auth(AuthCapabilities::new().terminal(true))
             // Sub-agents come as child sessions only to a client that asks (`049`).
             .subagents(SubagentCapabilities::new())
+            // Else Codex sends its plan as an ordinary message too (`069` R3).
+            .plan(PlanCapabilities::new())
             // Fork points and compaction come only to a client that asks (R5, R9).
             .session({
                 // Rewind at a cursor, for Edit and Restore (`064` R1).
@@ -1244,9 +1252,15 @@ fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
             PlanUpdateContent::Items(items) => {
                 AgentUpdate::Conversation(Update::Plan(plan_items(items.entries)))
             }
+            PlanUpdateContent::Markdown(plan) => AgentUpdate::Conversation(Update::PlanText {
+                id: plan.plan_id.0.to_string(),
+                text: plan.content,
+            }),
             _ => return None,
         },
-        SessionUpdate::PlanRemoved(_) => AgentUpdate::Conversation(Update::PlanRemoved),
+        SessionUpdate::PlanRemoved(p) => AgentUpdate::Conversation(Update::PlanRemoved {
+            id: p.plan_id.0.to_string(),
+        }),
         SessionUpdate::CurrentModeUpdate(m) => AgentUpdate::Mode(m.current_mode_id.0.to_string()),
         SessionUpdate::ConfigOptionUpdate(c) => AgentUpdate::Config(config(c.config_options)),
         SessionUpdate::UsageUpdate(u) => AgentUpdate::Usage {
@@ -1543,6 +1557,7 @@ fn permission_kind(r: &RequestPermissionRequest) -> PermissionKind {
         .as_ref()
         .is_some_and(|c| c.iter().any(|c| matches!(c, ToolCallContent::Diff(_))));
     match r.tool_call.fields.kind {
+        Some(AcpToolKind::SwitchMode) => PermissionKind::Plan,
         Some(AcpToolKind::Execute) => PermissionKind::Command,
         Some(AcpToolKind::Edit | AcpToolKind::Delete | AcpToolKind::Move) => PermissionKind::Edit,
         _ if has_diff => PermissionKind::Edit,
@@ -1550,6 +1565,32 @@ fn permission_kind(r: &RequestPermissionRequest) -> PermissionKind {
         Some(AcpToolKind::Fetch) => PermissionKind::Fetch,
         _ => PermissionKind::Other,
     }
+}
+
+/// The plan a request holds (`069` R1): its input's `plan`, else the text
+/// of the call. `None` when it is blank.
+fn plan_text(r: &RequestPermissionRequest) -> Option<String> {
+    let fields = &r.tool_call.fields;
+    let input = fields
+        .raw_input
+        .as_ref()
+        .and_then(|input| input.get("plan")?.as_str())
+        .map(str::to_owned);
+    input
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            let texts: Vec<String> = fields
+                .content
+                .iter()
+                .flatten()
+                .filter_map(|c| match c {
+                    ToolCallContent::Content(c) => text_of(c.content.clone()),
+                    _ => None,
+                })
+                .collect();
+            Some(texts.join("\n\n"))
+        })
+        .filter(|t| !t.trim().is_empty())
 }
 
 #[cfg(test)]

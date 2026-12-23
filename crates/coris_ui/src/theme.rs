@@ -69,6 +69,18 @@ pub const fn fill(accent: u32) -> u32 {
 /// Approval card: `AGENT` mixed into `BACKGROUND`.
 pub const APPROVAL_BACKGROUND: u32 = 0x38322f;
 pub const APPROVAL_BORDER: u32 = 0x7d6347;
+/// The card of the agent's plan (`069`, `PlanReview.dc.html`): the lines a
+/// long plan is cut at, the fade over the last ones, the menu of ways to
+/// approve and the column of list markers.
+pub const PLAN_CUT_LINES: usize = 12;
+pub const PLAN_FADE_HEIGHT: f32 = 40.;
+pub const PLAN_MENU_WIDTH: f32 = 330.;
+pub const PLAN_MARKER_WIDTH: f32 = 14.;
+pub const PLAN_CHANGE_BAR: f32 = 2.;
+pub const PLAN_REMOVED_OPACITY: f32 = 0.8;
+/// The plan's title in its tab, and the comments under a part.
+pub const PLAN_TITLE_TEXT: f32 = 17.;
+pub const PLAN_COMMENT_INSET: f32 = 22.;
 /// Tinted rows, solid mixes into `BACKGROUND`: an added line.
 pub const ADDED_BACKGROUND: u32 = 0x2f3a33;
 /// Tinted rows: a removed line, or a line with an error.

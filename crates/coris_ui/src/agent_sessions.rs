@@ -18,9 +18,9 @@ use coris_agent::permissions::Policy;
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Change, Collected, Command, CommandLookup,
     Conversation, Entry, ListedSession, OutgoingMessage, PermissionKind, PermissionOptionKind,
-    PermissionState, ProcessEvent, QueueKind, Registry, RequestId, ReviewStore, RunMode, SaveState,
-    SavedSession, SendState, SessionEvent, SessionId, SessionInfo, SessionSave, SessionState,
-    SessionWorkdir, Spawn, SubagentState, builtin_agents, now_millis,
+    PermissionState, PlanState, ProcessEvent, QueueKind, Registry, RequestId, ReviewStore, RunMode,
+    SaveState, SavedSession, SendState, SessionEvent, SessionId, SessionInfo, SessionSave,
+    SessionState, SessionWorkdir, Spawn, SubagentState, builtin_agents, now_millis,
 };
 use coris_settings::AgentSettings;
 use coris_workspace::session_writer::{Job, SessionRows};
@@ -196,6 +196,10 @@ pub struct SessionView {
     /// Line comments on the agent's diff (`030` User Story 2), saved with
     /// the session.
     pub comments: coris_agent::Comments,
+    /// Comments on the agent's plans (`069`), saved with the session.
+    pub plan_comments: coris_agent::PlanComments,
+    /// What the cards of its plans show.
+    pub plans: crate::plan_card::PlanViews,
     /// Following the agent in the editor while a turn runs (`030` User
     /// Story 1); the on/off flag is `info.follow`.
     pub follow: coris_agent::Follow,
@@ -308,6 +312,8 @@ impl SessionView {
             conversation: Conversation::from_entries(entries),
             review: ReviewStore::default(),
             comments: coris_agent::Comments::default(),
+            plan_comments: coris_agent::PlanComments::default(),
+            plans: crate::plan_card::PlanViews::default(),
             follow: coris_agent::Follow::default(),
             base,
             turn,
@@ -364,6 +370,8 @@ impl SessionView {
         self.groups.clear();
         self.folded.clear();
         self.copied = None;
+        self.plan_comments = coris_agent::PlanComments::default();
+        self.plans = crate::plan_card::PlanViews::default();
         self.attachments.clear();
         self.selection_menu = None;
         self.running_since = None;
@@ -372,6 +380,23 @@ impl SessionView {
     /// The first pending permission request, oldest first.
     pub fn pending_request(&self) -> Option<&coris_agent::PermissionRequest> {
         self.conversation.oldest_pending()
+    }
+
+    /// The request about the agent's plan that waits, if any (`069`).
+    pub fn plan_request(&self) -> Option<&coris_agent::PermissionRequest> {
+        self.conversation
+            .entries()
+            .iter()
+            .filter_map(Entry::pending_request)
+            .find(|r| r.kind == PermissionKind::Plan)
+    }
+
+    /// The newest plan with drafts that can still be sent: not one that was
+    /// approved (`069` R9).
+    pub fn plan_with_drafts(&self) -> Option<u64> {
+        let (_, plan) = self.conversation.newest_plan()?;
+        (plan.state() != PlanState::Approved && self.plan_comments.drafts(plan.at) > 0)
+            .then_some(plan.at)
     }
 
     /// The first question still waiting for an answer, oldest first.
@@ -411,7 +436,7 @@ impl SessionView {
     fn mirror(&mut self, changes: Vec<(Change, Entry)>) -> bool {
         let mut before = self.conversation.entries().len();
         let mut changed = Vec::new();
-        let mut asked = false;
+        let (mut asked, mut plan_asked) = (false, false);
         // A sub-agent's calls and requests are drawn in its block (`049`).
         let subagents = changes.iter().any(|(_, e)| match e {
             Entry::Tool(t) => t.subagent.is_some() || t.parent.is_some(),
@@ -440,6 +465,19 @@ impl SessionView {
             {
                 asked = true;
             }
+            // A plan shown first as text may get its request later (`069`).
+            let plan_asks = matches!(&entry, Entry::PlanReview(p) if p.state() == PlanState::Waiting)
+                && match change {
+                    Change::Appended(_) => true,
+                    Change::Changed(i) => self
+                        .conversation
+                        .entries()
+                        .get(self.base.saturating_add(i))
+                        .is_none_or(|e| e.pending_request().is_none()),
+                    Change::Truncated(_) => false,
+                };
+            asked |= plan_asks;
+            plan_asked |= plan_asks;
             let change = match change {
                 Change::Appended(i) => Change::Appended(self.base.saturating_add(i)),
                 Change::Changed(i) => Change::Changed(self.base.saturating_add(i)),
@@ -499,6 +537,15 @@ impl SessionView {
         }
         if self.conversation.pending_questions() == 0 {
             self.question = None;
+        }
+        // The plan's own tool call, in the rows above it, is drawn no more.
+        if plan_asked {
+            let entries = self.conversation.entries();
+            let turn = entries
+                .iter()
+                .rposition(|e| matches!(e, Entry::User { .. }))
+                .unwrap_or(0);
+            self.list.remeasure_items(turn..entries.len());
         }
         self.redraw_status();
         asked
@@ -2404,8 +2451,86 @@ impl AgentSessions {
                 r.state == PermissionState::Pending && r.options.iter().any(|o| o.id == option)
             });
         if offered && let Some(process) = self.process_of(id) {
-            process.decide(id, request, option.to_owned());
+            process.decide(id, request, Some(option.to_owned()));
         }
+    }
+
+    /// "Keep planning": the agent's own choice that refuses, or the request
+    /// cancelled when it offers none (`069` R5).
+    pub fn refuse_plan(&self, id: &SessionId, request: RequestId) {
+        let pending = self
+            .session(id)
+            .and_then(|s| s.conversation.permission(request))
+            .filter(|r| r.state == PermissionState::Pending);
+        if let Some(r) = pending
+            && let Some(process) = self.process_of(id)
+        {
+            let refuse = coris_agent::plan::choices(&r.options).refuse;
+            process.decide(id, request, refuse);
+        }
+    }
+
+    /// A message that says what to change (`069` FR-008, FR-009): the plan
+    /// that waits is refused and the message is the next one the agent gets.
+    /// Without such a plan it is an ordinary message.
+    pub fn ask_for_changes(
+        &mut self,
+        id: &SessionId,
+        message: OutgoingMessage,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let waiting = self.session(id).and_then(SessionView::plan_request);
+        let request = waiting.map(|r| r.id);
+        // After "Keep planning" the turn may still be ending.
+        let ending = !steer
+            && self.session(id).is_some_and(|s| {
+                s.info.state.is_live_turn()
+                    && s.conversation
+                        .entries()
+                        .iter()
+                        .rev()
+                        .take_while(|e| !matches!(e, Entry::User { .. }))
+                        .any(|e| {
+                            matches!(e, Entry::PlanReview(p)
+                                if p.state() == PlanState::ChangesAsked)
+                        })
+            });
+        if request.is_none() && !ending {
+            return self.send_message(id, message, steer, cx);
+        }
+        let Some(session) = self.session_mut(id) else {
+            return Err("no such session".into());
+        };
+        if session.info.in_terminal {
+            return Err(CONTINUING_IN_TERMINAL.into());
+        }
+        // Queued before the answer goes out: a turn that ends at once hands
+        // it out.
+        session.info.queue.push_next(message);
+        session.list.set_follow_mode(FollowMode::Tail);
+        self.dirty.insert(id.clone());
+        if let Some(request) = request {
+            self.refuse_plan(id, request);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// Changes the comments on a session's plans; true from `change` saves
+    /// them.
+    pub fn change_plan_comments(
+        &mut self,
+        id: &SessionId,
+        change: impl FnOnce(&mut coris_agent::PlanComments) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.session_mut(id)
+            && change(&mut s.plan_comments)
+        {
+            self.mark_dirty(id);
+        }
+        cx.notify();
     }
 
     /// The question that waits in a session, with its card state.
@@ -2818,10 +2943,12 @@ impl AgentSessions {
         }
         let session = self.session(id)?;
         let saved = SavedSession::from_live(&session.info, &session.conversation, &session.review);
+        let plan_comments = session.plan_comments.clone();
         let copy_id = SessionId::new();
         let copy = coris_agent::before_clear_copy(&saved, copy_id.clone());
         let mut view = SessionView::new(copy.info, copy.entries, copy_composer);
         view.review = copy.review;
+        view.plan_comments = plan_comments;
         self.dirty.insert(copy_id.clone());
         self.sessions.push(view);
         let connected = self.session(id).is_some_and(|s| s.info.connected);
@@ -2955,7 +3082,7 @@ impl AgentSessions {
                 &s.info,
                 &mut s.conversation,
                 &mut s.review,
-                &s.comments,
+                (&s.comments, &s.plan_comments),
                 budget,
             ) {
                 Collected::Busy => {}
@@ -3051,6 +3178,7 @@ impl AgentSessions {
             view.turn = view.turn.max(reviewed.unwrap_or(0));
             view.review = saved.review;
             view.comments = saved.comments;
+            view.plan_comments = saved.plan_comments;
             view.info.connected = false;
             view.save = save;
             self.sessions.push(view);
@@ -3322,6 +3450,7 @@ impl crate::Shell {
         cx.observe(agents, |this, _, cx| {
             this.schedule_save(cx);
             this.save_split_on_focus_change(cx);
+            this.sync_plan_tabs(cx);
             cx.notify();
         })
         .detach();
@@ -3589,6 +3718,16 @@ impl crate::Shell {
                 return;
             }
         };
+        // The drafts on the plan go before the text (`069` US4.7).
+        let drafts = self.agents.read(cx).session(&id).and_then(|s| {
+            let at = s.plan_with_drafts()?;
+            Some((at, s.plan_comments.message(at)?))
+        });
+        let text = match &drafts {
+            Some((_, comments)) if text.is_empty() => comments.clone(),
+            Some((_, comments)) => format!("{comments}\n\n{text}"),
+            None => text,
+        };
         let message = OutgoingMessage {
             text,
             // A quote is typed into the text as a block quote (`037`).
@@ -3604,11 +3743,21 @@ impl crate::Shell {
                 .and_then(|s| s.fork_context.clone()),
         };
         let result = self.agents.update(cx, |agents, cx| {
-            agents.send_message(&id, message, steer, cx)
+            agents.ask_for_changes(&id, message, steer, cx)
         });
         match result {
             Ok(()) => {
-                self.agents.update(cx, |agents, _| {
+                self.agents.update(cx, |agents, cx| {
+                    if let Some((plan, _)) = drafts {
+                        agents.change_plan_comments(
+                            &id,
+                            |c| {
+                                c.mark_sent(plan);
+                                true
+                            },
+                            cx,
+                        );
+                    }
                     if let Some(s) = agents.session_mut(&id) {
                         s.attachments.clear();
                         s.token_kinds.clear();
@@ -3867,6 +4016,9 @@ impl crate::Shell {
             }
             return;
         }
+        if self.show_plan_elsewhere(&id, window, cx) {
+            return;
+        }
         let Some((title, session, folder, detail, request, allow, deny)) =
             self.agents.read(cx).session(&id).and_then(|s| {
                 let r = s.pending_request()?;
@@ -3986,6 +4138,7 @@ impl crate::Shell {
         if let Some(id) = agents.next_waiting(agents.selected_id()).cloned() {
             self.select_session(&id, window, cx);
             self.focus_question(&id, window, cx);
+            self.reveal_plan(&id, cx);
         }
     }
 

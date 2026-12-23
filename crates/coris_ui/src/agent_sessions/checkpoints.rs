@@ -984,7 +984,9 @@ impl AgentSessions {
             agent_session,
             before,
         } = plan;
-        let source_info = self.session(&source).ok_or("no such session")?.info.clone();
+        let source_view = self.session(&source).ok_or("no such session")?;
+        let source_info = source_view.info.clone();
+        let plan_comments = source_view.plan_comments.clone();
         let entry = self
             .registry()
             .get(&agent)
@@ -1019,6 +1021,9 @@ impl AgentSessions {
             Vec::new()
         };
         let mut view = SessionView::new(info, shown, composer);
+        if continued {
+            view.plan_comments = plan_comments;
+        }
         if bring && !continued {
             view.fork_context = Some(SessionContext {
                 title: source_info.title.clone(),

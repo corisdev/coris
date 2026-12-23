@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::review::FileChange;
 use crate::{
-    AgentError, Comments, Conversation, Entry, ReviewStore, RunMode, SessionInfo, SessionState,
+    AgentError, Comments, Conversation, Entry, PlanComments, ReviewStore, RunMode, SessionInfo,
+    SessionState,
 };
 
 /// The newest version of a session in one text. Version 1 still loads.
@@ -45,6 +46,9 @@ pub struct SavedSession {
     /// Line comments on the agent's diff (`030`); the caller sets them.
     #[serde(default)]
     pub comments: Comments,
+    /// Comments on the agent's plans (`069`); the caller sets them.
+    #[serde(default)]
+    pub plan_comments: PlanComments,
 }
 
 impl SavedSession {
@@ -64,6 +68,7 @@ impl SavedSession {
             entries: conversation.entries().iter().map(Entry::to_saved).collect(),
             review: review.clone(),
             comments: Comments::default(),
+            plan_comments: PlanComments::default(),
         }
     }
 
@@ -122,6 +127,7 @@ impl SavedSession {
             entries,
             review,
             comments: head.comments,
+            plan_comments: head.plan_comments,
         };
         saved.info.queue.restored();
         if let Some(turn) = interrupted_turn(&saved.entries, &saved.review) {
@@ -186,6 +192,8 @@ struct Head {
     version: u32,
     info: SessionInfo,
     comments: Comments,
+    #[serde(default)]
+    plan_comments: PlanComments,
     /// How many entries there are: rows `0..entries`.
     entries: usize,
     /// The review's turns, in order, also one with no file left.
@@ -210,6 +218,7 @@ pub struct SessionSave {
     whole: bool,
     info: SessionInfo,
     comments: Comments,
+    plan_comments: PlanComments,
     turns: Vec<u32>,
     len: usize,
     parts: Parts,
@@ -224,6 +233,7 @@ impl SessionSave {
             version: HEAD_VERSION,
             info: self.info,
             comments: self.comments,
+            plan_comments: self.plan_comments,
             entries: self.len,
             turns: self.turns,
         };
@@ -317,7 +327,7 @@ impl SaveState {
         info: &SessionInfo,
         conversation: &mut Conversation,
         review: &mut ReviewStore,
-        comments: &Comments,
+        (comments, plan_comments): (&Comments, &PlanComments),
         budget: Duration,
     ) -> Collected {
         if self.writing.is_some() {
@@ -360,6 +370,7 @@ impl SaveState {
             whole: !matches!(self.form, Form::Parts { .. }),
             info: saved_info(info),
             comments: comments.clone(),
+            plan_comments: plan_comments.clone(),
             turns: review.turns(),
             len,
             parts,
@@ -536,6 +547,7 @@ pub(crate) mod tests {
             ],
             review: Default::default(),
             comments: Default::default(),
+            plan_comments: Default::default(),
         };
         let back = SavedSession::from_json(&saved.to_json()).unwrap();
         // The first of each stays, even without a title.
@@ -648,7 +660,9 @@ pub(crate) mod tests {
             "And this?",
         );
         assert_eq!(SavedSession::from_json(&saved.to_json()).unwrap(), saved);
-        let old = old.replace(",\"comments\":{\"next\":0,\"list\":[]}", "");
+        let old = old
+            .replace(",\"comments\":{\"next\":0,\"list\":[]}", "")
+            .replace(",\"plan_comments\":{\"next\":0,\"list\":[]}", "");
         assert!(!old.contains("comments"));
         assert_eq!(
             SavedSession::from_json(&old).unwrap().comments,
@@ -751,6 +765,101 @@ pub(crate) mod tests {
         assert!(!json.contains("stderr"));
     }
 
+    /// `069` FR-012: in both forms, and sessions saved before load without.
+    #[test]
+    fn plans_answers_and_their_comments_are_saved() {
+        use crate::PermissionOptionKind;
+        use crate::testing::claude_plan_options;
+        let mut live = Live::new();
+        let request = |id: u64| PermissionRequest {
+            id: RequestId(id),
+            tool_call: format!("t{id}"),
+            title: "Approve Plan".into(),
+            kind: PermissionKind::Plan,
+            command: None,
+            diffs: vec![],
+            options: claude_plan_options()
+                .into_iter()
+                .map(|(id, label, kind)| crate::PermissionOption {
+                    id: id.into(),
+                    kind,
+                    label: label.into(),
+                })
+                .collect(),
+            state: PermissionState::Pending,
+            reason: None,
+        };
+        let decided = |id: u64, option: &str, kind| Update::PermissionState {
+            id: RequestId(id),
+            state: PermissionState::Decided {
+                option: option.into(),
+                kind,
+            },
+        };
+        let ask = |id: u64| Update::PlanRequest {
+            request: request(id),
+            text: format!("# Plan {id}\n\n1. a step"),
+        };
+        for update in [
+            Update::PlanText {
+                id: "p".into(),
+                text: "only shown".into(),
+            },
+            ask(1),
+            decided(1, "reject", PermissionOptionKind::RejectOnce),
+            ask(2),
+            decided(2, "exit-plan-default", PermissionOptionKind::AllowOnce),
+            ask(3),
+            Update::PermissionDismissed { id: RequestId(3) },
+            ask(4),
+        ] {
+            for change in live.conversation.clone().apply(update.clone()) {
+                let mut next = live.conversation.clone();
+                next.apply(update.clone());
+                live.conversation
+                    .mirror(change, next.entries()[change.index()].clone());
+            }
+        }
+        let plan = live.conversation.newest_plan().unwrap().1.at;
+        live.plan_comments.add(plan, 0, "a step".into(), "why?");
+        live.save();
+        let states = |s: &SavedSession| -> Vec<crate::PlanState> {
+            s.entries
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::PlanReview(p) => Some(p.state()),
+                    _ => None,
+                })
+                .collect()
+        };
+        use crate::PlanState::*;
+        let parts = live.load();
+        assert_eq!(
+            states(&parts),
+            [Shown, ChangesAsked, Approved, ChangesAsked, NotAnswered],
+            "the one still waiting was not answered"
+        );
+        assert_eq!(parts.plan_comments.drafts(plan), 1);
+
+        let mut whole =
+            SavedSession::from_live(&info(), &live.conversation, &ReviewStore::default());
+        whole.plan_comments = live.plan_comments.clone();
+        let json = whole.to_json();
+        let back = SavedSession::from_json(&json).unwrap();
+        assert_eq!(states(&back), states(&parts));
+        assert_eq!(back.plan_comments, live.plan_comments);
+
+        let mut old = live.stored.clone().unwrap();
+        let mut head: serde_json::Value = serde_json::from_str(&old.head).unwrap();
+        head.as_object_mut()
+            .unwrap()
+            .remove("plan_comments")
+            .unwrap();
+        old.head = head.to_string();
+        let (old, _) = SavedSession::from_rows(old).unwrap();
+        assert_eq!(old.plan_comments, PlanComments::default());
+    }
+
     // Sessions in parts (`070`).
 
     /// A live session and what is stored of it.
@@ -760,6 +869,7 @@ pub(crate) mod tests {
         conversation: Conversation,
         review: ReviewStore,
         comments: Comments,
+        plan_comments: PlanComments,
         state: SaveState,
         stored: Option<SavedRows>,
     }
@@ -777,7 +887,7 @@ pub(crate) mod tests {
                 self.info.as_ref().unwrap(),
                 &mut self.conversation,
                 &mut self.review,
-                &self.comments,
+                (&self.comments, &self.plan_comments),
                 budget,
             )
         }
@@ -833,6 +943,7 @@ pub(crate) mod tests {
                 conversation: self.conversation.clone(),
                 review: self.review.clone(),
                 comments: self.comments.clone(),
+                plan_comments: self.plan_comments.clone(),
                 ..Live::default()
             };
             other.save();

@@ -120,6 +120,8 @@ struct Row {
     pending: usize,
     /// The oldest request that waits is a question, not a permission.
     asks: bool,
+    /// It is about a plan (`069`).
+    plan: bool,
     running_since: Option<std::time::Instant>,
     /// How many sub-agents the session started, and those that run or wait
     /// (`049` US5).
@@ -171,6 +173,13 @@ fn attempt_note(
         })
 }
 
+/// The oldest request that waits is about a plan the user can read.
+fn plan_waits(s: &crate::agent_sessions::SessionView) -> bool {
+    let plan = s.conversation.waiting_plan();
+    let plan = plan.and_then(|(_, p)| p.request.as_ref()).map(|r| r.id);
+    plan.is_some() && s.pending_request().map(|r| r.id) == plan
+}
+
 pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
     let (all, selected_id): (Vec<Row>, Option<SessionId>) = {
         let agents = shell.agents.read(cx);
@@ -188,6 +197,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                         (None, Some(_)) => true,
                         _ => false,
                     },
+                    plan: plan_waits(s),
                     running_since: s.running_since,
                     fork: s.info.parent.as_ref().is_some_and(|p| {
                         agents.sessions().iter().any(|o| {
@@ -474,11 +484,15 @@ fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
         .filter_map(|id| agents.session(id))
         .map(|s| {
             let questions = s.conversation.pending_questions();
+            let approval = if plan_waits(s) { "a plan" } else { "approval" };
             let why = match (questions, s.conversation.pending_permissions()) {
-                (0, _) => "approval".to_owned(),
+                (0, _) => approval.to_owned(),
                 (1, 0) => "a question".to_owned(),
                 (n, 0) => format!("{n} questions"),
-                (n, _) => format!("approval and {n} question{}", if n == 1 { "" } else { "s" }),
+                (n, _) => format!(
+                    "{approval} and {n} question{}",
+                    if n == 1 { "" } else { "s" }
+                ),
             };
             format!("{}: {why}", s.info.title)
         })
@@ -918,6 +932,8 @@ fn state(session: &Row) -> AnyElement {
     if session.pending > 0 {
         let (prefix, label, token) = if session.asks {
             ("session-answer", "Answer", theme::PRIMARY)
+        } else if session.plan {
+            ("session-plan", "Plan", theme::AGENT)
         } else {
             ("session-approve", "Approve", theme::AGENT)
         };

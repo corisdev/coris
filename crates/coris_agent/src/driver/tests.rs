@@ -340,6 +340,7 @@ fn permission_script() -> Script {
                 command,
                 diff,
                 options,
+                plan: None,
                 branches: vec![
                     branch(PermissionOptionKind::AllowOnce),
                     branch(PermissionOptionKind::AllowAlways),
@@ -370,7 +371,7 @@ fn each_option_kind_reaches_the_agent() {
         let request = h.pending_request(&id);
         assert_eq!(request.command.as_deref(), Some("cargo test"));
         assert_eq!(request.options.len(), 4);
-        h.process.decide(&id, request.id, option.into());
+        h.process.decide(&id, request.id, Some(option.into()));
         h.until_state(&id, SessionState::Idle);
         assert!(script.calls().contains(&format!("permission:{kind:?}")));
         assert_eq!(h.agent_text(&id).concat(), format!("got {kind:?}after"));
@@ -394,9 +395,10 @@ fn a_foreign_or_stale_option_is_ignored_and_nothing_answers_alone() {
     let other = h.open(tmp.path());
     h.process.prompt(&id, "go".into());
     let request = h.pending_request(&id);
-    h.process.decide(&id, request.id, "not-an-option".into());
-    h.process.decide(&other, request.id, "allow".into());
-    h.process.decide(&id, RequestId(999), "allow".into());
+    h.process
+        .decide(&id, request.id, Some("not-an-option".into()));
+    h.process.decide(&other, request.id, Some("allow".into()));
+    h.process.decide(&id, RequestId(999), Some("allow".into()));
     // No timer answers it (US3.7).
     std::thread::sleep(Duration::from_millis(400));
     while let Ok(event) = h.events.try_recv() {
@@ -404,10 +406,10 @@ fn a_foreign_or_stale_option_is_ignored_and_nothing_answers_alone() {
     }
     assert!(!script.calls().iter().any(|c| c.starts_with("permission:")));
     assert_eq!(h.states[&id], SessionState::NeedsApproval);
-    h.process.decide(&id, request.id, "allow".into());
+    h.process.decide(&id, request.id, Some("allow".into()));
     h.until_state(&id, SessionState::Idle);
     // A decided request is not decided again.
-    h.process.decide(&id, request.id, "deny".into());
+    h.process.decide(&id, request.id, Some("deny".into()));
     assert_eq!(
         script
             .calls()
@@ -430,6 +432,7 @@ fn a_replaced_request_becomes_cancelled() {
             command: None,
             diff: None,
             options: vec![("ok".into(), "OK".into(), PermissionOptionKind::AllowOnce)],
+            plan: None,
             branches: vec![],
         }],
     );
@@ -451,7 +454,7 @@ fn a_replaced_request_becomes_cancelled() {
         conversation.permission(first.id).unwrap().state,
         PermissionState::Cancelled
     );
-    h.process.decide(&id, first.id, "ok".into());
+    h.process.decide(&id, first.id, Some("ok".into()));
     h.until_state(&id, SessionState::Idle);
 }
 
@@ -545,7 +548,7 @@ fn a_new_policy_applies_to_the_next_request() {
     h.process.prompt(&id, "go".into());
     let request = h.pending_request(&id);
     assert_eq!(request.reason, None);
-    h.process.decide(&id, request.id, "allow".into());
+    h.process.decide(&id, request.id, Some("allow".into()));
     h.until_state(&id, SessionState::Idle);
     h.process.set_policy(
         &id,
@@ -574,6 +577,7 @@ fn an_allow_without_an_allow_once_option_still_asks() {
                 "Always".into(),
                 PermissionOptionKind::AllowAlways,
             )],
+            plan: None,
             branches: vec![],
         }],
     );
@@ -1839,6 +1843,7 @@ fn ask(tool_call: &str, kind: ToolKind) -> Step {
             command: None,
             diff: None,
             options,
+            plan: None,
             branches,
         },
         _ => unreachable!(),
@@ -2611,7 +2616,7 @@ fn a_childs_permission_is_asked_in_its_root_on_its_call() {
         mirror.subagent_state(mirror.tool_call("c1").unwrap()),
         Some(crate::SubagentState::Waiting)
     );
-    h.process.decide(&id, request.id, "allow".into());
+    h.process.decide(&id, request.id, Some("allow".into()));
     h.until_state(&id, SessionState::Idle);
     assert!(script.calls().contains(&"permission:AllowOnce".to_owned()));
 }
@@ -3641,4 +3646,256 @@ fn a_draft_fails_when_every_mode_acts_without_asking() {
         |e| matches!(e, AgentEvent::Session { session, event: SessionEvent::State(SessionState::Failed { .. }) } if *session == id),
     );
     assert!(!log.calls().iter().any(|c| c.starts_with("session/prompt")));
+}
+
+// Plan review (`069`).
+
+fn plan_of(h: &Harness, id: &SessionId) -> crate::PlanReview {
+    h.mirrors[id].newest_plan().expect("a plan").1.clone()
+}
+
+fn plan_request(h: &Harness, id: &SessionId) -> RequestId {
+    plan_of(h, id).request.expect("a request").id
+}
+
+const PLAN: &str = "# Refunds\n\n1. Check the amount\n2. Test it\n";
+
+fn plan_script() -> Script {
+    use crate::testing::claude_plan_options;
+    Script::new()
+        .on_prompt(
+            "plan",
+            vec![
+                Step::ask_plan("t1", PLAN, &claude_plan_options())
+                    .then_on(
+                        Some(PermissionOptionKind::AllowOnce),
+                        vec![
+                            Step::plan_text("plan-mode", PLAN.trim()),
+                            Step::say("m", &["on it"]),
+                        ],
+                    )
+                    .then_on(
+                        Some(PermissionOptionKind::RejectOnce),
+                        vec![Step::EndCancelled],
+                    ),
+            ],
+        )
+        .on_prompt("*", vec![Step::say("n", &["ok"])])
+}
+
+#[test]
+fn a_plan_waits_whatever_the_settings_allow_and_is_answered_by_its_option() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = plan_script();
+    let mut h = Harness::new(script.clone());
+    let id = h.open(dir.path());
+    let policy = policy_with(
+        dir.path(),
+        serde_json::json!({ "mode": "auto", "allow": ["*"] }),
+    );
+    h.process.set_policy(&id, policy);
+    h.process.prompt(&id, "plan".into());
+    h.until_state(&id, SessionState::NeedsApproval);
+    let plan = plan_of(&h, &id);
+    assert_eq!(plan.state(), crate::PlanState::Waiting);
+    assert_eq!(
+        (plan.title().as_str(), plan.text.as_str()),
+        ("Refunds", PLAN)
+    );
+    let request = plan.request.unwrap();
+    assert_eq!(request.kind, PermissionKind::Plan);
+    assert_eq!(request.options.len(), 4);
+    h.process
+        .decide(&id, request.id, Some("exit-plan-default".into()));
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(plan_of(&h, &id).state(), crate::PlanState::Approved);
+    assert_eq!(h.agent_text(&id), ["on it"]);
+    let plans = h.entries(&id);
+    let plans = plans.iter().filter(|e| matches!(e, Entry::PlanReview(_)));
+    assert_eq!(
+        plans.count(),
+        1,
+        "the approved text sent again is the same plan"
+    );
+    assert!(script.calls().contains(&"permission:AllowOnce".to_owned()));
+}
+
+/// Claude Code ends the turn as cancelled: no "Stopped by you", but the
+/// queue is told it stopped.
+#[test]
+fn refusing_a_plan_is_not_a_stop_by_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(plan_script());
+    let id = h.open(dir.path());
+    let stopped = |h: &Harness| h.entries(&id).contains(&Entry::Notice(Notice::Stopped));
+    h.process.prompt(&id, "plan".into());
+    h.until_state(&id, SessionState::NeedsApproval);
+    let request = plan_request(&h, &id);
+    h.process.decide(&id, request, Some("reject".into()));
+    h.until("turn end", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::TurnEnded(TurnOutcome::Stopped),
+                ..
+            }
+        )
+    });
+    assert!(!stopped(&h));
+    assert_eq!(plan_of(&h, &id).state(), crate::PlanState::ChangesAsked);
+
+    // Stop while a plan waits is one, and leaves the plan unanswered.
+    h.process.prompt(&id, "plan".into());
+    h.until_state(&id, SessionState::NeedsApproval);
+    h.process.cancel(&id);
+    h.until_state(&id, SessionState::Idle);
+    assert!(stopped(&h));
+    assert_eq!(plan_of(&h, &id).state(), crate::PlanState::NotAnswered);
+}
+
+#[test]
+fn a_plan_is_refused_without_an_option_and_ends_with_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let only = [("go", "Go", PermissionOptionKind::AllowOnce)];
+    let script = Script::new().on_prompt("*", vec![Step::ask_plan("t1", PLAN, &only)]);
+    let mut h = Harness::new(script.clone());
+    let id = h.open(dir.path());
+    h.process.prompt(&id, "plan".into());
+    h.until_state(&id, SessionState::NeedsApproval);
+    let request = plan_request(&h, &id);
+    h.process.decide(&id, request, None);
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(plan_of(&h, &id).state(), crate::PlanState::ChangesAsked);
+    assert!(script.calls().contains(&"permission:cancelled".to_owned()));
+
+    h.process.prompt(&id, "again".into());
+    h.until_state(&id, SessionState::NeedsApproval);
+    h.process.close(&id);
+    h.until("ended", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Ended { .. },
+                ..
+            }
+        )
+    });
+    assert_eq!(plan_of(&h, &id).state(), crate::PlanState::NotAnswered);
+}
+
+/// A mode request without a plan stays a permission, and so does a
+/// sub-agent's plan; both are of kind `Plan`, which no key may allow.
+#[test]
+fn a_mode_request_without_a_plan_is_a_permission_of_kind_plan() {
+    use crate::testing::claude_plan_options;
+    let dir = tempfile::tempdir().unwrap();
+    for plan in ["", "  \n"] {
+        let script = Script::new().on_prompt(
+            "*",
+            vec![Step::ask_plan("t1", plan, &claude_plan_options())],
+        );
+        let mut h = Harness::new(script);
+        let id = h.open(dir.path());
+        h.process.prompt(&id, "plan".into());
+        h.until_state(&id, SessionState::NeedsApproval);
+        let entries = h.entries(&id);
+        let request = entries.iter().find_map(|e| match e {
+            Entry::Permission(p) => Some(p),
+            _ => None,
+        });
+        assert_eq!(request.unwrap().kind, PermissionKind::Plan);
+        assert!(h.mirrors[&id].newest_plan().is_none());
+    }
+}
+
+/// `069` R5: reading a plan of a turn started elsewhere takes longer than
+/// the quiet after which such a turn ends.
+#[test]
+fn a_remote_turn_waits_while_its_plan_is_read() {
+    use crate::testing::codex_plan_options;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::with(
+        Script::new()
+            .on_prompt("*", vec![Step::say("m", &["ok"])])
+            .after_prompt(vec![
+                // The prompt's turn is over by then.
+                Step::Sleep(100),
+                Step::UserSay {
+                    id: "remote".into(),
+                    chunks: vec!["plan it".into()],
+                },
+                Step::ask_plan("t1", PLAN, &codex_plan_options()),
+            ]),
+        Timeouts {
+            remote_quiet: Duration::from_millis(100),
+            ..fast()
+        },
+    );
+    let id = h.open(dir.path());
+    h.process.prompt(&id, "hi".into());
+    h.until_state(&id, SessionState::NeedsApproval);
+    std::thread::sleep(Duration::from_millis(400));
+    let request = plan_request(&h, &id);
+    h.process.decide(&id, request, Some("revise_plan".into()));
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(plan_of(&h, &id).state(), crate::PlanState::ChangesAsked);
+}
+
+/// Codex sends its plan as it writes it, then asks.
+#[test]
+fn a_streamed_plan_becomes_the_one_asked_about() {
+    use crate::testing::codex_plan_options;
+    let dir = tempfile::tempdir().unwrap();
+    let script = Script::new().on_prompt(
+        "*",
+        vec![
+            Step::plan(&[("a step", PlanStatus::Pending)]),
+            Step::plan_text("p", "# Refunds"),
+            Step::plan_text("p", PLAN),
+            Step::ask_plan("t1", PLAN, &codex_plan_options()),
+        ],
+    );
+    let mut h = Harness::new(script);
+    let id = h.open(dir.path());
+    h.process.prompt(&id, "plan".into());
+    h.until_state(&id, SessionState::NeedsApproval);
+    let kinds: Vec<bool> = h
+        .entries(&id)
+        .iter()
+        .filter(|e| matches!(e, Entry::PlanReview(_) | Entry::Plan { .. }))
+        .map(|e| matches!(e, Entry::PlanReview(_)))
+        .collect();
+    assert_eq!(kinds, [false, true], "the to-do list and one plan");
+    assert!(h.agent_text(&id).is_empty(), "not as a message too");
+    assert_eq!(plan_of(&h, &id).state(), crate::PlanState::Waiting);
+}
+
+/// No turn runs, so none would end: the queue is told all the same.
+#[test]
+fn refusing_a_plan_outside_a_turn_still_lets_the_changes_go() {
+    use crate::testing::codex_plan_options;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(
+        Script::new()
+            .on_prompt("*", vec![Step::say("m", &["ok"])])
+            .after_prompt(vec![
+                // The prompt's turn is over by then.
+                Step::Sleep(100),
+                Step::ask_plan("t1", PLAN, &codex_plan_options()),
+            ]),
+    );
+    let id = h.open(dir.path());
+    h.process.prompt(&id, "hi".into());
+    h.until_state(&id, SessionState::NeedsApproval);
+    let request = plan_request(&h, &id);
+    h.process.decide(&id, request, Some("revise_plan".into()));
+    h.until("turn end", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::TurnEnded(TurnOutcome::Stopped),
+                ..
+            }
+        )
+    });
 }

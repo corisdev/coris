@@ -368,12 +368,14 @@ impl Policy {
             PermissionKind::Edit => Action::Edit,
             PermissionKind::Fetch => Action::Network,
             PermissionKind::Command => Action::RunCommand,
-            PermissionKind::Other if values.actions.iter().all(|l| *l == Level::Deny) => {
+            PermissionKind::Other | PermissionKind::Plan
+                if values.actions.iter().all(|l| *l == Level::Deny) =>
+            {
                 return Decision::Deny {
                     reason: "Refused: every action is set to Deny".into(),
                 };
             }
-            PermissionKind::Other => return Decision::Ask,
+            PermissionKind::Other | PermissionKind::Plan => return Decision::Ask,
         };
         let paths: Vec<PathBuf> = call
             .paths
@@ -786,6 +788,7 @@ mod tests {
             PermissionKind::Command,
             PermissionKind::Fetch,
             PermissionKind::Other,
+            PermissionKind::Plan,
         ] {
             assert!(denied(&p.decide(&call(kind, "src/a.rs"))), "{kind:?}");
         }
@@ -1107,6 +1110,12 @@ mod tests {
             paths: Vec::new(),
         };
         assert_eq!(p.decide(&other), Decision::Ask);
+        // No setting approves a plan (`069` FR-002).
+        let plan = Call {
+            kind: PermissionKind::Plan,
+            ..other.clone()
+        };
+        assert_eq!(p.decide(&plan), Decision::Ask);
         let fetch = Call {
             kind: PermissionKind::Fetch,
             command: None,

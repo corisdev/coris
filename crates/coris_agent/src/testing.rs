@@ -23,16 +23,17 @@ use agent_client_protocol::v1::schema::{
     ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
     McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse,
     PermissionOption as AcpOption, PermissionOptionKind as AcpOptionKind, Plan, PlanEntry,
-    PlanEntryPriority, PlanEntryStatus, PromptRequest, PromptResponse, QuotaCapabilities,
-    QuotaMeter as AcpMeter, QuotaPool as AcpPool, QuotaStatusRequest, QuotaStatusResponse,
-    QuotaStatusUpdateNotification, ReadTextFileRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
-    SessionInfo as AcpSessionInfo, SessionInfoUpdate, SessionListCapabilities, SessionMode,
-    SessionModeState, SessionNotification, SessionResumeCapabilities, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall,
-    ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    PlanEntryPriority, PlanEntryStatus, PlanMarkdown, PlanUpdate, PlanUpdateContent, PromptRequest,
+    PromptResponse, QuotaCapabilities, QuotaMeter as AcpMeter, QuotaPool as AcpPool,
+    QuotaStatusRequest, QuotaStatusResponse, QuotaStatusUpdateNotification, ReadTextFileRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
+    ResumeSessionResponse, SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionInfo as AcpSessionInfo, SessionInfoUpdate,
+    SessionListCapabilities, SessionMode, SessionModeState, SessionNotification,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
+    StopReason as AcpStopReason, TextContent, ToolCall as AcpToolCall, ToolCallContent,
+    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
     ToolKind as AcpToolKind, UnstructuredCommandInput, Usage, UsageUpdate, WriteTextFileRequest,
 };
 use agent_client_protocol::v1::schema::{
@@ -108,6 +109,10 @@ pub enum Step {
         command: Option<String>,
         diff: Option<(PathBuf, Option<String>, String)>,
         options: Vec<(String, String, PermissionOptionKind)>,
+        /// The input's `plan`: the call is then of kind `switch_mode`
+        /// (`069`); blank is a mode request without a plan.
+        #[serde(default)]
+        plan: Option<String>,
         branches: Vec<(Option<PermissionOptionKind>, Vec<Step>)>,
     },
     /// An `elicitation/create` form scoped to the session and `tool_call`
@@ -142,6 +147,14 @@ pub enum Step {
         path: PathBuf,
         text: String,
     },
+    /// A `plan_update` of type `markdown` (`069`).
+    PlanText {
+        id: String,
+        text: String,
+    },
+    /// The turn ends as cancelled, as Claude Code's does after "keep
+    /// planning".
+    EndCancelled,
     /// Waits until the turn is cancelled; the turn then ends Cancelled.
     WaitCancel,
     /// Waits until the turn is cancelled, then answers with an "aborted"
@@ -350,6 +363,32 @@ impl Step {
                     PermissionOptionKind::RejectOnce,
                 ),
             ],
+            plan: None,
+            branches: Vec::new(),
+        }
+    }
+
+    pub fn plan_text(id: &str, text: &str) -> Step {
+        Step::PlanText {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+
+    /// The request to leave the plan mode with `plan`, with `options` such as
+    /// [`claude_plan_options`]. A blank plan: the shape of EnterPlanMode.
+    pub fn ask_plan(tool_call: &str, plan: &str, options: &[PlanOption]) -> Step {
+        Step::AskPermission {
+            tool_call: tool_call.into(),
+            title: "Approve Plan".into(),
+            kind: ToolKind::Other,
+            command: None,
+            diff: None,
+            options: options
+                .iter()
+                .map(|(id, label, kind)| (id.to_string(), label.to_string(), *kind))
+                .collect(),
+            plan: Some(plan.into()),
             branches: Vec::new(),
         }
     }
@@ -452,6 +491,42 @@ impl Step {
         }
         self
     }
+}
+
+/// An option's id, label and kind.
+pub type PlanOption = (&'static str, &'static str, PermissionOptionKind);
+
+/// Claude Code's choices for a plan (adapter 0.119.0), auto first as some of
+/// its versions send them.
+pub fn claude_plan_options() -> Vec<PlanOption> {
+    use PermissionOptionKind::{AllowAlways, AllowOnce, RejectOnce};
+    vec![
+        ("exit-plan-auto", "Yes, and use auto mode", AllowAlways),
+        (
+            "exit-plan-bypass",
+            "Yes, and bypass permissions",
+            AllowAlways,
+        ),
+        (
+            "exit-plan-default",
+            "Yes, manually approve edits",
+            AllowOnce,
+        ),
+        ("reject", "No, keep planning", RejectOnce),
+    ]
+}
+
+/// Codex's (adapter 2.14.1).
+pub fn codex_plan_options() -> Vec<PlanOption> {
+    use PermissionOptionKind::{AllowOnce, RejectOnce};
+    vec![
+        ("implement_plan", "Yes, implement this plan", AllowOnce),
+        (
+            "revise_plan",
+            "No, and tell Codex what to do differently",
+            RejectOnce,
+        ),
+    ]
 }
 
 /// What the fake agent plays.
@@ -821,6 +896,7 @@ impl Script {
                                 PermissionOptionKind::RejectOnce,
                             ),
                         ],
+                        plan: None,
                         branches: vec![(
                             Some(PermissionOptionKind::AllowOnce),
                             vec![Step::Write {
@@ -1119,6 +1195,9 @@ async fn run_fake(
                 if rewind {
                     f1.script.record("init:rewind".into());
                 }
+                if r.client_capabilities.plan.is_some() {
+                    f1.script.record("init:plan".into());
+                }
                 if let Some(version) = f1.script.protocol_version.filter(|v| *v != 1) {
                     // Past the SDK, which speaks v1 only: a raw answer.
                     let id = serde_json::to_value(responder.id()).unwrap_or_default();
@@ -1324,7 +1403,12 @@ async fn run_fake(
                         && !f.after_played.swap(true, Ordering::Relaxed)
                     {
                         for step in &f.script.after_prompt {
-                            f.play_step(&cx, &id, step).await;
+                            if matches!(step, Step::AskPermission { .. }) {
+                                let step = std::slice::from_ref(step);
+                                let _ = f.play(&cx, &id, step, "").await;
+                            } else {
+                                f.play_step(&cx, &id, step).await;
+                            }
                         }
                     }
                     answered
@@ -1761,6 +1845,7 @@ impl Fake {
                     self.cancelled(session).await;
                     return Ok(AcpStopReason::Cancelled);
                 }
+                Step::EndCancelled => return Ok(AcpStopReason::Cancelled),
                 Step::AbortError => {
                     self.cancelled(session).await;
                     return Err(
@@ -1774,6 +1859,7 @@ impl Fake {
                     command,
                     diff,
                     options,
+                    plan,
                     branches,
                 } => {
                     let mut fields = ToolCallUpdateFields::new()
@@ -1787,6 +1873,12 @@ impl Fake {
                         fields = fields.content(vec![ToolCallContent::Diff(
                             Diff::new(path, new).old_text(old),
                         )]);
+                    }
+                    if let Some(plan) = plan {
+                        fields = fields.kind(AcpToolKind::SwitchMode);
+                        if !plan.is_empty() {
+                            fields = fields.raw_input(serde_json::json!({ "plan": plan }));
+                        }
                     }
                     let request = RequestPermissionRequest::new(
                         session.to_owned(),
@@ -1957,6 +2049,20 @@ impl Fake {
                     );
                 }
             }
+            // Only to a client that says it shows plans, as Codex.
+            Step::PlanText { id, text } => {
+                if self.script.calls().iter().any(|c| c == "init:plan") {
+                    self.notify(
+                        cx,
+                        session,
+                        SessionUpdate::PlanUpdate(PlanUpdate::new(PlanUpdateContent::Markdown(
+                            PlanMarkdown::new(id.clone(), text.clone()),
+                        ))),
+                    );
+                } else {
+                    self.say(cx, session, text.clone());
+                }
+            }
             Step::Plan { items } => self.notify(
                 cx,
                 session,
@@ -2061,7 +2167,7 @@ impl Fake {
                     Ok(r) => format!("read: {}", r.content),
                     Err(e) => format!("read error: {}", e.message),
                 };
-                self.say(cx, session, text);
+                self.say(cx, session, text.clone());
             }
             Step::Write { path, text } => {
                 let request =
@@ -2070,7 +2176,7 @@ impl Fake {
                     Ok(_) => "write ok".to_owned(),
                     Err(e) => format!("write error: {}", e.message),
                 };
-                self.say(cx, session, text);
+                self.say(cx, session, text.clone());
             }
             Step::EditBehindBack {
                 tool_call,
@@ -2140,6 +2246,7 @@ impl Fake {
             }
             Step::Exit(code) => (self.wire.exit)(*code),
             Step::WaitCancel
+            | Step::EndCancelled
             | Step::AbortError
             | Step::AcceptLate(_)
             | Step::RefusePrompt(_)

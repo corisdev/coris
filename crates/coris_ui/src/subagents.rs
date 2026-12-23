@@ -4,7 +4,8 @@
 //! Agent map and the sessions list.
 
 use coris_agent::{
-    Conversation, PermissionRequest, SessionId, SubagentState, ToolCall, ToolKind, ToolStatus,
+    Conversation, PermissionKind, PermissionRequest, SessionId, SubagentState, ToolCall, ToolKind,
+    ToolStatus,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -38,6 +39,8 @@ pub(crate) struct Subagent {
     pub messages: Vec<String>,
     /// Its pending permission request.
     pub request: Option<PermissionRequest>,
+    /// The other ways to approve its plan are listed (`069`).
+    pub plan_menu: bool,
     /// Unix milliseconds.
     pub started_at: u64,
     pub ended_at: Option<u64>,
@@ -75,6 +78,7 @@ impl Subagent {
                 .filter(|t| !t.is_empty())
                 .collect(),
             request: conversation.subagent_request(&call.id).cloned(),
+            plan_menu: false,
             started_at: call.started_at,
             ended_at: call.ended_at,
             open: state.is_live() != toggled,
@@ -371,13 +375,22 @@ fn request_box(
         .bg(rgba(theme::SUBAGENT_REQUEST_BG))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .child(what)
-        .child(
-            div()
-                .flex()
-                .gap(size(theme::SPACE_6))
-                .children(allow.map(|o| answer(o, true, "allow")))
-                .children(deny.map(|o| answer(o, false, "deny"))),
-        )
+        .when(request.kind == PermissionKind::Plan, |b| {
+            let refuse = deny.as_ref().map(|o| o.label.clone());
+            let menu = agent.plan_menu;
+            b.child(crate::plan_card::answer_buttons(
+                ix, request, refuse, menu, shell, sid,
+            ))
+        })
+        .when(request.kind != PermissionKind::Plan, |b| {
+            b.child(
+                div()
+                    .flex()
+                    .gap(size(theme::SPACE_6))
+                    .children(allow.map(|o| answer(o, true, "allow")))
+                    .children(deny.map(|o| answer(o, false, "deny"))),
+            )
+        })
         .test_support()
         .into_any_element()
 }

@@ -1733,6 +1733,7 @@ pub fn center_tab_id(tab: CenterTab) -> String {
         CenterTab::Rebase => "center-tab-Rebase".into(),
         CenterTab::Settings => "center-tab-Settings".into(),
         CenterTab::Compare => "center-tab-Compare".into(),
+        CenterTab::Plan(id) => format!("center-tab-plan-{}", id.0),
         CenterTab::File(id) => format!("center-tab-file-{}", id.0),
         CenterTab::Diff(id) => format!("center-tab-diff-{}", id.0),
         CenterTab::Merge(id) => format!("center-tab-merge-{}", id.0),

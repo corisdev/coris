@@ -24,6 +24,7 @@ pub mod follow;
 pub mod lists;
 pub mod mcp;
 pub mod permissions;
+pub mod plan;
 mod process;
 pub mod question;
 pub mod queue;
@@ -63,6 +64,7 @@ pub use conversation::{
 };
 pub use driver::{AgentEvent, AgentProcess, HiddenError, ProcessEvent, SessionEvent};
 pub use follow::{FOLLOW_STEP, Follow, FollowTarget};
+pub use plan::{PlanComments, PlanReview, PlanState};
 pub use process::{Spawn, TrafficLog, redact};
 pub use question::{
     Answer, FieldKind, FieldValue, FoldedLine, FormDraft, FormField, FormReply, Question,

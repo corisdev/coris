@@ -126,7 +126,7 @@ The saved mode, actions, rules and trust decide what each agent session may do, 
 
 **Decisions on tool calls**
 
-- **FR-006**: Every tool call MUST be decided by, in order: Deny rules and actions set to Deny, restricted folder limits, Allow rules (for commands), then the mode and the action's setting; a tool call no setting allows MUST ask the user. Coris MUST NOT allow a call the user has not allowed (constitution III).
+- **FR-006**: Every tool call MUST be decided by, in order: Deny rules and actions set to Deny, restricted folder limits, Allow rules (for commands), then the mode and the action's setting; a tool call no setting allows MUST ask the user. Coris MUST NOT allow a call the user has not allowed (constitution III). An agent's request to approve its plan is never allowed by a rule, an action or a mode; the user answers it (`069-plan-review` FR-002).
 - **FR-007**: Deny MUST always win over Allow, and a restricted folder MUST limit every mode, including Auto.
 - **FR-008**: The mode, actions and rules MUST be saved under the `permissions` key of the selected scope's settings layer, exactly as the preview shows.
 - **FR-009**: A folder MUST NOT be able to mark itself trusted: trust MUST NOT be read from a file inside the folder (constitution III).

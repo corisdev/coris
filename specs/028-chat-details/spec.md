@@ -18,6 +18,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 - `027-agent-sessions`: everything here sits on its sessions, transcript and composer. This spec lifts three of its Out of scope items (mentioning files with `@`, attaching files and images, the composer's "+" menu) and the "No Rename" deviation. Its rules stay: Coris never auto-approves (constitution III), never spends agent tokens on its own behalf (FR-018), shows usage only as the agent reports it (FR-021), and takes commands and skills only from the agent (FR-024).
 - The status line of `027-agent-sessions` (User Story 2, scenario 7, and `ChatDetails.dc.html` card 8) is reused as it is; this spec only says when it starts ("Sending…") and adds "Compacting…".
+- `069-plan-review`: changes asked for a plan go before the messages already queued.
 - `029-side-chat` uses the quote, the selection menu and the turn footer defined here.
 - `019-lsp` (symbols, problems), `020-terminal` (terminal output) and `021-source-control-review` (changes) supply the content of some mentions; a mention kind is offered only when its source is available.
 

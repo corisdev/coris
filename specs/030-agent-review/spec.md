@@ -40,6 +40,7 @@ The design changelog says AgentFlow is not yet applied to the interactive screen
 - `018-editor` decided that every open adds a tab and there is no preview tab. Following adds one preview tab, used only by following (User Story 1).
 - `021-source-control-review`: line comments also work in its diff view of a changed file, when the file is in a session's worktree (User Story 2).
 - `028-chat-details`: comments sent during a turn go to its queue, which is built.
+- `069-plan-review`: comments on an agent's plan look and work like the line comments here.
 - `027-agent-sessions` User Story 3a scenario 7 (undecided changes count as kept when the next turn starts) is replaced by this spec (third clarification).
 
 ## User Scenarios & Testing *(mandatory)*

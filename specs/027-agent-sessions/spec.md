@@ -60,6 +60,7 @@ This spec is the Part B of several earlier specs, as far as they concern agents,
 - `006-new-session`: the whole dialog. Its Part A is not built yet; this spec builds it with real data directly, and answers its two open questions (User Story 1, scenarios 8 and 9). From design `4b72b43` the dialog is replaced by the draft chat of User Story 1b.
 - `028-chat-details`, `029-side-chat`, `030-agent-review`: later specs that extend the chat, the composer and the review built here.
 - `012-main-window-controls`: User Story 1 (the permission card), the agent selector and the counters (in the title bar up to `b0b3d17`, in the Sessions header from `dae88b2`, User Story 9). Its other stories (language servers, problems, terminal, file tab) stay with that spec.
+- `069-plan-review`: replaces the card, the number keys and Enter of User Story 3, and its dialog for sessions not on screen, for plan requests only.
 - `011-split-view`: only so far as two chat sessions can be shown side by side; the split itself is that spec's.
 
 Layout, sizes, colors and wording follow those specs and the screens above; this spec adds behavior and only names a size where none of them does.

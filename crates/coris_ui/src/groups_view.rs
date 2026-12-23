@@ -3,7 +3,7 @@
 //! the borders between groups. Which tab is in which group is
 //! `coris_workspace::groups::Groups`'.
 //!
-//! Files, diffs and the Git Graph move between groups; Chat, Terminal,
+//! Files, diffs, plans and the Git Graph move between groups; Chat, Terminal,
 //! Interactive Rebase and Settings stay in the main group.
 
 use coris_workspace::groups::{Axis, MAX_GROUPS, Side};
@@ -51,7 +51,11 @@ pub(crate) struct GroupBorder(pub usize);
 pub(crate) fn movable(tab: CenterTab) -> bool {
     matches!(
         tab,
-        CenterTab::File(_) | CenterTab::Diff(_) | CenterTab::Graph | CenterTab::Merge(_)
+        CenterTab::File(_)
+            | CenterTab::Diff(_)
+            | CenterTab::Graph
+            | CenterTab::Merge(_)
+            | CenterTab::Plan(_)
     )
 }
 
@@ -384,13 +388,14 @@ impl Shell {
     /// Brings the tab of `tab` into view in its group's tab bar.
     pub(crate) fn scroll_to_tab(&self, tab: CenterTab, cx: &App) {
         let ix = self.groups.owner(&tab);
-        // The bar's scrolled row holds the file, then diff, then merge tabs.
+        // The bar's scrolled row holds the file, then diff, merge and plan tabs.
         let position = self
             .file_tabs(cx)
             .iter()
             .map(|t| CenterTab::File(t.id))
             .chain(self.diff_tabs(cx).iter().map(|t| CenterTab::Diff(t.id)))
             .chain(self.merge_tabs(cx).iter().map(|t| CenterTab::Merge(t.id)))
+            .chain(self.plan_tab_infos().iter().map(|t| CenterTab::Plan(t.id)))
             .filter(|t| self.group_owns(ix, *t))
             .position(|t| t == tab);
         if let (Some(scroll), Some(position)) = (self.tab_scrolls.get(ix), position) {
@@ -417,6 +422,11 @@ impl Shell {
             .into_iter()
             .filter(|t| self.group_owns(ix, CenterTab::Merge(t.id)))
             .collect();
+        let plan_tabs: Vec<crate::plan_tab::PlanTabInfo> = self
+            .plan_tab_infos()
+            .into_iter()
+            .filter(|t| self.group_owns(ix, CenterTab::Plan(t.id)))
+            .collect();
         let title_toolbar = match active {
             CenterTab::Merge(id) => self.merge(id).cloned().map(|m| {
                 let file = {
@@ -438,6 +448,7 @@ impl Shell {
             tabs: &tabs,
             diff_tabs: &diff_tabs,
             merge_tabs: &merge_tabs,
+            plan_tabs: &plan_tabs,
             title_toolbar,
             draft: main && self.draft_shown(cx),
             graph: self.group_owns(ix, CenterTab::Graph),
@@ -476,6 +487,7 @@ impl Shell {
             CenterTab::Graph => Some(self.graph_parts(cx).body),
             CenterTab::Settings => Some(self.settings_body(cx)),
             CenterTab::Compare => Some(self.compare_body(cx)),
+            CenterTab::Plan(id) => Some(self.plan_body(id, cx)),
             CenterTab::Terminal => {
                 let reopen = self.session_cli_reopen(cx);
                 Some(crate::terminals::render(&self.terminals, reopen, cx).into_any_element())

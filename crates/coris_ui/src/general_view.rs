@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use coris_agent::{NoticeKind, PermissionOptionKind, RequestId, SessionId, SessionState};
+use coris_agent::{
+    NoticeKind, PermissionKind, PermissionOptionKind, RequestId, SessionId, SessionState,
+};
 use coris_settings::{
     AutoSave, FontSize, NotifyWhen, RunIn, Scope, Settings, SettingsScope, StartupOpen, USER_ONLY,
     UpdateChannel,
@@ -425,16 +427,24 @@ impl Shell {
                 q.title()
             }
         });
+        let request = (kind == NoticeKind::Approval)
+            .then(|| session.pending_request())
+            .flatten();
+        // The plan's words stay out of the system (`069` FR-015).
+        let plan = request.is_some_and(|r| {
+            session
+                .conversation
+                .waiting_plan()
+                .is_some_and(|(_, p)| p.request.as_ref().is_some_and(|p| p.id == r.id))
+        });
         let what = match kind {
+            NoticeKind::Approval if plan => "has a plan",
             NoticeKind::Approval => question_what.as_deref().unwrap_or("needs your approval"),
             NoticeKind::Finished => "finished a turn",
             NoticeKind::Failed => "failed",
         };
-        let request = (kind == NoticeKind::Approval)
-            .then(|| session.pending_request())
-            .flatten();
         let mut body = info.title.clone();
-        if let Some(request) = request {
+        if let Some(request) = request.filter(|_| !plan) {
             // One line of what it wants, never output or file text (FR-014).
             let wants = match &request.command {
                 Some(command) => format!("wants to run {command}"),
@@ -455,9 +465,11 @@ impl Shell {
         }
         let allow_once = request
             .filter(|r| {
-                r.options
-                    .iter()
-                    .any(|o| o.kind == PermissionOptionKind::AllowOnce)
+                // A plan is approved where it can be read (`069` FR-002).
+                r.kind != PermissionKind::Plan
+                    && r.options
+                        .iter()
+                        .any(|o| o.kind == PermissionOptionKind::AllowOnce)
             })
             .map(|r| r.id);
         let notice = Notice {
@@ -485,12 +497,14 @@ impl Shell {
                 window.activate_window();
                 self.select_session(&id, window, cx);
                 self.focus_question(&id, window, cx);
+                self.reveal_plan(&id, cx);
             }
             NoticeAction::AllowOnce(id, request) => {
                 let agents = self.agents.read(cx);
                 let option = agents
                     .session(&id)
                     .and_then(|s| s.conversation.permission(request))
+                    .filter(|r| r.kind != PermissionKind::Plan)
                     .and_then(|r| {
                         r.options
                             .iter()
