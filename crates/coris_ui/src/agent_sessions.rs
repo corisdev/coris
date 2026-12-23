@@ -1389,6 +1389,7 @@ impl AgentSessions {
             connected: start.run_mode == RunMode::Chat,
             agent_session_id: None,
             in_terminal: false,
+            remote_control: None,
             changes: Default::default(),
             title_set_by_user: false,
             read_only: false,
@@ -1767,7 +1768,13 @@ impl AgentSessions {
                     });
                 }
             }
-            SessionEvent::Connected(connected) => session.info.connected = connected,
+            SessionEvent::Connected(connected) => {
+                session.info.connected = connected;
+                if !connected {
+                    session.info.remote_control = None;
+                }
+            }
+            SessionEvent::RemoteControl(remote) => session.info.remote_control = remote,
             SessionEvent::Conversation(changes) => {
                 // The agent's place, for following (`030` R2).
                 let workdir = session.info.workdir.dir().to_path_buf();
@@ -2465,6 +2472,7 @@ impl AgentSessions {
             connected: false,
             agent_session_id: Some(listed.agent_session_id),
             in_terminal: false,
+            remote_control: None,
             changes: Default::default(),
             title_set_by_user: false,
             read_only: false,
@@ -12394,6 +12402,46 @@ pub(crate) mod window_tests {
             .filter(|e| matches!(e, Entry::TurnEnd { .. }))
             .count();
         assert_eq!(ends, 2);
+    }
+
+    /// 040 US3.5: the composer's tag shows while Remote Control is on and
+    /// opens the session's page.
+    #[gpui_kit::test]
+    fn the_composer_tags_remote_control(cx: &mut TestAppContext) {
+        let url = "https://claude.ai/code/session_1";
+        let script = Script::new()
+            .on_prompt(
+                "/remote-control",
+                vec![Step::say(
+                    "a1",
+                    &[&format!(
+                        "Remote Control is active. Continue this session from claude.ai/code or the Claude mobile app:\n\n{url}\n\nRun /remote-control off to disconnect."
+                    )],
+                )],
+            )
+            .on_prompt(
+                "/remote-control off",
+                vec![Step::say(
+                    "a2",
+                    &["Remote Control is off. Run /remote-control to reconnect."],
+                )],
+            );
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        assert!(!present(cx, o.window, "composer-remote-control"));
+        send(cx, &o, &id, "/remote-control");
+        turn_done(cx, &o, &id);
+        assert_eq!(
+            label(cx, o.window, "composer-remote-control"),
+            "Remote Control"
+        );
+        click(cx, o.window, "composer-remote-control");
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+        send(cx, &o, &id, "/remote-control off");
+        wait_until(cx, "the tag to go", |cx| {
+            !present(cx, o.window, "composer-remote-control")
+        });
     }
 
     fn questioning() -> Script {

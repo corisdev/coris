@@ -697,6 +697,10 @@ pub struct SessionInfo {
     /// sends nothing until the CLI exits. Never saved.
     #[serde(skip)]
     pub in_terminal: bool,
+    /// Remote Control while it is on (`040`). Never saved: it ends with the
+    /// agent's process.
+    #[serde(skip)]
+    pub remote_control: Option<RemoteControl>,
     pub changes: ChangeTally,
     #[serde(default)]
     pub modes: SessionModes,
@@ -1032,6 +1036,34 @@ pub fn remote_control(prompt: &str) -> Option<bool> {
     Some(!rest.trim().eq_ignore_ascii_case("off"))
 }
 
+/// Remote Control, on in a session: it can be driven from claude.ai/code or
+/// the Claude app (`040`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteControl {
+    /// The session's page on claude.ai, when the agent told it.
+    pub url: Option<String>,
+}
+
+/// What the adapter's answer to `/remote-control`, or its notice when Remote
+/// Control starts with the session, says: `Some(Some(_))` on, `Some(None)`
+/// off, `None` when `text` is neither.
+pub(crate) fn remote_control_answer(text: &str) -> Option<Option<RemoteControl>> {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '>' || c == '*');
+    if text.starts_with("Remote Control is active") || text.starts_with(REMOTE_CONTROL_CONNECTED) {
+        let url = text
+            .split_whitespace()
+            .find(|word| word.starts_with("https://claude.ai/"))
+            .map(str::to_owned);
+        return Some(Some(RemoteControl { url }));
+    }
+    let off = ["Remote Control is off", "Could not start Remote Control"];
+    off.iter().any(|o| text.starts_with(o)).then_some(None)
+}
+
+/// The title of the adapter's notice that Remote Control started with the
+/// session.
+pub(crate) const REMOTE_CONTROL_CONNECTED: &str = "Remote Control connected";
+
 /// Unix milliseconds now.
 pub fn now_millis() -> u64 {
     SystemTime::now()
@@ -1248,6 +1280,7 @@ mod tests {
     fn a_session_in_the_terminal_is_not_saved_as_such() {
         let info = SessionInfo {
             in_terminal: true,
+            remote_control: None,
             ..crate::saved::tests::info()
         };
         let back: SessionInfo =
@@ -1305,6 +1338,7 @@ mod tests {
             connected: false,
             agent_session_id: None,
             in_terminal: false,
+            remote_control: None,
             changes: ChangeTally::default(),
             modes: Default::default(),
             config: vec![],
@@ -1445,6 +1479,7 @@ mod tests {
             connected: false,
             agent_session_id: None,
             in_terminal: false,
+            remote_control: None,
             changes: ChangeTally::default(),
             modes: Default::default(),
             config: vec![],
@@ -1487,6 +1522,50 @@ mod tests {
             (first.branch.as_str(), first.base.as_str()),
             ("agent/x", "main")
         );
+    }
+
+    /// The adapter's own words (`claude-agent-acp` 0.119.0, `remote-control.js`).
+    #[test]
+    fn remote_control_is_read_from_the_answer() {
+        let on = |url: Option<&str>| {
+            Some(Some(RemoteControl {
+                url: url.map(str::to_owned),
+            }))
+        };
+        assert_eq!(
+            remote_control_answer(
+                "Remote Control is active. Continue this session from claude.ai/code or the Claude mobile app:\n\nhttps://claude.ai/code/session_1\n\nRun /remote-control off to disconnect."
+            ),
+            on(Some("https://claude.ai/code/session_1"))
+        );
+        assert_eq!(
+            remote_control_answer(
+                "\n\n> **Remote Control connected:** Continue this session from claude.ai/code or the Claude mobile app: https://claude.ai/code/session_2\n> Run /remote-control off to disconnect.\n\n"
+            ),
+            on(Some("https://claude.ai/code/session_2"))
+        );
+        assert_eq!(
+            remote_control_answer(
+                "Remote Control is active, but Claude Code did not return a session URL."
+            ),
+            on(None)
+        );
+        // Only claude.ai is opened from the tag.
+        assert_eq!(
+            remote_control_answer("Remote Control is active: https://claude.ai.example.com/x"),
+            on(None)
+        );
+        for off in [
+            "Remote Control is off. Run /remote-control to reconnect.",
+            "Could not start Remote Control: disabled by policy",
+        ] {
+            assert_eq!(remote_control_answer(off), Some(None));
+        }
+        assert_eq!(
+            remote_control_answer("Could not stop Remote Control: timeout"),
+            None
+        );
+        assert_eq!(remote_control_answer("ok"), None);
     }
 
     #[test]

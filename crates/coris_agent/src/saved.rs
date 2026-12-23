@@ -485,6 +485,7 @@ pub(crate) mod tests {
             connected: true,
             agent_session_id: Some("abc".into()),
             in_terminal: false,
+            remote_control: None,
             changes: ChangeTally::default(),
             modes: Default::default(),
             config: vec![],

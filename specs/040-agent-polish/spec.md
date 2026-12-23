@@ -58,6 +58,9 @@ Checked against the Claude ACP adapter 0.117.1 installed on this machine.
   Coris chat stands still and the remote messages never appear.
 - Q: When is the cost of continuing shown? → A: when an ended session is reopened, as centered
   text in the chat, like Claude Code in VS Code.
+- Q (2026-12-23): Where does the user see that Remote Control is on? → A: a tag in the composer,
+  as in VS Code. The design does not draw it. The adapter reports a start and an end only in
+  words, so a connection that drops by itself is not seen.
 - Q: Order of work? → A: the bugs first (font, scroll, Remote Control), then questions, reopen
   notice, context details.
 
@@ -120,6 +123,9 @@ Control does) and check that its user message, reply and tool calls appear live.
 4. **Given** Remote Control is on, **Then** the idle stop never stops that session's agent while
    it stays on; it is stopped only when the user turns Remote Control off (`/remote-control off`)
    or closes the session.
+5. **Given** Remote Control is on, by the command or because Claude Code starts it with the
+   session, **Then** the composer shows a "Remote Control" tag, as in VS Code; a click opens the
+   session's page on claude.ai. It goes when Remote Control is turned off or the agent stops.
 
 ---
 

@@ -968,6 +968,11 @@ pub(super) fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
         SessionUpdate::PlanRemoved(p) => AgentUpdate::Conversation(Update::PlanRemoved {
             id: p.plan_id.0.to_string(),
         }),
+        // Only version 2 sends notices without being asked. Coris reads the
+        // one about Remote Control.
+        SessionUpdate::Notice(n) => AgentUpdate::RemoteControl(crate::remote_control_answer(
+            &format!("{}: {}", n.title, n.description.unwrap_or_default()),
+        )?),
         SessionUpdate::CurrentModeUpdate(m) => AgentUpdate::Mode(m.current_mode_id.0.to_string()),
         SessionUpdate::ConfigOptionUpdate(c) => AgentUpdate::Config(config(c.config_options)),
         SessionUpdate::UsageUpdate(u) => AgentUpdate::Usage {

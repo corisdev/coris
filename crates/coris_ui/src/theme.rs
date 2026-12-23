@@ -900,6 +900,9 @@ pub const TASK_ROW_ICON: f32 = 13.;
 pub const OUTPUT_TAB_MAX_WIDTH: f32 = 220.;
 pub const OUTPUT_STOP_HEIGHT: f32 = 28.;
 
+/// The Remote Control tag of the composer (`040`).
+pub const REMOTE_CONTROL_HEIGHT: f32 = 20.;
+
 // Sub-agents (`Subagents.dc.html`, `Main.dc.html` @ `adafc19`, `049`).
 pub const SUBAGENT: u32 = PURPLE;
 pub const SUBAGENT_BLOCK: u32 = 0x252a33;

@@ -556,7 +556,9 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   driver opens a remote turn on the first such update (Running, a turn
   footer at the end) and closes it on the usage report or after a quiet
   time; over version 2 the agent says when work starts and ends (`073`).
-  While Remote Control is on, the idle stop never ends the adapter.
+  While Remote Control is on, the idle stop never ends the adapter. Whether
+  it is on is read from the adapter's answer to `/remote-control`, or its
+  notice when it starts with the session (`SessionEvent::RemoteControl`).
 - **Hidden local commands** (`040`). `AgentProcess::hidden` sends one of the
   agent's local commands (`/context`) without a turn: the
   answer is gathered apart, never joins the conversation, and is refused

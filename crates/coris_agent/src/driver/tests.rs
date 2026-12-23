@@ -2270,6 +2270,100 @@ fn remote_control_keeps_the_agent_from_the_idle_stop() {
     assert!(h.process.idle_for() >= Duration::from_millis(200));
 }
 
+fn remote_controls(h: &Harness) -> Vec<Option<crate::RemoteControl>> {
+    h.seen
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Session {
+                event: SessionEvent::RemoteControl(remote),
+                ..
+            } => Some(remote.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The adapter's answer tells whether Remote Control is on; the same words
+/// from the model do not.
+#[test]
+fn remote_control_is_told_by_the_answer_to_its_command() {
+    let active = "Remote Control is active. Continue this session from claude.ai/code or the Claude mobile app:\n\nhttps://claude.ai/code/session_1\n\nRun /remote-control off to disconnect.";
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt("say it", vec![Step::say("a", &[active])])
+        .on_prompt("/remote-control", vec![Step::say("b", &[active])])
+        .on_prompt(
+            "/remote-control off",
+            vec![Step::say(
+                "c",
+                &["Remote Control is off. Run /remote-control to reconnect."],
+            )],
+        )
+        .on_prompt(
+            "/remote-control again",
+            vec![Step::say(
+                "d",
+                &["Could not start Remote Control: disabled by policy"],
+            )],
+        );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "say it");
+    assert_eq!(remote_controls(&h), []);
+    h.turn(&id, "/remote-control");
+    let on = Some(crate::RemoteControl {
+        url: Some("https://claude.ai/code/session_1".into()),
+    });
+    assert_eq!(remote_controls(&h), std::slice::from_ref(&on));
+    h.turn(&id, "/remote-control off");
+    h.turn(&id, "/remote-control again");
+    assert_eq!(remote_controls(&h), [on, None, None]);
+    // Refused, it does not keep the agent from the idle stop.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(h.process.idle_for() >= Duration::from_millis(200));
+}
+
+/// Claude Code can start Remote Control with the session: the adapter then
+/// says so on its own, as text over version 1 and as a notice over version 2.
+#[test]
+fn remote_control_that_starts_with_the_session_is_told() {
+    let link = "Continue this session from claude.ai/code or the Claude mobile app: https://claude.ai/code/session_2";
+    let notice = if over_v2() {
+        Step::Notify(serde_json::json!({
+            "sessionUpdate": "notice", "severity": "info",
+            "title": "Remote Control connected",
+            "description": format!("{link}\nRun /remote-control off to disconnect."),
+        }))
+    } else {
+        Step::say(
+            "n",
+            &[&format!(
+                "\n\n> **Remote Control connected:** {link}\n> Run /remote-control off to disconnect.\n\n"
+            )],
+        )
+    };
+    let tmp = dir();
+    let script = Script::new()
+        .on_prompt("go", vec![Step::say("a", &["ok"])])
+        .after_prompt(vec![Step::Sleep(100), notice]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "go");
+    h.until("remote control", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::RemoteControl(Some(remote)),
+                ..
+            } if remote.url.as_deref() == Some("https://claude.ai/code/session_2")
+        )
+    });
+    // On, so the agent is not stopped for being idle.
+    assert_eq!(h.process.idle_for(), Duration::ZERO);
+}
+
 fn question_script() -> Script {
     Script::new().on_prompt(
         "*",

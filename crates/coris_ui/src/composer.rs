@@ -1128,6 +1128,35 @@ pub fn render(
             }))
             .test_support()
     });
+    // VS Code's pill: it opens the session's page on claude.ai (`040`).
+    let remote_control = info.remote_control.as_ref().map(|remote| {
+        let tip = match remote.url {
+            Some(_) => {
+                "Remote Control is active \u{b7} Click to open claude.ai/code \u{b7} Run /remote-control off to turn off"
+            }
+            None => "Remote Control is active \u{b7} Run /remote-control off to turn off",
+        };
+        div()
+            .id("composer-remote-control")
+            .h(size(theme::REMOTE_CONTROL_HEIGHT))
+            .px(size(theme::SPACE_8))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .rounded_full()
+            .whitespace_nowrap()
+            .bg(color(theme::fill(theme::AGENT)))
+            .text_size(size(theme::TEXT_SM))
+            .text_color(color(theme::ON_FILL))
+            .aria_label("Remote Control")
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .child("Remote Control")
+            .when_some(remote.url.clone(), |tag, url| {
+                tag.cursor_pointer()
+                    .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
+            })
+            .test_support()
+    });
     let agent_map_popup = map_open.then(|| agent_map(info, subagents, in_context, cx));
     let mention_popup = mention.filter(|_| mention_open).map(|m| {
         deferred(
@@ -1222,6 +1251,7 @@ pub fn render(
                         .child(agent_control)
                         .children(agent_map_control)
                         .children(tasks.chip)
+                        .children(remote_control)
                         .children(model_control.filter(|_| !side))
                         .child(div().flex_1())
                         .children(hint.map(|hint| {

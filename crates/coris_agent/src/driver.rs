@@ -88,6 +88,8 @@ pub enum SessionEvent {
         source: ChangeSource,
     },
     AgentSessionId(String),
+    /// Remote Control went on, or off with `None` (`040`).
+    RemoteControl(Option<crate::RemoteControl>),
     /// The conversation was cleared: the UI empties its copy.
     Cleared,
     /// What the agent reported the session uses; a `None` part is
@@ -1158,8 +1160,12 @@ struct Session {
     /// When the last turn ended, so a late trailing update does not open a
     /// remote one.
     turn_ended: Option<Instant>,
-    /// `/remote-control` was run and not turned off.
+    /// `/remote-control` was run and not turned off, or it started with the
+    /// session.
     remote_control: bool,
+    /// The running turn is a `/remote-control` command, so its answer tells
+    /// whether Remote Control is on.
+    remote_asked: bool,
     cancel_requested: bool,
     /// The user refused a plan in this turn: Claude Code ends it as
     /// cancelled, which is no stop by the user (`069` R5).
@@ -1725,6 +1731,7 @@ impl Driver {
                 remote_turn: None,
                 turn_ended: None,
                 remote_control: false,
+                remote_asked: false,
                 cancel_requested: false,
                 plan_refused: false,
                 replaying: false,
@@ -2121,6 +2128,32 @@ impl Driver {
         }
     }
 
+    /// Reads whether Remote Control is on from what the adapter says: the
+    /// answer to `/remote-control`, or outside a prompt the notice that it
+    /// started with the session. A reply of the model with the same words is
+    /// neither.
+    fn note_remote_control(&mut self, id: &SessionId, text: &str) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let notice = !session.prompting && text.contains(crate::REMOTE_CONTROL_CONNECTED);
+        if !(session.prompting && session.remote_asked) && !notice {
+            return;
+        }
+        let Some(remote) = crate::remote_control_answer(text) else {
+            return;
+        };
+        self.set_remote_control(id, remote);
+    }
+
+    fn set_remote_control(&mut self, id: &SessionId, remote: Option<crate::RemoteControl>) {
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.remote_control = remote.is_some();
+        }
+        self.count_work();
+        self.emit(id, SessionEvent::RemoteControl(remote));
+    }
+
     fn hidden_done(&mut self, id: &SessionId, result: Result<acp::Prompted, AcpError>) {
         let Some(capture) = self.sessions.get_mut(id).and_then(|s| s.hidden.take()) else {
             return;
@@ -2266,6 +2299,7 @@ impl Driver {
         if let Some(on) = remote_control {
             session.remote_control = on;
         }
+        session.remote_asked = remote_control.is_some();
         session.remote_turn = None;
         session.turn += 1;
         session.hidden_only = false;
@@ -3554,6 +3588,12 @@ impl Driver {
                 }
                 return;
             }
+            AgentUpdate::RemoteControl(remote) => {
+                if !replaying {
+                    self.set_remote_control(id, remote);
+                }
+                return;
+            }
             AgentUpdate::Commands(c) => {
                 if let Some(session) = self.sessions.get_mut(id) {
                     session.commands = c.iter().map(|c| c.name.clone()).collect();
@@ -3597,6 +3637,9 @@ impl Driver {
             self.mark_accepted(id);
             if !self.info.reports_turns {
                 self.note_remote_turn(id, &update);
+            }
+            if let AgentUpdate::Conversation(Update::AgentChunk { text, .. }) = &update {
+                self.note_remote_control(id, text);
             }
         }
         let usage_report = matches!(update, AgentUpdate::Usage { .. });
@@ -3692,6 +3735,7 @@ impl Driver {
             | AgentUpdate::Commands(_)
             | AgentUpdate::McpInit(_)
             | AgentUpdate::McpNotice(_)
+            | AgentUpdate::RemoteControl(_)
             | AgentUpdate::Suggestion(_)
             | AgentUpdate::Turn(_)
             | AgentUpdate::Task(_)

@@ -166,6 +166,9 @@ pub(crate) enum AgentUpdate {
     McpInit(crate::mcp::session::Init),
     /// An agent message that tells an MCP server failed (`052` R5).
     McpNotice(crate::mcp::session::McpNotice),
+    /// A notice that Remote Control started with the session, or could not
+    /// (`040`).
+    RemoteControl(Option<crate::RemoteControl>),
     /// `available_commands_update`: the session's commands, all of them.
     Commands(Vec<SlashCommand>),
     /// `subagent_update`: a child session of this one (`049`).
