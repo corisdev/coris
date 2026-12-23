@@ -34,7 +34,7 @@ Reviewing a change raises two questions: what is this, and who else uses it? Tod
 
 Choices made while writing this spec; each can still be changed before the plan.
 
-- Q: Do F12 and Shift F12 change? → A: No. Peek has its own keys; F12 still goes to the definition and Shift F12 still lists references in the References tab.
+- Q: Do F12 and Shift F12 change? → A: No. Peek Definition has its own key, and Peek References has none, as in VS Code: Shift Alt F12 is a second key of Find All References (`084`); F12 still goes to the definition and Shift F12 still lists references in the References tab.
 - Q: Where are callers shown? → A: In the References tab (`019` US5), as references are: a tree there stays while the user moves through code, and needs no new view.
 - Q: In which diffs does peek work? → A: In those whose new side is the file as it is now. A server knows only current text, so older versions and the removed lines have none.
 - Q: Does "Ask the agent to fix this" send? → A: No. It fills the message box, like "Send to agent" in PROBLEMS.
@@ -71,7 +71,7 @@ The developer sees where a changed function is used without leaving it.
 
 **Acceptance Scenarios**:
 
-1. **Given** the cursor on a symbol, **When** the user presses the Peek References key, **Then** the same panel shows, with the uses grouped by file at its right, their number, and the code of the chosen one.
+1. **Given** the cursor on a symbol, **When** the user runs Peek References, **Then** the same panel shows, with the uses grouped by file at its right, their number, and the code of the chosen one.
 2. **Given** the panel, **When** the user presses "Open in References", **Then** the list moves to the References tab as Shift F12 shows it, and the panel closes.
 
 ---
@@ -157,7 +157,7 @@ The server offers no good fix. In the same menu the developer picks "Ask the age
 | Command | Linux | macOS | Menu |
 |---|---|---|---|
 | Peek Definition | Alt F12 | ⌥ F12 | Go, after Go to Definition |
-| Peek References | Shift Alt F12 | ⇧ ⌥ F12 | Go, after Go to References |
+| Peek References | none | none | Go, after Find All References |
 | Show Call Hierarchy | Shift Alt H | ⇧ ⌥ H | Go, after Peek References |
 
 They act when a file or a diff has the focus, and are listed in Settings › Keymap (`017`).
