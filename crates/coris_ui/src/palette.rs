@@ -1988,7 +1988,14 @@ impl Render for Palette {
                     .aria_label(error)
                     .test_support()
             }))
-            .when(!entries.is_empty(), |this| this.child(list.test_support()))
+            .when(!entries.is_empty(), |this| {
+                this.child(
+                    div()
+                        .relative()
+                        .child(list.test_support())
+                        .child(crate::scrollbars::top_dropdown(&self.scroll, cx)),
+                )
+            })
             .children(line_hint.map(|text| {
                 div()
                     .id("quick-pick-line-hint")
@@ -2276,6 +2283,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// One list at a time at the top of the window (`083` US1.11). Call it
+    /// before one opens and reads the focus to give back, which must not be
+    /// the field of the one that closes.
+    pub(crate) fn close_top_dropdowns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
+        if self.picker.is_some() {
+            self.close_picker(cx);
+            // It does not know what had the focus.
+            self.focus.focus(window, cx);
+        }
+        self.close_theme_picker(window, cx);
+        self.close_lsp_panel(window, cx);
+    }
+
     fn palette_sources(&self, window: &Window, cx: &App) -> Sources {
         let projects: Vec<_> = self
             .workspace
@@ -2468,6 +2491,7 @@ impl Shell {
 
     fn open_palette(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
         crate::command_link::refresh(cx);
+        self.close_top_dropdowns(window, cx);
         let restore = window.focused(cx).or_else(|| Some(self.focus.clone()));
         let sources = self.palette_sources(window, cx);
         let palette = cx.new(|cx| Palette::new(initial, sources, restore, window, cx));
@@ -3242,6 +3266,37 @@ pub(crate) mod tests {
             row.bottom() <= list.bottom() + gpui_kit::px(1.),
             "{row:?} in {list:?}"
         );
+    }
+
+    /// `083` US2.1, 2.4–2.6.
+    #[gpui_kit::test]
+    fn a_long_list_has_a_scrollbar_that_only_scrolls(cx: &mut TestAppContext) {
+        use crate::scrollbars::tests::{bounds, drag_scrolls};
+        let o = open_proj(cx, |proj| {
+            for i in 0..40 {
+                write(proj, &format!("many/item{i:02}.rs"), "");
+            }
+        });
+        press(cx, &o, FILES_KEY);
+        type_query(cx, &o, "item");
+        let input = bounds(cx, o.window, "quick-pick-input");
+        let footer = bounds(cx, o.window, "quick-pick-esc");
+        drag_scrolls(cx, o.window, "quick-pick-list", "quick-pick-row-0");
+        assert_eq!(rows(cx, &o).len(), 40, "still open, nothing chosen");
+        assert!(input_focused(cx, &o));
+        assert_eq!(bounds(cx, o.window, "quick-pick-input"), input);
+        assert_eq!(bounds(cx, o.window, "quick-pick-esc"), footer);
+
+        // One row: no scrollbar takes the press at its right edge.
+        type_query(cx, &o, "item07");
+        assert_eq!(rows(cx, &o).len(), 1);
+        let row = bounds(cx, o.window, "quick-pick-row-0");
+        let edge = gpui_kit::point(row.size.width - gpui_kit::px(3.), row.size.height / 2.);
+        with(cx, o.window, |w, cx| {
+            w.click_at("quick-pick-row-0", edge, cx)
+        });
+        cx.run_until_parked();
+        assert!(shown_file(cx, &o).ends_with("many/item07.rs"));
     }
 
     #[gpui_kit::test]

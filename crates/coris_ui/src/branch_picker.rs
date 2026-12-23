@@ -13,15 +13,15 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
 };
 
-use crate::Shell;
 use crate::git_panel::{BranchOp, BranchOpFinished, RepoId};
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::Fonts;
+use crate::{Shell, scrollbars};
 
 /// What the picker is asking for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +79,7 @@ pub struct BranchPicker {
     /// Where a branch made in the `NewName` step starts; `None` is HEAD.
     start: Option<BranchStart>,
     highlighted: usize,
+    scroll: ScrollHandle,
     error: Option<String>,
     /// The filter text the highlight and the error were last matched to.
     seen: String,
@@ -109,6 +110,7 @@ impl BranchPicker {
             choices,
             start: None,
             highlighted: 0,
+            scroll: ScrollHandle::new(),
             error: None,
             seen: String::new(),
             _subscription: subscription,
@@ -243,7 +245,21 @@ impl BranchPicker {
         } else {
             (self.highlighted + count - 1) % count
         };
+        self.scroll_to_highlight(cx);
         cx.notify();
+    }
+
+    /// The list has a heading before its first local and first remote branch.
+    fn scroll_to_highlight(&self, cx: &gpui_kit::App) {
+        let items = self.items(cx);
+        let has = |remote: bool| {
+            items
+                .iter()
+                .take(self.highlighted + 1)
+                .any(|item| matches!(item, Item::Branch(i) if self.choices[*i].remote == remote))
+        };
+        let headings = usize::from(has(false)) + usize::from(has(true));
+        self.scroll.scroll_to_item(self.highlighted + headings);
     }
 
     fn set_step(
@@ -428,6 +444,7 @@ impl Render for BranchPicker {
             .flex_col()
             .max_h(size(theme::PICKER_LIST_HEIGHT))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .pb(size(theme::MENU_PADDING));
         let mut shown_local = false;
         let mut shown_remote = false;
@@ -531,7 +548,12 @@ impl Render for BranchPicker {
                         )
                     }),
             )
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .child(list.test_support())
+                    .child(scrollbars::top_dropdown(&self.scroll, cx)),
+            )
             .test_support()
     }
 }
@@ -604,6 +626,7 @@ impl Shell {
         let Some(name) = self.git.read(cx).repos.get(repo).map(|b| b.name.clone()) else {
             return;
         };
+        self.close_top_dropdowns(window, cx);
         let picker = cx.new(|cx| BranchPicker::stash_message(repo, scope, &name, window, cx));
         self.watch_picker(picker, window, cx);
     }
@@ -616,6 +639,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_top_dropdowns(window, cx);
         let picker = cx.new(|cx| match start {
             Some(start) => BranchPicker::new_name_from(repo, choices, start, window, cx),
             None => BranchPicker::new(repo, choices, window, cx),
@@ -1037,5 +1061,74 @@ mod tests {
             std::fs::read_to_string(o.proj().join("a.txt")).unwrap(),
             "topic\n"
         );
+    }
+
+    /// `083` US1.11: the lists at the top of the window close each other.
+    #[gpui_kit::test]
+    fn the_picker_and_the_other_top_lists_close_each_other(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            branches_repo(proj);
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "branch-proj");
+        assert!(present(cx, o.window, "branch-picker"));
+        crate::lsp::tests::act(cx, &o, |s, w, cx| s.toggle_lsp_panel(w, cx));
+        assert!(!present(cx, o.window, "branch-picker"));
+        press(cx, &o, "escape");
+        assert!(!present(cx, o.window, "lsp-panel"));
+        let shell = cx.update(|cx| o.shell.read(cx).focus.clone());
+        let focused = crate::git_panel::tests::with(cx, o.window, |w, cx| w.focused(cx));
+        assert_eq!(focused, Some(shell), "not the closed picker's field");
+
+        for id in ["lsp-panel", "quick-pick"] {
+            click(cx, o.window, "branch-proj");
+            assert!(present(cx, o.window, "branch-picker"));
+            let repo = cx.update(|cx| o.shell.read(cx).picker.as_ref().unwrap().read(cx).repo);
+            crate::lsp::tests::act(cx, &o, move |s, w, cx| match id {
+                "lsp-panel" => s.toggle_lsp_panel(w, cx),
+                _ => s.open_palette_files(w, cx),
+            });
+            assert!(!present(cx, o.window, "branch-picker"), "{id} closes it");
+            crate::lsp::tests::act(cx, &o, move |s, w, cx| s.open_branch_picker(repo, w, cx));
+            assert!(present(cx, o.window, "branch-picker"));
+            assert!(!present(cx, o.window, id), "it closes {id}");
+            press(cx, &o, "escape");
+        }
+    }
+
+    /// `083` US2: past both headings the highlight stays in view, and the
+    /// scrollbar moves the list only.
+    #[gpui_kit::test]
+    fn a_long_list_follows_the_highlight_and_its_scrollbar(cx: &mut TestAppContext) {
+        use crate::scrollbars::tests::{bounds, drag_scrolls};
+        let o = open_proj(cx, |proj| {
+            branches_repo(proj);
+            for i in 0..20 {
+                git(proj, &["branch", &format!("many-{i:02}")]);
+            }
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "branch-proj");
+        for _ in 0..23 {
+            press(cx, &o, "down");
+        }
+        // Two entries, then 22 local branches and the first remote one.
+        for _ in 0..2 {
+            let list = bounds(cx, o.window, "branch-picker-list");
+            let row = bounds(cx, o.window, "branch-row-topic");
+            assert!(
+                row.top() >= list.top() && row.bottom() <= list.bottom() + gpui_kit::px(1.),
+                "{row:?} in {list:?}"
+            );
+            press(cx, &o, "down");
+            press(cx, &o, "down");
+            press(cx, &o, "up");
+            press(cx, &o, "up");
+        }
+        for _ in 0..23 {
+            press(cx, &o, "up");
+        }
+        drag_scrolls(cx, o.window, "branch-picker-list", "branch-create");
+        assert!(present(cx, o.window, "branch-picker"), "no row was chosen");
     }
 }

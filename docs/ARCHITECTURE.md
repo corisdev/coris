@@ -232,6 +232,10 @@ setting edits the file's syntax tree, so only that key changes and comments,
 key order and indentation stay; a file that does not parse, or a read-only one,
 is not written. The workspace file is plain JSON, rewritten by Coris.
 
+`lsp.collapsed_folders` is read from the workspace layer only: the folders the
+language servers panel keeps collapsed (`083`), written as their paths in
+`folders`. It changes what the panel shows and nothing else.
+
 `SettingsStore::resolve_at(scope)` gives the values that apply at one scope
 (the user layer alone, user and workspace, or all three), `origin(scope, key)`
 the most specific layer that sets a key there, and `remove(scope, key)` takes
@@ -358,7 +362,7 @@ stopped for the run.
   Gaps the component leaves: snippets and extra edits of completions are not
   applied, and the completion menu lets Enter through, which the file view
   swallows.
-- **Views.** The status bar item and its menu, the PROBLEMS panel, the path
+- **Views.** The status bar item and its panel at the top of the window, the PROBLEMS panel, the path
   bar's symbols, the Search tab for references, the palette's `@` and
   Settings › Language servers render the registry's state and forward
   actions.

@@ -1,10 +1,15 @@
 //! Reading and writing `*.coris-workspace` files.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{Workspace, WorkspaceError, canonical, folder_name};
+
+/// The key under `settings.lsp` with the folders collapsed in the language
+/// servers panel (`083`).
+const COLLAPSED: &str = "collapsed_folders";
 
 /// One entry of `folders` in the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +70,48 @@ fn base_of(path: &Path) -> PathBuf {
     )
 }
 
+/// How `root` is written in a file in `base`: relative when it is under it.
+fn written_path(root: &Path, base: &Path) -> PathBuf {
+    match root.strip_prefix(base) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_path_buf(),
+        _ => root.to_path_buf(),
+    }
+}
+
 impl Workspace {
+    /// The folders that `value`, the file's `lsp.collapsed_folders`, names
+    /// (`083`). Anything else in it is ignored.
+    pub fn collapsed_from(&self, value: Option<&serde_json::Value>) -> HashSet<PathBuf> {
+        let (Some(file), Some(serde_json::Value::Array(list))) = (&self.file, value) else {
+            return HashSet::new();
+        };
+        let base = base_of(file);
+        let named: HashSet<PathBuf> = list
+            .iter()
+            .filter_map(|v| v.as_str())
+            // An absolute path replaces `base`.
+            .map(|path| canonical(&base.join(path)))
+            .collect();
+        self.projects
+            .iter()
+            .filter(|p| named.contains(&p.root))
+            .map(|p| p.root.clone())
+            .collect()
+    }
+
+    /// `collapsed` as `lsp.collapsed_folders` holds it: the workspace's own
+    /// folders, in order, written as in `folders`. `None` without a file.
+    pub fn collapsed_value(&self, collapsed: &HashSet<PathBuf>) -> Option<serde_json::Value> {
+        let base = base_of(self.file.as_deref()?);
+        let paths: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .filter(|p| collapsed.contains(&p.root))
+            .map(|p| written_path(&p.root, &base))
+            .collect();
+        serde_json::to_value(paths).ok()
+    }
+
     /// Opens a workspace file. A folder that does not exist is kept and
     /// marked unavailable; the others load. Reads files only.
     pub fn open_file(path: &Path) -> Result<Self, WorkspaceError> {
@@ -113,10 +159,7 @@ impl Workspace {
             .projects
             .iter()
             .map(|p| WorkspaceFolder {
-                path: match p.root.strip_prefix(base) {
-                    Ok(rel) if !rel.as_os_str().is_empty() => rel.to_path_buf(),
-                    _ => p.root.clone(),
-                },
+                path: written_path(&p.root, base),
                 name: (p.name != folder_name(&p.root)).then(|| p.name.clone()),
             })
             .collect();
@@ -180,9 +223,19 @@ impl Workspace {
             next.extra = object;
         }
         let file = base.join(path.file_name().unwrap_or_default());
-        write_object(&file, next.object(&base))?;
+        // Relative to the old file's folder until here.
+        let list = next.settings.get("lsp").and_then(|lsp| lsp.get(COLLAPSED));
+        let collapsed = list
+            .is_some_and(|v| v.is_array())
+            .then(|| self.collapsed_from(list));
         next.untitled &= self.file.as_ref() == Some(&file);
-        next.file = Some(file);
+        next.file = Some(file.clone());
+        if let Some(value) = collapsed.and_then(|c| next.collapsed_value(&c))
+            && let Some(serde_json::Value::Object(lsp)) = next.settings.get_mut("lsp")
+        {
+            lsp.insert(COLLAPSED.into(), value);
+        }
+        write_object(&file, next.object(&base))?;
         *self = next;
         Ok(())
     }
@@ -491,5 +544,112 @@ mod tests {
             .unwrap();
         assert!(!ws.untitled);
         assert_eq!(ws.name(), "team");
+    }
+
+    fn roots(ws: &Workspace, names: &[&str]) -> HashSet<PathBuf> {
+        ws.projects
+            .iter()
+            .filter(|p| names.contains(&p.name.as_str()))
+            .map(|p| p.root.clone())
+            .collect()
+    }
+
+    #[test]
+    fn collapsed_folders_are_written_as_folders_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, _) = opened(dir.path(), r#"{ "folders": [{ "path": "a" }] }"#);
+        ws.add_folder(dir.path().join("ws/b")).unwrap();
+        ws.add_folder(dir.path().join("out")).unwrap();
+        let mut collapsed = roots(&ws, &["b", "out"]);
+        let out = canonical(&dir.path().join("out"));
+        // A folder that left the workspace is dropped.
+        collapsed.insert(dir.path().join("gone"));
+        let value = ws.collapsed_value(&collapsed).unwrap();
+        assert_eq!(value, serde_json::json!(["b", out]));
+        assert_eq!(ws.collapsed_from(Some(&value)), roots(&ws, &["b", "out"]));
+        assert_eq!(
+            ws.collapsed_value(&HashSet::new()),
+            Some(serde_json::json!([]))
+        );
+    }
+
+    #[test]
+    fn collapsed_folders_ignore_what_names_no_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ws, _) = opened(dir.path(), r#"{ "folders": [{ "path": "a" }] }"#);
+        let value = serde_json::json!(["./a", "b", "missing", 3, null]);
+        assert_eq!(ws.collapsed_from(Some(&value)), roots(&ws, &["a"]));
+        for wrong in [serde_json::json!("a"), serde_json::json!({ "a": true })] {
+            assert!(ws.collapsed_from(Some(&wrong)).is_empty());
+        }
+        assert!(ws.collapsed_from(None).is_empty());
+    }
+
+    #[test]
+    fn collapsed_folders_of_one_name_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path(), &["other/a"]);
+        let (mut ws, _) = opened(dir.path(), r#"{ "folders": [{ "path": "a" }] }"#);
+        ws.add_folder(dir.path().join("other/a")).unwrap();
+        let first = HashSet::from([ws.projects[0].root.clone()]);
+        let value = ws.collapsed_value(&first).unwrap();
+        assert_eq!(value, serde_json::json!(["a"]));
+        assert_eq!(ws.collapsed_from(Some(&value)), first);
+    }
+
+    #[test]
+    fn a_workspace_without_a_file_has_no_collapsed_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path(), &["a"]);
+        let ws = Workspace::single(dir.path().join("a"));
+        assert_eq!(ws.collapsed_value(&roots(&ws, &["a"])), None);
+        assert!(
+            ws.collapsed_from(Some(&serde_json::json!(["a"])))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn save_as_rewrites_the_collapsed_folders_for_the_new_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, _) = opened(
+            dir.path(),
+            r#"{ "folders": [{ "path": "a" }, { "path": "b" }],
+                 "settings": { "lsp": { "collapsed_folders": ["a"], "x": 1 }, "y": 2 } }"#,
+        );
+        let a = roots(&ws, &["a"]);
+        make(dir.path(), &["elsewhere"]);
+        let target = dir.path().join("elsewhere/w.coris-workspace");
+        ws.save_as(&target).unwrap();
+        let settings = json(&target)["settings"].clone();
+        assert_eq!(settings["lsp"]["x"], 1);
+        assert_eq!(settings["y"], 2);
+        let value = &settings["lsp"]["collapsed_folders"];
+        assert_eq!(ws.collapsed_from(Some(value)), a);
+        assert_eq!(ws.collapsed_value(&a).as_ref(), Some(value));
+
+        // Back beside its folders, absolute paths become relative again.
+        ws.save_as(&dir.path().join("ws/back.coris-workspace"))
+            .unwrap();
+        let back = json(&dir.path().join("ws/back.coris-workspace"));
+        assert_eq!(
+            back["settings"]["lsp"]["collapsed_folders"],
+            serde_json::json!(["a"])
+        );
+    }
+
+    #[test]
+    fn save_as_copies_a_collapsed_value_that_is_not_a_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ws, _) = opened(
+            dir.path(),
+            r#"{ "folders": [{ "path": "a" }], "settings": { "lsp": { "collapsed_folders": 3 } } }"#,
+        );
+        let target = dir.path().join("out/w.coris-workspace");
+        ws.save_as(&target).unwrap();
+        assert_eq!(
+            json(&target)["settings"]["lsp"],
+            serde_json::json!({ "collapsed_folders": 3 })
+        );
     }
 }

@@ -33,8 +33,8 @@
 //!
 //! `lsp=<file>` turns the folder's language servers on with
 //! `coris-fake-lsp` serving `.rs` and `.toml` files, opens `<file>` with
-//! an error and a warning, and shows PROBLEMS; `lsp-menu=<file>` also opens
-//! the status bar's language server menu, and `lsp-settings` shows
+//! an error and a warning, and shows PROBLEMS; `lsp-panel=<file>` also opens
+//! the language servers panel, and `lsp-settings` shows
 //! Settings › Language servers (`019`). Build the server first with
 //!
 //! ```sh
@@ -195,7 +195,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             ),
         )
         .expect("the shot's settings");
-    } else if matches!(view, "lsp" | "lsp-menu" | "lsp-settings") {
+    } else if matches!(view, "lsp" | "lsp-panel" | "lsp-settings") {
         lsp_settings(folder, query, &user_dir, &settings);
     } else if matches!(view, "lsp-offer" | "lsp-installed") {
         let root = folder.canonicalize().expect("the folder exists");
@@ -638,7 +638,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
     }
-    if matches!(view, "lsp" | "lsp-menu" | "lsp-settings") {
+    if matches!(view, "lsp" | "lsp-panel" | "lsp-settings") {
         // The registry finds a file's folder by its real path.
         let path = folder
             .canonicalize()
@@ -666,9 +666,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
-        if view == "lsp-menu" {
+        if view == "lsp-panel" {
             cx.update_window(window.into(), |_, window, cx| {
-                shell.update(cx, |shell, cx| shell.toggle_lsp_menu(window, cx))
+                shell.update(cx, |shell, cx| shell.toggle_lsp_panel(window, cx))
             })
             .expect("the window is open");
             cx.run_until_parked();

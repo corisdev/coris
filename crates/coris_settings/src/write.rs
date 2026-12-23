@@ -509,6 +509,27 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_folders_keep_the_rest_of_the_workspace_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("w.coris-workspace");
+        let mut json = serde_json::json!({
+            "folders": [{ "path": "zeta" }, { "path": "alpha" }],
+            "settings": { "lsp": { "servers": { "x": { "enabled": false } } }, "y": 1 },
+            "extra": 1
+        });
+        std::fs::write(&file, json.to_string()).unwrap();
+        let mut s = store(dir.path());
+        s.set_workspace(Some(file.clone()), crate::Table::new());
+        let list = serde_json::json!(["zeta"]);
+        s.write(Scope::Workspace, "lsp.collapsed_folders", list.clone())
+            .unwrap();
+        json["settings"]["lsp"]["collapsed_folders"] = list;
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(after, json);
+    }
+
+    #[test]
     fn user_only_keys_cannot_be_written_elsewhere() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("api");

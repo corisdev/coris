@@ -14,9 +14,9 @@ use gpui_kit::{
     Window, actions, div,
 };
 
-use crate::Shell;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
+use crate::{Shell, scrollbars};
 
 actions!(theme, [SelectTheme]);
 
@@ -237,27 +237,33 @@ impl Render for ThemePicker {
             )
             .child(
                 div()
-                    .id("theme-picker-list")
-                    .flex()
-                    .flex_col()
-                    .max_h(size(theme::PICKER_LIST_HEIGHT))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .pb(size(theme::MENU_PADDING))
-                    .children(rows)
-                    .when(themes.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .id("theme-picker-empty")
-                                .h(size(theme::MENU_ITEM_HEIGHT))
-                                .px(size(theme::SPACE_10))
-                                .flex()
-                                .items_center()
-                                .text_color(color(theme::MUTED))
-                                .child("No matching themes")
-                                .test_support(),
-                        )
-                    }),
+                    .relative()
+                    .child(
+                        div()
+                            .id("theme-picker-list")
+                            .flex()
+                            .flex_col()
+                            .max_h(size(theme::PICKER_LIST_HEIGHT))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .pb(size(theme::MENU_PADDING))
+                            .children(rows)
+                            .when(themes.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .id("theme-picker-empty")
+                                        .h(size(theme::MENU_ITEM_HEIGHT))
+                                        .px(size(theme::SPACE_10))
+                                        .flex()
+                                        .items_center()
+                                        .text_color(color(theme::MUTED))
+                                        .child("No matching themes")
+                                        .test_support(),
+                                )
+                            })
+                            .test_support(),
+                    )
+                    .child(scrollbars::top_dropdown(&self.scroll, cx)),
             )
             .test_support()
     }
@@ -268,6 +274,7 @@ impl Shell {
         if self.theme_picker.is_some() {
             return;
         }
+        self.close_top_dropdowns(window, cx);
         let (saved, restore) = (self.appearance, window.focused(cx));
         let picker = cx.new(|cx| ThemePicker::new(saved, restore, window, cx));
         cx.subscribe_in(
@@ -298,7 +305,7 @@ impl Shell {
 
     /// Closes the picker and draws with the saved theme: the one chosen, or
     /// the one before when none was or it could not be saved.
-    fn close_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.theme_picker.take() else {
             return;
         };
@@ -404,6 +411,19 @@ mod tests {
 
     const MIX: u32 = 0x282c34;
     const NORD: u32 = 0x2e3440;
+
+    /// `083` US2: the scrollbar moves the list and chooses no theme.
+    #[gpui_kit::test]
+    fn its_list_has_a_scrollbar(cx: &mut TestAppContext) {
+        let o = project(cx);
+        act(cx, &o, |s, w, cx| s.open_theme_picker(w, cx));
+        let first = format!("theme-row-{}", ColorTheme::ALL[0].name());
+        crate::scrollbars::tests::drag_scrolls(cx, o.window, "theme-picker-list", &first);
+        assert!(present(cx, o.window, "theme-picker"));
+        assert_eq!(saved(&o), serde_json::Value::Null);
+        type_in(cx, &o, "nord");
+        assert!(present(cx, o.window, "theme-row-Nord"), "typing goes on");
+    }
 
     #[gpui_kit::test]
     fn the_keys_open_it_and_moving_previews(cx: &mut TestAppContext) {

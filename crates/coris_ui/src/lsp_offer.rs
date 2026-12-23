@@ -516,15 +516,16 @@ impl Shell {
 impl Shell {
     /// Start or Restart in the status bar menu for servers that are not
     /// installed (`server`, or every server of `root`): their offer, even
-    /// if it was closed, or why Go cannot be installed.
+    /// if it was closed, or why Go cannot be installed. Whether one shows.
     pub(crate) fn lsp_offer_missing(
         &mut self,
         root: &Path,
         server: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let package = server.and_then(coris_lsp::defs::BuiltIn::from_name);
+        let mut offered = false;
         for row in self.lsp_install_rows(root, cx) {
             if package.is_some_and(|kind| kind.package() != row.package) {
                 continue;
@@ -538,9 +539,11 @@ impl Shell {
                     installs(cx).closed.remove(&Package::Gopls);
                     self.show_needs_go(window, cx);
                 }
-                _ => {}
+                _ => continue,
             }
+            offered = true;
         }
+        offered
     }
 }
 
@@ -592,6 +595,7 @@ mod tests {
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present, with};
     use crate::lsp::tests::{act, user_text, wait, with_proj, written_switch};
+    use crate::lsp_panel::tests::press_button;
 
     const OFFER: &str = "lsp-offer-taplo";
 
@@ -1177,10 +1181,12 @@ mod tests {
         offered(cx, o);
         click(cx, o.window, &format!("{OFFER}-dismiss"));
         open_menu(cx, o, "taplo");
-        click(cx, o.window, "lsp-server-proj-taplo");
-        assert_eq!(label(cx, o.window, "lsp-submenu-state"), "Not installed");
-        click(cx, o.window, "lsp-stop");
+        let state = label(cx, o.window, "lsp-server-state-proj-taplo");
+        assert_eq!(state, "Not installed");
+        assert_eq!(label(cx, o.window, "lsp-folder-dot-proj"), "Waiting");
+        press_button(cx, o, "stop", "proj-taplo");
         assert!(present(cx, o.window, OFFER), "Start Server offers it");
+        assert!(!present(cx, o.window, "lsp-panel"), "the panel makes way");
         assert_eq!(
             f.installs.load(Ordering::SeqCst),
             0,
@@ -1189,8 +1195,7 @@ mod tests {
 
         click(cx, o.window, &format!("{OFFER}-dismiss"));
         open_menu(cx, o, "taplo");
-        click(cx, o.window, "lsp-server-proj-taplo");
-        click(cx, o.window, "lsp-restart");
+        press_button(cx, o, "restart", "proj-taplo");
         assert!(present(cx, o.window, OFFER), "Restart Server offers it");
     }
 
@@ -1249,7 +1254,7 @@ mod tests {
         assert_eq!(menu_row(cx, o, "taplo").unwrap(), "taplo is not installed");
         assert!(present(cx, o.window, "lsp-install-proj-taplo-action"));
         click(cx, o.window, "lsp-install-proj-taplo-action");
-        assert!(!present(cx, o.window, "lsp-menu"));
+        assert!(!present(cx, o.window, "lsp-panel"));
     }
 
     #[gpui_kit::test]

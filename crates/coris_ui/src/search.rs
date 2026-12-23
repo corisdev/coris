@@ -918,7 +918,7 @@ fn inert_link(name: &'static str, label: &'static str, token: u32) -> Stateful<D
         .tooltip(move |window, cx| Tooltip::new(format!("{label} ({NOT_YET})")).build(window, cx))
 }
 
-fn highlighted(text: &str, ranges: &[Range<usize>]) -> StyledText {
+pub(crate) fn highlighted(text: &str, ranges: &[Range<usize>]) -> StyledText {
     let style = HighlightStyle {
         background_color: Some(color(theme::MATCH_HIGHLIGHT).into()),
         color: Some(color(theme::FOREGROUND_BRIGHT).into()),

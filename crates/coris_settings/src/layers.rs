@@ -1186,4 +1186,38 @@ mod tests {
         assert_eq!(graph.branches, crate::GraphBranches::All);
         assert!(!graph.show_tags);
     }
+
+    #[test]
+    fn collapsed_folders_belong_to_the_workspace_layer_and_resolve_to_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "lsp.collapsed_folders";
+        user(
+            dir.path(),
+            r#"{ "lsp": { "collapsed_folders": ["user"], "auto_download": false } }"#,
+        );
+        let root = project(
+            dir.path(),
+            "api",
+            r#"{ "lsp": { "collapsed_folders": ["own"] } }"#,
+        );
+        for value in [
+            serde_json::json!(["api"]),
+            serde_json::json!(3),
+            serde_json::json!({ "a": true }),
+        ] {
+            let mut s = store(dir.path());
+            s.reload(&dir.path().join("settings.json"));
+            s.add_project(&root);
+            s.set_workspace(
+                Some(workspace_file(dir.path(), serde_json::json!({}))),
+                Table::new(),
+            );
+            assert_eq!(s.layer_value(Scope::Workspace, key), None);
+            let before = s.resolve(Some(&root));
+            assert!(!before.lsp.auto_download);
+            s.write(Scope::Workspace, key, value.clone()).unwrap();
+            assert_eq!(s.resolve(Some(&root)), before);
+            assert_eq!(s.layer_value(Scope::Workspace, key), Some(&value));
+        }
+    }
 }

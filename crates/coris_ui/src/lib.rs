@@ -45,8 +45,8 @@ mod image_view;
 mod keymap_view;
 mod line_changes;
 mod lsp;
-mod lsp_menu;
 mod lsp_offer;
+mod lsp_panel;
 mod lsp_settings_view;
 mod mcp_popover;
 mod mcp_view;
@@ -71,6 +71,7 @@ mod right_sidebar;
 mod sample;
 #[cfg(test)]
 mod sample_repo;
+mod scrollbars;
 mod search;
 mod searching;
 mod session_menu;
@@ -237,6 +238,7 @@ pub fn run(launch: Launch) {
         edit_commands::init(cx);
         keymap_view::init(cx);
         merge_view::init(cx);
+        scrollbars::init(cx);
         cx.set_global(windows::AppState::open());
         // The automatic checks run only for a release build (`045` US3).
         let exe = std::env::current_exe().unwrap_or_default();
@@ -627,9 +629,9 @@ pub struct Shell {
     mcp: mcp_view::McpModel,
     /// The window's language servers (`019`).
     lsp: Entity<lsp::LspModel>,
-    /// The status bar's language server menu, while open.
-    lsp_menu: Option<lsp_menu::LspMenu>,
-    /// The folders folded in that menu.
+    /// The language servers panel, while open.
+    lsp_panel: Option<lsp_panel::LspPanel>,
+    /// The folders folded in that panel.
     lsp_collapsed: std::collections::HashSet<PathBuf>,
     /// `appearance` as last read (`016`), and the picker of themes, which
     /// draws the windows with another one while open.
@@ -870,7 +872,7 @@ impl Shell {
             lsp: Self::init_lsp(cx),
             appearance: Default::default(),
             theme_picker: None,
-            lsp_menu: None,
+            lsp_panel: None,
             lsp_collapsed: Default::default(),
             problems: None,
             welcome: welcome::Welcome::default(),
@@ -878,6 +880,7 @@ impl Shell {
             agent_line_tasks: HashMap::new(),
             agent_lines_seen: None,
         };
+        shell.lsp_read_collapsed();
         // File tabs show each file's git status (`012` US3).
         cx.observe(&shell.git, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {
@@ -1372,11 +1375,11 @@ impl Render for Shell {
                     }
                 }),
             )
-            .when(self.lsp_menu.is_some(), |this| {
+            .when(self.lsp_panel.is_some(), |this| {
                 this.capture_key_down(cx.listener(
                     |this, event: &gpui_kit::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
-                            this.close_lsp_menu(window, cx);
+                            this.close_lsp_panel(window, cx);
                             cx.stop_propagation();
                         }
                     },
@@ -1523,7 +1526,7 @@ impl Render for Shell {
                         pane_branches,
                         settings_status,
                         git_remote,
-                        lsp_menu::item(self, window, cx),
+                        lsp_panel::item(self, cx),
                         self.lsp_problem_counts(cx),
                         &self.agents,
                         cx,
@@ -1535,9 +1538,6 @@ impl Render for Shell {
             })
             .when(self.agent_usage.is_some(), |this| {
                 this.child(agent_usage::backdrop(cx))
-            })
-            .when(self.lsp_menu.is_some(), |this| {
-                this.child(lsp_menu::backdrop(cx))
             })
             .children(tasks_panel::render_menu(self, cx))
             .children(timeline_panel::render_menu(self, cx))
@@ -1554,6 +1554,7 @@ impl Render for Shell {
             .children(self.picker_overlay(cx))
             .children(self.theme_picker_overlay(cx))
             .children(self.palette_overlay(cx))
+            .children(self.lsp_panel_overlay(window, cx))
             .child(self.toast_layer(window, cx))
     }
 }

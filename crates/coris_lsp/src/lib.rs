@@ -76,7 +76,26 @@ pub enum ServerState {
     Failed { reason: String },
 }
 
+/// How much a server's state needs attention, least first (`083`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Urgency {
+    Stopped,
+    Running,
+    /// Starting, not installed, or running with work under way.
+    Waiting,
+    Failed,
+}
+
 impl ServerState {
+    pub fn urgency(&self) -> Urgency {
+        match self {
+            Self::Off | Self::Stopped => Urgency::Stopped,
+            Self::Running { progress: None, .. } => Urgency::Running,
+            Self::Running { .. } | Self::Starting { .. } | Self::NotInstalled => Urgency::Waiting,
+            Self::Failed { .. } => Urgency::Failed,
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Running { .. })
     }
@@ -84,5 +103,41 @@ impl ServerState {
     /// Starting: work under way that the status bar shows.
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Starting { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urgency_orders_the_states_of_a_folder() {
+        let running = |progress: Option<&str>| ServerState::Running {
+            since: Instant::now(),
+            progress: progress.map(Into::into),
+        };
+        let states = [
+            (ServerState::Off, Urgency::Stopped),
+            (ServerState::Stopped, Urgency::Stopped),
+            (running(None), Urgency::Running),
+            (running(Some("indexing")), Urgency::Waiting),
+            (ServerState::Starting { progress: None }, Urgency::Waiting),
+            (ServerState::NotInstalled, Urgency::Waiting),
+            (
+                ServerState::Failed {
+                    reason: "boom".into(),
+                },
+                Urgency::Failed,
+            ),
+        ];
+        for (state, urgency) in &states {
+            assert_eq!(state.urgency(), *urgency, "{state:?}");
+        }
+        let most = |n: usize| states[..n].iter().map(|(s, _)| s.urgency()).max();
+        assert_eq!(most(0), None);
+        assert_eq!(most(2), Some(Urgency::Stopped));
+        assert_eq!(most(3), Some(Urgency::Running));
+        assert_eq!(most(6), Some(Urgency::Waiting));
+        assert_eq!(most(7), Some(Urgency::Failed));
     }
 }
