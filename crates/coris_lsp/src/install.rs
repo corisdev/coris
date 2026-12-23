@@ -721,12 +721,7 @@ mod staging_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
-
-    fn script(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    use crate::testing::script;
 
     fn env_with_path(dir: &Path) -> Vec<(OsString, OsString)> {
         vec![("PATH".into(), dir.as_os_str().to_owned())]

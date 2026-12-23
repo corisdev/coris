@@ -613,13 +613,8 @@ mod tests {
 mod real_tests {
     use super::*;
     use crate::defs::BuiltIn;
-    use std::os::unix::fs::PermissionsExt as _;
+    use crate::testing::script;
     use std::time::Instant;
-
-    fn script(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
 
     /// `bin` holds fake tools; npm gives the version in `bin/version`.
     fn tools(bin: &Path, with_go: bool) {

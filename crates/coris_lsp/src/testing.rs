@@ -191,3 +191,26 @@ pub fn run(script: &Script, input: impl Read, mut output: impl Write) {
         }
     }
 }
+
+/// Writes an executable shell script, its folder included. A child process
+/// writes it: a file this process has open for writing is inherited by
+/// whatever another test starts at that moment, and Linux refuses to run it
+/// (`ETXTBSY`).
+#[cfg(all(test, unix))]
+pub(crate) fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let written = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\"",
+            "sh",
+            body,
+        ])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(written.success());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
