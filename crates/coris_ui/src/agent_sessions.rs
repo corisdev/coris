@@ -10666,6 +10666,39 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "attachment-thumb-0"));
     }
 
+    /// A tall image is cropped to its tile, not drawn over the composer.
+    #[gpui_kit::test]
+    fn a_tall_pasted_image_stays_in_its_tile(cx: &mut TestAppContext) {
+        // A grey 2 × 40 PNG.
+        const TALL: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x28\x08\x00\x00\x00\x00\xf1\xea\x74\xa8\x00\x00\x00\x0e\x49\x44\x41\x54\x78\xda\x63\x68\x68\x60\x18\x08\x04\x00\x60\xff\x28\x01\x46\xed\xad\x6a\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+        let o = open_with(cx, slow(), "", |_| {});
+        click(cx, o.window, "new-session");
+        let draft = cx.update(|cx| o.shell.read(cx).draft.clone().expect("a draft"));
+        cx.update(|cx| {
+            draft.update(cx, |d, cx| {
+                d.attachments.push(coris_agent::check_image(
+                    1,
+                    "tall.png",
+                    "image/png",
+                    TALL.into(),
+                ));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let tile = with(cx, o.window, |w, _| {
+            w.find("draft-attachment-thumb-0").bounds()
+        });
+        let image = gpui_kit::VisualTestContext::from_window(o.window.into(), cx)
+            .debug_bounds("thumbnail-image")
+            .expect("the image is drawn");
+        assert!(
+            image.size.height <= tile.size.height,
+            "{image:?} in {tile:?}"
+        );
+        assert!(image.size.width <= tile.size.width, "{image:?} in {tile:?}");
+    }
+
     /// An image pasted into the new session's draft attaches to it and goes
     /// with the first message (`043`).
     #[gpui_kit::test]

@@ -111,7 +111,11 @@ pub fn thumbnail(
             .bg(color(theme::ELEVATED))
             .aria_label(attachment.name.clone())
             .child(
+                // Absolute, or a tall image's aspect ratio sets the height
+                // and `Cover` has nothing to crop to.
                 img(image)
+                    .debug_selector(|| "thumbnail-image".into())
+                    .absolute()
                     .size_full()
                     .rounded(size(theme::THUMBNAIL_RADIUS))
                     .object_fit(ObjectFit::Cover),
