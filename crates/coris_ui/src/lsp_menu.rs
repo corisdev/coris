@@ -1,21 +1,26 @@
 //! The status bar's language server item and its menu (`019` US1.4–5,
 //! US1.10–14, design `2a56330`): per folder its switch and servers, per
-//! server its state, logs, restart and stop.
+//! server its state, logs, restart and stop. A field finds a folder by name,
+//! and folders fold.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use coris_lsp::plan::FolderSwitch;
 use coris_lsp::{ServerKey, ServerState};
+use gpui_kit::AppContext as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Stateful, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, anchored, deferred, div, px,
+    Anchor, AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    anchored, deferred, div, px,
 };
 
 use crate::Shell;
+use crate::graph_view::list_matches;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::{dot, spinning};
@@ -30,9 +35,13 @@ const STATUS_DOT: f32 = 7.;
 const SERVER_INDENT: f32 = 22.;
 
 /// The open menu, and the server whose submenu is open.
-#[derive(Debug, Default)]
 pub(crate) struct LspMenu {
-    pub sub: Option<ServerKey>,
+    sub: Option<ServerKey>,
+    /// The folder search field.
+    query: Entity<InputState>,
+    _query_changes: Subscription,
+    /// What had the focus before the field took it.
+    restore: Option<FocusHandle>,
 }
 
 /// What a server row shows.
@@ -116,19 +125,59 @@ pub(crate) fn summary(switch: Option<FolderSwitch>, states: &[ServerState]) -> S
 }
 
 impl Shell {
-    pub(crate) fn toggle_lsp_menu(&mut self, cx: &mut Context<Self>) {
-        if self.lsp_menu.take().is_none() {
-            self.lsp_menu = Some(LspMenu::default());
-            self.lsp_scan_languages(cx);
-            self.lsp_check_folder_packages(cx);
+    pub(crate) fn toggle_lsp_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lsp_menu.is_some() {
+            self.close_lsp_menu(window, cx);
+            return;
+        }
+        let restore = window.focused(cx);
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search folders"));
+        let changes = cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(menu) = &mut this.lsp_menu {
+                    menu.sub = None;
+                }
+                cx.notify();
+            }
+        });
+        query.update(cx, |query, cx| query.focus(window, cx));
+        self.lsp_menu = Some(LspMenu {
+            sub: None,
+            query,
+            _query_changes: changes,
+            restore,
+        });
+        self.lsp_scan_languages(cx);
+        self.lsp_check_folder_packages(cx);
+        cx.notify();
+    }
+
+    /// Closes the menu; the focus its field held goes back to where it was.
+    pub(crate) fn close_lsp_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.lsp_menu.take() else {
+            return;
+        };
+        if menu.query.focus_handle(cx).is_focused(window)
+            && let Some(restore) = menu.restore
+        {
+            window.focus(&restore, cx);
         }
         cx.notify();
     }
 
-    pub(crate) fn close_lsp_menu(&mut self, cx: &mut Context<Self>) {
-        if self.lsp_menu.take().is_some() {
-            cx.notify();
+    /// Folds or unfolds `folders` in the menu.
+    fn lsp_fold(&mut self, folders: &[PathBuf], fold: bool, cx: &mut Context<Self>) {
+        for root in folders {
+            if fold {
+                self.lsp_collapsed.insert(root.clone());
+            } else {
+                self.lsp_collapsed.remove(root);
+            }
         }
+        if let Some(menu) = &mut self.lsp_menu {
+            menu.sub = None;
+        }
+        cx.notify();
     }
 
     fn toggle_lsp_submenu(&mut self, key: ServerKey, cx: &mut Context<Self>) {
@@ -144,7 +193,7 @@ impl Shell {
 
     /// Restart Server: starts it, turning its folder on first when off.
     fn lsp_restart_server(&mut self, key: ServerKey, window: &mut Window, cx: &mut Context<Self>) {
-        self.lsp_menu = None;
+        self.close_lsp_menu(window, cx);
         self.lsp_offer_missing(&key.project_root, Some(&key.server), window, cx);
         if self.lsp_folder_on(&key.project_root, cx) {
             self.lsp.update(cx, |lsp, cx| {
@@ -159,7 +208,7 @@ impl Shell {
     /// Stop Server for this run, or Start Server (the folder turned on
     /// first when off, US1.13).
     fn lsp_stop_or_start(&mut self, key: ServerKey, window: &mut Window, cx: &mut Context<Self>) {
-        self.lsp_menu = None;
+        self.close_lsp_menu(window, cx);
         let state = self.lsp.read(cx).registry.state(&key);
         let live = state.is_running() || state.is_busy();
         if !live {
@@ -179,8 +228,8 @@ impl Shell {
         });
     }
 
-    pub(crate) fn lsp_restart_all(&mut self, cx: &mut Context<Self>) {
-        self.lsp_menu = None;
+    pub(crate) fn lsp_restart_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_lsp_menu(window, cx);
         let roots = self.available_roots();
         self.lsp.update(cx, |lsp, cx| {
             for root in roots {
@@ -191,7 +240,7 @@ impl Shell {
     }
 
     fn lsp_stop_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.lsp_menu = None;
+        self.close_lsp_menu(window, cx);
         for root in self.available_roots() {
             if self.lsp_folder_on(&root, cx) {
                 self.set_lsp_enabled(root, false, window, cx);
@@ -272,7 +321,9 @@ pub(crate) fn item(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> A
                     .test_support(),
             )
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_lsp_menu(cx)))
+            .on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_lsp_menu(window, cx)),
+            )
             .test_support(),
     );
     if open {
@@ -300,7 +351,7 @@ pub(crate) fn backdrop(cx: &mut Context<Shell>) -> AnyElement {
         .occlude()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| this.close_lsp_menu(cx)),
+            cx.listener(|this, _, window, cx| this.close_lsp_menu(window, cx)),
         )
         .test_support()
         .into_any_element()
@@ -345,16 +396,78 @@ fn frame(id: &'static str, width: f32) -> Stateful<Div> {
         .whitespace_nowrap()
 }
 
-/// The menu: its title, the folders (scrolled when they do not fit
+/// Collapse All while any of `folders` is open, else Expand All.
+fn fold_all_button(shell: &Shell, folders: Vec<PathBuf>, cx: &mut Context<Shell>) -> AnyElement {
+    let any_open = folders.iter().any(|f| !shell.lsp_collapsed.contains(f));
+    let (id, label, glyph) = if any_open {
+        ("lsp-collapse", "Collapse All", Codicon::CollapseAll)
+    } else {
+        ("lsp-expand", "Expand All", Codicon::ExpandAll)
+    };
+    div()
+        .id(id)
+        .size(size(theme::ICON_BUTTON_SIZE_SMALL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(size(theme::RADIUS_ICON_BUTTON))
+        .cursor_pointer()
+        .hover(|b| b.bg(color(theme::SELECTED)))
+        .aria_label(label)
+        .child(codicon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED))
+        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.lsp_fold(&folders, any_open, cx)),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// The folder search field.
+fn search_box(query: &Entity<InputState>) -> AnyElement {
+    div()
+        .id("lsp-search-box")
+        .flex_shrink_0()
+        .mx(size(theme::SPACE_8))
+        .my(size(theme::SPACE_4))
+        .h(size(theme::GRAPH_FILTER_HEIGHT))
+        .px(size(theme::SPACE_8))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_7))
+        .bg(color(theme::SUNKEN))
+        .border_1()
+        .border_color(color(theme::PRIMARY))
+        .rounded(size(theme::RADIUS_FILTER))
+        .child(codicon(Codicon::Search, 13., theme::MUTED))
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(query)
+                    .id("lsp-search")
+                    .appearance(false)
+                    .px_0()
+                    .h(size(theme::GRAPH_FILTER_HEIGHT - 4.))
+                    .text_size(size(theme::TEXT_TAB)),
+            ),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// The menu: its title, the search field, the folders (scrolled when they do not fit
 /// between the title bar and the status bar) and the actions under them.
 fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
-    let sub = shell.lsp_menu.as_ref().and_then(|m| m.sub.clone());
+    let Some(open_menu) = &shell.lsp_menu else {
+        return div().into_any_element();
+    };
+    let sub = open_menu.sub.clone();
+    let query = open_menu.query.clone();
+    let text = query.read(cx).value().to_string();
     let now = Instant::now();
     let title = div()
-        .flex_shrink_0()
-        .px(size(theme::SPACE_12))
-        .pt(size(theme::SPACE_4))
-        .pb(size(theme::SPACE_2))
+        .flex_1()
+        .min_w_0()
+        .truncate()
         .text_size(size(theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
@@ -370,7 +483,7 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
             .workspace
             .projects
             .iter()
-            .filter(|p| p.available)
+            .filter(|p| p.available && list_matches(&p.name, "", &text))
             .map(|p| {
                 (
                     p.name.clone(),
@@ -383,7 +496,27 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
             })
             .collect()
     };
+    // The folders with rows to fold.
+    let foldable: Vec<PathBuf> = folders
+        .iter()
+        .filter(|(_, _, _, _, servers, installs)| !servers.is_empty() || !installs.is_empty())
+        .map(|(_, root, ..)| root.clone())
+        .collect();
+    if folders.is_empty() && !text.trim().is_empty() {
+        list = list.child(
+            div()
+                .id("lsp-search-none")
+                .px(size(theme::SPACE_12))
+                .py(size(theme::SPACE_6))
+                .text_color(color(theme::MUTED))
+                .child("No matches")
+                .test_support(),
+        );
+    }
     for (name, root, switch, language, servers, install_rows) in folders {
+        let can_fold = foldable.contains(&root);
+        let folded = shell.lsp_collapsed.contains(&root);
+        let fold_root = root.clone();
         let states: Vec<ServerState> = servers.iter().map(|(_, s)| s.clone()).collect();
         let summary = summary(switch, &states);
         let on = switch == Some(FolderSwitch::On);
@@ -395,11 +528,31 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
                 .id(format!("lsp-folder-{name}"))
                 .h(size(FOLDER_ROW_HEIGHT))
                 .mt(size(theme::SPACE_4))
-                .pl(size(theme::SPACE_12))
+                .pl(size(theme::SPACE_8))
                 .pr(size(theme::SPACE_8))
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_8))
+                .when(can_fold, |row| {
+                    row.cursor_pointer().on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.lsp_fold(std::slice::from_ref(&fold_root), !folded, cx)
+                        },
+                    ))
+                })
+                .child(
+                    div()
+                        .w(size(theme::TEXT_SM))
+                        .flex_shrink_0()
+                        .children(can_fold.then(|| {
+                            let chevron = if folded {
+                                Codicon::ChevronRight
+                            } else {
+                                Codicon::ChevronDown
+                            };
+                            codicon(chevron, theme::TEXT_SM, theme::MUTED)
+                        })),
+                )
                 .child(
                     div()
                         .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -440,7 +593,9 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
                         .child(action)
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.lsp_menu = None;
+                            // Not a click on the row, which folds it.
+                            cx.stop_propagation();
+                            this.close_lsp_menu(window, cx);
                             if !on {
                                 this.lsp_offer_missing(&folder_root, None, window, cx);
                             }
@@ -450,6 +605,9 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
                 )
                 .test_support(),
         );
+        if folded {
+            continue;
+        }
         for (def, state) in servers {
             let key = ServerKey {
                 project_root: root.clone(),
@@ -531,7 +689,11 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
         .child(separator())
         .child(
             menu_item("lsp-restart-all".into(), "Restart All Servers")
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.lsp_restart_all(cx)))
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.lsp_restart_all(window, cx)
+                    }),
+                )
                 .test_support(),
         )
         .child(
@@ -544,8 +706,8 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
         .child(separator())
         .child(
             menu_item("lsp-settings".into(), "Language Server Settings\u{2026}")
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.lsp_menu = None;
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_lsp_menu(window, cx);
                     this.open_lsp_settings(cx);
                 }))
                 .test_support(),
@@ -555,7 +717,18 @@ fn menu(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyElement {
     frame("lsp-menu", MENU_WIDTH)
         .max_h(room)
         .py(size(theme::SPACE_6))
-        .child(title)
+        .child(
+            div()
+                .flex_shrink_0()
+                .h(size(theme::ICON_BUTTON_SIZE_SMALL))
+                .pl(size(theme::SPACE_12))
+                .pr(size(theme::SPACE_8))
+                .flex()
+                .items_center()
+                .child(title)
+                .children((!foldable.is_empty()).then(|| fold_all_button(shell, foldable, cx))),
+        )
+        .child(search_box(&query))
         .child(
             div()
                 .id("lsp-menu-folders")
@@ -622,7 +795,7 @@ fn install_row(
                 .hover(|s| s.bg(color(theme::SELECTED)))
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.lsp_menu = None;
+                    this.close_lsp_menu(window, cx);
                     match row.action {
                         Some(RowAction::Install) => {
                             this.lsp_reoffer(&row, root.clone(), window, cx)
@@ -665,7 +838,7 @@ fn submenu(
         .child(
             menu_item("lsp-view-logs".into(), "View Logs")
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.lsp_menu = None;
+                    this.close_lsp_menu(window, cx);
                     this.open_lsp_log(logs.clone(), window, cx);
                 }))
                 .test_support(),
@@ -900,6 +1073,55 @@ mod tests {
         });
         assert!(bounds(cx, "lsp-folder-folder-39").bottom() <= folders.bottom());
         assert!(present(cx, o.window, "lsp-menu"), "scrolling keeps it open");
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_searches_and_folds_its_folders(cx: &mut TestAppContext) {
+        use crate::git_panel::tests::with;
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let mut workspace = coris_workspace::Workspace::single(o.proj());
+        let web = o.dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        workspace.add_folder(web).unwrap();
+        act(cx, &o, |s, w, cx| s.open_workspace(workspace, w, cx));
+        open_a(cx, &o);
+        wait_state(cx, &o, "running", ServerState::is_running);
+        let before = with(cx, o.window, |w, cx| w.focused(cx));
+
+        // Opening focuses the field; typing keeps the folders that match.
+        open_menu(cx, &o);
+        with(cx, o.window, |w, cx| w.input("WE", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "lsp-folder-web"));
+        assert!(!present(cx, o.window, "lsp-folder-proj"));
+        with(cx, o.window, |w, cx| w.input("x", cx));
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "lsp-search-none"));
+        cx.simulate_keystrokes(o.window.into(), "escape");
+        assert!(!present(cx, o.window, "lsp-menu"));
+        assert_eq!(with(cx, o.window, |w, cx| w.focused(cx)), before);
+
+        // A folder's row folds it, and the menu keeps that when it reopens.
+        open_menu(cx, &o);
+        assert!(present(cx, o.window, "lsp-folder-proj"), "a new search");
+        assert!(present(cx, o.window, "lsp-server-proj-fake"));
+        click(cx, o.window, "lsp-folder-proj");
+        assert!(!present(cx, o.window, "lsp-server-proj-fake"));
+        click(cx, o.window, "lsp-menu-backdrop");
+        open_menu(cx, &o);
+        assert!(!present(cx, o.window, "lsp-server-proj-fake"));
+
+        // The title's button does it for every folder.
+        click(cx, o.window, "lsp-expand");
+        assert!(present(cx, o.window, "lsp-server-proj-fake"));
+        click(cx, o.window, "lsp-collapse");
+        assert!(!present(cx, o.window, "lsp-server-proj-fake"));
+
+        // Stop on a folded row stops the servers and does not unfold it.
+        click(cx, o.window, "lsp-folder-toggle-proj");
+        assert_eq!(state(cx, &o), ServerState::Off);
+        open_menu(cx, &o);
+        assert!(present(cx, o.window, "lsp-expand"));
     }
 
     #[gpui_kit::test]

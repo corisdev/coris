@@ -615,6 +615,8 @@ pub struct Shell {
     lsp_menu: Option<lsp_menu::LspMenu>,
     /// The PROBLEMS panel is open under the editor (`019` US3).
     problems: Option<problems::Problems>,
+    /// The folders folded in that menu.
+    lsp_collapsed: std::collections::HashSet<PathBuf>,
     /// The welcome screen's state (`009`).
     welcome: welcome::Welcome,
     /// Where the Untitled workspaces are kept (`060`).
@@ -849,6 +851,7 @@ impl Shell {
             lsp_menu: None,
             problems: None,
             welcome: welcome::Welcome::default(),
+            lsp_collapsed: Default::default(),
             untitled_dir: boot.untitled_dir.clone(),
             agent_line_tasks: HashMap::new(),
             agent_lines_seen: None,
@@ -1341,12 +1344,14 @@ impl Render for Shell {
                 }),
             )
             .when(self.lsp_menu.is_some(), |this| {
-                this.capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.close_lsp_menu(cx);
-                        cx.stop_propagation();
-                    }
-                }))
+                this.capture_key_down(cx.listener(
+                    |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.close_lsp_menu(window, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
             })
             .when(self.agent_usage.is_some(), |this| {
                 this.capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {

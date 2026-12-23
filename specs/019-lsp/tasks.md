@@ -179,3 +179,7 @@ gets GPUI window tests. Research items are cited as R1–R14.
 - **M2 exit**: add US2 and US7 (diagnostics from a downloaded rust-analyzer), then US8 (completion).
 - Then US3, US4, US5 (reading and moving through code), then US6, US9, US10 and Polish.
 - Commit per phase on `feat/019-lsp` (`feat(lsp): … (019)`).
+
+## Language server menu: search and folding (US1 s15, s16, 2026-12-23)
+
+- [X] T063 [US1] Folder search field, folding per folder and for all of them, focus given back on close; window test `the_menu_searches_and_folds_its_folders`; in `crates/coris_ui/src/lsp_menu.rs`

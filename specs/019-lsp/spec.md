@@ -109,6 +109,8 @@ The developer trusts the `api` folder and wants rust-analyzer to help them read 
 12. **Given** a folder's Stop / Start button, **When** pressed, **Then** it does what the folder's switch in Settings › Language servers does (scenario 2): both always show the same state.
 13. **Given** a server row, **When** pressed, **Then** a 210-wide submenu opens to its left: its state ("Running · 4 min", "Starting…", "Stopped", "Failed: <reason>"), a separator, View Logs (the server's stderr and protocol log in a read-only editor tab), Restart Server, and Stop Server (Start Server when stopped). Stopping one server lasts until it is started again or Coris restarts; it does not write settings. Starting a server of a stopped folder turns the folder on first (scenario 2, with scenario 3's warning when not trusted).
 14. **Given** the end of the menu, **When** it renders, **Then** after a separator come Restart All Servers and Stop All Servers (every folder of the workspace, as scenario 9 and scenario 12 per folder), and after another separator "Language Server Settings…", which opens Settings at Language servers (User Story 9).
+15. **Given** the menu, **When** it opens, **Then** a search field under its title has the focus; typing keeps the folders whose name contains the text, ignoring case, or shows "No matches". Closing the menu clears the search and gives the focus back.
+16. **Given** a folder with rows under it, **When** its row is pressed, **Then** the rows fold or unfold, as a chevron before its name shows; a button at the right of the title does it for every folder shown (Collapse All while any is open, else Expand All). Folders start open, and stay as the user left them until the window closes.
 
 ---
 
@@ -386,4 +388,5 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 | Settings: one server card, for `api` | One card per folder that is on | The design shows one folder on; the rule generalises it. |
 | Settings: TypeScript and Terraform servers for `web` and `infra` | Built-in rust-analyzer and taplo, others declared by the user | Clarifications 2026-12-12. |
 | Error line: tint and a red bar at the left edge; end-of-line message in the severity colour | Tint and a severity mark in the gutter; the end-of-line message in the editor's hint colour | The editor component draws line backgrounds and gutter icons but no edge bar, and styles every inlay hint alike (research R2). |
+| Language server menu: no search, folders always open | A folder search field, a chevron per folder, and Collapse All / Expand All | User feedback 2026-12-23: a workspace with many folders makes a long menu. |
 | Hover popover, definitions and references titles, failure state, download progress, completion menu | Not in the design | Reuse earlier popover, menu, Search tab and banner styles (FR-020). |

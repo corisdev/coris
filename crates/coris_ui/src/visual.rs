@@ -595,7 +595,10 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
         if view == "lsp-menu" {
-            cx.update(|cx| shell.update(cx, |shell, cx| shell.toggle_lsp_menu(cx)));
+            cx.update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.toggle_lsp_menu(window, cx))
+            })
+            .expect("the window is open");
             cx.run_until_parked();
         }
     }
