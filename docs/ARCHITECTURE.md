@@ -931,7 +931,8 @@ Specs `045` and `047`. The deciding and verifying live in
   a source build (which also never checks on its own).
 - **Flow.** The model reads GitHub's release list with `curl` (10 s after
   start, then every 6 hours, while "Check for updates automatically" is on;
-  any time on "Check now"), picks the newest release of the channel and
+  any time on "Check now"). When `corisdev/coris` answers 404 it reads
+  `shoaldev/coris`, the organization's coming name. It picks the newest release of the channel and
   offers it with the title bar's Update button. Only a press on Update
   downloads its asset, `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` into
   `<data>/update/download/`, verifies the signature, the signed comment
