@@ -113,6 +113,8 @@ Branch `feat/018-editor` from `feat/001-app-shell`. The Files tab selects on cli
 
 ---
 
+- [X] T034 Colours of VS Code (FR-027): `crates/coris_ui/src/one_dark_pro.json`, the queries of `crates/coris_ui/src/syntax.rs` and the bracket and usage colours of `crates/coris_ui/src/syntax_tokens.rs`, with unit tests
+
 ## Dependencies
 
 - Phase 1 → Phase 2. T003–T007 are parallel after T002; T008 needs T002 and T003; T009 needs T008.

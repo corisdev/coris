@@ -699,6 +699,10 @@ impl Editors {
                 .searchable(false)
                 .default_value(text)
         });
+        state.update(cx, |state, _| {
+            state.lsp_mut().semantic_tokens_provider =
+                Some(crate::syntax_tokens::provider(language));
+        });
         let subscription = cx.subscribe_in(
             &state,
             window,
@@ -1469,6 +1473,7 @@ impl Editors {
             lsp.definition_provider = None;
             lsp.show_document = None;
             lsp.inlay_hint_provider = None;
+            lsp.semantic_tokens_provider = Some(crate::syntax_tokens::provider(language_for(to)));
             if let Some(diagnostics) = state.diagnostics_mut() {
                 diagnostics.clear();
             }

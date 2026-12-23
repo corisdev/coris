@@ -1,9 +1,10 @@
 //! Syntax colours and the grammars the editor needs beyond the component
 //! library's defaults.
 //!
-//! The colours follow the One Dark Pro VS Code theme (`themes/OneDark-Pro.json`
-//! in Binaryify/OneDark-Pro), mapped from its TextMate scopes onto the
-//! tree-sitter capture names the highlighter uses (`one_dark_pro.json`).
+//! The colours follow the One Dark Pro Mix VS Code theme with its `vivid` and
+//! `bold` settings on (Binaryify/OneDark-Pro), mapped from its TextMate scopes
+//! onto the tree-sitter capture names the highlighter uses
+//! (`one_dark_pro.json`). `syntax_tokens` adds what a query cannot tell.
 
 use std::ops::Range;
 use std::path::Path;
@@ -28,6 +29,67 @@ const JSX_HIGHLIGHTS: &str = r#"
 (jsx_expression ["{" "}"] @punctuation.special)
 "#;
 
+/// What VS Code colours otherwise than the stock JavaScript and TypeScript
+/// queries. Of two patterns for one node the first wins, so these go in
+/// front. `hint` is the style of a parameter, see `syntax_tokens`.
+const SCRIPT_HIGHLIGHTS: &str = r#"
+(program) @embedded
+
+(import_specifier (identifier) @variable)
+(import_clause (identifier) @variable)
+(namespace_import (identifier) @variable)
+
+(decorator "@" @punctuation.delimiter)
+(decorator (identifier) @function)
+(decorator (call_expression function: (identifier) @function))
+
+((method_definition name: (property_identifier) @keyword)
+ (#eq? @keyword "constructor"))
+
+(new_expression constructor: (identifier) @type)
+
+((member_expression
+  object: (identifier) @type
+  property: (property_identifier) @variant)
+ (#match? @type "^[A-Z]")
+ (#match? @variant "^[A-Z][A-Z0-9_]+$"))
+(member_expression object: (identifier) @type)
+
+(call_expression function: (identifier) @function)
+((identifier) @type (#match? @type "^_*[A-Z]"))
+((identifier) @variable.special
+ (#match? @variable.special "^(arguments|module|console|window|document|process)$"))
+
+(this) @variable.special
+(super) @variable.special
+(regex) @string.regex
+(regex "/" @string.regex)
+(escape_sequence) @string.escape
+
+"=>" @keyword
+(ternary_expression ["?" ":"] @keyword)
+"#;
+
+/// The part that needs the TypeScript grammar.
+const TYPED_HIGHLIGHTS: &str = r#"
+(required_parameter pattern: (identifier) @hint)
+(optional_parameter pattern: (identifier) @hint)
+(class_heritage (extends_clause value: (identifier) @type))
+(union_type "|" @punctuation.delimiter)
+(intersection_type "&" @punctuation.delimiter)
+"#;
+
+/// The names the stock Rust query leaves plain, modules in a path among
+/// them; last, so any other wins.
+const RUST_HIGHLIGHTS: &str = r#"
+(source_file) @embedded
+(scoped_identifier path: (identifier) @type)
+(scoped_identifier path: (scoped_identifier name: (identifier) @type))
+(scoped_use_list path: (identifier) @type)
+(scoped_use_list path: (scoped_identifier name: (identifier) @type))
+(identifier) @variable
+"#;
+
 /// The One Dark Pro syntax theme.
 pub(crate) fn one_dark_pro() -> Arc<HighlightTheme> {
     let theme: HighlightTheme = serde_json::from_str(include_str!("one_dark_pro.json"))
@@ -49,6 +111,31 @@ pub(crate) fn register_languages() {
     let Some(language) = tsx.language else {
         return;
     };
+    for (name, before, after) in [
+        (
+            "javascript",
+            format!("(class_heritage (identifier) @type)\n{SCRIPT_HIGHLIGHTS}"),
+            "",
+        ),
+        (
+            "typescript",
+            format!("{TYPED_HIGHLIGHTS}\n{SCRIPT_HIGHLIGHTS}"),
+            "",
+        ),
+        ("rust", String::new(), RUST_HIGHLIGHTS),
+    ] {
+        if let Some(mut config) = registry.language(name)
+            // Registered before, by a test in the same process.
+            && !(config.highlights.contains(&before) && config.highlights.contains(after))
+        {
+            // They only take the colour from a parameter: the component gives
+            // `local.definition` no style.
+            config.locals = "".into();
+            config.highlights = format!("{before}\n{}\n{after}", config.highlights).into();
+            registry.register(name, &config);
+        }
+    }
+    let ts = registry.language("typescript").unwrap_or(ts);
     let highlights = format!("{JSX_HIGHLIGHTS}\n{}", ts.highlights);
     let config = GrammarConfig::new(
         "tsx",
@@ -172,7 +259,7 @@ mod tests {
         let theme = one_dark_pro();
         assert_eq!(theme.name, "One Dark Pro");
         let keyword = theme.style("keyword").and_then(|s| s.color);
-        assert_eq!(keyword, hex(0xc678dd));
+        assert_eq!(keyword, hex(0xd55fde));
     }
 
     #[test]
@@ -180,12 +267,74 @@ mod tests {
         let code = "import React from \"react\";\n\
                     export function App(props: Props) {\n  \
                     return <div className=\"app\">{props.title}</div>;\n}\n";
-        assert_eq!(color_of("tsx", code, "import"), hex(0xc678dd));
-        assert_eq!(color_of("tsx", code, "\"react\""), hex(0x98c379));
+        assert_eq!(color_of("tsx", code, "import"), hex(0xd55fde));
+        assert_eq!(color_of("tsx", code, "\"react\""), hex(0x89ca78));
         assert_eq!(color_of("tsx", code, "App"), hex(0x61afef));
         assert_eq!(color_of("tsx", code, "Props"), hex(0xe5c07b));
-        assert_eq!(color_of("tsx", code, "div"), hex(0xe06c75));
+        assert_eq!(color_of("tsx", code, "div"), hex(0xef596f));
         assert_eq!(color_of("tsx", code, "className"), hex(0xd19a66));
+    }
+
+    /// The example of a NestJS controller, coloured as VS Code does.
+    #[test]
+    fn typescript_is_coloured_as_in_vs_code() {
+        const RED: u32 = 0xef596f;
+        const YELLOW: u32 = 0xe5c07b;
+        const BLUE: u32 = 0x61afef;
+        const PURPLE: u32 = 0xd55fde;
+        const CYAN: u32 = 0x2bbac5;
+        const GREY: u32 = 0xabb2bf;
+        let code = "import {Imported, TOKEN} from './x';\n\
+                    @Controller('s')\n\
+                    export class Sessions {\n  \
+                    constructor(private readonly service: Service) {}\n  \
+                    @Api({status: Space.EXTERNAL_ONE, kind: [Dto], other: OTHER_TOKEN})\n  \
+                    async detail(id: string): Promise<Doc> {\n    \
+                    return this.field.load(new Thing(a ? /r/ : 1), (z) => z);\n  }\n}\n";
+        for language in ["typescript", "tsx"] {
+            for (part, expected) in [
+                ("Imported", RED),
+                ("TOKEN", RED),
+                ("@Con", GREY),
+                ("Controller", BLUE),
+                ("Sessions", YELLOW),
+                ("constructor", PURPLE),
+                ("readonly", PURPLE),
+                ("service", RED),
+                (": Service", GREY),
+                ("Service", YELLOW),
+                ("Api", BLUE),
+                ("status", RED),
+                ("Space", YELLOW),
+                ("EXTERNAL_ONE", CYAN),
+                ("Dto", YELLOW),
+                ("OTHER_TOKEN", YELLOW),
+                ("detail", BLUE),
+                ("string", YELLOW),
+                ("Promise", YELLOW),
+                ("this", YELLOW),
+                ("field", RED),
+                ("load", BLUE),
+                ("Thing", YELLOW),
+                ("? /", PURPLE),
+                ("/r/", RED),
+                ("=>", PURPLE),
+            ] {
+                let color = color_of(language, code, part);
+                assert_eq!(color, hex(expected), "{part} in {language}");
+            }
+        }
+        let js = "const a = new Foo(b.c, X.ONE);";
+        assert_eq!(color_of("javascript", js, "Foo"), hex(YELLOW));
+        assert_eq!(color_of("javascript", js, "ONE"), hex(CYAN));
+        let rust = "fn f(a: u8) { let b = g(a, Foo::new()); }";
+        assert_eq!(color_of("rust", rust, "b ="), hex(RED));
+        assert_eq!(color_of("rust", rust, "g("), hex(BLUE));
+        assert_eq!(color_of("rust", rust, "Foo"), hex(YELLOW));
+        let path = "use std::ops::{a, B};";
+        assert_eq!(color_of("rust", path, "std"), hex(YELLOW));
+        assert_eq!(color_of("rust", path, "ops"), hex(YELLOW));
+        assert_eq!(color_of("rust", path, "a,"), hex(RED));
     }
 
     #[test]

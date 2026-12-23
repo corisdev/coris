@@ -211,6 +211,10 @@ are split by layer:
   component's panel. Matches and replacements come from the matcher of
   `coris_project::search`; the current match is the editor's selection. The
   merge editor's panes keep the component's panel.
+- `coris_ui::syntax_tokens` colours brackets by depth and the uses of
+  parameters and constants (`018` FR-027), over the tree-sitter colours of
+  `coris_ui::syntax`: in the background, 100 ms after an edit, through the
+  component's semantic token hook. No language server takes part.
 - `coris_ui::line_changes` keeps the rows changed since the last commit, for
   Next and Previous Change. They are compared in the background, as blame is.
 

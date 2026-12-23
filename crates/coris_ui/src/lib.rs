@@ -81,6 +81,7 @@ mod startup;
 mod status_bar;
 mod subagents;
 mod syntax;
+mod syntax_tokens;
 mod tab_menu;
 mod tasking;
 mod tasks_panel;
