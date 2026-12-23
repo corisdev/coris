@@ -207,6 +207,10 @@ are split by layer:
 - `coris_ui::edit_commands` holds the keys and registers each handler only while
   its item can act. The keys bind in the text of a file (`FileEditor`), not in
   other fields; the menu and the palette show them wherever the focus is.
+- `coris_ui::find_bar` is the find bar of a file (`010` US5), in place of the
+  component's panel. Matches and replacements come from the matcher of
+  `coris_project::search`; the current match is the editor's selection. The
+  merge editor's panes keep the component's panel.
 - `coris_ui::line_changes` keeps the rows changed since the last commit, for
   Next and Previous Change. They are compared in the background, as blame is.
 

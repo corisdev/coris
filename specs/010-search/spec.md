@@ -27,7 +27,7 @@ Not part of this feature:
 | Replace, history | Not planned |
 | Include and exclude patterns | `055-find-in-folder` |
 | File names | `008-command-palette` |
-| Find inside one file (Cmd/Ctrl F) | The editor's own find bar, already present in the widget |
+| Find inside a merge editor's panes | The component's own find bar |
 
 ## Clarifications
 
@@ -120,8 +120,29 @@ The developer switches the results between a flat list of files and a tree of di
 5. **Given** a folded row, **When** F4 or Shift F4 lands on a match under it, **Then** the rows above that match open; in Tree, F4 follows the order of the rows on screen.
 6. **Given** new results stream in or a new search starts, **When** they render, **Then** they use the chosen view; a new search opens every row.
 
+### User Story 5 - Find and replace inside one file (Priority: P2, added 2026-12-23)
+
+The developer presses Cmd/Ctrl F in a file and finds, steps through and replaces text in a bar laid out as VS Code's.
+
+**Why this priority**: It is the search used most; the component's own bar had no whole word or regular expression and left the match at the edge of the view.
+
+**Independent Test**: Open a long file, press Cmd/Ctrl F and type a word: the first match is selected in the middle of the view and the bar reads "1 of N"; Enter goes to the next; Escape closes the bar.
+
+**Acceptance Scenarios**:
+
+1. **Given** a file, **When** the user presses Cmd/Ctrl F, **Then** a bar opens over the top right of the text: a Toggle Replace chevron as high as the bar, a find field with Match Case, Match Whole Word and Use Regular Expression in it, the counter, Previous Match, Next Match, Find in Selection and Close. Cmd Alt F (Ctrl H on Linux) opens it with the Replace row: a field with Preserve Case in it, Replace and Replace All.
+2. **Given** the focus in the text, **When** the bar opens, **Then** the field takes the selection, or the word at the cursor, all of it selected; otherwise it keeps the last text. The highlights of a match opened from the Search tab go away.
+3. **Given** a query, **When** it or an option changes, **Then** every match is highlighted, the first one from the selection on (around the end) is selected and its line is put in the middle of the view as a match opened from the Search tab, and the focus stays in the field. Enter and Shift Enter, or the arrows, do the same for the next and previous match.
+4. **Given** matches, **When** the counter renders, **Then** it reads "K of N" while a match is the selection, "? of N" otherwise and "No results", in `danger` once something is typed, when there are none; an invalid expression shows its error under the field.
+5. **Given** the bar, **When** the user presses Escape in it or in the text, or clicks Close, **Then** it closes, its highlights go away and the text has the focus with the match still selected.
+6. **Given** a selection, **When** the user turns on Find in Selection, **Then** only matches inside it count, are stepped through and are replaced, until it is turned off or the bar closes.
+7. **Given** the Replace row, **When** the user presses Enter in its field or clicks Replace, **Then** the current match is replaced and the next one selected; Replace All (Cmd/Ctrl Enter) replaces every match as one step of Undo and the view stays. The replacement follows `072` US4: groups with a regular expression, and Preserve Case.
+8. **Given** a read-only file, **When** the bar opens, **Then** it finds but shows neither the chevron nor the Replace row.
+9. **Given** an expression without `\n`, `\r` or `\W`, **When** it runs, **Then** it matches line by line, `^` and `$` being the ends of each line, as in VS Code.
+
 ### Edge Cases
 
+- A file read again from the disk, or edited, while its find bar is open is searched again; the view stays.
 - A very long matching line is cut so the first match on it is visible, with "…" marking the cut.
 - A file that cannot be read during the search is skipped silently.
 - A folder that is unavailable (`001`) is not searched.
@@ -185,3 +206,4 @@ The developer switches the results between a flat list of files and a tree of di
 | Open file tab | Status letter ("M") after the name | Shown | Resolved by `012-main-window-controls` (US3): the letter of the file's git status. |
 | Status bar | Branch and language server state | Sample values kept; only "Ln L, Col C" is real | Those parts belong to `004` and the LSP spec; the branch and its commits are real since `067`. |
 | Icons | Lucide-style SVG paths | VS Code's codicons and Material Icon Theme file and folder icons (`assets/icons/README.md`) | The user asked for VS Code and Material icons. |
+| Find bar of a file (US5) | Not drawn | VS Code's find widget | The user asked for it. |

@@ -45,11 +45,16 @@ impl Query {
         };
         RegexBuilder::new(&pattern)
             .case_insensitive(!self.match_case)
+            .multi_line(true)
             .size_limit(1 << 22)
             .build()
             .map(|re| Matcher {
                 re,
                 whole_word: self.whole_word,
+                regex: self.regex,
+                // As VS Code: only an expression that names a line break
+                // matches over several lines, so `\s+$` stays on its line.
+                by_line: self.regex && !names_line_break(&self.text),
             })
             .map_err(|e| match e {
                 regex::Error::Syntax(text) => text
@@ -65,12 +70,27 @@ impl Query {
     }
 }
 
+/// Whether an expression holds `\n`, `\r` or `\W`.
+fn names_line_break(expression: &str) -> bool {
+    let mut chars = expression.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && matches!(chars.next(), Some('n' | 'r' | 'W')) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A compiled query.
 #[derive(Debug, Clone)]
 pub struct Matcher {
     re: Regex,
     /// Matches must stand as whole words (`is_whole_word`).
     whole_word: bool,
+    /// The query is an expression, so a replacement may name its groups.
+    regex: bool,
+    /// Each line is searched on its own.
+    by_line: bool,
 }
 
 fn is_word_char(c: char) -> bool {
@@ -495,6 +515,79 @@ pub fn seed(text: &str, selection: Range<usize>, regex: bool) -> Option<String> 
     })
 }
 
+/// The replacement `with`, its groups and escapes filled in.
+fn expand(with: &str, captures: Option<&regex::Captures>) -> String {
+    let groups = captures.map_or(0, |c| c.len());
+    let group = |n: usize| {
+        captures
+            .and_then(|c| c.get(n))
+            .map_or("", |found| found.as_str())
+    };
+    let mut out = String::new();
+    let mut rest = with;
+    while let Some(at) = rest.find(['$', '\\']) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        // What this stands for, and the bytes it takes after `$` or `\`.
+        let special = match (rest.as_bytes()[at], after.as_bytes().first()) {
+            (b'\\', Some(b'n')) => Some(("\n", 1)),
+            (b'\\', Some(b't')) => Some(("\t", 1)),
+            (b'\\', Some(b'\\')) => Some(("\\", 1)),
+            (b'$', Some(b'$')) => Some(("$", 1)),
+            (b'$', Some(b'&')) => Some((group(0), 1)),
+            // The longest number that names a group.
+            (b'$', Some(b'0'..=b'9')) => [2, 1].into_iter().find_map(|len| {
+                let n: usize = after.get(..len)?.parse().ok()?;
+                (n < groups && (len == 1 || n >= 10)).then(|| (group(n), len))
+            }),
+            _ => None,
+        };
+        let (text, taken) = special.unwrap_or((&rest[at..=at], 0));
+        out.push_str(text);
+        rest = &after[taken..];
+    }
+    out + rest
+}
+
+/// `new` in the case of `old`, as VS Code's Preserve Case: all capitals, all
+/// lower case or a first letter; words joined by `-` or `_`, as many in
+/// both, each follow their own.
+fn keep_case(old: &str, new: &str) -> String {
+    let joint = |c: char| {
+        let parts = old.split(c).count();
+        parts > 1 && parts == new.split(c).count()
+    };
+    let joint = match (joint('-'), joint('_')) {
+        (true, false) => Some('-'),
+        (false, true) => Some('_'),
+        _ => None,
+    };
+    if let Some(c) = joint {
+        let parts: Vec<String> = old
+            .split(c)
+            .zip(new.split(c))
+            .map(|(old, new)| keep_case(old, new))
+            .collect();
+        return parts.join(&c.to_string());
+    }
+    let (upper, lower) = (old.to_uppercase(), old.to_lowercase());
+    if upper == lower {
+        // No letters to follow.
+        return new.to_owned();
+    }
+    if old == upper {
+        return new.to_uppercase();
+    }
+    if old == lower {
+        return new.to_lowercase();
+    }
+    let mut rest = new.chars();
+    match (old.chars().next(), rest.next()) {
+        (Some(o), Some(n)) if o.is_uppercase() => n.to_uppercase().chain(rest).collect(),
+        _ => new.to_owned(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub truncated: bool,
@@ -508,7 +601,49 @@ impl Matcher {
 
     /// Byte ranges of every non-empty match in `text`.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
-        self.hits(text).collect()
+        if !self.by_line {
+            return self.hits(text).collect();
+        }
+        let mut start = 0;
+        let mut out = Vec::new();
+        for line in text.split('\n') {
+            out.extend(self.hits(line).map(|r| r.start + start..r.end + start));
+            start += line.len() + 1;
+        }
+        out
+    }
+
+    /// What the match at `range` of `text` becomes (`072` US4). For an
+    /// expression `with` may hold `$1` to `$99`, `$0`, `$&`, `$$`, `\n`,
+    /// `\t` and `\\`; `preserve_case` then gives it the case of the match.
+    pub fn replacement(
+        &self,
+        text: &str,
+        range: &Range<usize>,
+        with: &str,
+        preserve_case: bool,
+    ) -> String {
+        let new = if self.regex {
+            let line = if self.by_line {
+                text[..range.start].rfind('\n').map_or(0, |at| at + 1)
+                    ..text[range.end..]
+                        .find('\n')
+                        .map_or(text.len(), |at| range.end + at)
+            } else {
+                0..text.len()
+            };
+            let captures = self
+                .re
+                .captures_at(&text[line.clone()], range.start - line.start);
+            expand(with, captures.as_ref())
+        } else {
+            with.to_owned()
+        };
+        if preserve_case {
+            keep_case(&text[range.clone()], &new)
+        } else {
+            new
+        }
     }
 
     fn hits<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
@@ -773,6 +908,56 @@ mod tests {
         assert_eq!(word(".rs").ranges("main.rs"), vec![4..7]);
         assert!(word("Code\"").is_match("say Code\" now"));
         assert!(!word("Code\"").is_match("XCode\""));
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn an_expression_matches_line_by_line_unless_it_names_a_line_break() {
+        let regex = |text: &str| Query {
+            regex: true,
+            ..q(text)
+        };
+        let ranges = |query: Query, text: &str| query.matcher().unwrap().ranges(text);
+        assert_eq!(ranges(regex("^b"), "ab\nbb\n"), [3..4]);
+        assert_eq!(ranges(regex(r"\s+$"), "a  \n\n\nb \n"), [1..3, 7..8]);
+        assert_eq!(ranges(regex(r"a\nb"), "a\nb"), [0..3]);
+        assert_eq!(ranges(regex(r"a\\n"), "a\\n"), [0..3], "a typed backslash");
+    }
+
+    #[test]
+    fn a_replacement_fills_in_groups_and_escapes() {
+        let new = |pattern: &str, text: &str, with: &str| {
+            let query = Query {
+                regex: true,
+                ..q(pattern)
+            };
+            let m = query.matcher().unwrap();
+            m.replacement(text, &m.ranges(text)[0], with, false)
+        };
+        assert_eq!(new(r"get(\w+)\(\)", "x\ngetName()", "$1()"), "Name()");
+        assert_eq!(new("(a)(b)?", "a", "[$2|$1|$0|$&|$$|$3]"), "[|a|a|a|$|$3]");
+        assert_eq!(new("(a)", "a", "$12"), "a2", "only one group");
+        assert_eq!(new("a", "a", r"\n\t\\n\q$"), "\n\t\\n\\q$");
+        assert_eq!(new("^b$", "a\nb\nc", "đ$0"), "đb", "anchors see the line");
+        // Plain text is taken as typed.
+        let m = q("a").matcher().unwrap();
+        assert_eq!(m.replacement("a", &(0..1), r"$0\n", false), r"$0\n");
+    }
+
+    #[test]
+    fn preserve_case_follows_the_match() {
+        for (old, new, kept) in [
+            ("user", "Client", "client"),
+            ("USER", "client", "CLIENT"),
+            ("User", "client", "Client"),
+            ("userId", "clientKey", "clientKey"),
+            ("foo-Bar", "one-two", "one-Two"),
+            ("FOO_bar", "one_two", "ONE_two"),
+            ("foo-bar", "one", "one"),
+            ("12", "ab", "ab"),
+        ] {
+            assert_eq!(keep_case(old, new), kept, "{old} -> {new}");
+        }
     }
 
     #[test]

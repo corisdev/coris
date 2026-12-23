@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|find=<file>:<text>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -371,6 +371,35 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
+    }
+    // `find=<file>:<text>`: the file with its find bar, Replace shown.
+    if view == "find" {
+        let (file, text) = query.split_once(':').unwrap_or((query, ""));
+        let path = folder.join(file);
+        let wait = |cx: &mut VisualTestAppContext| {
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(100));
+            }
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_file_preview(path, window, cx))
+        })
+        .expect("the window is open");
+        wait(&mut cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                if let Some(id) = shell.active_doc() {
+                    shell
+                        .editors
+                        .update(cx, |e, cx| e.open_find(id, true, window, cx));
+                }
+            })
+        })
+        .expect("the window is open");
+        cx.simulate_input(window.into(), text);
+        wait(&mut cx);
     }
     // `terminal-find=<text>`: two terminals side by side, the text searched in the
     // right one (`071`).

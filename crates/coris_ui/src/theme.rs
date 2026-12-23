@@ -357,6 +357,11 @@ pub const GRAPH_FIND_HEIGHT: f32 = 32.;
 /// The find bar over a terminal (`071`): as wide as fits its counter.
 pub const TERMINAL_FIND_WIDTH: f32 = 420.;
 pub const TERMINAL_FIND_COUNT_WIDTH: f32 = 84.;
+/// The find bar of a file (`010` US5): its width, what is right of its
+/// fields, and the button that shows Replace.
+pub const FILE_FIND_WIDTH: f32 = 460.;
+pub const FILE_FIND_SIDE_WIDTH: f32 = 176.;
+pub const FILE_FIND_CHEVRON_WIDTH: f32 = 18.;
 /// The bar at the left of the current Find match.
 pub const GRAPH_FIND_MARK: f32 = 2.;
 /// The toolbar lists (`specs/024-graph-stashes-tags`): Repo, Branches and

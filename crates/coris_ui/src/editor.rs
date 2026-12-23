@@ -22,9 +22,9 @@ use coris_project::media::MediaKind;
 use coris_project::search::Matcher;
 use coris_settings::AutoSave;
 use gpui_kit::component::input::{
-    Cut, Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent,
-    LineDecoration, LineDecorationCollection, LineDecorationProvider, Paste, Position,
-    TextDecoration, TextDecorationCollection,
+    Cut, Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, InputEvent,
+    LineDecoration, LineDecorationCollection, LineDecorationProvider, Paste, Position, Replace,
+    Search, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -35,6 +35,7 @@ use gpui_kit::{
     div, relative,
 };
 
+use crate::find_bar::FindBar;
 use crate::icons::Codicon;
 use crate::image_view::{Picture, Zoom};
 use crate::theme::{self, color, size};
@@ -108,6 +109,8 @@ pub struct OpenDoc {
     autosave: Option<Task<()>>,
     /// The matches of the last search opened in this file.
     found: Option<Found>,
+    /// The find bar, once it was opened; it keeps its fields while closed.
+    pub find: Option<Entity<FindBar>>,
     /// The commands applied, for their Undo and Redo (`068` R2).
     steps: Vec<edits::EditStep>,
     /// The running searches of Add Next Occurrence and Expand Selection.
@@ -254,19 +257,30 @@ fn put_in_the_middle(
     let position = position_of(text, offset);
     state.update(cx, |state, cx| {
         state.set_cursor_position(position, window, cx);
-        // The editor stops at the ends of the file (`067`).
-        match state.line_height() {
-            Some(line) => {
-                let row = state.display_map().offset_to_display_row(offset, false);
-                let line = f64::from(line.as_f32());
-                let view = f64::from(state.input_bounds().size.height.as_f32());
-                state.set_scroll_y_f64((view - line) / 2. - row as f64 * line, cx);
-            }
+        if !center(state, offset, cx) {
             // Not drawn yet: the first layout brings the cursor in with
             // this margin, which stops at half the view.
-            None => state.set_cursor_surrounding_lines(Some(usize::MAX), window, cx),
+            state.set_cursor_surrounding_lines(Some(usize::MAX), window, cx);
         }
     });
+}
+
+/// Scrolls the line of `offset` to the middle of the view; false before the
+/// first layout, which has no view yet.
+pub(crate) fn center(
+    state: &mut EditorState,
+    offset: usize,
+    cx: &mut Context<EditorState>,
+) -> bool {
+    let Some(line) = state.line_height() else {
+        return false;
+    };
+    let row = state.display_map().offset_to_display_row(offset, false);
+    let line = f64::from(line.as_f32());
+    let view = f64::from(state.input_bounds().size.height.as_f32());
+    // The editor stops at the ends of the file (`067`).
+    state.set_scroll_y_f64((view - line) / 2. - row as f64 * line, cx);
+    true
 }
 
 /// The line and column of the byte `offset`.
@@ -681,6 +695,8 @@ impl Editors {
             EditorState::new(window, cx)
                 .language(language)
                 .soft_wrap(self.word_wrap)
+                // Find and Replace open Coris's own bar.
+                .searchable(false)
                 .default_value(text)
         });
         let subscription = cx.subscribe_in(
@@ -738,6 +754,7 @@ impl Editors {
             save_failed: false,
             autosave: None,
             found: None,
+            find: None,
             steps: Vec::new(),
             occurrences: None,
             expansion: None,
@@ -1045,6 +1062,29 @@ impl Editors {
         let text = state.read(cx).value();
         let offset = offset_of(&text, line, column);
         put_in_the_middle(&state, &text, offset, window, cx);
+        cx.notify();
+    }
+
+    /// Find or Replace in the file: its bar opens, in place of the
+    /// highlights of a match opened from Search.
+    pub fn open_find(
+        &mut self,
+        id: DocId,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc_mut(id) else { return };
+        if let Some(found) = doc.found.take() {
+            found.text.clear(cx);
+            found.line.clear(cx);
+        }
+        let state = doc.state.clone();
+        let find = doc
+            .find
+            .get_or_insert_with(|| cx.new(|cx| FindBar::new(state, window, cx)))
+            .clone();
+        find.update(cx, |find, cx| find.show(replace, window, cx));
         cx.notify();
     }
 
@@ -1572,6 +1612,10 @@ impl Editors {
         doc.saved = SavedMark::new(&loaded.text);
         doc.modified = false;
         doc.notice = None;
+        if let Some(find) = doc.find.clone() {
+            // `set_value` tells of no change.
+            find.update(cx, |find, cx| find.reloaded(cx));
+        }
         cx.emit(EditorsEvent::Changed);
         cx.notify();
     }
@@ -1690,6 +1734,7 @@ pub struct FileView {
     pub id: DocId,
     pub crumbs: Vec<String>,
     pub state: Entity<EditorState>,
+    pub find: Option<Entity<FindBar>>,
     pub notice: Option<Notice>,
     /// "Match K of N", while the file has search highlights.
     pub counter: Option<(usize, usize)>,
@@ -2013,6 +2058,25 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                             .relative()
                             .overflow_hidden()
                             .flex()
+                            .on_action(cx.listener(move |this, _: &Search, window, cx| {
+                                this.editors
+                                    .update(cx, |e, cx| e.open_find(id, false, window, cx))
+                            }))
+                            .on_action(cx.listener(move |this, _: &Replace, window, cx| {
+                                this.editors
+                                    .update(cx, |e, cx| e.open_find(id, true, window, cx))
+                            }))
+                            // From the bar, or from the text once it has
+                            // nothing of its own to close.
+                            .when_some(view.find.clone(), |row, find| {
+                                row.on_action(move |_: &Escape, window, cx| {
+                                    if find.read(cx).is_open() {
+                                        find.update(cx, |find, cx| find.close(window, cx));
+                                    } else {
+                                        cx.propagate();
+                                    }
+                                })
+                            })
                             .when(view.blame.blame.is_some(), |row| {
                                 let state = view.state.clone();
                                 row.capture_any_mouse_down(
@@ -2066,7 +2130,8 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                             .child(crate::blame_view::inline(
                                 &view.state,
                                 view.blame.blame.clone(),
-                            )),
+                            ))
+                            .children(view.find.clone()),
                     ),
                 }),
         )

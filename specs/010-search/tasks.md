@@ -68,6 +68,11 @@ Branch `feat/010-search` from `feat/018-editor`. The Search tab is a placeholder
 - [X] T023 [US4] In `crates/coris_ui/src/search.rs`: the title row's View as Tree / View as List button (no longer faded) and Collapse All / Expand All per FR-015; F4 follows the rows on screen and opens folded rows above the match
 - [X] T024 [US4] Window tests in `crates/coris_ui/src/search.rs` per SC-003 (US4 part); then the gates
 
+## Phase 8: User Story 5 - Find and replace inside one file (P2, added 2026-12-23)
+
+- [X] T025 [US5] Core: line-by-line expressions, `Matcher::replacement` (groups, escapes) and Preserve Case in `crates/coris_project/src/search.rs` with unit tests
+- [X] T026 [US5] `crates/coris_ui/src/find_bar.rs` in place of the component's panel, opened and closed from `crates/coris_ui/src/editor.rs`, with window tests; the `find` view of the screenshot example
+
 ## Dependencies
 
 T001 → T002 → T003 → T004 → US1 → US2 → US3 → Polish. T005 can run beside T002–T004.

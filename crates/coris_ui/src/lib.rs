@@ -30,6 +30,7 @@ mod edit_commands;
 mod editing;
 mod editor;
 mod files;
+mod find_bar;
 mod folder_dialog;
 mod follow_view;
 mod general_view;
@@ -613,10 +614,10 @@ pub struct Shell {
     lsp: Entity<lsp::LspModel>,
     /// The status bar's language server menu, while open.
     lsp_menu: Option<lsp_menu::LspMenu>,
-    /// The PROBLEMS panel is open under the editor (`019` US3).
-    problems: Option<problems::Problems>,
     /// The folders folded in that menu.
     lsp_collapsed: std::collections::HashSet<PathBuf>,
+    /// The PROBLEMS panel is open under the editor (`019` US3).
+    problems: Option<problems::Problems>,
     /// The welcome screen's state (`009`).
     welcome: welcome::Welcome,
     /// Where the Untitled workspaces are kept (`060`).
@@ -849,9 +850,9 @@ impl Shell {
             mcp: mcp_view::McpModel::default(),
             lsp: Self::init_lsp(cx),
             lsp_menu: None,
+            lsp_collapsed: Default::default(),
             problems: None,
             welcome: welcome::Welcome::default(),
-            lsp_collapsed: Default::default(),
             untitled_dir: boot.untitled_dir.clone(),
             agent_line_tasks: HashMap::new(),
             agent_lines_seen: None,
@@ -1597,6 +1598,7 @@ impl Shell {
                 .unwrap_or_default(),
             dir: doc.path.parent().map(Path::to_path_buf).unwrap_or_default(),
             state: doc.state.clone(),
+            find: doc.find.clone(),
             notice: doc.notice,
             counter: editors.match_counter(id, cx),
             blame: self.blame_view(id),
