@@ -1346,7 +1346,10 @@ mod tests {
                     .iter()
                     .any(|e| matches!(e, Entry::User { .. }))
         });
-        assert!(log.calls().iter().any(|c| c.starts_with("session/load:")));
+        // The entries come back before the agent has the request.
+        wait_until(cx, "the kept conversation to load", |_| {
+            log.calls().iter().any(|c| c.starts_with("session/load:"))
+        });
     }
 
     #[gpui_kit::test]

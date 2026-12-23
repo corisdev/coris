@@ -7079,15 +7079,18 @@ pub(crate) mod window_tests {
             assert_eq!(a.processes.len(), 1);
             assert_eq!(a.hidden_forks.len(), 2);
         });
-        let calls = log.calls();
-        assert_eq!(calls.iter().filter(|c| *c == "session/new").count(), 2);
-        assert!(
-            calls
+        assert_eq!(
+            log.calls().iter().filter(|c| *c == "session/new").count(),
+            2
+        );
+        // A draft ends before the agent has the request to close it.
+        wait_until(cx, "both drafts to close", |_| {
+            log.calls()
                 .iter()
                 .filter(|c| c.starts_with("session/close"))
                 .count()
                 >= 2
-        );
+        });
     }
 
     /// Resolve with the session's agent: a hidden read-only fork answers,
@@ -7152,9 +7155,10 @@ pub(crate) mod window_tests {
             before,
             "the session gains nothing"
         );
-        let calls = log.calls();
-        assert!(calls.iter().any(|c| c.starts_with("session/fork:")));
-        assert!(calls.iter().any(|c| c.starts_with("session/close:")));
+        assert!(log.calls().iter().any(|c| c.starts_with("session/fork:")));
+        wait_until(cx, "the fork to close", |_| {
+            log.calls().iter().any(|c| c.starts_with("session/close:"))
+        });
         assert!(!present(cx, o.window, "side-chat"));
     }
 
