@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-22
 
-**Status**: Draft
+**Status**: Implemented (the walk-through in the window with the real Claude Code and Codex, `quickstart.md` §3, is still to be done)
 
 **Input**: User description: "Review the agent's plan: read it, comment on it, then approve it." Covers: the plan in the chat when an agent in its plan mode asks to start work, the ways to approve it, the plan in a tab with comments, asking for changes and the next plan, answered plans, and agents that send a plan without asking.
 
@@ -35,7 +35,7 @@ Checked in the code of `main` on 2026-12-22.
 - `028-chat-details`: the queue. Changes asked for go before messages already queued.
 - `029-side-chat`, `031-agent-drafts`: read-only sessions refuse a plan request as today.
 - `030-agent-review`: plan comments look and work like its line comments. Ctrl Enter keeps its meaning, send and follow, whenever the composer has text.
-- `049-subagents`: a sub-agent's own plan is not reviewed here.
+- `049-subagents`: a sub-agent's own plan is not reviewed here. Its request keeps the permission card of today, with the main button, keys, dialog and notification of a request without a plan (Edge Cases), so it cannot be approved by a stray key either.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -155,6 +155,7 @@ Another agent sends its plan as text and ends its turn. The developer reads it i
 
 - A plan request without any plan text: the permission card of today, but with the main button, keys and dialog of this spec.
 - An empty plan, or one of only spaces: as above.
+- A request to change the mode that is not about a plan (Claude Code asks before it enters its plan mode): as above. The dialog keeps the request's own title, with Later and "Open session", and the notification its present text without "Allow once"; neither says "has a plan".
 - A plan request that offers no choice to refuse: "Keep planning" cancels the request, and changes are still sent as the next message.
 - A second plan request arrives while the first waits: it takes the first one's place, as today (`027`); drafts about the first are kept with it and are not sent.
 - The request is withdrawn while the confirmation or the comment field is open: the confirmation closes and answers nothing; the comment stays as a draft.
@@ -185,8 +186,8 @@ Another agent sends its plan as text and ends its turn. The developer reads it i
 
 - **FR-008**: Asking for changes MUST answer "Keep planning" first and then send one ordinary user message, visible in the chat. It MUST hold only the user's text and, for comments, the quoted parts of the plan.
 - **FR-009**: That message MUST be the next the agent gets, once its turn has ended, and MUST NOT be held by the queue's pause after a stopped turn; the messages queued before it stay queued as `028` says.
-- **FR-010**: No draft comment may be lost by an answer, a new plan, a failed send or a restart; only Discard, Delete and a successful send end a draft.
-- **FR-011**: Plans of one round, from the first plan to an approval or a cleared conversation, MUST be numbered, and each MUST be comparable with the one before it. The comparison MUST be made by Coris, without asking the agent.
+- **FR-010**: No draft comment may be lost by an answer, a new plan, a failed send or a restart; only Discard, Delete and a successful send end a draft. A send is successful once the message is in the queue or with the agent; from then on the message keeps the text (`028`).
+- **FR-011**: Plans of one round, from the first plan to an approval or a cleared conversation, MUST be numbered, and each MUST be comparable with the one before it. A plan that was only shown (User Story 6) belongs to no round: it has no number and is compared with nothing. The comparison MUST be made by Coris, without asking the agent.
 
 **Keeping**
 
@@ -213,6 +214,7 @@ Another agent sends its plan as text and ends its turn. The developer reads it i
 |---|---|---|---|
 | Card 2 | The menu shows three ways to approve | As many as the agent offers | Claude Code offers "accept edits" only when neither auto nor bypass is available. |
 | Card 4, "2 steps changed, 1 removed" | Counts steps | Counts parts (paragraphs, list items, headings, code blocks) | Not every plan is a list of steps. |
+| The message with the comments | Names the step ("About step 2") | Only the quote and the comment | FR-008: nothing the user did not write, and not every part is a step. |
 | Card 2, the notification | Shows the session's title and the plan's | Only the session's | The plan's title is text the agent wrote about the user's code, and the system may keep notifications (FR-015 here). |
 | Card 2, sessions not on screen | Only the notification is drawn | The dialog of `027` changes too | It offers Allow once today, which would approve an unread plan. |
 
@@ -229,9 +231,9 @@ Another agent sends its plan as text and ends its turn. The developer reads it i
 
 ## Assumptions
 
-- Read in the code of the adapters Coris installs, not yet tried with the real agents; the plan starts by confirming it:
-  - Claude Code (0.117.1) sends the plan with its request, and offers auto, bypass or accept edits, then "manually approve edits", then "keep planning". Approving also switches its mode. Refusing stops the turn.
-  - Codex (2.14.1) sends the plan with its request and offers one way to approve and one to refuse. Approving leaves its plan mode and starts the work in the permission mode already chosen. Refusing ends the turn.
+- Read in the code of the adapters Coris installs, and again on 2026-12-23 (also in 0.119.0 of Claude Code's), and confirmed with both agents on 2026-12-23 (`quickstart.md` §1):
+  - Claude Code (0.117.1) sends the plan with its request, and offers auto, bypass or accept edits, "manually approve edits" and "keep planning", in an order that varies. Approving also switches its mode. Refusing stops the turn.
+  - Codex (2.14.1) sends the plan with its request and offers one way to approve and one to refuse. Approving leaves its plan mode and starts the work in the permission mode already chosen. Refusing ends the turn. To a client that does not say it can show plans, it also sends the plan as an ordinary message, so Coris says that it can.
 - Neither accepts text with the answer, which is why changes go as the next message.
 - Codex's plan mode is turned on with its own "/plan" command. A place for it in Coris's mode menu is out of scope.
 - Asking for changes costs one more turn, in which the agent usually writes the whole plan again.
