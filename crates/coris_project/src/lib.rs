@@ -19,6 +19,8 @@ mod ignore_rules;
 pub mod media;
 mod read;
 pub mod references;
+pub mod replace;
+pub mod results;
 pub mod search;
 pub mod tasks;
 mod tree;

@@ -55,7 +55,7 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Replace | `menu::Replace` | — | |
 | --- | | | |
 | Find in Files | `search::FindInWorkspace` | yes | a workspace is open |
-| Replace in Files | `menu::ReplaceInFiles` | — | |
+| Replace in Files | `menu::ReplaceInFiles` | yes (`072`) | a workspace is open |
 | --- | | | |
 | Toggle Line Comment | `menu::ToggleLineComment` | yes (`068`) | the active file can be edited and its language has comments |
 | Toggle Block Comment | `menu::ToggleBlockComment` | yes (`068`) | the same, with block comments |

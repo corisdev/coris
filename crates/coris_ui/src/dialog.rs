@@ -318,6 +318,42 @@ pub fn info(d: Info, window: &mut Window, cx: &mut App) {
     );
 }
 
+/// Files with what happened to each, one per line (`072` R11). The list
+/// scrolls.
+pub fn listed_files(
+    title: SharedString,
+    lines: Vec<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let [_, ok_focus] = handles(cx);
+    open(&ok_focus.clone(), window, cx, move |dialog, window, _| {
+        let body = div()
+            .id("dialog-files")
+            .flex()
+            .flex_col()
+            .gap(size(theme::SPACE_4))
+            .max_h(size(theme::DIALOG_LIST_HEIGHT))
+            .overflow_y_scroll()
+            .children(lines.clone())
+            .test_support();
+        let ok = button("dialog-confirm", "OK".into(), theme::PRIMARY)
+            .on_click(|_: &ClickEvent, window, cx| close(window, cx));
+        frame(
+            dialog,
+            Frame {
+                width: theme::DIALOG_WIDTH,
+                level: Level::Info,
+                title: title.clone(),
+                body: body.into_any_element(),
+                footer_left: None,
+                footer: vec![(ok_focus.clone(), ok)],
+            },
+            window,
+        )
+    });
+}
+
 /// "Install the 'coris' command?" (`058`, macOS): `path` is the link's.
 pub fn install_command(path: String, on_confirm: Confirmed, window: &mut Window, cx: &mut App) {
     let path = [path.into()];

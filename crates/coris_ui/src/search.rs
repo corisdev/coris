@@ -1,6 +1,8 @@
 //! The Search tab (`specs/010-search`): a field, options, the include and
 //! exclude patterns (`specs/055-find-in-folder`) and the results of
-//! `coris_project::search`, grouped by folder and file.
+//! `coris_project::search`, grouped by folder and file, which can be replaced
+//! (`specs/072-replace-in-files`). `coris_project::results` holds the list;
+//! `crate::replacing` does the replacing.
 //!
 //! The search runs on the background executor 200 ms after the last key and
 //! streams one file at a time into the list. Each run has a generation;
@@ -13,9 +15,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use coris_project::replace::Replacement;
+use coris_project::results::{FileLines, ResultList, Row, Settled, View};
 use coris_project::search::{
     FileResult, FolderFilter, LIMIT, LineMatch, Matcher, PathFilter, Query, SearchOptions,
-    TreeNode, result_tree, search_folder,
+    search_folder,
 };
 use coris_workspace::ProjectId;
 use futures::FutureExt as _;
@@ -24,13 +28,17 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
-    Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Role, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, div, uniform_list,
+    FocusHandle, Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Render, Role, ScrollStrategy, Stateful,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText, Subscription,
+    Task, TestSupportExt as _, UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
 };
 
 use crate::editor::Editors;
 use crate::icons::{self, Codicon, codicon};
+use crate::searching::{
+    DismissSelected, LIST_CONTEXT, PANEL_CONTEXT as CONTEXT, ReplaceAll, ReplaceSelected,
+};
 use crate::sidebar;
 use crate::theme::{self, color, size};
 
@@ -58,54 +66,44 @@ pub struct OpenMatch {
     pub matcher: Matcher,
     /// A double click: the tab stays open instead of being a preview.
     pub keep: bool,
+    /// The file takes the focus; else the list keeps it.
+    pub leave: bool,
+}
+
+/// Matches to replace, as the list held them.
+#[derive(Clone, Debug)]
+pub struct ReplaceRequest {
+    /// The search they are of: a later one is not touched.
+    pub generation: u64,
+    pub with: Replacement,
+    pub files: Vec<FileLines>,
+    /// One line, by its own button: its message is shown only when it was
+    /// not replaced, and the next match opens.
+    pub one: bool,
+    /// Ask first.
+    pub ask: bool,
+    /// The list is cut at the limit, and these are all of its matches.
+    pub first: bool,
+}
+
+/// What the summary line says while files are replaced or put back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub undo: bool,
+    pub done: usize,
+    pub total: usize,
 }
 
 pub enum SearchEvent {
     Open(OpenMatch),
     /// A new search started: the highlights of the last one go.
     Cleared,
+    Replace(ReplaceRequest),
+    /// Cancel in the summary line.
+    StopReplacing,
+    /// The link to the files that failed.
+    ShowFailures,
 }
-
-struct FileRow {
-    rel: PathBuf,
-    matches: Vec<LineMatch>,
-    collapsed: bool,
-}
-
-struct FolderRows {
-    name: String,
-    root: PathBuf,
-    files: Vec<FileRow>,
-    collapsed: bool,
-}
-
-/// View as List or View as Tree (`010` US4).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum View {
-    #[default]
-    List,
-    Tree,
-}
-
-/// A directory row of the tree: its folder, path and text, and its hits.
-struct DirRow {
-    fi: usize,
-    rel: PathBuf,
-    label: String,
-    count: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Row {
-    Folder(usize),
-    /// An index into `SearchPanel::dirs`.
-    Dir(usize),
-    File(usize, usize),
-    Match(usize, usize, usize),
-}
-
-/// Where a match sits in the results: folder, file, match.
-type At = (usize, usize, usize);
 
 pub struct SearchPanel {
     pub(crate) input: Entity<InputState>,
@@ -121,17 +119,21 @@ pub struct SearchPanel {
     use_ignore: bool,
     /// The open files, for "Search only in Open Editors".
     editors: Option<WeakEntity<Editors>>,
-    replace_open: bool,
+    pub(crate) replace_open: bool,
+    /// What the matches become (`072`).
+    pub(crate) replace: Entity<InputState>,
+    preserve_case: bool,
+    /// A replacement or its Undo runs.
+    busy: bool,
+    progress: Option<Progress>,
+    /// The link to the files the last one left alone.
+    failures: Option<String>,
     details_open: bool,
     folders: Vec<SearchFolder>,
-    results: Vec<FolderRows>,
-    view: View,
-    /// Folded directories of the tree: folder index and path.
-    folded: HashSet<(usize, PathBuf)>,
-    dirs: Vec<DirRow>,
-    /// The rows on screen, each with its depth.
-    rows: Vec<(Row, usize)>,
-    total: usize,
+    pub(crate) list: ResultList,
+    /// Of the result list.
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
     truncated: bool,
     skipped_ignored: bool,
     searched: bool,
@@ -141,7 +143,6 @@ pub struct SearchPanel {
     cancel: Arc<AtomicBool>,
     running: Option<Task<()>>,
     debounce: Option<Task<()>>,
-    selected: Option<At>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -159,8 +160,9 @@ impl SearchPanel {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let include = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. *.rs, src/**"));
         let exclude = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. target, *.lock"));
+        let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
         // Each field searches 200 ms after the last key, or at once on Enter.
-        let subscriptions = [&input, &include, &exclude]
+        let mut subscriptions: Vec<Subscription> = [&input, &include, &exclude]
             .into_iter()
             .map(|field| {
                 cx.subscribe_in(
@@ -174,6 +176,12 @@ impl SearchPanel {
                 )
             })
             .collect();
+        // This one only changes what the list shows.
+        subscriptions.push(cx.subscribe(&replace, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        }));
         Self {
             input,
             include,
@@ -185,14 +193,16 @@ impl SearchPanel {
             use_ignore: true,
             editors: None,
             replace_open: true,
+            replace,
+            preserve_case: false,
+            busy: false,
+            progress: None,
+            failures: None,
             details_open: true,
             folders: Vec::new(),
-            results: Vec::new(),
-            view: View::List,
-            folded: HashSet::new(),
-            dirs: Vec::new(),
-            rows: Vec::new(),
-            total: 0,
+            list: ResultList::default(),
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
             truncated: false,
             skipped_ignored: false,
             searched: false,
@@ -202,7 +212,6 @@ impl SearchPanel {
             cancel: Arc::new(AtomicBool::new(false)),
             running: None,
             debounce: None,
-            selected: None,
             _subscriptions: subscriptions,
         }
     }
@@ -270,12 +279,8 @@ impl SearchPanel {
         self.stop();
         self.debounce = None;
         self.generation += 1;
-        self.results.clear();
-        self.folded.clear();
-        self.rows.clear();
-        self.total = 0;
+        self.list = ResultList::new(Vec::new(), self.list.view());
         self.truncated = false;
-        self.selected = None;
         self.error = None;
         self.matcher = None;
         self.searched = false;
@@ -338,15 +343,10 @@ impl SearchPanel {
             })
             .collect();
         self.skipped_ignored = use_ignore && folders.iter().any(|(f, _)| f.hide_ignored);
-        self.results = folders
+        let names = folders
             .iter()
-            .map(|(f, _)| FolderRows {
-                name: f.name.clone(),
-                root: f.root.clone(),
-                files: Vec::new(),
-                collapsed: false,
-            })
-            .collect();
+            .map(|(f, _)| (f.name.clone(), f.root.clone()));
+        self.list = ResultList::new(names.collect(), self.list.view());
         self.matcher = Some(matcher.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
@@ -407,138 +407,22 @@ impl SearchPanel {
         cx.notify();
     }
 
-    /// Takes in a batch of found files, each in path order in its folder.
+    /// Takes in a batch of found files.
     fn add(&mut self, generation: u64, batch: Vec<(usize, FileResult)>, cx: &mut Context<Self>) {
-        if generation != self.generation || batch.is_empty() {
-            return;
-        }
-        for (ix, result) in batch {
-            let Some(folder) = self.results.get_mut(ix) else {
-                continue;
-            };
-            self.total += result.matches.iter().map(|m| m.ranges.len()).sum::<usize>();
-            let at = folder
-                .files
-                .binary_search_by(|f| f.rel.cmp(&result.path))
-                .unwrap_or_else(|at| at);
-            folder.files.insert(
-                at,
-                FileRow {
-                    rel: result.path,
-                    matches: result.matches,
-                    collapsed: false,
-                },
-            );
-            // A selection after the insertion point moves down with it.
-            if let Some((f, file, m)) = self.selected
-                && f == ix
-                && file >= at
-            {
-                self.selected = Some((f, file + 1, m));
-            }
-        }
-        self.rebuild();
-        cx.notify();
-    }
-
-    fn rebuild(&mut self) {
-        self.rows.clear();
-        self.dirs.clear();
-        for (fi, folder) in self.results.iter().enumerate() {
-            if folder.files.is_empty() {
-                continue;
-            }
-            self.rows.push((Row::Folder(fi), 0));
-            if folder.collapsed {
-                continue;
-            }
-            let file_rows = |rows: &mut Vec<(Row, usize)>, i: usize, depth: usize| {
-                let file: &FileRow = &folder.files[i];
-                rows.push((Row::File(fi, i), depth));
-                if !file.collapsed {
-                    rows.extend((0..file.matches.len()).map(|m| (Row::Match(fi, i, m), depth + 1)));
-                }
-            };
-            if self.view == View::List {
-                for i in 0..folder.files.len() {
-                    file_rows(&mut self.rows, i, 1);
-                }
-                continue;
-            }
-            // Under a folded directory, rows deeper than it are hidden.
-            let mut folded_at = None;
-            for node in tree_of(folder) {
-                let depth = match &node {
-                    TreeNode::Dir { depth, .. } | TreeNode::File { depth, .. } => *depth,
-                };
-                if folded_at.is_some_and(|at| depth > at) {
-                    continue;
-                }
-                folded_at = None;
-                match node {
-                    TreeNode::Dir { rel, label, depth } => {
-                        let count = folder
-                            .files
-                            .iter()
-                            .filter(|f| f.rel.starts_with(&rel))
-                            .map(hits)
-                            .sum();
-                        if self.folded.contains(&(fi, rel.clone())) {
-                            folded_at = Some(depth);
-                        }
-                        self.rows.push((Row::Dir(self.dirs.len()), depth + 1));
-                        self.dirs.push(DirRow {
-                            fi,
-                            rel,
-                            label,
-                            count,
-                        });
-                    }
-                    TreeNode::File { index, depth } => file_rows(&mut self.rows, index, depth + 1),
-                }
-            }
-        }
-    }
-
-    /// Whether any row that Collapse All folds is open (`010` FR-015).
-    fn any_open(&self) -> bool {
-        let shown = self.results.iter().filter(|f| !f.files.is_empty());
-        let many = shown.clone().count() > 1;
-        shown.enumerate().any(|(fi, folder)| {
-            (many && !folder.collapsed)
-                || folder.files.iter().any(|f| !f.collapsed)
-                || (self.view == View::Tree
-                    && tree_of(folder).iter().any(|n| {
-                        matches!(n, TreeNode::Dir { rel, .. }
-                            if !self.folded.contains(&(fi, rel.clone())))
-                    }))
-        })
-    }
-
-    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
-        self.view = view;
-        self.rebuild();
-        cx.notify();
-    }
-
-    fn toggle_dir(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(dir) = self.dirs.get(ix) {
-            let at = (dir.fi, dir.rel.clone());
-            if !self.folded.remove(&at) {
-                self.folded.insert(at);
-            }
-            self.rebuild();
+        if generation == self.generation && !batch.is_empty() {
+            self.list.add(batch);
             cx.notify();
         }
     }
 
-    /// Whether the list has no result.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.total == 0
+    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.list.set_view(view);
+        cx.notify();
     }
 
-    fn file_count(&self) -> usize {
-        self.results.iter().map(|f| f.files.len()).sum()
+    /// Whether the list has no result.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.list.is_empty()
     }
 
     fn toggle_option(&mut self, which: u8, cx: &mut Context<Self>) {
@@ -560,61 +444,6 @@ impl SearchPanel {
         self.run(cx);
     }
 
-    fn toggle_folder(&mut self, fi: usize, cx: &mut Context<Self>) {
-        if let Some(folder) = self.results.get_mut(fi) {
-            folder.collapsed = !folder.collapsed;
-            self.rebuild();
-            cx.notify();
-        }
-    }
-
-    /// Folds one level per click, as VS Code's `collapseDeepestExpandedLevel`
-    /// (`010` US4-4): the files while a match line shows, then (Tree) the
-    /// top-level rows with all under them, then everything. With one folder
-    /// its row stays open: VS Code draws no such row.
-    fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        let many = self.results.iter().filter(|f| !f.files.is_empty()).count() > 1;
-        let tree = self.view == View::Tree;
-        let files_level = (many || tree)
-            && self
-                .rows
-                .iter()
-                .any(|(row, _)| matches!(row, Row::Match(..)));
-        // A row under a top-level row shows: depth 0 is the folder row.
-        let first_level = tree && self.rows.iter().any(|(_, depth)| *depth >= 2);
-        for (fi, folder) in self.results.iter_mut().enumerate() {
-            for file in &mut folder.files {
-                file.collapsed = true;
-            }
-            if files_level {
-                continue;
-            }
-            for node in tree_of(folder) {
-                if let TreeNode::Dir { rel, .. } = node {
-                    self.folded.insert((fi, rel));
-                }
-            }
-            if !first_level {
-                folder.collapsed = many;
-            }
-        }
-        self.rebuild();
-        cx.notify();
-    }
-
-    /// Opens every row.
-    fn expand_all(&mut self, cx: &mut Context<Self>) {
-        for folder in &mut self.results {
-            folder.collapsed = false;
-            for file in &mut folder.files {
-                file.collapsed = false;
-            }
-        }
-        self.folded.clear();
-        self.rebuild();
-        cx.notify();
-    }
-
     /// Puts `query` in the field and searches for it.
     pub fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         let query = query.to_string();
@@ -630,85 +459,143 @@ impl SearchPanel {
         self.run(cx);
     }
 
-    fn toggle_file(&mut self, fi: usize, i: usize, cx: &mut Context<Self>) {
-        if let Some(file) = self.results.get_mut(fi).and_then(|f| f.files.get_mut(i)) {
-            file.collapsed = !file.collapsed;
-            self.rebuild();
-            cx.notify();
-        }
-    }
-
-    fn open(&mut self, at: At, keep: bool, cx: &mut Context<Self>) {
-        let (fi, i, m) = at;
-        let Some(matcher) = self.matcher.clone() else {
+    fn open(&mut self, row: Row, keep: bool, leave: bool, cx: &mut Context<Self>) {
+        let (Row::Match(fi, i, m), Some(matcher)) = (row, self.matcher.clone()) else {
             return;
         };
-        let Some(folder) = self.results.get(fi) else {
-            return;
-        };
-        let Some(file) = folder.files.get(i) else {
-            return;
-        };
-        let Some(line) = file.matches.get(m) else {
-            return;
-        };
-        self.selected = Some(at);
+        self.list.select(row);
+        self.show_selected();
+        let (folder, file) = (self.list.folder(fi), self.list.file(fi, i));
+        let line = &file.lines[m].found;
         cx.emit(SearchEvent::Open(OpenMatch {
             path: folder.root.join(&file.rel),
             line: line.line,
             column: line.column,
             matcher,
             keep,
+            leave,
         }));
         cx.notify();
     }
 
-    /// Every match line in the order of the rows, folded or not.
-    fn all_matches(&self) -> Vec<At> {
-        let mut out = Vec::new();
-        for (fi, folder) in self.results.iter().enumerate() {
-            let files: Vec<usize> = match self.view {
-                View::List => (0..folder.files.len()).collect(),
-                View::Tree => tree_of(folder)
-                    .into_iter()
-                    .filter_map(|n| match n {
-                        TreeNode::File { index, .. } => Some(index),
-                        TreeNode::Dir { .. } => None,
-                    })
-                    .collect(),
-            };
-            for i in files {
-                out.extend((0..folder.files[i].matches.len()).map(|m| (fi, i, m)));
-            }
+    fn show_selected(&self) {
+        let selected = self.list.selected();
+        let mut rows = self.list.rows().iter();
+        if let Some(at) = rows.position(|(row, _)| Some(*row) == selected) {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         }
-        out
+    }
+
+    /// The keys of the list, as those of the References list. Replace and
+    /// Dismiss are actions.
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        match (event.keystroke.key.as_str(), self.list.selected()) {
+            ("down", _) => self.list.select_beside(true),
+            ("up", _) => self.list.select_beside(false),
+            ("left", Some(_)) => self.list.fold_selected(false),
+            ("right", Some(_)) => self.list.fold_selected(true),
+            ("enter", Some(row @ Row::Match(..))) => self.open(row, false, true, cx),
+            ("enter", Some(row)) => self.list.toggle(row),
+            _ => return,
+        }
+        self.show_selected();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Takes a row and what is under it off the list (`072` US2).
+    fn dismiss(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.list.dismiss(row);
+        self.show_selected();
+        cx.notify();
+    }
+
+    /// Whether Replace All and Replace can act.
+    fn can_replace(&self) -> bool {
+        self.replace_open && self.searched && !self.busy && !self.list.is_empty()
+    }
+
+    /// Asks the shell to replace what is under `row`, or the whole list.
+    fn replace_rows(&mut self, row: Option<Row>, cx: &mut Context<Self>) {
+        let Some(matcher) = self.matcher.clone().filter(|_| self.can_replace()) else {
+            return;
+        };
+        if let Some(row) = row {
+            self.list.select(row);
+        }
+        cx.emit(SearchEvent::Replace(ReplaceRequest {
+            generation: self.generation,
+            with: Replacement {
+                matcher,
+                with: self.replace.read(cx).value().to_string(),
+                preserve_case: self.preserve_case,
+            },
+            files: self.list.listed(row),
+            one: matches!(row, Some(Row::Match(..))),
+            ask: !matches!(row, Some(Row::File(..) | Row::Match(..))),
+            first: self.truncated && row.is_none(),
+        }));
+        cx.notify();
+    }
+
+    /// A replacement or an Undo started.
+    pub(crate) fn replacing_started(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.failures = None;
+        cx.notify();
+    }
+
+    pub(crate) fn set_progress(&mut self, progress: Progress, cx: &mut Context<Self>) {
+        self.progress = Some(progress);
+        cx.notify();
+    }
+
+    /// What a replacement did, unless another search ran since.
+    pub(crate) fn settle(&mut self, generation: u64, files: &[Settled], cx: &mut Context<Self>) {
+        if generation == self.generation {
+            self.list.settle(files);
+            cx.notify();
+        }
+    }
+
+    /// The replacement or Undo ended. `again` runs the search anew;
+    /// `failures` is the text of the link to the files left alone.
+    pub(crate) fn replacing_ended(
+        &mut self,
+        generation: Option<u64>,
+        again: bool,
+        failures: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        self.progress = None;
+        self.failures = failures;
+        if again || (self.truncated && generation == Some(self.generation)) {
+            self.run(cx);
+        }
+        cx.notify();
+    }
+
+    /// The number of the search whose results are listed.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Opens the selected match and keeps the focus where it is.
+    pub(crate) fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.list.selected() {
+            self.open(row, false, false, cx);
+        }
     }
 
     /// Opens the next (or previous) result, wrapping at the ends.
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let all = self.all_matches();
-        if all.is_empty() {
-            return;
+        if let Some(row) = self.list.step(forward) {
+            self.open(row, false, true, cx);
         }
-        let next = match self.selected.and_then(|s| all.iter().position(|a| *a == s)) {
-            None if forward => 0,
-            None => all.len() - 1,
-            Some(at) if forward => (at + 1) % all.len(),
-            Some(at) => (at + all.len() - 1) % all.len(),
-        };
-        let at = all[next];
-        // Show it: the rows above it open.
-        if let Some(folder) = self.results.get_mut(at.0)
-            && let Some(file) = folder.files.get_mut(at.1)
-        {
-            folder.collapsed = false;
-            file.collapsed = false;
-            let rel = file.rel.clone();
-            self.folded
-                .retain(|(fi, dir)| *fi != at.0 || !rel.starts_with(dir));
-            self.rebuild();
-        }
-        self.open(at, false, cx);
     }
 
     /// The summary line, or the error of the expression.
@@ -717,16 +604,16 @@ impl SearchPanel {
             return Some((error.clone(), true));
         }
         self.matcher.as_ref()?;
-        let files = self.file_count();
-        if self.total == 0 {
+        let (files, total) = (self.list.file_count(), self.list.total());
+        if total == 0 {
             return self.searched.then(|| ("No results".to_string(), false));
         }
         let count = if self.truncated {
-            format!("{}+", group(LIMIT))
+            format!("{}+", group(total))
         } else {
-            group(self.total)
+            group(total)
         };
-        let results = if self.total == 1 && !self.truncated {
+        let results = if total == 1 && !self.truncated {
             "result"
         } else {
             "results"
@@ -740,12 +627,6 @@ impl SearchPanel {
     }
 }
 
-/// The tree rows of a folder's files (View as Tree).
-fn tree_of(folder: &FolderRows) -> Vec<TreeNode> {
-    let paths: Vec<&Path> = folder.files.iter().map(|f| f.rel.as_path()).collect();
-    result_tree(&paths)
-}
-
 /// 10000 → "10,000".
 pub(crate) fn group(n: usize) -> String {
     let digits = n.to_string();
@@ -757,10 +638,6 @@ pub(crate) fn group(n: usize) -> String {
         out.push(c);
     }
     out
-}
-
-fn id(text: String) -> ElementId {
-    ElementId::Name(text.into())
 }
 
 pub(crate) fn key(path: &Path) -> String {
@@ -807,14 +684,6 @@ fn toggle_box(name: &'static str, label: &'static str, icon: Codicon, on: bool) 
         ))
 }
 
-/// A toggle that does nothing yet: faded, the reason in its tooltip.
-fn inert_toggle(name: &'static str, label: &'static str, icon: Codicon, on: bool) -> Stateful<Div> {
-    toggle_box(name, label, icon, on)
-        .opacity(theme::DISABLED_OPACITY)
-        .aria_description(NOT_YET)
-        .tooltip(move |window, cx| Tooltip::new(format!("{label} ({NOT_YET})")).build(window, cx))
-}
-
 /// Why a drawn control does nothing (`specs/010-search`, Deviations).
 const NOT_YET: &str = "not available yet";
 
@@ -832,23 +701,6 @@ fn field(height: f32) -> Div {
         .border_color(color(theme::BORDER_STRONG))
         .bg(color(theme::SUNKEN))
         .text_size(size(theme::TEXT_BASE))
-}
-
-/// A field that takes no text yet: its placeholder, faded.
-fn inert_field(name: &'static str, height: f32, placeholder: &'static str) -> Stateful<Div> {
-    field(height)
-        .id(name)
-        .aria_label(placeholder)
-        .aria_description(NOT_YET)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .opacity(theme::DISABLED_OPACITY)
-                .text_color(color(theme::SUBTLE))
-                .child(placeholder),
-        )
 }
 
 /// A link in the summary line that does nothing yet.
@@ -890,92 +742,229 @@ pub(crate) fn trimmed(text: &str, ranges: &[Range<usize>]) -> (String, Vec<Range
     (text[start..end].to_string(), ranges)
 }
 
-fn hits(file: &FileRow) -> usize {
-    file.matches.iter().map(|m| m.ranges.len()).sum()
+/// The group of a row and its buttons, for hovering.
+const ROW: &str = "search-row";
+
+/// A match line with what each match becomes after it (`None`: too long to
+/// preview): the text, and the ranges of the old and the new in it. The indent
+/// goes, but for a match in it.
+fn previewed(
+    line: &str,
+    ranges: &[Range<usize>],
+    news: &[Option<String>],
+) -> (String, Vec<Range<usize>>, Vec<Range<usize>>) {
+    let indent = line.len() - line.trim_start().len();
+    let mut at = ranges.first().map_or(indent, |r| r.start.min(indent));
+    let (mut text, mut old, mut new) = (String::new(), Vec::new(), Vec::new());
+    let put = |text: &mut String, part: &str| {
+        let start = text.len();
+        text.push_str(part);
+        start..text.len()
+    };
+    for (range, becomes) in ranges.iter().zip(news) {
+        put(&mut text, &line[at..range.start]);
+        old.push(put(&mut text, &line[range.clone()]));
+        // One row: a line break is drawn as a sign.
+        let becomes = becomes.as_deref().unwrap_or("\u{2026}");
+        new.push(put(&mut text, &becomes.replace('\n', "\u{21b5}")));
+        at = range.end;
+    }
+    put(&mut text, line[at..].trim_end());
+    (text, old, new)
 }
 
 impl SearchPanel {
+    /// Replace and Dismiss at the right of a row (`072` US2): on the
+    /// selected row and under the pointer.
+    fn row_actions(&self, id: &str, row: Row, cx: &mut Context<Self>) -> Div {
+        let selected = self.list.selected() == Some(row);
+        let replace = self.replace_open.then(|| {
+            let (label, icon) = match row {
+                Row::Match(..) => ("Replace", Codicon::Replace),
+                _ => ("Replace All", Codicon::ReplaceAll),
+            };
+            let id = ElementId::Name(format!("{id}-replace").into());
+            if self.can_replace() {
+                sidebar::action(id, label, icon).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus, cx);
+                        this.replace_rows(Some(row), cx);
+                    },
+                ))
+            } else {
+                sidebar::disabled_action(id, label, icon, self.why_not())
+            }
+            .test_support()
+        });
+        let dismiss = sidebar::action(
+            ElementId::Name(format!("{id}-dismiss").into()),
+            "Dismiss",
+            Codicon::Close,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            window.focus(&this.focus, cx);
+            this.dismiss(row, cx);
+        }))
+        .test_support();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .ml_auto()
+            // Over the end of the row, so at rest the text has all of it.
+            .when(!selected, |this| {
+                this.absolute()
+                    .right(size(theme::SPACE_4))
+                    .bg(color(theme::ELEVATED))
+                    .opacity(0.)
+                    .group_hover(ROW, |s| s.opacity(1.))
+            })
+            .children(replace)
+            .child(dismiss)
+    }
+
+    /// Why Replace and Replace All are faded.
+    fn why_not(&self) -> &'static str {
+        if self.busy {
+            "a replacement is running"
+        } else if self.matcher.is_some() && !self.searched {
+            "the search is running"
+        } else {
+            "no results"
+        }
+    }
+
+    /// The text of a match line: with a replacement typed, each match struck
+    /// through and followed by what it becomes. Also the row's name then.
+    fn match_text(&self, line: &LineMatch, cx: &App) -> (StyledText, Option<String>) {
+        let with = self.replace.read(cx).value();
+        let matcher = match &self.matcher {
+            Some(matcher) if self.replace_open && !with.is_empty() => matcher,
+            _ => {
+                let (text, ranges) = trimmed(&line.text, &line.ranges);
+                return (highlighted(&text, &ranges), None);
+            }
+        };
+        let news: Vec<Option<String>> = (0..line.ranges.len())
+            .map(|i| matcher.preview(line, i, &with, self.preserve_case))
+            .collect();
+        let (text, old, new) = previewed(&line.text, &line.ranges, &news);
+        let named: Vec<&str> = new.iter().map(|r| &text[r.clone()]).collect();
+        let plain = trimmed(&line.text, &[]).0;
+        let mut name = format!("{plain}, replaced by {}", named.join(", "));
+        if news.contains(&None) {
+            name.push_str(". Too long to preview");
+        }
+        let style = |token: u32| HighlightStyle {
+            background_color: Some(color(token).into()),
+            color: Some(color(theme::FOREGROUND_BRIGHT).into()),
+            ..HighlightStyle::default()
+        };
+        let struck = HighlightStyle {
+            strikethrough: Some(StrikethroughStyle {
+                thickness: size(1.),
+                color: None,
+            }),
+            ..style(theme::REMOVED_BACKGROUND)
+        };
+        let marks = old.into_iter().zip(new).flat_map(|(old, new)| {
+            [(old, struck), (new, style(theme::ADDED_BACKGROUND))]
+                .into_iter()
+                .filter(|(range, _)| !range.is_empty())
+        });
+        let marks: Vec<_> = marks.collect();
+        (StyledText::new(text).with_highlights(marks), Some(name))
+    }
+
     fn render_row(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
-        let (row, depth) = self.rows[at];
+        let (row, depth) = self.list.rows()[at];
+        let selected = self.list.selected() == Some(row);
+        let open = self.list.is_open(row);
+        let line = |id: String| {
+            sidebar::tree_row(depth)
+                .id(ElementId::Name(id.into()))
+                .group(ROW)
+                .cursor_pointer()
+                .aria_selected(selected)
+                .map(|this| {
+                    if selected {
+                        this.bg(color(theme::SELECTED))
+                    } else {
+                        this.hover(|style| style.bg(color(theme::ELEVATED)))
+                    }
+                })
+        };
+        let bright = |text: String| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(text)
+        };
+        // A click selects the row and folds or opens it.
+        let toggle = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            window.focus(&this.focus, cx);
+            this.list.select(row);
+            this.list.toggle(row);
+            cx.notify();
+        });
         match row {
             Row::Folder(fi) => {
-                let folder = &self.results[fi];
-                let open = !folder.collapsed;
-                let count: usize = folder.files.iter().map(hits).sum();
-                sidebar::tree_row(0)
-                    .id(id(format!("search-folder-{}", folder.name)))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(theme::ELEVATED)))
+                let folder = self.list.folder(fi);
+                let count: usize = folder.files.iter().map(|f| f.count()).sum();
+                let id = format!("search-folder-{}", folder.name);
+                let actions = self.row_actions(&id, row, cx);
+                line(id)
                     .aria_expanded(open)
                     .child(sidebar::twisty(Some(open)))
                     .child(icons::material(icons::root_icon(&folder.name, open)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                            .child(folder.name.clone()),
-                    )
+                    .child(bright(folder.name.clone()))
                     .child(sidebar::badge(count.to_string()))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_folder(fi, cx)),
-                    )
+                    .child(actions)
+                    .on_click(toggle)
                     .test_support()
                     .into_any_element()
             }
             Row::Dir(ix) => {
-                let dir = &self.dirs[ix];
-                let folder = &self.results[dir.fi];
-                let open = !self.folded.contains(&(dir.fi, dir.rel.clone()));
+                let dir = self.list.dir(ix);
+                let folder = self.list.folder(dir.folder);
                 let name = dir
                     .rel
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                sidebar::tree_row(depth)
-                    .id(id(format!("search-dir-{}-{}", folder.name, key(&dir.rel))))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(theme::ELEVATED)))
+                let id = format!("search-dir-{}-{}", folder.name, key(&dir.rel));
+                let actions = self.row_actions(&id, row, cx);
+                line(id)
                     .aria_expanded(open)
                     .child(sidebar::twisty(Some(open)))
                     .child(icons::material(icons::folder_icon(&name, open)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                            .child(dir.label.clone()),
-                    )
+                    .child(bright(dir.label.clone()))
                     .child(sidebar::badge(dir.count.to_string()))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_dir(ix, cx)),
-                    )
+                    .child(actions)
+                    .on_click(toggle)
                     .test_support()
                     .into_any_element()
             }
             Row::File(fi, i) => {
-                let folder = &self.results[fi];
-                let file = &folder.files[i];
+                let file = self.list.file(fi, i);
                 let name = file
                     .rel
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 // In the tree the directory rows say where the file is.
-                let dir = match self.view {
+                let dir = match self.list.view() {
                     View::List => file.rel.parent().map(key).unwrap_or_default(),
                     View::Tree => String::new(),
                 };
-                sidebar::tree_row(depth)
-                    .id(id(format!(
-                        "search-file-{}-{}",
-                        folder.name,
-                        key(&file.rel)
-                    )))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(color(theme::ELEVATED)))
-                    .aria_expanded(!file.collapsed)
-                    .child(sidebar::twisty(Some(!file.collapsed)))
+                let folder = &self.list.folder(fi).name;
+                let id = format!("search-file-{folder}-{}", key(&file.rel));
+                let actions = self.row_actions(&id, row, cx);
+                line(id)
+                    .aria_expanded(open)
+                    .child(sidebar::twisty(Some(open)))
                     .child(icons::material(icons::file_icon(&name)))
                     .child(
                         div()
@@ -991,61 +980,37 @@ impl SearchPanel {
                             .text_color(color(theme::MUTED))
                             .child(dir),
                     )
-                    .child(sidebar::badge(hits(file).to_string()))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_file(fi, i, cx)),
-                    )
+                    .child(sidebar::badge(file.count().to_string()))
+                    .child(actions)
+                    .on_click(toggle)
                     .test_support()
                     .into_any_element()
             }
             Row::Match(fi, i, m) => {
-                let folder = &self.results[fi];
-                let file = &folder.files[i];
-                let line = &file.matches[m];
-                let selected = self.selected == Some((fi, i, m));
-                let (text, ranges) = trimmed(&line.text, &line.ranges);
+                let file = self.list.file(fi, i);
+                let (text, name) = self.match_text(&file.lines[m].found, cx);
                 let inset = theme::SEARCH_LINE_INSET + theme::TREE_INDENT * (depth - 2) as f32;
-                sidebar::tree_row(depth)
-                    .id(id(format!(
-                        "search-match-{}-{}-{m}",
-                        folder.name,
-                        key(&file.rel)
-                    )))
+                let folder = &self.list.folder(fi).name;
+                let id = format!("search-match-{folder}-{}-{m}", key(&file.rel));
+                let actions = self.row_actions(&id, row, cx);
+                line(id)
                     .pl(size(inset))
                     .pr(size(theme::SPACE_4))
-                    .cursor_pointer()
                     .text_color(color(theme::FOREGROUND))
-                    .map(|this| {
-                        if selected {
-                            this.bg(color(theme::SELECTED))
-                        } else {
-                            this.hover(|style| style.bg(color(theme::ELEVATED)))
-                        }
-                    })
+                    .when_some(name, |this, name| this.aria_label(name))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
                             .truncate()
-                            .child(highlighted(&text, &ranges)),
+                            .child(text),
                     )
-                    .when(selected, |this| {
-                        this.child(sidebar::disabled_action(
-                            "search-match-replace",
-                            "Replace",
-                            Codicon::Replace,
-                            NOT_YET,
-                        ))
-                        .child(sidebar::disabled_action(
-                            "search-match-dismiss",
-                            "Dismiss",
-                            Codicon::Close,
-                            NOT_YET,
-                        ))
-                    })
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        this.open((fi, i, m), event.click_count() == 2, cx)
+                    .child(actions)
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        let double = event.click_count() == 2;
+                        window.focus(&this.focus, cx);
+                        this.open(row, double, double, cx)
                     }))
                     .test_support()
                     .into_any_element()
@@ -1070,7 +1035,7 @@ impl SearchPanel {
                 NOT_YET,
             )
             .into_any_element(),
-            match self.view {
+            match self.list.view() {
                 View::List => {
                     sidebar::action("search-view-tree", "View as Tree", Codicon::ListTree).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.set_view(View::Tree, cx)),
@@ -1084,12 +1049,20 @@ impl SearchPanel {
             }
             .test_support()
             .into_any_element(),
-            if self.rows.is_empty() || self.any_open() {
-                sidebar::action("search-collapse", "Collapse All", Codicon::CollapseAll)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.collapse_all(cx)))
+            if self.list.rows().is_empty() || self.list.any_open() {
+                sidebar::action("search-collapse", "Collapse All", Codicon::CollapseAll).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.list.collapse_all();
+                        cx.notify();
+                    }),
+                )
             } else {
-                sidebar::action("search-expand", "Expand All", Codicon::ExpandAll)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.expand_all(cx)))
+                sidebar::action("search-expand", "Expand All", Codicon::ExpandAll).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.list.expand_all();
+                        cx.notify();
+                    }),
+                )
             }
             .test_support()
             .into_any_element(),
@@ -1147,28 +1120,67 @@ impl SearchPanel {
                 .test_support(),
             );
         let replace = self.replace_open.then(|| {
+            let focused = self.replace.read(cx).focus_handle(cx).is_focused(window);
+            let all = if self.can_replace() {
+                toggle(
+                    "search-replace-all",
+                    "Replace All",
+                    Codicon::ReplaceAll,
+                    false,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.replace_rows(None, cx)))
+            } else {
+                let why = self.why_not();
+                toggle_box(
+                    "search-replace-all",
+                    "Replace All",
+                    Codicon::ReplaceAll,
+                    false,
+                )
+                .opacity(theme::DISABLED_OPACITY)
+                .aria_description(why)
+                .tooltip(move |window, cx| {
+                    Tooltip::new(format!("Replace All ({why})")).build(window, cx)
+                })
+            };
             div()
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_4))
                 .child(
-                    inert_field("search-replace", theme::SEARCH_INPUT_HEIGHT, "Replace")
+                    field(theme::SEARCH_INPUT_HEIGHT)
                         .flex_1()
                         .min_w_0()
-                        .child(inert_toggle(
-                            "search-preserve-case",
-                            "Preserve Case",
-                            Codicon::PreserveCase,
-                            false,
-                        ))
-                        .test_support(),
+                        .when(focused, |this| this.border_color(color(theme::PRIMARY)))
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(
+                            div()
+                                .id("search-replace")
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    Input::new(&self.replace)
+                                        .appearance(false)
+                                        .px_0()
+                                        .text_size(size(theme::TEXT_BASE)),
+                                )
+                                .test_support(),
+                        )
+                        .child(
+                            toggle(
+                                "search-preserve-case",
+                                "Preserve Case",
+                                Codicon::PreserveCase,
+                                self.preserve_case,
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.preserve_case = !this.preserve_case;
+                                cx.notify();
+                            }))
+                            .test_support(),
+                        ),
                 )
-                .child(inert_toggle(
-                    "search-replace-all",
-                    "Replace All",
-                    Codicon::ReplaceAll,
-                    false,
-                ))
+                .child(all.test_support())
         });
         div()
             .flex()
@@ -1296,7 +1308,7 @@ impl SearchPanel {
 impl Render for SearchPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let summary = self.summary().map(|(text, error)| {
-            let links = !error && self.total > 0;
+            let links = !error && !self.list.is_empty();
             div()
                 .flex()
                 .flex_wrap()
@@ -1328,6 +1340,58 @@ impl Render for SearchPanel {
                             theme::AGENT,
                         ))
                 })
+        });
+        let link = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .text_color(color(theme::PRIMARY))
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .child(label)
+        };
+        // The files being replaced, or those that were left alone.
+        let files = if let Some(Progress { undo, done, total }) = self.progress {
+            let verb = if undo { "Undoing" } else { "Replacing" };
+            let text = format!("{verb}\u{2026} {} of {} files", group(done), group(total));
+            Some((
+                div()
+                    .id("search-progress")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .child(text)
+                    .test_support()
+                    .into_any_element(),
+                link("search-progress-cancel", "Cancel".into())
+                    .on_click(
+                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SearchEvent::StopReplacing)),
+                    )
+                    .test_support(),
+            ))
+        } else {
+            self.failures.clone().map(|text| {
+                (
+                    div().into_any_element(),
+                    link("search-failures", text)
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                            cx.emit(SearchEvent::ShowFailures)
+                        }))
+                        .test_support(),
+                )
+            })
+        };
+        let files = files.map(|(text, link)| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .gap(size(theme::SPACE_4))
+                .pt(size(theme::SPACE_4))
+                .pr(size(theme::SPACE_10))
+                .pl(size(theme::SEARCH_DETAILS_INSET))
+                .text_size(size(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(text)
+                .child(link)
         });
         let details_toggle = div()
             .h(size(theme::SEARCH_DETAILS_HEIGHT))
@@ -1366,6 +1430,17 @@ impl Render for SearchPanel {
         let details = self.details_open.then(|| self.render_details(window, cx));
         div()
             .id("search-view")
+            .key_context(CONTEXT)
+            .when(self.can_replace(), |this| {
+                this.on_action(
+                    cx.listener(|this, _: &ReplaceAll, _, cx| this.replace_rows(None, cx)),
+                )
+                .when(self.list.selected().is_some(), |this| {
+                    this.on_action(cx.listener(|this, _: &ReplaceSelected, _, cx| {
+                        this.replace_rows(this.list.selected(), cx)
+                    }))
+                })
+            })
             .relative()
             .flex_1()
             .min_h_0()
@@ -1376,16 +1451,38 @@ impl Render for SearchPanel {
             .child(details_toggle)
             .children(details)
             .children(summary)
+            .children(files)
             .child(
-                uniform_list(
-                    "search-list",
-                    self.rows.len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
-                        range.map(|at| this.render_row(at, cx)).collect::<Vec<_>>()
-                    }),
-                )
-                .flex_1()
-                .min_h_0(),
+                div()
+                    .id("search-results")
+                    .key_context(LIST_CONTEXT)
+                    .track_focus(&self.focus)
+                    .on_key_down(
+                        cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)),
+                    )
+                    .when(self.list.selected().is_some(), |this| {
+                        this.on_action(cx.listener(|this, _: &DismissSelected, _, cx| {
+                            if let Some(row) = this.list.selected() {
+                                this.dismiss(row, cx);
+                            }
+                        }))
+                    })
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        uniform_list(
+                            "search-list",
+                            self.list.rows().len(),
+                            cx.processor(|this, range: Range<usize>, _, cx| {
+                                range.map(|at| this.render_row(at, cx)).collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .flex_1()
+                        .min_h_0(),
+                    ),
             )
             .test_support()
     }
@@ -2233,5 +2330,237 @@ mod tests {
             "search-file-proj-.git/hooks/post-checkout"
         ));
         assert!(!o.proj().join("ran").exists());
+    }
+
+    use crate::replacing::tests::{disk, message, search};
+
+    /// 12 of "needle" in 5 files.
+    fn twelve(proj: &Path) {
+        write(proj, "a.rs", "needle needle\n  needle\nx\nneedle\n");
+        write(proj, "b.rs", "needle\nneedle\nneedle\n");
+        write(proj, "src/c.rs", "needle\nneedle\n");
+        write(proj, "src/ui/d.rs", "needle\nneedle\n");
+        write(proj, "z.rs", "needle\n");
+    }
+
+    fn press(cx: &mut TestAppContext, o: &Opened, key: &str) {
+        with(cx, o.window, |w, cx| w.press(key, cx));
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+    }
+
+    fn selected(cx: &mut TestAppContext, o: &Opened, id: &str) -> bool {
+        let id = id.to_owned();
+        with(cx, o.window, |w, _| w.find(id).selected() == Some(true))
+    }
+
+    #[cfg(target_os = "macos")]
+    const KEYS: [&str; 3] = ["cmd-shift-1", "cmd-backspace", "cmd-alt-enter"];
+    #[cfg(not(target_os = "macos"))]
+    const KEYS: [&str; 3] = ["ctrl-shift-1", "delete", "ctrl-alt-enter"];
+
+    /// `072` US2.1–2.3.
+    #[gpui_kit::test]
+    fn rows_are_dismissed_and_replaced_by_themselves(cx: &mut TestAppContext) {
+        let o = open_proj(cx, twelve);
+        search(cx, &o, "needle", "pin");
+        // With the Replace field hidden only Dismiss is left.
+        assert!(present(cx, o.window, "search-file-proj-b.rs-replace"));
+        click(cx, o.window, "search-toggle-replace");
+        assert!(!present(cx, o.window, "search-file-proj-b.rs-replace"));
+        assert!(present(cx, o.window, "search-file-proj-b.rs-dismiss"));
+        click(cx, o.window, "search-toggle-replace");
+
+        // A file of 3 and one match.
+        click(cx, o.window, "search-file-proj-b.rs-dismiss");
+        assert!(!present(cx, o.window, "search-file-proj-b.rs"));
+        click(cx, o.window, "search-match-proj-src/c.rs-1-dismiss");
+        assert!(summary(cx, &o).starts_with("8 results in 4 files"));
+
+        // One match: no question, no message; the next is selected and shown.
+        click(cx, o.window, "search-match-proj-a.rs-0-replace");
+        assert!(!present(cx, o.window, "dialog-confirm"));
+        assert_eq!(disk(&o, "a.rs"), "pin pin\n  needle\nx\nneedle\n");
+        assert_eq!(message(cx, &o).0, "");
+        assert!(selected(cx, &o, "search-match-proj-a.rs-0"));
+        assert_eq!(active_tab(cx, &o), "center-tab-file-1");
+        let line = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let id = shell.active_doc().unwrap();
+            shell.editors.read(cx).cursor_line(id, cx)
+        });
+        assert_eq!(line, 1);
+
+        // A file: no question, but a message.
+        click(cx, o.window, "search-file-proj-a.rs-replace");
+        assert_eq!(disk(&o, "a.rs"), "pin pin\n  pin\nx\npin\n");
+        assert_eq!(message(cx, &o).0, "Replaced 2 matches in 1 file");
+
+        // The rest, with a question that counts what is left.
+        click(cx, o.window, "search-replace-all");
+        assert!(present(cx, o.window, "dialog-confirm"));
+        click(cx, o.window, "dialog-confirm");
+        assert_eq!(message(cx, &o).0, "Replaced 4 matches in 3 files");
+        assert_eq!(disk(&o, "b.rs"), "needle\nneedle\nneedle\n");
+        assert_eq!(disk(&o, "src/c.rs"), "pin\nneedle\n");
+    }
+
+    /// `072` US2.4: directories and folders ask.
+    #[gpui_kit::test]
+    fn a_directory_and_a_folder_replace_what_is_under_them(cx: &mut TestAppContext) {
+        let o = open_proj(cx, twelve);
+        search(cx, &o, "needle", "pin");
+        click(cx, o.window, "search-view-tree");
+        click(cx, o.window, "search-dir-proj-src/ui-dismiss");
+        assert!(!present(cx, o.window, "search-dir-proj-src/ui"));
+        click(cx, o.window, "search-dir-proj-src-replace");
+        click(cx, o.window, "dialog-confirm");
+        assert_eq!(message(cx, &o).0, "Replaced 2 matches in 1 file");
+        assert_eq!(disk(&o, "src/c.rs"), "pin\npin\n");
+        assert_eq!(disk(&o, "src/ui/d.rs"), "needle\nneedle\n");
+        assert_eq!(disk(&o, "z.rs"), "needle\n");
+        click(cx, o.window, "search-folder-proj-replace");
+        click(cx, o.window, "dialog-confirm");
+        assert_eq!(message(cx, &o).0, "Replaced 8 matches in 3 files");
+        assert_eq!(disk(&o, "src/ui/d.rs"), "needle\nneedle\n");
+        search(cx, &o, "needle", "pin");
+        click(cx, o.window, "search-folder-proj-dismiss");
+        assert!(!present(cx, o.window, "search-folder-proj"));
+    }
+
+    /// `072` US2.5, US2.6.
+    #[gpui_kit::test]
+    fn the_list_is_worked_by_keys(cx: &mut TestAppContext) {
+        let [replace, dismiss, all] = KEYS;
+        let o = open_proj(cx, twelve);
+        search(cx, &o, "needle", "pin");
+        // A click keeps the focus in the list.
+        click(cx, o.window, "search-match-proj-a.rs-0");
+        press(cx, &o, "down");
+        assert!(selected(cx, &o, "search-match-proj-a.rs-1"));
+        press(cx, &o, replace);
+        assert_eq!(disk(&o, "a.rs"), "needle needle\n  pin\nx\nneedle\n");
+        // The next match took its place; it goes, and the row after it is
+        // selected.
+        assert!(selected(cx, &o, "search-match-proj-a.rs-1"));
+        press(cx, &o, dismiss);
+        assert!(selected(cx, &o, "search-file-proj-b.rs"));
+        press(cx, &o, "left");
+        assert!(!present(cx, o.window, "search-match-proj-b.rs-0"));
+        press(cx, &o, "enter");
+        assert!(present(cx, o.window, "search-match-proj-b.rs-0"));
+        press(cx, &o, replace);
+        assert_eq!(disk(&o, "b.rs"), "pin\npin\npin\n");
+        // In a field the key of Dismiss is the field's own.
+        let before = summary(cx, &o);
+        let p = panel(cx, o.window, &o.shell);
+        with(cx, o.window, |w, cx| {
+            p.update(cx, |p, cx| p.replace.update(cx, |i, cx| i.focus(w, cx)))
+        });
+        press(cx, &o, dismiss);
+        assert_eq!(summary(cx, &o), before);
+        press(cx, &o, "enter");
+        assert!(
+            !present(cx, o.window, "dialog-confirm"),
+            "Enter does nothing"
+        );
+        press(cx, &o, all);
+        assert!(present(cx, o.window, "dialog-confirm"));
+    }
+
+    /// FR-011: one line that was skipped says so.
+    #[gpui_kit::test]
+    fn a_skipped_line_is_told(cx: &mut TestAppContext) {
+        let o = open_proj(cx, twelve);
+        search(cx, &o, "needle", "pin");
+        write(&o.proj(), "z.rs", "changed\n");
+        click(cx, o.window, "search-match-proj-z.rs-0-replace");
+        assert_eq!(
+            message(cx, &o),
+            (
+                "Nothing was replaced".into(),
+                "1 match skipped: its line changed".into()
+            )
+        );
+        assert!(present(cx, o.window, "search-match-proj-z.rs-0"));
+        assert_eq!(disk(&o, "z.rs"), "changed\n");
+    }
+
+    /// `072` US1.1, US1.2.
+    #[gpui_kit::test]
+    fn replace_in_files_seeds_the_field_and_rows_preview(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample);
+        let p = panel(cx, o.window, &o.shell);
+        click(cx, o.window, "search-toggle-replace");
+        edit_a(cx, &o, 0, 5, false);
+        act(cx, &o, Box::new(crate::menus::ReplaceInFiles));
+        cx.executor().advance_clock(DEBOUNCE);
+        cx.run_until_parked();
+        assert_eq!(query(cx, &o), "foo");
+        assert!(present(cx, o.window, "search-replace"));
+        let focused = with(cx, o.window, |window, cx| {
+            p.read(cx)
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        });
+        assert!(focused);
+        assert!(
+            coris_workspace::menu::palette_entries()
+                .iter()
+                .any(|e| e.title.contains("Replace in Files"))
+        );
+
+        // Typing the new text starts no search.
+        let generation = cx.update(|cx| p.read(cx).generation);
+        assert_eq!(label(cx, o.window, "search-match-proj-a.rs-0"), "");
+        let field = cx.update(|cx| p.read(cx).replace.clone());
+        fill(cx, o.window, &field, "bar");
+        assert_eq!(cx.update(|cx| p.read(cx).generation), generation);
+        assert_eq!(
+            label(cx, o.window, "search-match-proj-a.rs-0"),
+            "let foo = 1;, replaced by bar"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_preview_shows_the_old_text_then_the_new() {
+        let news = |all: &[&str]| all.iter().map(|s| Some(s.to_string())).collect::<Vec<_>>();
+        let (text, old, new) = previewed("  a foo b foo ", &[4..7, 10..13], &news(&["x", "a\nb"]));
+        assert_eq!(text, "a foox b fooa\u{21b5}b");
+        assert_eq!((old, new), (vec![2..5, 9..12], vec![5..6, 12..17]));
+        // A match in the indent is shown.
+        let (text, old, _) = previewed("    x", &[2..4], &news(&["\t"]));
+        assert_eq!((text.as_str(), old), ("  \tx", vec![0..2]));
+        let (text, ..) = previewed("abc", &[0..3], &[None]);
+        assert_eq!(text, "abc\u{2026}");
+    }
+
+    /// `072` US4: the row shows what is written.
+    #[gpui_kit::test]
+    fn groups_and_preserve_case_are_written_as_the_row_shows(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            write(proj, "a.ts", "x.getName();\n");
+            write(proj, "b.ts", "User USER user\n");
+        });
+        search(cx, &o, "user", "client");
+        let name = |cx: &mut TestAppContext| label(cx, o.window, "search-match-proj-b.ts-0");
+        assert!(name(cx).ends_with("replaced by client, client, client"));
+        click(cx, o.window, "search-preserve-case");
+        assert!(name(cx).ends_with("replaced by Client, CLIENT, client"));
+        click(cx, o.window, "search-match-proj-b.ts-0-replace");
+        assert_eq!(disk(&o, "b.ts"), "Client CLIENT client\n");
+        click(cx, o.window, "search-preserve-case");
+
+        click(cx, o.window, "search-regex");
+        search(cx, &o, r"get(\w+)\(\)", r"$1()\n");
+        assert_eq!(
+            label(cx, o.window, "search-match-proj-a.ts-0"),
+            "x.getName();, replaced by Name()\u{21b5}"
+        );
+        click(cx, o.window, "search-match-proj-a.ts-0-replace");
+        assert_eq!(disk(&o, "a.ts"), "x.Name()\n;\n");
     }
 }

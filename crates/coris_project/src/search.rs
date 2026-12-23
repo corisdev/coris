@@ -15,14 +15,14 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{WalkBuilder, WalkState};
 use regex::{Regex, RegexBuilder};
 
-use crate::doc::MAX_FILE_BYTES;
+use crate::doc::{BOM, MAX_FILE_BYTES, SavedMark, is_binary};
 
 /// At most this many matches are listed for one search.
 pub const LIMIT: usize = 10_000;
-/// A NUL byte in this many leading bytes marks a binary file.
-const BINARY_PROBE: usize = 8 * 1024;
 /// Longer lines are cut to a window around their first match.
 const MAX_LINE: usize = 240;
+/// A longer match of a cut line has no preview (`072` R7).
+const MAX_PREVIEW: usize = 1024;
 /// Bytes kept before the first match in a cut line.
 const BEFORE: usize = 40;
 const ELLIPSIS: &str = "\u{2026}";
@@ -120,6 +120,13 @@ pub struct LineMatch {
     pub text: String,
     /// Byte ranges of the matches inside `text`.
     pub ranges: Vec<Range<usize>>,
+    /// The whole line, to tell later whether it changed.
+    pub mark: SavedMark,
+    /// The matches of the whole line; more than `ranges` when it is cut.
+    pub count: usize,
+    /// For a cut line, the groups of each match in `ranges`, the whole match
+    /// first; `None` for a match too long to preview. Else empty.
+    pub long: Vec<Option<Vec<Option<String>>>>,
 }
 
 /// The matches of one file, `path` relative to the folder.
@@ -516,13 +523,8 @@ pub fn seed(text: &str, selection: Range<usize>, regex: bool) -> Option<String> 
 }
 
 /// The replacement `with`, its groups and escapes filled in.
-fn expand(with: &str, captures: Option<&regex::Captures>) -> String {
-    let groups = captures.map_or(0, |c| c.len());
-    let group = |n: usize| {
-        captures
-            .and_then(|c| c.get(n))
-            .map_or("", |found| found.as_str())
-    };
+fn expand(with: &str, groups: &[Option<&str>]) -> String {
+    let group = |n: usize| groups.get(n).copied().flatten().unwrap_or("");
     let mut out = String::new();
     let mut rest = with;
     while let Some(at) = rest.find(['$', '\\']) {
@@ -538,7 +540,7 @@ fn expand(with: &str, captures: Option<&regex::Captures>) -> String {
             // The longest number that names a group.
             (b'$', Some(b'0'..=b'9')) => [2, 1].into_iter().find_map(|len| {
                 let n: usize = after.get(..len)?.parse().ok()?;
-                (n < groups && (len == 1 || n >= 10)).then(|| (group(n), len))
+                (n < groups.len() && (len == 1 || n >= 10)).then(|| (group(n), len))
             }),
             _ => None,
         };
@@ -623,7 +625,12 @@ impl Matcher {
         with: &str,
         preserve_case: bool,
     ) -> String {
-        let new = if self.regex {
+        self.expanded(&self.groups(text, range), with, preserve_case)
+    }
+
+    /// The match at `range` of `text`, then its groups.
+    fn groups<'a>(&self, text: &'a str, range: &Range<usize>) -> Vec<Option<&'a str>> {
+        if self.regex {
             let line = if self.by_line {
                 text[..range.start].rfind('\n').map_or(0, |at| at + 1)
                     ..text[range.end..]
@@ -632,18 +639,44 @@ impl Matcher {
             } else {
                 0..text.len()
             };
-            let captures = self
+            let found = self
                 .re
                 .captures_at(&text[line.clone()], range.start - line.start);
-            expand(with, captures.as_ref())
+            if let Some(found) = found {
+                return found.iter().map(|g| g.map(|g| g.as_str())).collect();
+            }
+        }
+        vec![Some(&text[range.clone()])]
+    }
+
+    fn expanded(&self, groups: &[Option<&str>], with: &str, preserve_case: bool) -> String {
+        let new = if self.regex {
+            expand(with, groups)
         } else {
             with.to_owned()
         };
-        if preserve_case {
-            keep_case(&text[range.clone()], &new)
-        } else {
-            new
+        match groups.first() {
+            Some(Some(old)) if preserve_case => keep_case(old, &new),
+            _ => new,
         }
+    }
+
+    /// What the `i`th match shown of a found line becomes, as
+    /// [`Matcher::replacement`]; `None` when it is too long to preview.
+    pub fn preview(
+        &self,
+        line: &LineMatch,
+        i: usize,
+        with: &str,
+        preserve_case: bool,
+    ) -> Option<String> {
+        if line.long.is_empty() {
+            return Some(self.replacement(&line.text, line.ranges.get(i)?, with, preserve_case));
+        }
+        let groups: Vec<Option<&str>> = (line.long.get(i)?.as_ref()?.iter())
+            .map(Option::as_deref)
+            .collect();
+        Some(self.expanded(&groups, with, preserve_case))
     }
 
     fn hits<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
@@ -662,12 +695,26 @@ impl Matcher {
             let ranges = self.ranges(line);
             if let Some(first) = ranges.first() {
                 let column = line[..first.start].chars().count() as u32;
-                let (text, ranges) = cut(line, &ranges);
+                let (text, shown) = cut(line, &ranges);
+                let long = if line.len() > MAX_LINE {
+                    let groups = |range: &Range<usize>| {
+                        let groups = self.groups(line, range).into_iter();
+                        groups.map(|g| g.map(str::to_owned)).collect()
+                    };
+                    (ranges[..shown.len()].iter())
+                        .map(|r| (r.len() <= MAX_PREVIEW).then(|| groups(r)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 out.push(LineMatch {
                     line: number as u32,
                     column,
                     text,
-                    ranges,
+                    ranges: shown,
+                    mark: SavedMark::new(line),
+                    count: ranges.len(),
+                    long,
                 });
             }
         }
@@ -716,14 +763,16 @@ fn search_file(path: &Path, matcher: &Matcher) -> Option<Vec<LineMatch>> {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    if bytes.iter().take(BINARY_PROBE).any(|b| *b == 0) {
+    if is_binary(&bytes) {
         return None;
     }
     let text = String::from_utf8_lossy(&bytes);
-    if !matcher.is_match(&text) {
+    // As the editor holds it, so `^` finds the first line's start.
+    let text = text.strip_prefix(BOM).unwrap_or(&text);
+    if !matcher.is_match(text) {
         return None;
     }
-    let lines = matcher.lines(&text);
+    let lines = matcher.lines(text);
     (!lines.is_empty()).then_some(lines)
 }
 
@@ -779,7 +828,7 @@ pub fn search_folder(
             let Some(mut matches) = search_file(entry.path(), matcher) else {
                 return WalkState::Continue;
             };
-            let n: usize = matches.iter().map(|m| m.ranges.len()).sum();
+            let n: usize = matches.iter().map(|m| m.count).sum();
             let before = count.fetch_add(n, Ordering::SeqCst);
             if before >= options.limit {
                 truncated.store(true, Ordering::Relaxed);
@@ -792,8 +841,10 @@ pub fn search_folder(
                     if room == 0 {
                         return false;
                     }
+                    m.count = m.count.min(room);
                     m.ranges.truncate(room);
-                    room -= m.ranges.len();
+                    m.long.truncate(room);
+                    room -= m.count;
                     true
                 });
                 truncated.store(true, Ordering::Relaxed);
@@ -997,6 +1048,78 @@ mod tests {
         assert!(l.text.len() <= MAX_LINE + 2 * ELLIPSIS.len());
         assert_eq!(&l.text[l.ranges[0].clone()], "needle");
         assert_eq!(l.column, 500);
+    }
+
+    #[test]
+    fn a_cut_line_counts_every_match_and_previews_those_it_shows() {
+        let long = format!("ab {} ab", "x".repeat(500));
+        let re = |text: &str| {
+            Query {
+                regex: true,
+                ..q(text)
+            }
+            .matcher()
+            .unwrap()
+        };
+        let m = re("^?(a)b");
+        let line = m.lines(&long).pop().unwrap();
+        assert_eq!((line.count, line.ranges.len(), line.long.len()), (2, 1, 1));
+        assert_eq!(m.preview(&line, 0, "[$1]", false).unwrap(), "[a]");
+        assert_eq!(m.preview(&line, 1, "[$1]", false), None);
+        // The start of the line is known even where the text is cut.
+        let m = re("(^b|b)");
+        let line = m.lines(&format!("{}b", "x".repeat(500))).pop().unwrap();
+        assert!(line.text.starts_with(ELLIPSIS));
+        assert_eq!(m.preview(&line, 0, "<$1>", false).unwrap(), "<b>");
+        // A match of over 1 KiB.
+        let m = re("x+");
+        let line = m.lines(&"x".repeat(1025)).pop().unwrap();
+        assert_eq!(m.preview(&line, 0, "y", false), None);
+        let line = m.lines(&"x".repeat(1024)).pop().unwrap();
+        assert_eq!(m.preview(&line, 0, "y", false).unwrap(), "y");
+    }
+
+    #[test]
+    fn a_line_is_marked_whole_without_its_ending() {
+        let long = format!("ab{}", "x".repeat(500));
+        let line = q("ab")
+            .matcher()
+            .unwrap()
+            .lines(&format!("{long}\r\n"))
+            .remove(0);
+        assert!(!line.mark.is_modified(&long));
+        assert!(line.mark.is_modified(&format!("{long}y")));
+    }
+
+    #[test]
+    fn the_limit_cuts_inside_a_line() {
+        let d = tempdir().unwrap();
+        let text = format!("a a a\na{}a a a a", " ".repeat(500));
+        put(d.path(), "f", text.as_bytes());
+        for limit in [1, 3, 4, 6, 7] {
+            let options = SearchOptions {
+                limit,
+                ..SearchOptions::default()
+            };
+            let (files, outcome) = run(d.path(), &q("a"), options);
+            let count: usize = files[0].matches.iter().map(|m| m.count).sum();
+            assert_eq!((count, outcome.truncated), (limit, true));
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_line() {
+        let d = tempdir().unwrap();
+        put(d.path(), "f", "\u{feff}word\n".as_bytes());
+        let query = Query {
+            regex: true,
+            ..q("^word")
+        };
+        let (files, _) = run(d.path(), &query, SearchOptions::default());
+        assert_eq!(
+            (files[0].matches[0].column, files[0].matches[0].line),
+            (0, 0)
+        );
     }
 
     #[test]

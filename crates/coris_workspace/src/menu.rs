@@ -215,7 +215,11 @@ const EDIT: Menu = Menu {
         act("Replace", "menu::Replace", EDITOR),
         SEP,
         act("Find in Files", "search::FindInWorkspace", "010-search"),
-        act("Replace in Files", "menu::ReplaceInFiles", "010-search"),
+        act(
+            "Replace in Files",
+            "menu::ReplaceInFiles",
+            "072-replace-in-files",
+        ),
         SEP,
         act(
             "Toggle Line Comment",

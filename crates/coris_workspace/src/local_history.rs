@@ -6,7 +6,7 @@
 //! The file is separate from `state.sqlite3`, whose connection the window
 //! uses on the UI thread: this one is used from the background executor.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -97,6 +97,27 @@ impl LocalHistory {
     /// text is over the size limit, the path is not UTF-8, or the text is the
     /// same as the file's newest record.
     pub fn record(&mut self, path: &Path, at: i64, text: &str) -> Result<bool, StateError> {
+        let recorded = self.insert(path, at, text)?;
+        if recorded {
+            self.prune(at.max(now_ms()))?;
+        }
+        Ok(recorded)
+    }
+
+    /// Records many saves at once, each by the rules of [`Self::record`]
+    /// (`072` R8).
+    pub fn record_all(&mut self, saves: &[(PathBuf, String)], at: i64) -> Result<(), StateError> {
+        self.conn.execute_batch("BEGIN")?;
+        let all = saves
+            .iter()
+            .try_for_each(|(path, text)| self.insert(path, at, text).map(|_| ()));
+        self.conn
+            .execute_batch(if all.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        all?;
+        self.prune(at.max(now_ms()))
+    }
+
+    fn insert(&self, path: &Path, at: i64, text: &str) -> Result<bool, StateError> {
         let Some(key) = path.to_str() else {
             return Ok(false);
         };
@@ -123,7 +144,6 @@ impl LocalHistory {
                (SELECT id FROM save WHERE path = ?1 ORDER BY at DESC, id DESC LIMIT ?2)",
             params![key, self.limits.per_file as i64],
         )?;
-        self.prune(at.max(now_ms()))?;
         Ok(true)
     }
 
@@ -217,6 +237,35 @@ mod tests {
         let v = h.versions(Path::new("/w/a.rs")).unwrap();
         assert_eq!(v[0].at, now + 1);
         assert_eq!(h.content(9_999).unwrap(), None);
+    }
+
+    #[test]
+    fn many_saves_follow_the_rules_of_one() {
+        let mut h = LocalHistory::in_memory(small());
+        let now = now_ms();
+        let save = |path: &str, text: &str| (PathBuf::from(path), text.to_owned());
+        h.record(Path::new("/a"), now, "same").unwrap();
+        h.record_all(
+            &[
+                save("/a", "same"),
+                save("/b", "longer than ten"),
+                save("/c", "1"),
+                save("/c", "2"),
+                save("/c", "3"),
+                save("/c", "4"),
+            ],
+            now + 1,
+        )
+        .unwrap();
+        assert_eq!(texts(&h, "/a"), ["same"]);
+        assert!(texts(&h, "/b").is_empty());
+        assert_eq!(texts(&h, "/c"), ["4", "3", "2"], "three per file");
+        // The whole store is held to its size once, at the end.
+        let many: Vec<_> = (0..5).map(|i| save(&format!("/{i}"), "12345678")).collect();
+        h.record_all(&many, now + 2).unwrap();
+        let kept: usize = (0..5).map(|i| texts(&h, &format!("/{i}")).len()).sum();
+        assert_eq!(kept, 2);
+        h.record_all(&[], now + 3).unwrap();
     }
 
     #[test]

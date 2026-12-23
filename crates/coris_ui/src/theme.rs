@@ -302,6 +302,8 @@ pub const BRANCH_ICON_SIZE: f32 = 13.;
 pub const REPO_HEADER_HEIGHT: f32 = 24.;
 /// A disabled button: the same colors, faded. Not in the design.
 pub const DISABLED_OPACITY: f32 = 0.5;
+/// The most of a list in a dialog; it scrolls (`072`).
+pub const DIALOG_LIST_HEIGHT: f32 = 240.;
 /// Dialogs (`Dialogs.dc.html`): width, and width with the error details open.
 pub const DIALOG_WIDTH: f32 = 440.;
 pub const DIALOG_WIDTH_WIDE: f32 = 520.;

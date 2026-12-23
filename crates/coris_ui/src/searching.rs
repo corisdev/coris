@@ -9,10 +9,45 @@ use gpui_kit::{App, Context, Focusable as _, KeyBinding, Window, actions};
 use crate::editing::CONTEXT;
 use crate::editor::DocId;
 use crate::git_panel::unique_names;
+use crate::menus::ReplaceInFiles;
 use crate::search::{OpenMatch, SearchFolder};
 use crate::{CenterTab, RightTab, Shell};
 
-actions!(search, [FindInWorkspace, NextMatch, PreviousMatch]);
+actions!(
+    search,
+    [
+        FindInWorkspace,
+        NextMatch,
+        PreviousMatch,
+        ReplaceAll,
+        ReplaceSelected,
+        DismissSelected,
+        UndoFilesChange
+    ]
+);
+
+/// The Search view, and its list (`072` R9).
+pub(crate) const PANEL_CONTEXT: &str = "SearchPanel";
+pub(crate) const LIST_CONTEXT: &str = "SearchList";
+
+/// Replace in Files, Replace All, Replace on a row (also as GPUI reports the
+/// chord) and Dismiss.
+#[cfg(target_os = "macos")]
+const REPLACE_KEYS: [&str; 5] = [
+    "cmd-shift-h",
+    "cmd-alt-enter",
+    "cmd-!",
+    "cmd-shift-1",
+    "cmd-backspace",
+];
+#[cfg(not(target_os = "macos"))]
+const REPLACE_KEYS: [&str; 5] = [
+    "ctrl-shift-h",
+    "ctrl-alt-enter",
+    "ctrl-!",
+    "ctrl-shift-1",
+    "delete",
+];
 
 #[cfg(target_os = "macos")]
 pub(crate) const FIND_KEY: &str = "cmd-shift-f";
@@ -23,6 +58,15 @@ pub(crate) const FIND_KEY: &str = "ctrl-shift-f";
 const INPUT: &str = "Input";
 
 pub fn init(cx: &mut App) {
+    let [in_files, all, selected, selected_shown, dismiss] = REPLACE_KEYS;
+    cx.bind_keys([
+        KeyBinding::new(in_files, ReplaceInFiles, Some(CONTEXT)),
+        KeyBinding::new(in_files, ReplaceInFiles, Some(INPUT)),
+        KeyBinding::new(all, ReplaceAll, Some(PANEL_CONTEXT)),
+        KeyBinding::new(selected, ReplaceSelected, Some(PANEL_CONTEXT)),
+        KeyBinding::new(selected_shown, ReplaceSelected, Some(PANEL_CONTEXT)),
+        KeyBinding::new(dismiss, DismissSelected, Some(LIST_CONTEXT)),
+    ]);
     cx.bind_keys([
         KeyBinding::new(FIND_KEY, FindInWorkspace, Some(CONTEXT)),
         // From a file or any field it still searches the workspace (`037`);
@@ -109,6 +153,22 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_search(window, cx);
+    }
+
+    /// Replace in Files (`072` US1.1): the same, with the Replace field shown.
+    pub(crate) fn replace_in_files(
+        &mut self,
+        _: &ReplaceInFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search
+            .update(cx, |search, _| search.replace_open = true);
+        self.show_search(window, cx);
+    }
+
+    fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The selection or the word at the cursor of a focused file (`055`).
         let seed = self.active_doc().and_then(|id| {
             let state = self.editors.read(cx).doc(id)?.state.read(cx);

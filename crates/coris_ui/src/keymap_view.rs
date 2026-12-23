@@ -146,6 +146,23 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("menu::NewFile", "New File", FilesSearch),
         entry("menu::OpenFile", "Open File", FilesSearch),
         entry("search::FindInWorkspace", "Find in Workspace", FilesSearch),
+        entry("menu::ReplaceInFiles", "Replace in Files", FilesSearch),
+        entry("search::ReplaceAll", "Replace All", FilesSearch),
+        entry(
+            "search::ReplaceSelected",
+            "Replace the Selected Row",
+            FilesSearch,
+        ),
+        entry(
+            "search::DismissSelected",
+            "Dismiss the Selected Row",
+            FilesSearch,
+        ),
+        entry(
+            "search::UndoFilesChange",
+            "Undo Last Change in Files",
+            FilesSearch,
+        ),
         entry("search::NextMatch", "Next Match", FilesSearch),
         entry("search::PreviousMatch", "Previous Match", FilesSearch),
         entry("graph::ShowGraph", "Show Git Graph", Git),
@@ -1243,6 +1260,8 @@ mod tests {
                             | "agent::AddFileToChat"
                             | "agent::AddSelectionToChat"
                             | "agent::ExplainSelection"
+                            // `072`.
+                            | "search::UndoFilesChange"
                             | "editor::ToggleFileBlame"
                             // `071`.
                             | "menu::RunSelectedText"

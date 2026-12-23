@@ -25,7 +25,7 @@ Not part of this feature:
 
 | Left out | Where it goes |
 |---|---|
-| Replace, Preserve Case, Replace All | Later spec; stay faded (`010` FR-013) |
+| Replace, Preserve Case, Replace All | `072-replace-in-files` |
 | Open New Search Editor, View as List, "Open in editor", "Send to agent" | Later specs; stay faded |
 | Exclude patterns from settings (VS Code's `files.exclude`, `search.exclude`) | No such setting exists; the toggle covers ignore files only |
 | Search history in the fields | Not planned (`010`) |

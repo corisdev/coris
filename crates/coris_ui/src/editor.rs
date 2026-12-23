@@ -19,6 +19,8 @@ use coris_project::doc::{
 };
 use coris_project::edit::{self, Sel};
 use coris_project::media::MediaKind;
+use coris_project::replace::{self, FileError, LineOutcome, Replacement, UndoText};
+use coris_project::results::FileLines;
 use coris_project::search::Matcher;
 use coris_settings::AutoSave;
 use gpui_kit::component::input::{
@@ -137,6 +139,15 @@ pub struct OpenDoc {
     follow_row: Rc<std::cell::Cell<Option<usize>>>,
     _follow_mark: LineDecorationCollection,
     _subscriptions: [Subscription; 2],
+}
+
+/// What a replacement did in an open file (`072`).
+pub struct TabChange {
+    pub outcomes: Vec<LineOutcome>,
+    /// `None` when nothing changed. Over the text of the tab when `unsaved`,
+    /// else over the file's.
+    pub undo: Option<UndoText>,
+    pub unsaved: bool,
 }
 
 /// The highlights of a search in one file (`specs/010-search`, R7).
@@ -1591,6 +1602,117 @@ impl Editors {
                     self.reload(id, window, cx);
                 }
             }
+        }
+    }
+
+    /// Replaces the listed lines in an open file (`072` R4), as one step of
+    /// Undo. Without unsaved edits the file is written too; with them it is
+    /// changed in its tabs only and stays unsaved.
+    pub fn replace_in_file(
+        &mut self,
+        id: DocId,
+        file: &FileLines,
+        with: &Replacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<TabChange, FileError> {
+        let text = self.text_to_change(id, &file.rel, window, cx)?;
+        let in_tab = replace::apply(&text, &file.lines, with, "\n");
+        if self.is_modified(id) {
+            self.change_text(id, &in_tab.edits(), window, cx);
+            let changed = !in_tab.pieces.is_empty();
+            return Ok(TabChange {
+                undo: changed.then(|| UndoText::new(&in_tab)),
+                outcomes: in_tab.outcomes,
+                unsaved: changed,
+            });
+        }
+        let done = replace::replace_file(&file.root, &file.rel, &file.lines, with, true)?;
+        let changed = !done.applied.pieces.is_empty();
+        if changed {
+            self.written(id, &in_tab.text, done.disk, cx);
+            self.change_text(id, &in_tab.edits(), window, cx);
+        }
+        Ok(TabChange {
+            undo: changed.then(|| UndoText::new(&done.applied)),
+            outcomes: done.applied.outcomes,
+            unsaved: false,
+        })
+    }
+
+    /// Takes a replacement in an open file back; `in_tab` when it was made in
+    /// the tab only. False when the file changed since: it is left alone.
+    #[allow(clippy::too_many_arguments)]
+    pub fn undo_in_file(
+        &mut self,
+        id: DocId,
+        root: &Path,
+        rel: &Path,
+        undo: &UndoText,
+        in_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, FileError> {
+        let text = self.text_to_change(id, rel, window, cx)?;
+        let before = if in_tab {
+            undo.undo(&text)
+        } else if self.is_modified(id) {
+            None
+        } else {
+            replace::undo_file(root, rel, undo, true)?.map(|(raw, disk)| {
+                let before = doc::normalize(&raw).0;
+                self.written(id, &before, disk, cx);
+                before
+            })
+        };
+        let Some(before) = before else {
+            return Ok(false);
+        };
+        let (start, old_end, new_end) = changed_span(&text, &before);
+        let edit = (start..old_end, before[start..new_end].to_owned());
+        self.change_text(id, &[edit], window, cx);
+        Ok(true)
+    }
+
+    /// The text of a tab, after a look at the disk, or why it cannot be
+    /// changed now.
+    fn text_to_change(
+        &mut self,
+        id: DocId,
+        rel: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<String, FileError> {
+        self.check(id, window, cx);
+        let refuse = |reason: &str| FileError {
+            path: rel.to_owned(),
+            reason: reason.into(),
+        };
+        let doc = self.doc(id).ok_or_else(|| refuse("no longer open"))?;
+        if doc.read_only {
+            return Err(refuse("read-only"));
+        }
+        let state = doc.state.read(cx);
+        if state.is_composing() {
+            return Err(refuse("a character is being typed in it"));
+        }
+        Ok(state.value().to_string())
+    }
+
+    /// The file of `id` now holds `text` on disk, as its tabs are about to.
+    fn written(&mut self, id: DocId, text: &str, disk: DiskVersion, cx: &mut Context<Self>) {
+        let saved = SavedMark::new(text);
+        for tab in self.twins(id).into_iter().chain([id]) {
+            if let Some(doc) = self.doc_mut(tab) {
+                doc.disk = disk;
+                doc.saved = saved;
+                doc.notice = None;
+            }
+        }
+        if let Some(path) = self.doc(id).map(|d| d.path.clone()) {
+            let text = text.to_owned();
+            cx.emit(EditorsEvent::Saved(id));
+            cx.emit(EditorsEvent::UserSaved { path, text });
         }
     }
 

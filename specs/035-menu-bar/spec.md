@@ -148,7 +148,8 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with â
 | File | Close Window, Exit | this spec, with `018` FR-009 and `020` FR-009 confirmations |
 | Edit | Undo, Redo, Cut, Copy, Paste, Find, Replace | `018-editor` |
 | Edit | Toggle Line Comment, Toggle Block Comment | `068-editor-commands` |
-| Edit | Find in Files, Replace in Files | `010-search` |
+| Edit | Find in Files | `010-search` |
+| Edit | Replace in Files | `072-replace-in-files` |
 | Edit | Format Document, Format Selection | `019-lsp` |
 | Selection | Select All, Column Selection Mode | `018-editor` |
 | Selection | every other item | `068-editor-commands` |

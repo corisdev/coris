@@ -15,7 +15,7 @@ use std::time::SystemTime;
 pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// A NUL byte in this many leading bytes marks a binary file.
 const BINARY_PROBE: usize = 8 * 1024;
-const BOM: &str = "\u{feff}";
+pub(crate) const BOM: &str = "\u{feff}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Eol {
@@ -141,7 +141,7 @@ pub fn read_text(path: &Path) -> Result<Loaded, OpenError> {
     fs::File::open(path)
         .and_then(|mut f| f.read_to_end(&mut bytes))
         .map_err(io)?;
-    if bytes.iter().take(BINARY_PROBE).any(|b| *b == 0) {
+    if is_binary(&bytes) {
         return Err(OpenError::Binary { name });
     }
     let raw = String::from_utf8(bytes).map_err(|_| OpenError::NotUtf8 { name })?;
@@ -153,6 +153,18 @@ pub fn read_text(path: &Path) -> Result<Loaded, OpenError> {
     })
 }
 
+/// Whether the first bytes of a file say it is not text.
+pub(crate) fn is_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(BINARY_PROBE).any(|b| *b == 0)
+}
+
+/// The line ending most lines of a file have; a tie counts as `Lf`.
+pub(crate) fn dominant_eol(raw: &str) -> Eol {
+    let crlf = raw.matches("\r\n").count();
+    let lf = raw.matches('\n').count() - crlf;
+    if crlf > lf { Eol::Crlf } else { Eol::Lf }
+}
+
 /// The text as the editor holds it, with `\n` line ends and no byte order
 /// mark, and what it had in the file.
 pub fn normalize(raw: &str) -> (String, TextFormat) {
@@ -160,14 +172,8 @@ pub fn normalize(raw: &str) -> (String, TextFormat) {
         Some(rest) => (true, rest),
         None => (false, raw),
     };
-    let crlf = body.matches("\r\n").count();
-    let lf = body.matches('\n').count() - crlf;
-    let eol = if crlf > lf { Eol::Crlf } else { Eol::Lf };
-    let text = if crlf > 0 {
-        body.replace("\r\n", "\n")
-    } else {
-        body.to_string()
-    };
+    let eol = dominant_eol(body);
+    let text = body.replace("\r\n", "\n");
     let final_newline = text.ends_with('\n');
     (
         text,
@@ -192,10 +198,16 @@ fn denormalize(text: &str, format: &TextFormat) -> String {
 }
 
 /// Writes `text` over `path` atomically and returns the new disk version.
+pub fn write_text(path: &Path, text: &str, format: &TextFormat) -> Result<DiskVersion, WriteError> {
+    write_raw(path, denormalize(text, format).as_bytes(), true)
+}
+
+/// Writes `data` over `path` atomically and returns the new disk version;
+/// `sync` waits until it is on the disk.
 ///
 /// A symlink is followed so the link survives; the target's permissions are
 /// kept; the file is never left half written.
-pub fn write_text(path: &Path, text: &str, format: &TextFormat) -> Result<DiskVersion, WriteError> {
+pub(crate) fn write_raw(path: &Path, data: &[u8], sync: bool) -> Result<DiskVersion, WriteError> {
     let name = file_name(path);
     let fail = |e: std::io::Error| WriteError {
         name: name.clone(),
@@ -215,14 +227,15 @@ pub fn write_text(path: &Path, text: &str, format: &TextFormat) -> Result<DiskVe
             std::io::ErrorKind::PermissionDenied,
         )));
     }
-    let data = denormalize(text, format);
     let result = (|| -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp)?;
-        f.write_all(data.as_bytes())?;
+        f.write_all(data)?;
         if let Ok(meta) = fs::metadata(&target) {
             fs::set_permissions(&tmp, meta.permissions())?;
         }
-        f.sync_all()?;
+        if sync {
+            f.sync_all()?;
+        }
         drop(f);
         fs::rename(&tmp, &target)
     })();
@@ -435,6 +448,24 @@ mod tests {
         let missing_dir = d.path().join("gone/deeper/a.txt");
         let e = write_text(&missing_dir, "y", &TextFormat::default()).unwrap_err();
         assert!(e.to_string().starts_with("a.txt could not be saved"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn raw_bytes_are_written_as_they_are_without_a_sync() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempdir().unwrap();
+        let p = put(d.path(), "a.sh", b"x");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        write_raw(&p, b"a\r\nb\n", false).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"a\r\nb\n");
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(write_raw(&p, b"y", false).is_err());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[test]

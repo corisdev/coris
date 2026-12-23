@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use coris_project::replace::moved;
 use coris_project::search::{Matcher, Query, seed};
 use gpui_kit::component::input::{
     EditorState, Enter, IndentInline, Input, InputEvent, InputState, OutdentInline,
@@ -49,20 +50,6 @@ pub struct FindBar {
     /// Find in Selection: the ranges searched, which follow edits.
     scope: Option<TextDecorationCollection>,
     _subscriptions: [Subscription; 3],
-}
-
-/// Where `offset` goes when `edits`, in text order, are made.
-fn moved(offset: usize, edits: &[(Range<usize>, String)]) -> usize {
-    let (mut removed, mut added) = (0, 0);
-    for (range, new) in edits {
-        if range.end <= offset {
-            removed += range.len();
-            added += new.len();
-        } else if range.start < offset {
-            return range.start - removed + added + new.len();
-        }
-    }
-    offset - removed + added
 }
 
 impl FindBar {

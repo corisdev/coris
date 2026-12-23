@@ -31,7 +31,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`) and the items of the editor's context menu (`editor_menu`, `084`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the list of what a search found (`results`) and replacing it in files, with its Undo (`replace`, `072`); the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
 | `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`); a screen without a program, for the output of background tasks (`Terminal::output`, `073`). | no |
@@ -170,6 +170,27 @@ The logic is split by layer:
 
 Symbols come only from running language servers; until `019-lsp` the group
 is empty. Opening the quick pick starts nothing.
+
+### Search and replace in files
+
+Specs `010`, `055` and `072`.
+
+- `coris_project::search` walks the folders on worker threads and hands over
+  files with their matching lines. Each line carries a mark of its whole text
+  and the number of its matches, as the text shown may be cut.
+- `coris_project::results::ResultList` is the list: folders, directories,
+  files and matches as a list or a tree, folding, the selected row, Dismiss,
+  the lines under a row, and what is left after a replacement. The Search view
+  draws it.
+- `coris_project::replace` changes only the listed lines that still read as
+  they did (`apply`), and writes a file by rename (`replace_file`). `UndoText`
+  keeps the replaced pieces and a mark of the text as it was left; a file that
+  changed since is not put back.
+- `coris_ui::replacing` runs one replacement or Undo at a time. Files open in
+  a tab are changed through `Editors`, those with unsaved edits in the tab
+  only. The others go from a queue to one background task, which holds the
+  queue while it writes a file: a file opened meanwhile leaves the queue and is
+  done in its tab. The last change can be undone until the workspace changes.
 
 ### Menus
 
@@ -908,7 +929,8 @@ active file (or the pinned one), newest first, from three sources merged in
 - **Local history.** The user's saves and auto saves (not an agent's write
   through a buffer) are kept in `local-history.sqlite3`: path, time and text
   only, at most 50 per file and 30 days, none over 1 MiB, 256 MiB in all,
-  the oldest dropped first.
+  the oldest dropped first. `LocalHistory::record_all` takes many saves in
+  one transaction and prunes once, for Replace in Files.
 - A click compares an entry with the one before it in the shown list (an
   agent edit, with its own before) in a `DiffKey::Texts` tab; Restore
   Contents replaces the buffer as one undoable edit and writes nothing. The

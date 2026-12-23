@@ -526,6 +526,7 @@ impl Shell {
             column: place.column,
             matcher,
             keep,
+            leave: true,
         };
         self.open_match(found, window, cx);
         let shown = |id: &DocId| {

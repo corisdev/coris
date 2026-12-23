@@ -189,6 +189,14 @@ const COMMANDS: &[PaletteCommand] = &[
         },
     },
     PaletteCommand {
+        id: "search.undo_files_change",
+        category: "Search",
+        name: "Undo Last Change in Files",
+        action: Some(|| Box::new(searching::UndoFilesChange)),
+        available: |shell, _| shell.can_undo_files(),
+        run: |shell, window, cx| shell.undo_files_change(window, cx),
+    },
+    PaletteCommand {
         id: "app.open_settings",
         category: "Preferences",
         name: "Open Settings",

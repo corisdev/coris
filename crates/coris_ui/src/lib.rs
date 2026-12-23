@@ -69,6 +69,7 @@ mod pull_request;
 mod question_card;
 mod rebase_view;
 mod references;
+mod replacing;
 mod review_diff;
 mod right_sidebar;
 mod sample;
@@ -545,6 +546,8 @@ pub struct Shell {
     /// edit (`068`).
     pub(crate) line_changes: line_changes::LineChanges,
     pub(crate) last_edit: Option<edit_commands::LastEdit>,
+    /// The replacement in files that runs, and what the last one did (`072`).
+    pub(crate) replacing: replacing::Replacing,
     /// The file tab whose right-click menu is open, and where.
     tab_menu: Option<(CenterTab, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// The context menu of a file's text, while open (`084`).
@@ -723,8 +726,15 @@ impl Shell {
             |this, _, event: &SearchEvent, window, cx| match event {
                 SearchEvent::Open(found) => {
                     this.step_references = false;
-                    this.open_match(found.clone(), window, cx)
+                    let focus = window.focused(cx).filter(|_| !found.leave);
+                    this.open_match(found.clone(), window, cx);
+                    if let Some(focus) = focus {
+                        window.focus(&focus, cx);
+                    }
                 }
+                SearchEvent::Replace(request) => this.request_replace(request.clone(), window, cx),
+                SearchEvent::StopReplacing => this.stop_replacing(),
+                SearchEvent::ShowFailures => this.show_failures(window, cx),
                 SearchEvent::Cleared => {
                     this.step_references = false;
                     this.editors
@@ -762,6 +772,7 @@ impl Shell {
             window,
             |this, _, event: &EditorsEvent, window, cx| match event {
                 EditorsEvent::Changed => {
+                    this.replacing_opened(window, cx);
                     // A file opened or read again from disk.
                     this.refresh_agent_lines(None, cx);
                     this.lsp_sync_docs(cx);
@@ -860,6 +871,7 @@ impl Shell {
             blame: blame_view::BlameState::default(),
             line_changes: Default::default(),
             last_edit: None,
+            replacing: Default::default(),
             history: None,
             agent_usage: None,
             split: None,
@@ -1434,6 +1446,14 @@ impl Render for Shell {
             })
             .when(has_workspace, |el| {
                 el.on_action(cx.listener(Self::find_in_workspace))
+                    .on_action(cx.listener(Self::replace_in_files))
+                    .when(self.can_undo_files().is_ok(), |el| {
+                        el.on_action(cx.listener(
+                            |this, _: &searching::UndoFilesChange, window, cx| {
+                                this.undo_files_change(window, cx)
+                            },
+                        ))
+                    })
                     .on_action(cx.listener(Self::next_match))
                     .on_action(cx.listener(Self::previous_match))
             })

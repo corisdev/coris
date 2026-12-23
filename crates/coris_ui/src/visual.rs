@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|theme-picker|appearance][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|theme-picker|appearance][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -208,7 +208,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         return banners(out);
     }
     let right = match view {
-        "search" => RightTab::Search,
+        "search" | "replace" => RightTab::Search,
         "changes" => RightTab::Changes,
         "tasks" => RightTab::Tasks,
         "timeline" => RightTab::Timeline,
@@ -348,8 +348,16 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         }
     } else if !query.is_empty() {
         let search = cx.update(|cx| shell.read(cx).search.clone());
+        let (query, with) = match view {
+            "replace" => query.split_once(':').unwrap_or((query, "")),
+            _ => (query, ""),
+        };
         cx.update_window(window.into(), |_, window, cx| {
-            search.update(cx, |search, cx| search.set_query(query, window, cx))
+            search.update(cx, |search, cx| {
+                search.set_query(query, window, cx);
+                let replace = search.replace.clone();
+                replace.update(cx, |i, cx| i.set_value(with.to_owned(), window, cx));
+            })
         })
         .expect("the window is open");
     }

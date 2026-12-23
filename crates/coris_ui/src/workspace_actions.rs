@@ -254,6 +254,7 @@ impl Shell {
         self.groups = Default::default();
         self.task_outputs = Default::default();
         self.nav.clear();
+        self.replacing = Default::default();
         self.reset_references(cx);
         // The sessions are saved under the old workspace's key, before it goes.
         self.stop_agents(cx);

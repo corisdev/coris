@@ -9415,6 +9415,42 @@ pub(crate) mod window_tests {
         assert!(!present(cx, o.window, "path-bar-agent-legend"));
     }
 
+    /// `072`: a line that Replace in Files changed is the user's.
+    #[gpui_kit::test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_replaced_line_is_no_longer_marked_as_the_agents(cx: &mut TestAppContext) {
+        let o = open_with(cx, Script::new(), "", |proj| write(proj, "a.rs", "a\nb\n"));
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let path = o.proj().join("a.rs");
+        let after = "a\ncolour\ny\nb\n";
+        std::fs::write(&path, after).unwrap();
+        let agents = agents(cx, &o);
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.session_mut(&id).unwrap().review.record(
+                    1,
+                    &path,
+                    Some("a\nb\n"),
+                    Some(after),
+                    coris_agent::ChangeSource::FsWrite,
+                );
+                cx.notify();
+            })
+        });
+        let shell = o.shell.clone();
+        with(cx, o.window, |w, cx| {
+            shell.update(cx, |s, cx| s.open_file(path.clone(), w, cx))
+        });
+        wait_until(cx, "the bar", |cx| bar_rows(cx, &o) == [1..3]);
+        crate::replacing::tests::search(cx, &o, "colour", "color");
+        click(cx, o.window, "search-match-proj-a.rs-0-replace");
+        wait_until(cx, "the replaced line to lose its bar", |cx| {
+            bar_rows(cx, &o) == [2..3]
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\ncolor\ny\nb\n");
+    }
+
     fn reload_git(cx: &mut TestAppContext, o: &Opened) {
         let git = cx.update(|cx| o.shell.read(cx).git.clone());
         with(cx, o.window, |w, cx| {

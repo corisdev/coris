@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use coris_project::doc::SavedMark;
 use coris_project::edit::{self, Edit, Sel};
+use coris_project::replace::moved;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{App, Context, Window};
 
@@ -122,6 +123,45 @@ impl Editors {
             doc.steps.remove(0);
         }
         doc.steps.push(step);
+    }
+
+    /// Makes `edits`, which are in text order, as one undo step; the
+    /// selections move with the text and the view stays.
+    pub(super) fn change_text(
+        &mut self,
+        id: DocId,
+        edits: &[(Range<usize>, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(first), Some(last)) = (edits.first(), edits.last()) else {
+            return;
+        };
+        let span = first.0.start..last.0.end;
+        let Some(state) = self.doc(id).map(|d| d.state.clone()) else {
+            return;
+        };
+        let scroll = state.read(cx).scroll_offset();
+        let command = |text: &str, sels: &[Sel]| {
+            let (mut new, mut at) = (String::new(), span.start);
+            for (range, part) in edits {
+                new.push_str(&text[at..range.start]);
+                new.push_str(part);
+                at = range.end;
+            }
+            let to = |offset| moved(offset, edits);
+            let sels = sels.iter();
+            let selections = sels
+                .map(|s| Sel::new(to(s.range.start)..to(s.range.end), s.reversed))
+                .collect();
+            Some(Edit {
+                span: span.clone(),
+                text: new,
+                selections,
+            })
+        };
+        self.apply_edit(id, command, window, cx);
+        state.update(cx, |state, cx| state.set_scroll_offset(scroll, cx));
     }
 
     /// After a change: when it was the Undo or the Redo of a command, its
