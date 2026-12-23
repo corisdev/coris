@@ -383,8 +383,9 @@ branch from a stash (`024`).
 A right-click on a branch chip opens the branch menu (`038`): checkout,
 rename, delete (an unmerged branch asks again before `-D`), merge into the
 current branch, rebase onto it, push (with `-u origin` when it has no
-upstream) and copy its name; a remote chip offers only checkout, merge, rebase
-and copy. The commit menu's Drop Commit replays the later commits on its
+upstream), archive it with `git archive`, select it in the Branches list and
+copy its name; a remote chip has no rename, delete or push, but deletes the
+branch on its remote and pulls it into the current branch. The commit menu's Drop Commit replays the later commits on its
 parent with `git rebase --onto`; a conflict is aborted.
 The walk takes a list of branches (empty: all), HEAD's reflog and a
 first-parent mode from the folder's `git.graph` settings; the toolbar's gear

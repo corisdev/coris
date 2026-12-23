@@ -747,6 +747,24 @@ pub trait Repository: Send + Sync {
     fn pull(&self) -> Result<(), GitError> {
         Err(GitError::Unsupported)
     }
+    /// Pulls remote-tracking branch `name` (`origin/topic`) into the current
+    /// branch, joined as [`Repository::pull`] joins its upstream.
+    fn pull_branch(&self, name: &str) -> Result<(), GitError> {
+        let _ = name;
+        Err(GitError::Unsupported)
+    }
+    /// Deletes the branch that remote-tracking branch `name` follows, on its
+    /// remote. A local branch is kept.
+    fn delete_remote_branch(&self, name: &str) -> Result<(), GitError> {
+        let _ = name;
+        Err(GitError::Unsupported)
+    }
+    /// `git archive` of commit `id` into the file `path`, whose extension
+    /// picks the format (zip, tar, tar.gz).
+    fn archive(&self, id: &CommitId, path: &Path) -> Result<(), GitError> {
+        let _ = (id, path);
+        Err(GitError::Unsupported)
+    }
     /// Merges branch `name` (local or remote-tracking) into HEAD, as
     /// [`Repository::merge_commit`] does.
     fn merge_branch(&self, name: &str) -> Result<(), GitError> {

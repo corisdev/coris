@@ -27,6 +27,19 @@ fn remote_name(name: &str) -> Result<&str, GitError> {
     Ok(name)
 }
 
+/// The remote of remote-tracking branch `name` and the branch's name there.
+/// The remote is looked up, since its name can hold a `/`.
+fn remote_branch(repo: &git2::Repository, name: &str) -> Result<(String, String), GitError> {
+    let found = repo
+        .branch_remote_name(&format!("refs/remotes/{name}"))
+        .map_err(git_error)?;
+    let remote = found.as_str().map_err(git_error)?;
+    name.strip_prefix(remote)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(|branch| (remote.to_owned(), branch.to_owned()))
+        .ok_or_else(|| GitError::Command(format!("'{name}' is not a branch of '{remote}'")))
+}
+
 /// A repository on disk. Holds no open handle: every call opens it again, so
 /// one instance can be shared across threads (research R3).
 #[derive(Debug, Clone)]
@@ -406,6 +419,21 @@ impl GitRepository {
         )
     }
 
+    /// `git pull` into the current branch, `current`, from its upstream or
+    /// from the remote and ref in `source`.
+    fn run_pull(&self, current: &str, source: &[&str]) -> Result<(), GitError> {
+        let mut args = vec!["pull", self.pull_mode(current)?, "--no-edit"];
+        args.extend_from_slice(source);
+        if let Err(error) = self.run_git(&args, None) {
+            return Err(if self.has_conflicts()? {
+                GitError::Conflict
+            } else {
+                error
+            });
+        }
+        Ok(())
+    }
+
     /// `git merge --no-ff` of `rev`, whose commit is `oid`. A conflict is
     /// aborted and returned as `MergeConflict`.
     fn merge(&self, oid: git2::Oid, rev: &str) -> Result<(), GitError> {
@@ -575,15 +603,17 @@ impl Repository for GitRepository {
             }
             Head::Branch { name, .. } => name,
         };
-        let mode = self.pull_mode(&branch)?;
-        if let Err(error) = self.run_git(&["pull", mode, "--no-edit"], None) {
-            return Err(if self.has_conflicts()? {
-                GitError::Conflict
-            } else {
-                error
-            });
-        }
-        Ok(())
+        self.run_pull(&branch, &[])
+    }
+
+    fn pull_branch(&self, name: &str) -> Result<(), GitError> {
+        let repo = self.repo()?;
+        let Head::Branch { name: current, .. } = status::head(&repo)? else {
+            return Err(GitError::Command("fatal: not on a branch".into()));
+        };
+        let (remote, branch) = remote_branch(&repo, name)?;
+        let source = format!("refs/heads/{branch}");
+        self.run_pull(&current, &[remote_name(&remote)?, &source])
     }
 
     fn diff(&self, path: &Path, side: DiffSide) -> Result<FileDiff, GitError> {
@@ -1136,6 +1166,24 @@ impl Repository for GitRepository {
             }
             result => result.map(drop),
         }
+    }
+
+    fn delete_remote_branch(&self, name: &str) -> Result<(), GitError> {
+        let (remote, branch) = remote_branch(&self.repo()?, name)?;
+        let target = format!("refs/heads/{branch}");
+        self.run_git(&["push", "--delete", remote_name(&remote)?, &target], None)
+            .map(drop)
+    }
+
+    fn archive(&self, id: &CommitId, path: &Path) -> Result<(), GitError> {
+        let oid = git2::Oid::from_str(&id.0).map_err(git_error)?.to_string();
+        let args = [
+            OsStr::new("archive"),
+            OsStr::new("-o"),
+            path.as_os_str(),
+            OsStr::new(&oid),
+        ];
+        self.run_git(&args, None).map(drop)
     }
 
     fn push_branch(&self, name: &str) -> Result<(), GitError> {

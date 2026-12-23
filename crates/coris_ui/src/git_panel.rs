@@ -219,6 +219,8 @@ pub enum Running {
     Fetch,
     FetchRemote(String),
     PruneRemote(String),
+    /// Delete Remote Branch, of this remote-tracking branch.
+    DeleteRemote(String),
     /// A call that stays in the repository.
     Local,
 }
@@ -228,7 +230,8 @@ impl Running {
         match op {
             Op::Commit(_) => Running::Commit,
             Op::Sync => Running::Sync,
-            Op::Pull => Running::Pull,
+            Op::Pull | Op::PullBranch(_) => Running::Pull,
+            Op::DeleteRemoteBranch(name) => Running::DeleteRemote(name.clone()),
             Op::PushBranch(name) | Op::PushTo { branch: name, .. } => Running::Push(name.clone()),
             Op::Fetch => Running::Fetch,
             Op::Config(ConfigOp::FetchRemote(name)) => Running::FetchRemote(name.clone()),
@@ -246,6 +249,7 @@ impl Running {
             Running::Fetch => Some("Fetching\u{2026}".to_owned()),
             Running::FetchRemote(name) => Some(format!("Fetching {name}\u{2026}")),
             Running::PruneRemote(name) => Some(format!("Pruning {name}\u{2026}")),
+            Running::DeleteRemote(name) => Some(format!("Deleting {name}\u{2026}")),
             Running::Commit | Running::Local => None,
         }
     }
@@ -404,8 +408,12 @@ pub(crate) enum RefOp {
     },
     /// Delete Branch; an unmerged branch asks again before `-D`.
     Delete(String),
+    /// Delete Remote Branch, of a remote-tracking branch.
+    DeleteRemote(String),
     Push(String),
     Merge(String),
+    /// Pull into current branch, of a remote-tracking branch.
+    Pull(String),
 }
 
 /// An entry of a repository's More Actions menu.
@@ -520,6 +528,12 @@ enum Op {
     DeleteBranch {
         name: String,
         force: bool,
+    },
+    DeleteRemoteBranch(String),
+    PullBranch(String),
+    Archive {
+        id: CommitId,
+        path: PathBuf,
     },
     PushBranch(String),
     /// Create Pull Request's push (`031`): never forced, skipped when the
@@ -636,6 +650,9 @@ impl Op {
             Op::DropCommit(id) => repo.drop_commit(id),
             Op::RenameBranch { old, new } => repo.rename_branch(old, new),
             Op::DeleteBranch { name, force } => repo.delete_branch(name, *force),
+            Op::DeleteRemoteBranch(name) => repo.delete_remote_branch(name),
+            Op::PullBranch(name) => repo.pull_branch(name),
+            Op::Archive { id, path } => repo.archive(id, path),
             Op::PushBranch(name) => repo.push_branch(name),
             Op::PushTo { remote, branch } => repo.push_to(remote, branch).map(drop),
             Op::MergeBranch(name) => repo.merge_branch(name),
@@ -700,6 +717,8 @@ impl Op {
                 | Op::DropCommit(_)
                 | Op::RenameBranch { .. }
                 | Op::DeleteBranch { .. }
+                | Op::DeleteRemoteBranch(_)
+                | Op::PullBranch(_)
                 | Op::PushBranch(_)
                 | Op::PushTo { .. }
                 | Op::MergeBranch(_)
@@ -1470,10 +1489,33 @@ impl GitPanel {
         let op = match kind {
             RefOp::Rename { old, new } => Op::RenameBranch { old, new },
             RefOp::Delete(name) => Op::DeleteBranch { name, force: false },
+            RefOp::DeleteRemote(name) => Op::DeleteRemoteBranch(name),
             RefOp::Push(name) => Op::PushBranch(name),
             RefOp::Merge(name) => Op::MergeBranch(name),
+            RefOp::Pull(name) => Op::PullBranch(name),
         };
         self.run(ix, op, window, cx);
+    }
+
+    /// Create Archive, into the file the save dialog gave. `false` while the
+    /// repository at `root` is busy, as it is when the window has just got
+    /// its focus back from that dialog: the caller tries again.
+    pub(crate) fn run_archive(
+        &mut self,
+        root: &Path,
+        id: CommitId,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ix) = self.repos.iter().position(|b| b.root == root) else {
+            return true;
+        };
+        if self.repos[ix].busy {
+            return false;
+        }
+        self.run(ix, Op::Archive { id, path }, window, cx);
+        true
     }
 
     /// Complete Merge (`032`): stages the written file, with the trust
@@ -1909,7 +1951,7 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
     let title = match op {
         _ if rejected => "Push was rejected",
         Op::Sync if *error == GitError::Conflict => "Sync stopped on conflicts",
-        Op::Pull if *error == GitError::Conflict => "Pull stopped on conflicts",
+        Op::Pull | Op::PullBranch(_) if *error == GitError::Conflict => "Pull stopped on conflicts",
         Op::Status => "Could not read the repository",
         Op::Stage(_) => "Stage failed",
         Op::Unstage(_) => "Unstage failed",
@@ -1920,7 +1962,7 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::Stash { .. } => "Stash failed",
         Op::Commit(_) => "Commit failed",
         Op::Sync => "Sync failed",
-        Op::Pull => "Pull failed",
+        Op::Pull | Op::PullBranch(_) => "Pull failed",
         Op::StageHunk(..) => "Couldn\u{2019}t stage the hunk",
         Op::UnstageHunk(..) => "Couldn\u{2019}t unstage the hunk",
         Op::DiscardHunk(..) => "Couldn\u{2019}t discard the hunk",
@@ -1933,6 +1975,8 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::Reset(..) => "Couldn\u{2019}t reset the branch",
         Op::DropCommit(_) => "Couldn\u{2019}t drop the commit",
         Op::RenameBranch { .. } => "Couldn\u{2019}t rename the branch",
+        Op::DeleteRemoteBranch(_) => "Couldn\u{2019}t delete the remote branch",
+        Op::Archive { .. } => "Couldn\u{2019}t create the archive",
         Op::DeleteBranch { .. } => "Couldn\u{2019}t delete the branch",
         Op::PushBranch(_) | Op::PushTo { .. } => "Couldn\u{2019}t push the branch",
         Op::MergeBranch(_) => "Couldn\u{2019}t merge the branch",

@@ -153,6 +153,94 @@ fn a_rejected_push_is_an_error() {
     assert!(output.contains("rejected"), "{output}");
 }
 
+// Remote branches
+
+/// `topic` pushed to `origin`, with one more commit there that this clone
+/// has not fetched.
+fn remote_topic() -> (Fixture, std::path::PathBuf) {
+    let f = topic();
+    let origin = f.with_origin();
+    f.git(&["push", "-q", "origin", "topic"]);
+    let other = f.other_clone(&origin);
+    f.git_in(&other, &["switch", "-q", "topic"]);
+    f.commit_in(&other, "o.txt", "o\n", "newer topic work");
+    f.git_in(&other, &["push", "-q", "origin", "topic"]);
+    (f, origin)
+}
+
+#[test]
+fn delete_remote_branch_keeps_the_local_one() {
+    let (f, origin) = remote_topic();
+    let tip = rev(&f, "topic");
+    f.repo.delete_remote_branch("origin/topic").unwrap();
+    assert_eq!(
+        f.git_in(&origin, &["branch", "--format=%(refname:short)"]),
+        "main"
+    );
+    assert!(
+        f.try_git_in(&f.work, &["rev-parse", "--verify", "origin/topic"])
+            .is_err()
+    );
+    assert_eq!(rev(&f, "topic"), tip);
+}
+
+#[test]
+fn a_remote_whose_name_holds_a_slash_is_found() {
+    let (f, origin) = remote_topic();
+    f.git(&["remote", "rename", "origin", "team/fork"]);
+    f.repo.delete_remote_branch("team/fork/topic").unwrap();
+    assert!(
+        f.try_git_in(&origin, &["rev-parse", "--verify", "topic"])
+            .is_err()
+    );
+}
+
+#[test]
+fn pull_branch_fetches_and_merges_into_the_current_branch() {
+    let (f, _) = remote_topic();
+    f.write("m.txt", "m\n");
+    f.commit_all("main work");
+    let before = f.head();
+    f.repo.pull_branch("origin/topic").unwrap();
+    assert_eq!(f.read("o.txt"), "o\n");
+    assert_eq!(f.git(&["rev-parse", "HEAD^1"]), before);
+    assert_eq!(f.git(&["branch", "--show-current"]), "main");
+
+    f.git(&["switch", "-q", "--detach"]);
+    assert!(matches!(
+        f.repo.pull_branch("origin/topic"),
+        Err(GitError::Command(_))
+    ));
+}
+
+#[test]
+fn a_conflicting_pull_of_a_branch_leaves_the_conflicts_to_resolve() {
+    let (f, _) = remote_topic();
+    f.write("t.txt", "mine\n");
+    f.commit_all("main adds t");
+    assert_eq!(f.repo.pull_branch("origin/topic"), Err(GitError::Conflict));
+}
+
+// Archive
+
+#[test]
+fn archive_writes_the_commit_in_the_format_of_the_extension() {
+    let f = topic();
+    let tip = rev(&f, "topic");
+    let zip = f.dir.path().join("topic work.zip");
+    f.repo.archive(&tip, &zip).unwrap();
+    assert!(std::fs::read(&zip).unwrap().starts_with(b"PK"));
+    let tar = f.dir.path().join("topic.tar");
+    f.repo.archive(&tip, &tar).unwrap();
+    let listed = std::process::Command::new("tar")
+        .arg("-tf")
+        .arg(&tar)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&listed.stdout), "a.txt\nt.txt\n");
+    assert!(f.changes().is_empty());
+}
+
 // Drop
 
 /// `main`: base, one, two, three.

@@ -364,6 +364,17 @@ impl Graph {
         self.reload(cx);
     }
 
+    /// Adds branch `name` to the filter, or takes it out: a tick in the
+    /// Branches list, or the branch menu's Select / Unselect.
+    fn toggle_filter(&mut self, name: &str, cx: &mut Context<Self>) {
+        let mut next = self.filter.clone();
+        match next.iter().position(|n| n == name) {
+            Some(ix) => drop(next.remove(ix)),
+            None => next.push(name.to_owned()),
+        }
+        self.set_filter(next, cx)
+    }
+
     /// Reads the first page again, keeping the selection when the commit is
     /// still there.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -392,10 +403,17 @@ impl Graph {
                 };
                 options.filter = initial_filter(branches, head.as_ref(), default);
             }
+            let choices = source.branch_choices();
+            // A selected branch that was deleted or renamed leaves the
+            // filter; the walk would fail on it.
+            if let Ok(all) = &choices {
+                options
+                    .filter
+                    .retain(|name| name == "HEAD" || all.iter().any(|b| b.name == *name));
+            }
             let mut walker = source.graph(&options)?;
             let rows = walker.next_page(PAGE)?;
-            let branches = source
-                .branch_choices()
+            let branches = choices
                 .map(|all| {
                     all.into_iter()
                         .filter(|b| options.remotes || !b.remote)
@@ -1516,7 +1534,7 @@ fn commit_menu_item(
     action: Option<MenuAction>,
     shell: &Entity<Shell>,
 ) -> AnyElement {
-    let item = menu_item(id.to_owned(), label.to_owned(), false);
+    let item = menu_item(id.to_owned(), label.to_owned(), false).aria_label(label);
     match action {
         Some(action) => {
             let shell = shell.clone();
@@ -2040,6 +2058,104 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Delete Remote Branch…: asks first, since it changes the remote.
+    fn graph_delete_remote_branch(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_close_menu(cx);
+        let shell = cx.entity();
+        dialog::destructive(
+            dialog::Destructive {
+                typed: None,
+                title: format!("Delete remote branch {name}?").into(),
+                names: Vec::new(),
+                consequence: "It is deleted on the remote, for everyone who uses it. \
+                              A local branch is kept."
+                    .into(),
+                confirm: "Delete".into(),
+                on_confirm: Rc::new(move |window, cx| {
+                    let op = RefOp::DeleteRemote(name.clone());
+                    shell.update(cx, |this, cx| this.graph_ref_op(op, window, cx));
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Pull into current branch…: confirm, then fetch the remote branch and
+    /// join it as the user's `pull.rebase` says.
+    fn graph_pull_branch(
+        &mut self,
+        name: String,
+        current: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_close_menu(cx);
+        let shell = cx.entity();
+        dialog::confirm(
+            dialog::Confirm {
+                title: format!("Pull {name} into {current}?").into(),
+                body: "Its latest commits are fetched and joined to the current branch.".into(),
+                confirm: "Pull".into(),
+                dont_ask: false,
+                on_confirm: Rc::new(move |_, window, cx| {
+                    let op = RefOp::Pull(name.clone());
+                    shell.update(cx, |this, cx| this.graph_ref_op(op, window, cx));
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Create Archive: a save dialog beside the repository, then
+    /// `git archive` of the branch's commit.
+    fn graph_archive(
+        &mut self,
+        name: String,
+        id: CommitId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_close_menu(cx);
+        let Some(root) = self
+            .graph
+            .read(cx)
+            .repo
+            .and_then(|ix| self.git.read(cx).repos.get(ix))
+            .map(|b| b.root.clone())
+        else {
+            return;
+        };
+        let start = root.parent().unwrap_or(&root).to_path_buf();
+        let file = format!("{}.zip", name.replace('/', "-"));
+        let rx = cx.prompt_for_new_path(&start, Some(&file));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            loop {
+                let (id, path) = (id.clone(), path.clone());
+                let started = this.update_in(cx, |this, window, cx| {
+                    this.git
+                        .update(cx, |git, cx| git.run_archive(&root, id, path, window, cx))
+                });
+                if !matches!(started, Ok(false)) {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
+        })
+        .detach();
     }
 
     /// Merge into current branch… from the branch menu: confirm, then
@@ -2641,14 +2757,8 @@ impl Shell {
                         when: age(branch.time),
                         keep_open: true,
                         pick: Rc::new(move |this, _, cx| {
-                            this.graph.update(cx, |graph, cx| {
-                                let mut next = graph.filter.clone();
-                                match next.iter().position(|name| *name == pick) {
-                                    Some(ix) => drop(next.remove(ix)),
-                                    None => next.push(pick.clone()),
-                                }
-                                graph.set_filter(next, cx)
-                            })
+                            this.graph
+                                .update(cx, |graph, cx| graph.toggle_filter(&pick, cx))
                         }),
                     });
                 }
@@ -3265,7 +3375,8 @@ impl Shell {
     }
 
     /// The menu of a right-click on a branch chip (`038`). A remote branch
-    /// shows only Checkout, Merge, Rebase and Copy.
+    /// has Delete Remote Branch and Pull in place of Rename, Delete, Push and
+    /// Create Pull Request.
     fn graph_branch_menu(
         &mut self,
         label: RefLabel,
@@ -3288,6 +3399,12 @@ impl Shell {
             .find(|r| r.commit.id == id)
             .is_some_and(|r| r.refs.iter().any(|l| l.kind == RefLabelKind::Head));
         let write = |enabled: bool, action: MenuAction| (enabled && !busy).then_some(action);
+        let selected = self.graph.read(cx).filter.contains(&label.name);
+        let on_branch = current.as_deref().is_some_and(|name| name != "HEAD");
+        let current = current.unwrap_or_default();
+        let (delete_remote, pull) = (label.name.clone(), label.name.clone());
+        let (archive, archive_id) = (label.name.clone(), id.clone());
+        let select = label.name.clone();
         let name = label.name.clone();
         let (rename, delete, push, merge) = (name.clone(), name.clone(), name.clone(), name);
         let (checkout, merge_id, rebase_id) = (label.clone(), id.clone(), id);
@@ -3328,6 +3445,18 @@ impl Shell {
                     ),
                     shell,
                 ));
+        } else {
+            menu = menu.child(commit_menu_item(
+                "graph-branch-menu-delete-remote",
+                "Delete Remote Branch\u{2026}",
+                write(
+                    true,
+                    Box::new(move |this, window, cx| {
+                        this.graph_delete_remote_branch(delete_remote.clone(), window, cx)
+                    }),
+                ),
+                shell,
+            ));
         }
         menu = menu
             .child(menu_rule())
@@ -3401,7 +3530,46 @@ impl Shell {
                     .into_any_element()
                 });
             }
+        } else {
+            menu = menu.child(commit_menu_item(
+                "graph-branch-menu-pull",
+                "Pull into current branch\u{2026}",
+                write(
+                    on_branch,
+                    Box::new(move |this, window, cx| {
+                        this.graph_pull_branch(pull.clone(), current.clone(), window, cx)
+                    }),
+                ),
+                shell,
+            ));
         }
+        menu = menu
+            .child(menu_rule())
+            .child(commit_menu_item(
+                "graph-branch-menu-archive",
+                "Create Archive",
+                write(
+                    true,
+                    Box::new(move |this, window, cx| {
+                        this.graph_archive(archive.clone(), archive_id.clone(), window, cx)
+                    }),
+                ),
+                shell,
+            ))
+            .child(commit_menu_item(
+                "graph-branch-menu-select",
+                if selected {
+                    "Unselect in Branches Dropdown"
+                } else {
+                    "Select in Branches Dropdown"
+                },
+                Some(Box::new(move |this, _, cx| {
+                    this.graph_close_menu(cx);
+                    this.graph
+                        .update(cx, |graph, cx| graph.toggle_filter(&select, cx));
+                })),
+                shell,
+            ));
         let menu = menu.child(menu_rule()).child(commit_menu_item(
             "graph-branch-menu-copy-name",
             "Copy Branch Name to Clipboard",
@@ -4882,10 +5050,18 @@ mod tests {
             "rebase",
             "push",
             "pull-request",
+            "archive",
+            "select",
             "copy-name",
         ] {
             assert!(
                 present(cx, o.window, &format!("graph-branch-menu-{item}")),
+                "{item}"
+            );
+        }
+        for item in ["delete-remote", "pull"] {
+            assert!(
+                !present(cx, o.window, &format!("graph-branch-menu-{item}")),
                 "{item}"
             );
         }
@@ -4898,7 +5074,16 @@ mod tests {
         let id = "graph-branch-chip-origin/topic".to_owned();
         with(cx, o.window, |window, cx| window.right_click(id, cx));
         cx.run_until_parked();
-        for item in ["checkout", "merge", "rebase", "copy-name"] {
+        for item in [
+            "checkout",
+            "delete-remote",
+            "merge",
+            "rebase",
+            "pull",
+            "archive",
+            "select",
+            "copy-name",
+        ] {
             assert!(
                 present(cx, o.window, &format!("graph-branch-menu-{item}")),
                 "{item}"
@@ -4984,6 +5169,81 @@ mod tests {
 
         branch_menu(cx, &o, "clash", "graph-branch-menu-checkout");
         assert_eq!(git(&proj, &["branch", "--show-current"]), "clash");
+    }
+
+    #[gpui_kit::test]
+    fn the_remote_branch_menu_pulls_and_deletes(cx: &mut TestAppContext) {
+        let o = open_graph(cx, |proj| {
+            operations(proj);
+            git(proj, &["config", "pull.rebase", "false"]);
+            let origin = proj.parent().unwrap().join("origin.git");
+            let origin = origin.to_str().unwrap();
+            git(proj, &["init", "-q", "--bare", "-b", "main", origin]);
+            git(proj, &["remote", "add", "origin", origin]);
+            git(proj, &["push", "-q", "origin", "topic"]);
+        });
+        let proj = o.proj();
+        let topic = git(&proj, &["rev-parse", "topic"]);
+
+        branch_menu(cx, &o, "origin/topic", "graph-branch-menu-pull");
+        assert_eq!(label(cx, o.window, "dialog-confirm"), "Pull");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        trust(cx, &o);
+        assert!(!present(cx, o.window, "dialog"));
+        assert_eq!(git(&proj, &["rev-parse", "main^2"]), topic);
+
+        // Drawn alone, then deleted: the graph goes back to every branch.
+        branch_menu(cx, &o, "origin/topic", "graph-branch-menu-select");
+        assert_eq!(graph_state(cx, &o, |g| g.filter.clone()), ["origin/topic"]);
+        branch_menu(cx, &o, "origin/topic", "graph-branch-menu-delete-remote");
+        assert_eq!(label(cx, o.window, "dialog-confirm"), "Delete");
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "dialog"));
+        assert_eq!(git(&proj, &["ls-remote", "origin"]), "");
+        assert_eq!(git(&proj, &["rev-parse", "topic"]), topic);
+        assert!(!present(cx, o.window, "graph-branch-chip-origin/topic"));
+        assert!(graph_state(cx, &o, |g| g.filter.is_empty() && g.error.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn the_branch_menu_archives_and_selects(cx: &mut TestAppContext) {
+        let o = open_graph(cx, operations);
+        let file = o.dir.path().join("picked.zip");
+
+        branch_menu(cx, &o, "topic", "graph-branch-menu-archive");
+        let picked = file.clone();
+        cx.simulate_new_path_selection(move |_| Some(picked));
+        cx.run_until_parked();
+        trust(cx, &o);
+        assert!(!present(cx, o.window, "dialog"));
+        assert!(std::fs::read(&file).unwrap().starts_with(b"PK"));
+
+        // A block that is busy when the save dialog closes is waited for.
+        std::fs::remove_file(&file).unwrap();
+        branch_menu(cx, &o, "topic", "graph-branch-menu-archive");
+        block(cx, &o, |b| b.busy = true);
+        let picked = file.clone();
+        cx.simulate_new_path_selection(move |_| Some(picked));
+        cx.run_until_parked();
+        assert!(!file.exists());
+        block(cx, &o, |b| b.busy = false);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(60));
+        cx.run_until_parked();
+        assert!(file.exists());
+
+        let select = "graph-branch-menu-select";
+        branch_menu(cx, &o, "topic", select);
+        assert_eq!(graph_state(cx, &o, |g| g.filter.clone()), ["topic"]);
+        let id = "graph-branch-chip-topic".to_owned();
+        with(cx, o.window, |window, cx| window.right_click(id, cx));
+        cx.run_until_parked();
+        assert_eq!(label(cx, o.window, select), "Unselect in Branches Dropdown");
+        click(cx, o.window, select);
+        cx.run_until_parked();
+        assert!(graph_state(cx, &o, |g| g.filter.is_empty()));
     }
 
     #[gpui_kit::test]
