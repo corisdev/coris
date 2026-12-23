@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-22
 
-**Status**: Draft
+**Status**: Implemented; the walk by hand of the quickstart is still to do (T039)
 
 **Input**: User description: "Make the editor menu items that are still disabled work (Go to Line, Next/Previous Change, Last Edit Location, Save All, Save As, Revert File, Toggle Comment, Move/Copy Line, ...)"
 
