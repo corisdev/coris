@@ -201,7 +201,8 @@ pub struct RepoBlock {
     pub message_draft: Option<coris_agent::drafts::CommitDraft>,
     /// A git call is running; the block's actions wait for it.
     pub busy: bool,
-    /// What the running call is, for the buttons that show it.
+    /// What the running call is, for the progress bar and the buttons that
+    /// show it. `None` while the status is read again on its own.
     pub running: Option<Running>,
     /// The last failure, shown in the error dialog.
     pub error: Option<GitError>,
@@ -902,12 +903,14 @@ impl GitPanel {
         }
     }
 
+    /// Nobody asked for this read, so no progress shows (`042`).
     fn reload_status(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let block = &mut self.repos[ix];
         if block.busy {
             block.stale = true;
         } else {
             self.run(ix, Op::Status, window, cx);
+            self.repos[ix].running = None;
         }
     }
 
@@ -1371,7 +1374,7 @@ impl GitPanel {
         }
         cx.emit(StatusChanged(ix));
         if self.repos[ix].stale {
-            self.run(ix, Op::Status, window, cx);
+            self.reload_status(ix, window, cx);
         }
         cx.notify();
     }
@@ -2133,7 +2136,7 @@ impl GitPanel {
         let header = div()
             .relative()
             .child(self.render_header(ix, cx))
-            .when(block.busy, |header| {
+            .when(block.running.is_some(), |header| {
                 header.child(crate::widgets::progress_bar("repo-progress"))
             });
         let mut out = div().flex().flex_col().child(header);
@@ -3749,6 +3752,29 @@ pub(crate) mod tests {
         repo.set_failing(false);
         click(cx, window, "git-refresh");
         assert!(!present(cx, window, "dialog"));
+    }
+
+    /// `042`: a read the user did not ask for (window focus, a file change)
+    /// shows no progress bar; Refresh does.
+    #[gpui_kit::test]
+    fn only_a_call_of_the_user_shows_progress(cx: &mut TestAppContext) {
+        let repo = status(
+            branch(None),
+            vec![FileChange::new("a.rs", ChangeKind::Modified, false)],
+        );
+        let (window, panel) = open_repo(cx, "x", repo);
+        with(cx, window, |w, cx| {
+            panel.update(cx, |p, cx| p.reload_all_status(w, cx))
+        });
+        assert!(with(cx, window, |_, cx| panel.read(cx).repos[0].busy));
+        assert!(!present(cx, window, "repo-progress"));
+        cx.run_until_parked();
+        assert!(!with(cx, window, |_, cx| panel.read(cx).repos[0].busy));
+
+        with(cx, window, |w, cx| w.click("git-refresh", cx));
+        assert!(present(cx, window, "repo-progress"));
+        cx.run_until_parked();
+        assert!(!present(cx, window, "repo-progress"));
     }
 
     /// `039`: with no change, the button publishes a branch with no

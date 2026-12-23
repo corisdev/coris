@@ -15,13 +15,14 @@
 ### Session 2026-12-16
 
 - Q: Which calls talk to a remote? → A: Sync (pull and push), Publish Branch and Push Branch, Fetch (Git Graph), and a remote's Fetch and Prune (Settings › Git).
-- Q: What shows? → A: as VS Code's Source Control: a progress bar under the repository header while any call of it runs; the button that started the call spins and says what it does; the status bar names a running remote call wherever the user is.
+- Q: What shows? → A: as VS Code's Source Control: a progress bar under the repository header while a call the user started runs; the button that started the call spins and says what it does; the status bar names a running remote call wherever the user is.
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Changes shows a running call (Priority: P1)
 
-- **Given** any git call of a repository running, **Then** a thin bar slides under its header in Changes, the Commit / Sync Changes / Publish Branch button and the header's Commit icon are disabled until it ends.
+- **Given** a git call the user started running in a repository, **Then** a thin bar slides under its header in Changes, the Commit / Sync Changes / Publish Branch button and the header's Commit icon are disabled until it ends.
+- The status Coris reads again on its own (the window gains focus, files change) shows no bar.
 - The primary button's own call spins in it with "Committing…", "Synchronizing Changes…" or "Publishing Branch…".
 - The header's Sync icon turns while Sync runs (as before).
 
@@ -37,4 +38,4 @@
 ## Requirements
 
 - **FR-001** A repository block records the running call (`Running`), replacing the fetching and syncing flags.
-- **FR-002** Window tests: Publish Branch and Sync show their running label, disable the button and run the progress bar until the push ends; the status bar names a running fetch and push and not a local call.
+- **FR-002** Window tests: Publish Branch and Sync show their running label, disable the button and run the progress bar until the push ends; the status bar names a running fetch and push and not a local call; a status read on its own shows no progress bar, Refresh does.
