@@ -119,7 +119,7 @@ The developer updates Coris. Every session is there as before.
 - **FR-004**: Outside a turn, a change MUST be saved within 2 seconds.
 - **FR-005**: Each save MUST be complete or have no effect. A session's fields, conversation, review and comments MUST belong to the same moment.
 - **FR-006**: Saves and deletions of a session MUST take effect in the order they were made.
-- **FR-007**: Quitting, closing a window, switching the workspace and restarting to update MUST wait until pending saves are written or have failed.
+- **FR-007**: Quitting, closing a window, switching the workspace, restarting to update and saving the workspace under a new name (including the Untitled one made by adding a folder) MUST wait until pending saves are written or have failed.
 - **FR-008**: A failed save MUST be reported as User Story 3, scenario 4 describes, and MUST keep the changes for the next try.
 - **FR-009**: Sessions saved by earlier versions MUST load with the same content, and MUST NOT be removed in their old form before the new one is safely written.
 - **FR-010**: What is saved MUST stay what `027` FR-008a allows: no credentials, no environment, no protocol log, and only in the state database.
