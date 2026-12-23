@@ -286,7 +286,11 @@ impl Peer {
 
     fn stop(self) {
         match self {
-            Peer::Stdio(s) => kill(s.child),
+            Peer::Stdio(s) => {
+                kill(s.child);
+                // What it wrote before it was stopped still belongs in the log.
+                let _ = s.stderr_done.recv_timeout(Duration::from_millis(500));
+            }
             Peer::Http { .. } => {}
             Peer::Sse(s) => kill(s.stream),
         }
