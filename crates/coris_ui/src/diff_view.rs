@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use coris_git::{CommitId, DiffSide, FileDiff, Gap, GitError, Group, LineKind, Repository};
 use coris_project::doc::language_for;
@@ -199,6 +199,10 @@ fn gap_key(diffs: &[FileDiff], gaps: &[Vec<Gap>], file: usize, gap: usize) -> (P
     (diffs[file].path.clone(), first)
 }
 
+/// What sizes a tab's rows besides its data: the mode, the wrap and the
+/// comments' signature.
+type Layout = (DiffMode, bool, u64);
+
 /// Highlight colors of both sides of one file, as byte ranges of its texts.
 #[derive(Debug, Clone, Default)]
 pub struct FileStyles {
@@ -291,8 +295,9 @@ pub struct DiffTab {
     generation: u64,
     /// The rows' list; rows wrap, so they differ in height.
     list: ListState,
-    /// What the list was last sized for: the data, the mode and the wrap.
-    shown: Cell<Option<(usize, DiffMode, bool, u64)>>,
+    /// What the list was last sized for. The `Weak` keeps the data's address
+    /// from being reused, so new data never passes for it.
+    shown: Cell<Option<(Weak<DiffData>, Layout)>>,
     /// Narrower than Split needs, as last painted.
     narrow: bool,
     /// The gaps the user opened.
@@ -1260,8 +1265,12 @@ impl Shell {
         let rows = data.rows(mode).len();
         // New rows, another mode or wrap: measure again, keeping the place.
         let signature = comments.as_ref().map_or(0, |c| c.signature);
-        let shown = Some((Arc::as_ptr(&data) as usize, mode, wrap, signature));
-        if tab.shown.replace(shown) != shown {
+        let layout: Layout = (mode, wrap, signature);
+        let same = tab
+            .shown
+            .replace(Some((Arc::downgrade(&data), layout)))
+            .is_some_and(|(d, l)| d.as_ptr() == Arc::as_ptr(&data) && l == layout);
+        if !same {
             if state.item_count() == rows {
                 state.remeasure();
             } else {
@@ -2781,6 +2790,30 @@ mod tests {
         assert_eq!(data.diffs[0].added, 3);
         assert_eq!(data.diffs[0].hunks.len(), 3);
         assert!(present(cx, o.window, "hunk-2"));
+    }
+
+    /// New data can land where data freed before it was drawn used to be;
+    /// the list must still be sized for it.
+    #[gpui_kit::test]
+    fn shorter_data_at_a_reused_address_resizes_the_list(cx: &mut TestAppContext) {
+        let o = open_review(cx);
+        click(cx, o.window, "file-proj-changes-list.txt");
+        let diffs = cx.update(|cx| o.shell.read(cx).diffs.clone());
+        diffs.update(cx, |diffs, cx| {
+            let tab = &mut diffs.tabs[0];
+            let drawn = Arc::as_ptr(&tab.data);
+            for _ in 0..1000 {
+                tab.data = Arc::new(DiffData::new(Vec::new(), false));
+                if Arc::as_ptr(&tab.data) == drawn {
+                    break;
+                }
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(present(cx, o.window, "diff-empty"));
+        let count = cx.update(|cx| diffs.read(cx).tabs[0].list.item_count());
+        assert_eq!(count, 1);
     }
 
     #[gpui_kit::test]
