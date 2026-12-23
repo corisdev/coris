@@ -141,7 +141,7 @@ impl Shell {
                     checked,
                     ..
                 } => {
-                    let keys = crate::palette::binding_of_action(window, &**action, context);
+                    let keys = crate::palette::binding_of_action(window, &**action, context, cx);
                     let row = if window.is_action_available(&**action, cx) {
                         let action = action.boxed_clone();
                         item(id, name.clone(), *checked, &keys).on_click(cx.listener(
@@ -201,7 +201,7 @@ impl Shell {
                     checked,
                     ..
                 } => {
-                    let keys = crate::palette::binding_of_action(window, &**action, context);
+                    let keys = crate::palette::binding_of_action(window, &**action, context, cx);
                     let row = if window.is_action_available(&**action, cx) {
                         let action = action.boxed_clone();
                         item(id, name.clone(), *checked, &keys).on_click(cx.listener(

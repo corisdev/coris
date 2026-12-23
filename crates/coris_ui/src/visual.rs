@@ -145,6 +145,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         crate::palette::init(cx);
         crate::init_shell_keys(cx);
         crate::menus::init(cx);
+        crate::edit_commands::init(cx);
         crate::keymap_view::init(cx);
     });
     let workspace = if view == "welcome" {

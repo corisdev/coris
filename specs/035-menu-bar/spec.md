@@ -139,16 +139,19 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 | Menu | Items | Owner |
 |---|---|---|
 | File | New Session | `006-new-session`, `027-agent-sessions` |
-| File | New File, Open File…, Save, Save As…, Save All, Auto Save, Revert File, Close Editor | `018-editor` |
+| File | Save, Close Editor | `018-editor` |
+| File | New File, Open File…, Save As…, Save All, Auto Save, Revert File | `068-editor-commands` |
 | File | Save without Formatting | `018-editor`, `019-lsp` (formatting) |
 | File | New Window, Open Folder…, Open Workspace from File…, Add Folder to Workspace…, Save Workspace As…, Close Folder | `001-app-shell` |
 | File | Open Recent › | `009-welcome`, `008-command-palette` (Recent mode) |
 | File | Preferences › | `007-settings` (one item per Settings page) |
 | File | Close Window, Exit | this spec, with `018` FR-009 and `020` FR-009 confirmations |
-| Edit | Undo, Redo, Cut, Copy, Paste, Find, Replace, Toggle Line Comment, Toggle Block Comment | `018-editor` |
+| Edit | Undo, Redo, Cut, Copy, Paste, Find, Replace | `018-editor` |
+| Edit | Toggle Line Comment, Toggle Block Comment | `068-editor-commands` |
 | Edit | Find in Files, Replace in Files | `010-search` |
 | Edit | Format Document, Format Selection | `019-lsp` |
-| Selection | every item | `018-editor` |
+| Selection | Select All, Column Selection Mode | `018-editor` |
+| Selection | every other item | `068-editor-commands` |
 | View | Command Palette…, Open View… | `008-command-palette` |
 | View | Appearance › | `003-main-shell`, `012-main-window-controls` (sidebars, full screen) |
 | View | Editor Layout › | `011-split-view`, `018-editor` (tab groups) |
@@ -157,10 +160,12 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 | View | Timeline | `034-timeline` |
 | View | Problems | `019-lsp`, `012-main-window-controls` |
 | View | Terminal | `020-terminal` |
-| View | Word Wrap, Minimap, Render Whitespace, File Blame | `018-editor` |
+| View | Word Wrap, Minimap, File Blame | `018-editor` |
+| View | Render Whitespace | `068-editor-commands` |
 | Go | Back, Forward, Go to File…, Go to Session… | `008-command-palette` (command center) |
 | Go | Go to Symbol in Workspace…, Go to Symbol in Editor…, Go to Definition, Go to References, Next Problem, Previous Problem | `019-lsp`, `008-command-palette` |
-| Go | Last Edit Location, Go to Line…, Go to Bracket, Next Change, Previous Change, Switch Editor ›, Switch Group › | `018-editor`, `011-split-view` |
+| Go | Last Edit Location, Go to Line…, Go to Bracket, Next Change, Previous Change | `068-editor-commands` |
+| Go | Switch Editor ›, Switch Group › | `018-editor`, `011-split-view` |
 | Session | New Session in Folder ›, Session History…, Stop Turn, Review Changes, Mode ›, Model ›, Agent ›, Mark as Done, Show Usage, Agents and Usage… | `027-agent-sessions` |
 | Session | Clear Conversation…, Compact Conversation, Rename…, Export as Markdown…, Copy Transcript | `028-chat-details` |
 | Session | Open Side Chat | `029-side-chat` |

@@ -26,6 +26,7 @@ mod dialog;
 mod diff_comments;
 mod diff_toolbar;
 mod diff_view;
+mod edit_commands;
 mod editing;
 mod editor;
 mod files;
@@ -40,6 +41,7 @@ mod history;
 mod icons;
 mod image_view;
 mod keymap_view;
+mod line_changes;
 mod lsp;
 mod lsp_menu;
 mod lsp_offer;
@@ -217,6 +219,7 @@ pub fn run(launch: Launch) {
         init_shell_keys(cx);
         menus::init(cx);
         commanding::init(cx);
+        edit_commands::init(cx);
         keymap_view::init(cx);
         merge_view::init(cx);
         cx.set_global(windows::AppState::open());
@@ -494,6 +497,10 @@ pub struct Shell {
     session_menu: Option<(coris_agent::SessionId, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Git blame of the open files (`018` US8).
     pub(crate) blame: blame_view::BlameState,
+    /// The changed lines of the open files, and the place of the user's last
+    /// edit (`068`).
+    pub(crate) line_changes: line_changes::LineChanges,
+    pub(crate) last_edit: Option<edit_commands::LastEdit>,
     /// The file tab whose right-click menu is open, and where.
     tab_menu: Option<(CenterTab, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// The line comment being written, and the drag over line numbers
@@ -692,15 +699,21 @@ impl Shell {
                     this.refresh_agent_lines(None, cx);
                     this.lsp_sync_docs(cx);
                     this.blame_prune(cx);
+                    this.line_changes_prune(cx);
+                    this.line_changes_active(cx);
                     this.groups_follow(cx);
                     this.save_layout(cx);
                     commanding::tabs_changed(this, cx);
                     cx.notify();
                 }
-                EditorsEvent::Edited(id) => {
+                EditorsEvent::Edited { id, user } => {
                     this.refresh_agent_lines(Some(*id), cx);
                     this.lsp_edited(*id, cx);
-                    this.blame_edited(*id, cx)
+                    this.blame_edited(*id, cx);
+                    this.line_changes_edited(*id, cx);
+                    if *user {
+                        this.note_edit(*id, cx);
+                    }
                 }
                 EditorsEvent::Saved(id) => this.lsp_saved(*id, cx),
                 EditorsEvent::UserSaved { path, text } => {
@@ -774,6 +787,8 @@ impl Shell {
             follow_timer: false,
             zoom_menu: false,
             blame: blame_view::BlameState::default(),
+            line_changes: Default::default(),
+            last_edit: None,
             history: None,
             agent_usage: None,
             split: None,
@@ -863,6 +878,7 @@ impl Shell {
                 this.graph_status_changed(event.0, cx);
                 // A save or a new HEAD changes the blame (FR-020).
                 this.blame_active(true, cx);
+                this.line_changes_active(cx);
                 this.rebase_status_changed(event.0, cx);
                 this.merges_status_changed(event.0, cx);
                 if let Some(root) = this.git.read(cx).repos.get(event.0).map(|b| b.root.clone()) {
@@ -1107,6 +1123,7 @@ impl Shell {
         }
         self.record_place(cx);
         self.blame_active(false, cx);
+        self.line_changes_active(cx);
         self.timeline_follow(cx);
         cx.notify();
     }
@@ -1675,6 +1692,7 @@ pub(crate) mod tests {
             init_shell_keys(cx);
             menus::init(cx);
             commanding::init(cx);
+            edit_commands::init(cx);
             keymap_view::init(cx);
             merge_view::init(cx);
         });

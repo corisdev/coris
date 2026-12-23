@@ -4,12 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use coris_project::NewEntry;
 use coris_project::media::MediaKind;
-use coris_settings::EditorSettings;
+use coris_settings::{AutoSave, EditorSettings};
 use coris_workspace::command::FileTarget;
 use coris_workspace::groups::Groups;
 use coris_workspace::{Layout, OpenTab};
-use gpui_kit::{App, Context, Focusable as _, KeyBinding, Window, actions};
+use gpui_kit::{App, Context, Focusable as _, KeyBinding, PathPromptOptions, Window, actions};
 
 use crate::dialog::{self, SaveChanges};
 use crate::editor::{DocId, Editors};
@@ -73,6 +74,7 @@ impl Shell {
         self.editors.update(cx, |e, _| {
             e.set_auto_save(settings.auto_save);
             e.set_word_wrap(settings.word_wrap);
+            e.set_render_whitespace(settings.render_whitespace);
             e.set_font_size(f32::from(settings.font_size.px()));
         });
         let terminal = f32::from(all.terminal.font_size.px());
@@ -93,22 +95,55 @@ impl Shell {
     /// settings, like VS Code, and rewraps every open buffer.
     pub(crate) fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wrap = !self.editor_settings().word_wrap;
-        let written = self.settings.write(
-            coris_settings::Scope::User,
-            "editor.word_wrap",
-            serde_json::Value::Bool(wrap),
-        );
+        if self.write_editor_setting("word_wrap", "Word Wrap", wrap.into(), window, cx) {
+            self.editors
+                .update(cx, |e, cx| e.apply_word_wrap(window, cx));
+        }
+    }
+
+    /// Writes `editor.<key>` in the user's settings and applies it; a failure
+    /// shows a message that names `label`.
+    fn write_editor_setting(
+        &mut self,
+        key: &str,
+        label: &str,
+        value: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let written =
+            self.settings
+                .write(coris_settings::Scope::User, &format!("editor.{key}"), value);
         if let Err(error) = written {
             crate::toast::show(
-                crate::toast::Toast::error(format!("Could not save Word Wrap: {error}")),
+                crate::toast::Toast::error(format!("Could not save {label}: {error}")),
                 window,
                 cx,
             );
-            return;
+            return false;
         }
         self.apply_settings_change(cx);
-        self.editors
-            .update(cx, |e, cx| e.apply_word_wrap(window, cx));
+        true
+    }
+
+    /// View › Render Whitespace: flips `editor.render_whitespace` as Word
+    /// Wrap is, in every open buffer.
+    pub(crate) fn toggle_render_whitespace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let show = !self.editor_settings().render_whitespace;
+        let label = "Render Whitespace";
+        if self.write_editor_setting("render_whitespace", label, show.into(), window, cx) {
+            self.editors
+                .update(cx, |e, cx| e.apply_render_whitespace(window, cx));
+        }
+    }
+
+    /// File › Auto Save: off, or "After delay" when it is off.
+    pub(crate) fn toggle_auto_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = match self.editor_settings().auto_save {
+            AutoSave::Off => "after_delay",
+            _ => "off",
+        };
+        self.write_editor_setting("auto_save", "Auto Save", mode.into(), window, cx);
     }
 
     pub(crate) fn active_doc(&self) -> Option<DocId> {
@@ -257,6 +292,129 @@ impl Shell {
             self.editors
                 .update(cx, |editors, cx| editors.save_reporting(id, cx));
         }
+    }
+
+    /// File › Save All, with one message for what was not saved.
+    pub(crate) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.editors.update(cx, |e, cx| e.save_all(window, cx));
+        let mut message = result.failed;
+        if !result.skipped.is_empty() {
+            let names = result.skipped.join(", ");
+            message.insert(
+                0,
+                format!("Not saved, changed or deleted on disk: {names}."),
+            );
+        }
+        if !message.is_empty() {
+            let toast = crate::toast::Toast::note(message.join(" "));
+            crate::toast::show(toast, window, cx);
+        }
+    }
+
+    /// File › Revert File: the text on disk; Undo brings the edits back.
+    pub(crate) fn revert_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_doc() {
+            self.editors.update(cx, |e, cx| e.reload(id, window, cx));
+        }
+    }
+
+    /// File › Save As…: asks where, starting at the file.
+    pub(crate) fn save_as_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(path)) = (self.active_doc(), self.active_path(cx)) else {
+            return;
+        };
+        let folder = path.parent().unwrap_or(&path);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let rx = cx.prompt_for_new_path(folder, name.as_deref());
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(to))) = rx.await {
+                this.update_in(cx, |this, window, cx| this.save_as(id, &to, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The tab `id` becomes the file `to` (`068` R11).
+    fn save_as(&mut self, id: DocId, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.editors.read(cx).doc(id).map(|d| d.path.clone()) else {
+            return;
+        };
+        let closed = match self.editors.update(cx, |e, cx| e.save_as(id, to, cx)) {
+            Ok(closed) => closed,
+            Err(message) => {
+                crate::toast::show(crate::toast::Toast::note(message), window, cx);
+                return;
+            }
+        };
+        let shown = self.editors.read(cx).doc(id).map(|d| d.path.clone());
+        if shown.as_ref() == Some(&from) {
+            return;
+        }
+        self.move_last_edit(&from, to);
+        self.blame.docs.remove(&id);
+        let front = self.active_doc();
+        if front.is_some_and(|front| front == id || closed.contains(&front)) {
+            self.select_doc(id, window, cx);
+        } else {
+            self.sync_doc_watches(cx);
+            self.save_layout(cx);
+        }
+    }
+
+    /// File › Open File…: each file picked in a tab, whether or not a folder
+    /// holds it.
+    pub(crate) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                // The welcome screen has no tabs: the file's folder opens.
+                if this.workspace.projects.is_empty() {
+                    crate::commanding::open_files(paths, cx);
+                    return;
+                }
+                for path in paths {
+                    this.open_file(path, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// File › New File: the Explorer's row for one, in the folder of the
+    /// file in front, else in the first folder.
+    pub(crate) fn new_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folders: Vec<&PathBuf> = self
+            .workspace
+            .projects
+            .iter()
+            .filter(|p| p.available)
+            .map(|p| &p.root)
+            .collect();
+        let beside = self
+            .active_path(cx)
+            .and_then(|path| Some(path.parent()?.to_path_buf()))
+            .filter(|dir| folders.iter().any(|root| dir.starts_with(root)));
+        let Some(dir) = beside.or_else(|| folders.first().map(|root| root.to_path_buf())) else {
+            return;
+        };
+        // Settings hides the sidebars.
+        if self.center == CenterTab::Settings {
+            self.select_center(self.live_tab(self.previous, cx), cx);
+        }
+        self.show_right(crate::RightTab::Files, cx);
+        self.files.update(cx, |files, cx| {
+            files.start_new_entry(NewEntry::File, Some(&dir), window, cx)
+        });
     }
 
     /// Closes a tab without asking.
@@ -660,5 +818,291 @@ impl Shell {
             self.sync_doc_watches(cx);
         }
         self.groups_follow(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use coris_settings::AutoSave;
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::edit_commands::tests::*;
+    use crate::files::tests::{Opened, open_proj, write};
+    use crate::git_panel::tests::{present, with};
+    use crate::menus;
+
+    fn toasts(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+        with(cx, o.window, |window, cx| crate::toast::texts(window, cx))
+    }
+
+    fn disk(o: &Opened, name: &str) -> String {
+        std::fs::read_to_string(o.proj().join(name)).unwrap()
+    }
+
+    fn modified(cx: &mut TestAppContext, o: &Opened) -> usize {
+        act(cx, o, |s, _, cx| s.editors.read(cx).modified_ids().len())
+    }
+
+    fn set_locked(path: &Path, locked: bool) {
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(locked);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    /// What the watcher does when the folder changed.
+    fn look_at_disk(cx: &mut TestAppContext, o: &Opened) {
+        let event = coris_project::FsEvent::DirChanged(o.proj());
+        crate::tests::deliver(cx, o.window, &o.shell, event);
+        with(cx, o.window, |_, _| {});
+    }
+
+    /// Runs Save As… and answers the dialog, which must open at `name`.
+    fn save_as(cx: &mut TestAppContext, o: &Opened, to: Option<PathBuf>) {
+        run(cx, o, menus::SaveAs);
+        let folder = o.proj();
+        cx.simulate_new_path_selection(move |dir| {
+            assert_eq!(dir, folder);
+            to
+        });
+        cx.run_until_parked();
+        with(cx, o.window, |_, _| {});
+    }
+
+    /// US3.1 to 3.3 and SC-006.
+    #[gpui_kit::test]
+    fn save_all_writes_all_but_what_changed_on_disk(cx: &mut TestAppContext) {
+        let names = ["a.rs", "b.rs", "c.rs", "changed.rs", "gone.rs", "locked.rs"];
+        let o = open_proj(cx, |p| names.iter().for_each(|n| write(p, n, "old\n")));
+        assert!(!can(cx, &o, &menus::SaveAll));
+        for name in names {
+            open(cx, &o, name);
+            type_in(cx, &o, "x");
+        }
+        // The second tab of a file is no second save.
+        let a = open(cx, &o, "a.rs");
+        act(cx, &o, |s, w, cx| {
+            s.editors.update(cx, |e, cx| e.open_twin(a, w, cx));
+        });
+        // No notice shows yet for either.
+        write(&o.proj(), "changed.rs", "agent wrote this\n");
+        std::fs::remove_file(o.proj().join("gone.rs")).unwrap();
+        set_locked(&o.proj().join("locked.rs"), true);
+        run(cx, &o, menus::SaveAll);
+        set_locked(&o.proj().join("locked.rs"), false);
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            assert_eq!(disk(&o, name), "xold\n");
+        }
+        assert_eq!(disk(&o, "changed.rs"), "agent wrote this\n");
+        assert!(!o.proj().join("gone.rs").exists());
+        assert_eq!(disk(&o, "locked.rs"), "old\n");
+        assert_eq!(modified(cx, &o), 3);
+        let said = toasts(cx, &o);
+        assert_eq!(said.len(), 1, "{said:?}");
+        for name in ["changed.rs", "gone.rs", "locked.rs"] {
+            assert!(said[0].contains(name), "{said:?}");
+        }
+        assert!(!said[0].contains("a.rs"));
+
+        // "Keep mine" accepts the disk's version: it is saved now.
+        let changed = open(cx, &o, "changed.rs");
+        act(cx, &o, |s, _, cx| {
+            s.editors.update(cx, |e, cx| e.keep_mine(changed, cx))
+        });
+        run(cx, &o, menus::SaveAll);
+        assert_eq!(disk(&o, "changed.rs"), "xold\n");
+        assert_eq!(disk(&o, "locked.rs"), "xold\n");
+        assert_eq!(modified(cx, &o), 1);
+    }
+
+    /// US3.4.
+    #[gpui_kit::test]
+    fn save_as_makes_the_tab_the_new_file(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.rs", "\u{feff}a\r\nb\r\n"));
+        let id = open(cx, &o, "a.rs");
+        type_in(cx, &o, "x");
+        let to = o.proj().join("b.py");
+        save_as(cx, &o, Some(to.clone()));
+        assert_eq!(disk(&o, "a.rs"), "\u{feff}a\r\nb\r\n");
+        assert_eq!(disk(&o, "b.py"), "\u{feff}xa\r\nb\r\n");
+        assert_eq!(
+            act(cx, &o, |s, _, cx| (s.active_doc(), s.active_path(cx))),
+            (Some(id), Some(to))
+        );
+        assert_eq!(modified(cx, &o), 0);
+        // Its language is the new name's: Python has no block comment.
+        assert!(!can(cx, &o, &menus::ToggleBlockComment));
+        run(cx, &o, menus::ToggleLineComment);
+        assert!(text(cx, &o).starts_with("# xa\n"));
+        // Undo still knows the edits made before.
+        run(cx, &o, gpui_kit::component::input::Undo);
+        run(cx, &o, gpui_kit::component::input::Undo);
+        assert_eq!(text(cx, &o), "a\nb\n");
+        // The old file opens in a tab of its own.
+        assert_ne!(open(cx, &o, "a.rs"), id);
+    }
+
+    /// US3.5 and 3.6.
+    #[gpui_kit::test]
+    fn save_as_over_an_open_file_or_failing_changes_nothing(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| {
+            write(p, "a.rs", "a\n");
+            write(p, "b.rs", "b\n");
+        });
+        let b = open(cx, &o, "b.rs");
+        type_in(cx, &o, "y");
+        let a = open(cx, &o, "a.rs");
+        type_in(cx, &o, "x");
+        let to = o.proj().join("b.rs");
+        let missing = o.dir.path().join("missing/c.rs");
+        let path = o.proj().join("a.rs");
+        for (answer, said) in [
+            (None, None),
+            (Some(to.clone()), Some("b.rs is open with unsaved changes")),
+            (Some(missing), Some("c.rs")),
+        ] {
+            let before = toasts(cx, &o).len();
+            save_as(cx, &o, answer);
+            let toasts = toasts(cx, &o);
+            assert_eq!(toasts.len() - before, usize::from(said.is_some()));
+            if let Some(said) = said {
+                assert!(toasts.last().unwrap().contains(said), "{toasts:?}");
+            }
+            assert_eq!(text(cx, &o), "xa\n");
+            assert_eq!(modified(cx, &o), 2);
+            assert_eq!(
+                act(cx, &o, |s, _, cx| s.active_path(cx)).as_ref(),
+                Some(&path)
+            );
+        }
+        assert_eq!(
+            (disk(&o, "a.rs"), disk(&o, "b.rs")),
+            ("a\n".into(), "b\n".into())
+        );
+
+        // Without edits the other tab closes and this one takes its place.
+        act(cx, &o, |s, _, cx| {
+            s.editors.update(cx, |e, cx| e.save(b, cx)).unwrap();
+        });
+        save_as(cx, &o, Some(to));
+        assert_eq!(disk(&o, "b.rs"), "xa\n");
+        act(cx, &o, |s, _, cx| {
+            let editors = s.editors.read(cx);
+            assert!(editors.doc(b).is_none());
+            assert_eq!(editors.docs().len(), 1);
+            assert_eq!(s.active_doc(), Some(a));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn save_as_makes_a_read_only_file_editable(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.rs", "a\n"));
+        open_read_only(cx, &o, "a.rs");
+        assert!(!can(cx, &o, &menus::MoveLineDown));
+        let to = o.proj().join("copy.rs");
+        save_as(cx, &o, Some(to));
+        assert!(can(cx, &o, &menus::MoveLineDown));
+    }
+
+    /// US3.7.
+    #[gpui_kit::test]
+    fn revert_shows_the_disk_and_undo_brings_the_edits_back(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.rs", "a\n"));
+        let id = open(cx, &o, "a.rs");
+        assert!(!can(cx, &o, &menus::RevertFile));
+        type_in(cx, &o, "x");
+        write(&o.proj(), "a.rs", "disk\n");
+        look_at_disk(cx, &o);
+        run(cx, &o, menus::RevertFile);
+        assert_eq!(text(cx, &o), "disk\n");
+        act(cx, &o, |s, _, cx| {
+            let editors = s.editors.read(cx);
+            assert!(!editors.is_modified(id));
+            assert_eq!(editors.doc(id).unwrap().notice, None);
+        });
+        assert!(!can(cx, &o, &menus::RevertFile));
+        run(cx, &o, gpui_kit::component::input::Undo);
+        assert_eq!(text(cx, &o), "xa\n");
+
+        std::fs::remove_file(o.proj().join("a.rs")).unwrap();
+        look_at_disk(cx, &o);
+        assert!(!can(cx, &o, &menus::RevertFile));
+    }
+
+    /// US3.8.
+    #[gpui_kit::test]
+    fn auto_save_turns_on_after_a_delay_and_off_from_either_mode(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let state = |cx: &mut TestAppContext| {
+            act(cx, &o, |s, _, cx| {
+                (
+                    s.editor_settings().auto_save,
+                    s.menu_state(cx).checks.contains(&"menu::ToggleAutoSave"),
+                )
+            })
+        };
+        assert_eq!(state(cx), (AutoSave::Off, false));
+        run(cx, &o, menus::ToggleAutoSave);
+        assert_eq!(state(cx), (AutoSave::AfterDelay, true));
+        run(cx, &o, menus::ToggleAutoSave);
+        assert_eq!(state(cx), (AutoSave::Off, false));
+        act(cx, &o, |s, w, cx| {
+            let mode = "on_focus_change".into();
+            assert!(s.write_editor_setting("auto_save", "Auto Save", mode, w, cx));
+        });
+        assert_eq!(state(cx), (AutoSave::OnFocusChange, true));
+        run(cx, &o, menus::ToggleAutoSave);
+        assert_eq!(state(cx), (AutoSave::Off, false));
+    }
+
+    /// US3.9.
+    #[gpui_kit::test]
+    fn new_file_opens_the_explorers_row_beside_the_file(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "src/a.rs", "a\n"));
+        for (front, made) in [(None, "new.rs"), (Some("src/a.rs"), "src/new.rs")] {
+            if let Some(name) = front {
+                open(cx, &o, name);
+            }
+            act(cx, &o, |s, _, cx| s.show_right(crate::RightTab::Search, cx));
+            run(cx, &o, menus::NewFile);
+            assert!(present(cx, o.window, "files-new-entry"));
+            type_in(cx, &o, "new.rs");
+            press(cx, &o, "enter");
+            cx.run_until_parked();
+            assert!(o.proj().join(made).is_file(), "{made}");
+        }
+    }
+
+    /// US3.10.
+    #[gpui_kit::test]
+    fn open_file_opens_each_pick_and_no_folder(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.rs", "a\n"));
+        let outside = o.dir.path().join("elsewhere/b.rs");
+        write(o.dir.path(), "elsewhere/b.rs", "b\n");
+        std::fs::write(o.proj().join("c.bin"), [0u8, 159, 146, 150, 0]).unwrap();
+        let roots = |cx: &mut TestAppContext| act(cx, &o, |s, _, _| s.workspace.projects.len());
+        let before = roots(cx);
+        let picks = vec![
+            o.proj().join("a.rs"),
+            o.proj().join("c.bin"),
+            outside.clone(),
+        ];
+        run(cx, &o, menus::OpenFile);
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.files && options.multiple && !options.directories);
+            Some(picks)
+        });
+        cx.run_until_parked();
+        assert_eq!(act(cx, &o, |s, _, cx| s.active_path(cx)), Some(outside));
+        let docs = act(cx, &o, |s, _, cx| s.editors.read(cx).docs().len());
+        assert_eq!(docs, 2, "the binary is refused");
+        assert_eq!(toasts(cx, &o).len(), 1);
+        assert_eq!(roots(cx), before);
+        // Cancelled: nothing.
+        run(cx, &o, menus::OpenFile);
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert_eq!(toasts(cx, &o).len(), 1);
     }
 }

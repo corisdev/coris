@@ -1,6 +1,7 @@
 //! One file's diff, read with `git2` (it runs no external diff, textconv,
 //! filter or hook), and one hunk turned back into a patch.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use git2::{Delta, DiffOptions, Patch};
@@ -239,8 +240,8 @@ pub(crate) fn convert(
 /// ranges of each line in the texts the offsets come from.
 fn hunks(
     patch: &Patch,
-    old_offsets: &[std::ops::Range<usize>],
-    new_offsets: &[std::ops::Range<usize>],
+    old_offsets: &[Range<usize>],
+    new_offsets: &[Range<usize>],
 ) -> Result<(Vec<Hunk>, usize, usize), GitError> {
     let mut hunks = Vec::new();
     let (mut added, mut removed) = (0, 0);
@@ -272,7 +273,7 @@ fn hunks(
             let text = text.strip_suffix('\r').unwrap_or(text).to_owned();
             let old_no = line.old_lineno();
             let new_no = line.new_lineno();
-            let range = |offsets: &[std::ops::Range<usize>], no: Option<u32>| {
+            let range = |offsets: &[Range<usize>], no: Option<u32>| {
                 no.and_then(|n| offsets.get(n as usize - 1).cloned())
             };
             lines.push(DiffLine {
@@ -356,6 +357,44 @@ fn text_hunks(
         .as_ref()
         .and_then(|p| hunks(p, &old_offsets, &new_offsets).ok())
         .unwrap_or_default()
+}
+
+/// The rows of `new`, from 0, that differ from `old`, in order: a range for
+/// each change, empty where lines were only removed, at the row after them.
+pub fn changed_rows(old: &str, new: &str) -> Vec<Range<usize>> {
+    let mut options = DiffOptions::new();
+    options.context_lines(0).interhunk_lines(0);
+    let Ok(patch) = Patch::from_buffers(
+        old.as_bytes(),
+        None,
+        new.as_bytes(),
+        None,
+        Some(&mut options),
+    ) else {
+        return Vec::new();
+    };
+    (0..patch.num_hunks())
+        .filter_map(|i| patch.hunk(i).ok())
+        .map(|(hunk, _)| {
+            let (start, lines) = (hunk.new_start() as usize, hunk.new_lines() as usize);
+            // A hunk without new lines names the line before it.
+            let row = if lines == 0 { start } else { start - 1 };
+            row..row + lines
+        })
+        .collect()
+}
+
+/// The first row of the change after `row`, or before it: the one that holds
+/// `row` is skipped. Wraps at both ends; `None` without changes.
+pub fn next_change(rows: &[Range<usize>], row: usize, forward: bool) -> Option<usize> {
+    let next = if forward {
+        rows.iter().find(|r| r.start > row).or(rows.first())
+    } else {
+        rows.iter()
+            .rfind(|r| r.start < row && r.end <= row)
+            .or(rows.last())
+    };
+    next.map(|r| r.start)
 }
 
 impl FileDiff {
@@ -471,7 +510,7 @@ fn head_text(repo: &git2::Repository, path: &Path) -> Option<String> {
 }
 
 /// The byte range of each line of `text`, without its `\n` or `\r\n`.
-fn line_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+fn line_ranges(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, b) in text.bytes().enumerate() {
@@ -585,9 +624,61 @@ fn has_cr(diff: &FileDiff, line: &DiffLine) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{diff_texts, line_ranges, patch_text};
+    use super::{changed_rows, diff_texts, line_ranges, next_change, patch_text};
     use crate::{ChangeKind, DiffSide, LineKind};
+    use std::ops::Range;
     use std::path::Path;
+
+    #[test]
+    fn changed_rows_are_exact() {
+        let old: String = (1..=20).map(|i| format!("{i}\n")).collect();
+        let rows = |new: &str| changed_rows(&old, new);
+        assert!(rows(&old).is_empty());
+        // Three lines apart: two changes. Side by side: one.
+        assert_eq!(
+            rows(&old.replace("\n5\n", "\nx\n").replace("\n9\n", "\ny\n")),
+            [4..5, 8..9]
+        );
+        assert_eq!(
+            rows(&old.replace("\n5\n6\n", "\nx\ny\nz\n")),
+            [Range { start: 4, end: 7 }]
+        );
+        // Removed lines: the row after them, at the end the row past the last.
+        let removed = |from: usize, to: usize| {
+            let kept = (1..=20).filter(|i| !(from..=to).contains(i));
+            rows(&kept.map(|i| format!("{i}\n")).collect::<String>())
+        };
+        assert_eq!(removed(5, 7), [Range { start: 4, end: 4 }]);
+        assert_eq!(removed(1, 2), [Range { start: 0, end: 0 }]);
+        assert_eq!(removed(19, 20), [Range { start: 18, end: 18 }]);
+        // Only the final newline went.
+        assert_eq!(rows(old.trim_end()), [Range { start: 19, end: 20 }]);
+        assert_eq!(changed_rows("", "a\nb"), [Range { start: 0, end: 2 }]);
+        assert_eq!(changed_rows("a\n", ""), [Range { start: 0, end: 0 }]);
+    }
+
+    #[test]
+    fn the_next_change_wraps_and_the_previous_skips_its_own() {
+        let rows = [2..5, 9..9, 20..21];
+        let next = |row| next_change(&rows, row, true);
+        let previous = |row| next_change(&rows, row, false);
+        assert_eq!(
+            [next(0), next(2), next(9), next(20)].map(Option::unwrap),
+            [2, 9, 20, 2]
+        );
+        assert_eq!(
+            [
+                previous(30),
+                previous(20),
+                previous(9),
+                previous(3),
+                previous(0)
+            ]
+            .map(Option::unwrap),
+            [20, 9, 2, 20, 20]
+        );
+        assert_eq!(next_change(&[], 3, true), None);
+    }
 
     #[test]
     fn gaps_hold_the_unchanged_lines_around_the_hunks() {

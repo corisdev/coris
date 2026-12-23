@@ -153,7 +153,9 @@ pub fn read_text(path: &Path) -> Result<Loaded, OpenError> {
     })
 }
 
-fn normalize(raw: &str) -> (String, TextFormat) {
+/// The text as the editor holds it, with `\n` line ends and no byte order
+/// mark, and what it had in the file.
+pub fn normalize(raw: &str) -> (String, TextFormat) {
     let (bom, body) = match raw.strip_prefix(BOM) {
         Some(rest) => (true, rest),
         None => (false, raw),

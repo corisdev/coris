@@ -705,9 +705,17 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Where New File / New Folder puts its entry: the selected folder, the
-    /// folder of the selected file, or the first workspace folder.
-    fn new_entry_target(&self) -> Option<(usize, PathBuf)> {
+    /// Where New File / New Folder puts its entry: `dir`, the selected
+    /// folder, the folder of the selected file, or the first workspace
+    /// folder.
+    fn new_entry_target(&self, dir: Option<&Path>) -> Option<(usize, PathBuf)> {
+        if let Some(dir) = dir {
+            let holds = |v: &&ProjectView| v.available && dir.starts_with(&v.root);
+            let view = self.projects.iter().filter(holds);
+            let view = view.max_by_key(|v| v.root.components().count())?;
+            let ix = self.projects.iter().position(|v| v.id == view.id)?;
+            return Some((ix, dir.strip_prefix(&view.root).ok()?.to_path_buf()));
+        }
         if let Some((id, rel)) = &self.selected
             && let Some(ix) = self.projects.iter().position(|v| v.id == *id)
         {
@@ -725,9 +733,16 @@ impl FilesPanel {
             .map(|ix| (ix, PathBuf::new()))
     }
 
-    /// Opens the name field of New File or New Folder.
-    pub fn start_new_entry(&mut self, kind: NewEntry, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((ix, parent)) = self.new_entry_target() else {
+    /// Opens the name field of New File or New Folder, in `dir` or where the
+    /// selection is.
+    pub fn start_new_entry(
+        &mut self,
+        kind: NewEntry,
+        dir: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((ix, parent)) = self.new_entry_target(dir) else {
             return;
         };
         self.open_field(ix, parent, kind, None, window, cx);
@@ -1327,13 +1342,13 @@ impl FilesPanel {
         vec![
             sidebar::action("files-new-file", "New File...", Codicon::NewFile)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.start_new_entry(NewEntry::File, window, cx)
+                    this.start_new_entry(NewEntry::File, None, window, cx)
                 }))
                 .test_support()
                 .into_any_element(),
             sidebar::action("files-new-folder", "New Folder...", Codicon::NewFolder)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.start_new_entry(NewEntry::Folder, window, cx)
+                    this.start_new_entry(NewEntry::Folder, None, window, cx)
                 }))
                 .test_support()
                 .into_any_element(),

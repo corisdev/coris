@@ -38,7 +38,7 @@ const TEXT_SIZE: f32 = 11.5;
 /// The inline blame starts this far after the end of the code.
 const INLINE_GAP: f32 = 24.;
 /// Edits wait this long before the blame is read again.
-const EDIT_DELAY: Duration = Duration::from_millis(400);
+pub(crate) const EDIT_DELAY: Duration = Duration::from_millis(400);
 /// The card stays this long after the pointer leaves the gutter, so it can be
 /// reached.
 const CARD_GRACE: Duration = Duration::from_millis(250);
@@ -736,7 +736,7 @@ impl Shell {
     /// The repository block holding open file `doc`, and the file's path in
     /// it. Paths are compared resolved, so a symlinked or relative folder
     /// still matches its repository.
-    fn blame_repo(
+    pub(crate) fn blame_repo(
         &self,
         doc: DocId,
         cx: &App,

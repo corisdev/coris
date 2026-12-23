@@ -4,7 +4,7 @@ The table `coris_workspace::menu` holds (R1), in board order (`MenuBar.dc.html` 
 separator. **Action** is the GPUI action the item runs: an existing one, or a new one declared in
 `coris_ui::menus` under the `menu` namespace (R2). **Now** says whether this feature gives it a
 handler: `yes` (enabled whenever its condition holds), or `—` (disabled until the owner of
-`spec.md` FR-012 adds the handler). **When** is the condition under which the handler is registered.
+`spec.md` FR-012 adds the handler; "yes (`068`)" where `068-editor-commands` did). **When** is the condition under which the handler is registered.
 
 Toggles are marked ✓ (checked state from `MenuState`, R6). Submenus are marked ›; "dyn" means its
 items come from state, "fixed" lists them, "off" is sent disabled and empty (R6).
@@ -14,10 +14,10 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Item | Action | Now | When |
 |---|---|---|---|
 | New Session | `agent::NewSession` | yes | always |
-| New File | `menu::NewFile` | — | |
+| New File | `menu::NewFile` | yes (`068`) | a workspace folder is available |
 | New Window | `menu::NewWindow` | — | |
 | --- | | | |
-| Open File… | `menu::OpenFile` | — | |
+| Open File… | `menu::OpenFile` | yes (`068`) | always |
 | Open Folder… | `menu::OpenFolder` | yes | always |
 | Open Workspace from File… | `menu::OpenWorkspace` | yes | always |
 | Open Recent › (dyn: recent entries, newest first, at most 10, `---`, More…) | `menu::OpenRecentEntry { index }`; More… `palette::OpenRecent` | yes | always |
@@ -26,14 +26,14 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Save Workspace As… | `menu::SaveWorkspaceAs` | yes | a workspace is open |
 | --- | | | |
 | Save | `editor::Save` | yes | a file tab is active |
-| Save As… | `menu::SaveAs` | — | (no Save As for files yet, `018`) |
-| Save All | `menu::SaveAll` | — | |
+| Save As… | `menu::SaveAs` | yes (`068`) | a file tab with text is active |
+| Save All | `menu::SaveAll` | yes (`068`) | any file is changed |
 | Save without Formatting | `menu::SaveWithoutFormatting` | — | |
 | --- | | | |
-| ✓ Auto Save | `menu::ToggleAutoSave` | — | |
+| ✓ Auto Save | `menu::ToggleAutoSave` | yes (`068`) | always |
 | Preferences › (fixed: one item per Settings page, in the Settings navigation order) | `menu::OpenSettingsPage { page }` | yes | always |
 | --- | | | |
-| Revert File | `menu::RevertFile` | — | |
+| Revert File | `menu::RevertFile` | yes (`068`) | the active file is changed, here or on disk |
 | Close Editor | `editor::CloseTab` | yes | a file tab is active |
 | Close Folder | `menu::CloseFolder` | — | |
 | Close Window | `menu::CloseWindow` | yes | always |
@@ -57,8 +57,8 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Find in Files | `search::FindInWorkspace` | yes | a workspace is open |
 | Replace in Files | `menu::ReplaceInFiles` | — | |
 | --- | | | |
-| Toggle Line Comment | `menu::ToggleLineComment` | — | |
-| Toggle Block Comment | `menu::ToggleBlockComment` | — | |
+| Toggle Line Comment | `menu::ToggleLineComment` | yes (`068`) | the active file can be edited and its language has comments |
+| Toggle Block Comment | `menu::ToggleBlockComment` | yes (`068`) | the same, with block comments |
 | --- | | | |
 | Format Document | `menu::FormatDocument` | — | |
 | Format Selection | `menu::FormatSelection` | — | |
@@ -68,20 +68,20 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Item | Action | Now | When |
 |---|---|---|---|
 | Select All | `input::SelectAll` (OsAction SelectAll) | yes | a text field has focus |
-| Expand Selection | `menu::ExpandSelection` | — | |
-| Shrink Selection | `menu::ShrinkSelection` | — | |
+| Expand Selection | `menu::ExpandSelection` | yes (`068`) | a file tab shows its text |
+| Shrink Selection | `menu::ShrinkSelection` | yes (`068`) | a file tab shows its text |
 | --- | | | |
-| Copy Line Up | `menu::CopyLineUp` | — | |
-| Copy Line Down | `menu::CopyLineDown` | — | |
-| Move Line Up | `menu::MoveLineUp` | — | |
-| Move Line Down | `menu::MoveLineDown` | — | |
-| Duplicate Selection | `menu::DuplicateSelection` | — | |
+| Copy Line Up | `menu::CopyLineUp` | yes (`068`) | the active file can be edited |
+| Copy Line Down | `menu::CopyLineDown` | yes (`068`) | the active file can be edited |
+| Move Line Up | `menu::MoveLineUp` | yes (`068`) | the active file can be edited |
+| Move Line Down | `menu::MoveLineDown` | yes (`068`) | the active file can be edited |
+| Duplicate Selection | `menu::DuplicateSelection` | yes (`068`) | the active file can be edited |
 | --- | | | |
-| Add Cursor Above | `menu::AddCursorAbove` | — | |
-| Add Cursor Below | `menu::AddCursorBelow` | — | |
-| Add Cursors to Line Ends | `menu::AddCursorsToLineEnds` | — | |
-| Add Next Occurrence | `menu::AddNextOccurrence` | — | |
-| Select All Occurrences | `menu::SelectAllOccurrences` | — | |
+| Add Cursor Above | `menu::AddCursorAbove` | yes (`068`) | a file tab shows its text |
+| Add Cursor Below | `menu::AddCursorBelow` | yes (`068`) | a file tab shows its text |
+| Add Cursors to Line Ends | `menu::AddCursorsToLineEnds` | yes (`068`) | a file tab shows its text |
+| Add Next Occurrence | `menu::AddNextOccurrence` | yes (`068`) | a file tab shows its text |
+| Select All Occurrences | `menu::SelectAllOccurrences` | yes (`068`) | a file tab shows its text |
 | --- | | | |
 | ✓ Column Selection Mode | `menu::ToggleColumnSelection` | — | |
 
@@ -107,7 +107,7 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | --- | | | |
 | ✓ Word Wrap | `editor::ToggleWordWrap` | yes | a file tab is active |
 | ✓ Minimap | `menu::ToggleMinimap` | — | |
-| ✓ Render Whitespace | `menu::ToggleRenderWhitespace` | — | |
+| ✓ Render Whitespace | `menu::ToggleRenderWhitespace` | yes (`068`) | always |
 | ✓ File Blame | `editor::ToggleFileBlame` | yes | a file tab of a repository is active |
 
 ## Go
@@ -116,7 +116,7 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 |---|---|---|---|
 | Back | `palette::GoBack` | yes | there is a place back |
 | Forward | `palette::GoForward` | yes | there is a place ahead |
-| Last Edit Location | `menu::LastEditLocation` | — | |
+| Last Edit Location | `menu::LastEditLocation` | yes (`068`) | there is one and its file exists |
 | --- | | | |
 | Go to File… | `palette::GoToFile` | yes | a workspace is open |
 | Go to Session… | `menu::GoToSession` | yes | always (the picker says when there is none) |
@@ -125,13 +125,13 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | --- | | | |
 | Go to Definition | `menu::GoToDefinition` | — | |
 | Go to References | `menu::GoToReferences` | — | |
-| Go to Line… | `menu::GoToLine` | — | |
-| Go to Bracket | `menu::GoToBracket` | — | |
+| Go to Line… | `menu::GoToLine` | yes (`068`) | a file tab with text is active |
+| Go to Bracket | `menu::GoToBracket` | yes (`068`) | a file tab shows its text |
 | --- | | | |
 | Next Problem | `menu::NextProblem` | — | |
 | Previous Problem | `menu::PreviousProblem` | — | |
-| Next Change | `menu::NextChange` | — | |
-| Previous Change | `menu::PreviousChange` | — | |
+| Next Change | `menu::NextChange` | yes (`068`) | the active file or diff has changes |
+| Previous Change | `menu::PreviousChange` | yes (`068`) | the active file or diff has changes |
 | --- | | | |
 | Switch Editor › (off) | | — | |
 | Switch Group › (off) | | — | |

@@ -407,8 +407,15 @@ impl Shell {
     /// What the menus show now.
     pub(crate) fn menu_state(&self, cx: &App) -> MenuState {
         let mut checks = Vec::new();
-        if self.editor_settings().word_wrap {
+        let editor = self.editor_settings();
+        if editor.word_wrap {
             checks.push("editor::ToggleWordWrap");
+        }
+        if editor.render_whitespace {
+            checks.push("menu::ToggleRenderWhitespace");
+        }
+        if editor.auto_save != coris_settings::AutoSave::Off {
+            checks.push("menu::ToggleAutoSave");
         }
         if self.blame.gutter {
             checks.push("editor::ToggleFileBlame");
@@ -485,228 +492,221 @@ impl Shell {
         let side_chat = agents
             .selected_id()
             .is_some_and(|id| agents.offers_side_chat(id));
-        el.on_action(
-            cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder_dialog(window, cx)),
-        )
-        .on_action(
-            cx.listener(|this, _: &OpenWorkspace, window, cx| {
+        self.edit_handlers(el, cx)
+            .on_action(
+                cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder_dialog(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenWorkspace, window, cx| {
                 this.open_workspace_dialog(window, cx)
-            }),
-        )
-        .on_action(cx.listener(|this, entry: &OpenRecentEntry, window, cx| {
-            let path = cx
-                .try_global::<MenusSent>()
-                .and_then(|sent| sent.0.as_ref())
-                .and_then(|s| s.recent.get(entry.index))
-                .map(|(_, path)| path.clone());
-            if let Some(path) = path {
-                this.open_recent(path, false, window, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, page: &OpenSettingsPage, window, cx| {
-            if let Some(section) = SettingsSection::ALL.get(page.index) {
+            }))
+            .on_action(cx.listener(|this, entry: &OpenRecentEntry, window, cx| {
+                let path = cx
+                    .try_global::<MenusSent>()
+                    .and_then(|sent| sent.0.as_ref())
+                    .and_then(|s| s.recent.get(entry.index))
+                    .map(|(_, path)| path.clone());
+                if let Some(path) = path {
+                    this.open_recent(path, false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, page: &OpenSettingsPage, window, cx| {
+                if let Some(section) = SettingsSection::ALL.get(page.index) {
+                    this.open_settings(cx);
+                    this.select_settings_section(*section, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                this.close_window(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GitSettings, window, cx| {
                 this.open_settings(cx);
-                this.select_settings_section(*section, window, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-            this.close_window(window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &GitSettings, window, cx| {
-            this.open_settings(cx);
-            this.select_settings_section(SettingsSection::Git, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &KeyboardShortcuts, window, cx| {
-            this.open_settings(cx);
-            this.select_settings_section(SettingsSection::Keymap, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &AgentsAndUsage, window, cx| {
-            this.open_settings(cx);
-            this.select_settings_section(SettingsSection::Agents, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
-            this.open_settings(cx);
-            this.select_settings_section(SettingsSection::General, window, cx);
-            this.check_for_updates(cx);
-        }))
-        .on_action(
-            cx.listener(|_, _: &InstallCommand, window, cx| {
+                this.select_settings_section(SettingsSection::Git, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &KeyboardShortcuts, window, cx| {
+                this.open_settings(cx);
+                this.select_settings_section(SettingsSection::Keymap, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AgentsAndUsage, window, cx| {
+                this.open_settings(cx);
+                this.select_settings_section(SettingsSection::Agents, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
+                this.open_settings(cx);
+                this.select_settings_section(SettingsSection::General, window, cx);
+                this.check_for_updates(cx);
+            }))
+            .on_action(cx.listener(|_, _: &InstallCommand, window, cx| {
                 crate::command_link::install(window, cx)
-            }),
-        )
-        .on_action(cx.listener(|_, _: &UninstallCommand, window, cx| {
-            crate::command_link::uninstall(window, cx)
-        }))
-        .on_action(cx.listener(|_, _: &Documentation, _, cx| cx.open_url(DOCUMENTATION_URL)))
-        .on_action(cx.listener(|_, _: &ReleaseNotes, _, cx| cx.open_url(&release_notes_url())))
-        .on_action(cx.listener(|_, _: &ReportIssue, _, cx| cx.open_url(ISSUE_URL)))
-        .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
-        // Each task item only while it has something to act on (`033` US5).
-        .when(has_tasks, |el| {
-            el.on_action(cx.listener(|this, _: &RunTask, window, cx| {
-                this.open_quick_pick(
-                    coris_workspace::palette::Mode::Commands,
-                    ">Run Task: ",
-                    window,
-                    cx,
-                )
             }))
-        })
-        .when(has_last_task, |el| {
-            el.on_action(
-                cx.listener(|this, _: &RunLastTask, window, cx| this.run_last_task(window, cx)),
-            )
-        })
-        .when(has_problem, |el| {
-            el.on_action(
-                cx.listener(|this, _: &NextProblem, window, cx| {
+            .on_action(cx.listener(|_, _: &UninstallCommand, window, cx| {
+                crate::command_link::uninstall(window, cx)
+            }))
+            .on_action(cx.listener(|_, _: &Documentation, _, cx| cx.open_url(DOCUMENTATION_URL)))
+            .on_action(cx.listener(|_, _: &ReleaseNotes, _, cx| cx.open_url(&release_notes_url())))
+            .on_action(cx.listener(|_, _: &ReportIssue, _, cx| cx.open_url(ISSUE_URL)))
+            .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
+            // Each task item only while it has something to act on (`033` US5).
+            .when(has_tasks, |el| {
+                el.on_action(cx.listener(|this, _: &RunTask, window, cx| {
+                    this.open_quick_pick(
+                        coris_workspace::palette::Mode::Commands,
+                        ">Run Task: ",
+                        window,
+                        cx,
+                    )
+                }))
+            })
+            .when(has_last_task, |el| {
+                el.on_action(
+                    cx.listener(|this, _: &RunLastTask, window, cx| this.run_last_task(window, cx)),
+                )
+            })
+            .when(has_problem, |el| {
+                el.on_action(cx.listener(|this, _: &NextProblem, window, cx| {
                     this.go_to_problem(true, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &PreviousProblem, window, cx| {
-                this.go_to_problem(false, window, cx)
-            }))
-        })
-        .when(self.active_doc().is_some(), |el| {
-            el.on_action(
-                cx.listener(|this, _: &GoToDefinition, window, cx| {
+                }))
+                .on_action(cx.listener(
+                    |this, _: &PreviousProblem, window, cx| this.go_to_problem(false, window, cx),
+                ))
+            })
+            .when(self.active_doc().is_some(), |el| {
+                el.on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
                     this.lsp_go_to(false, window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &GoToReferences, window, cx| {
-                    this.lsp_go_to(true, window, cx)
-                }),
-            )
-        })
-        .when(has_workspace, |el| {
-            el.on_action(cx.listener(|this, _: &ShowProblems, _, cx| {
-                this.show_problems(cx);
-            }))
-            .on_action(cx.listener(|this, _: &GoToSymbolInWorkspace, window, cx| {
-                this.open_palette_workspace_symbols(window, cx)
-            }))
-        })
-        .when(has_running_task, |el| {
-            el.on_action(cx.listener(|this, _: &ShowRunningTasks, window, cx| {
-                this.open_quick_pick(
-                    coris_workspace::palette::Mode::Commands,
-                    ">Show Running Task: ",
-                    window,
-                    cx,
-                )
-            }))
-            .on_action(cx.listener(|this, _: &StopTask, window, cx| {
-                this.open_quick_pick(
-                    coris_workspace::palette::Mode::Commands,
-                    ">Stop Task: ",
-                    window,
-                    cx,
-                )
-            }))
-        })
-        .when(has_workspace, |el| {
-            el.on_action(
-                cx.listener(|this, _: &AddFolder, window, cx| this.pick_folder_to_add(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &SaveWorkspaceAs, window, cx| {
+                }))
+                .on_action(cx.listener(
+                    |this, _: &GoToReferences, window, cx| this.lsp_go_to(true, window, cx),
+                ))
+            })
+            .when(has_workspace, |el| {
+                el.on_action(cx.listener(|this, _: &ShowProblems, _, cx| {
+                    this.show_problems(cx);
+                }))
+                .on_action(cx.listener(
+                    |this, _: &GoToSymbolInWorkspace, window, cx| {
+                        this.open_palette_workspace_symbols(window, cx)
+                    },
+                ))
+            })
+            .when(has_running_task, |el| {
+                el.on_action(cx.listener(|this, _: &ShowRunningTasks, window, cx| {
+                    this.open_quick_pick(
+                        coris_workspace::palette::Mode::Commands,
+                        ">Show Running Task: ",
+                        window,
+                        cx,
+                    )
+                }))
+                .on_action(cx.listener(|this, _: &StopTask, window, cx| {
+                    this.open_quick_pick(
+                        coris_workspace::palette::Mode::Commands,
+                        ">Stop Task: ",
+                        window,
+                        cx,
+                    )
+                }))
+            })
+            .when(has_workspace, |el| {
+                el.on_action(cx.listener(|this, _: &AddFolder, window, cx| {
+                    this.pick_folder_to_add(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SaveWorkspaceAs, window, cx| {
                     this.save_as_dialog(window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &ShowExplorer, _, cx| this.show_right(RightTab::Files, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &ShowSearch, _, cx| this.show_right(RightTab::Search, cx)),
-            )
-            .on_action(cx.listener(|this, _: &ShowSourceControl, _, cx| {
-                this.show_right(RightTab::Changes, cx)
-            }))
-            // Always on: when nothing can be drafted a toast says why (`031`
-            // Deviations).
-            .on_action(cx.listener(|this, _: &CreatePullRequest, window, cx| {
-                match this.git.read(cx).pull_request_head() {
-                    Ok((root, head)) => this.open_pull_request(root, head, None, window, cx),
-                    Err(reason) => {
-                        crate::toast::show(crate::toast::Toast::note(reason), window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &ShowExplorer, _, cx| {
+                        this.show_right(RightTab::Files, cx)
+                    }),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ShowSearch, _, cx| {
+                        this.show_right(RightTab::Search, cx)
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &ShowSourceControl, _, cx| {
+                    this.show_right(RightTab::Changes, cx)
+                }))
+                // Always on: when nothing can be drafted a toast says why (`031`
+                // Deviations).
+                .on_action(cx.listener(|this, _: &CreatePullRequest, window, cx| {
+                    match this.git.read(cx).pull_request_head() {
+                        Ok((root, head)) => this.open_pull_request(root, head, None, window, cx),
+                        Err(reason) => {
+                            crate::toast::show(crate::toast::Toast::note(reason), window, cx)
+                        }
                     }
-                }
-            }))
-            .on_action(cx.listener(|this, _: &DraftCommitMessage, window, cx| {
-                this.show_right(RightTab::Changes, cx);
-                let git = this.git.clone();
-                if let Err(reason) = git.update(cx, |g, cx| g.draft_from_menu(window, cx)) {
-                    crate::toast::show(crate::toast::Toast::note(reason), window, cx);
-                }
-            }))
-            .on_action(
-                cx.listener(|this, _: &ShowTasks, _, cx| this.show_right(RightTab::Tasks, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &ShowTimeline, _, cx| {
+                }))
+                .on_action(cx.listener(|this, _: &DraftCommitMessage, window, cx| {
+                    this.show_right(RightTab::Changes, cx);
+                    let git = this.git.clone();
+                    if let Err(reason) = git.update(cx, |g, cx| g.draft_from_menu(window, cx)) {
+                        crate::toast::show(crate::toast::Toast::note(reason), window, cx);
+                    }
+                }))
+                .on_action(
+                    cx.listener(|this, _: &ShowTasks, _, cx| this.show_right(RightTab::Tasks, cx)),
+                )
+                .on_action(cx.listener(|this, _: &ShowTimeline, _, cx| {
                     this.show_right(RightTab::Timeline, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, folder: &NewSessionInFolder, window, cx| {
-                    let root = this
-                        .workspace
-                        .projects
-                        .get(folder.index)
-                        .map(|p| p.root.clone());
-                    if let Some(root) = root {
-                        this.open_draft(Some(root), window, cx);
-                    }
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &SessionHistory, window, cx| this.toggle_history(window, cx)),
-            )
-        })
-        .on_action(cx.listener(|this, _: &GoToSession, window, cx| {
-            this.open_quick_pick(coris_workspace::palette::Mode::Files, "#", window, cx)
-        }))
-        .when(turn, |el| {
-            el.on_action(
-                cx.listener(|this, _: &crate::agent_sessions::StopTurn, _, cx| {
-                    let agents = this.agents.read(cx);
-                    if let Some(id) = agents.selected_id() {
-                        agents.cancel(id);
-                    }
-                }),
-            )
-        })
-        .when(selected_chat, |el| {
-            el.on_action(cx.listener(|this, _: &FollowAgent, _, cx| {
-                if let Some(id) = this.agents.read(cx).selected_id().cloned() {
-                    this.toggle_follow(&id, cx);
-                }
+                }))
+                .on_action(
+                    cx.listener(|this, folder: &NewSessionInFolder, window, cx| {
+                        let root = this
+                            .workspace
+                            .projects
+                            .get(folder.index)
+                            .map(|p| p.root.clone());
+                        if let Some(root) = root {
+                            this.open_draft(Some(root), window, cx);
+                        }
+                    }),
+                )
+                .on_action(cx.listener(
+                    |this, _: &SessionHistory, window, cx| this.toggle_history(window, cx),
+                ))
+            })
+            .on_action(cx.listener(|this, _: &GoToSession, window, cx| {
+                this.open_quick_pick(coris_workspace::palette::Mode::Files, "#", window, cx)
             }))
-        })
-        .when(can_review, |el| {
-            el.on_action(cx.listener(|this, _: &ReviewChanges, window, cx| {
-                if let Some(id) = this.agents.read(cx).selected_id().cloned() {
-                    this.open_review(&id, window, cx);
-                }
-            }))
-        })
-        .when(side_chat, |el| {
-            el.on_action(cx.listener(|this, _: &OpenSideChat, window, cx| {
-                if let Some(id) = this.agents.read(cx).selected_id().cloned() {
-                    this.open_side_chat(&id, None, window, cx);
-                }
-            }))
-        })
-        .when(can_mark_done, |el| {
-            el.on_action(cx.listener(
-                |this, _: &crate::agent_sessions::MarkSessionDone, window, cx| {
+            .when(turn, |el| {
+                el.on_action(
+                    cx.listener(|this, _: &crate::agent_sessions::StopTurn, _, cx| {
+                        let agents = this.agents.read(cx);
+                        if let Some(id) = agents.selected_id() {
+                            agents.cancel(id);
+                        }
+                    }),
+                )
+            })
+            .when(selected_chat, |el| {
+                el.on_action(cx.listener(|this, _: &FollowAgent, _, cx| {
                     if let Some(id) = this.agents.read(cx).selected_id().cloned() {
-                        this.mark_session_done(&id, window, cx);
+                        this.toggle_follow(&id, cx);
                     }
-                },
-            ))
-        })
+                }))
+            })
+            .when(can_review, |el| {
+                el.on_action(cx.listener(|this, _: &ReviewChanges, window, cx| {
+                    if let Some(id) = this.agents.read(cx).selected_id().cloned() {
+                        this.open_review(&id, window, cx);
+                    }
+                }))
+            })
+            .when(side_chat, |el| {
+                el.on_action(cx.listener(|this, _: &OpenSideChat, window, cx| {
+                    if let Some(id) = this.agents.read(cx).selected_id().cloned() {
+                        this.open_side_chat(&id, None, window, cx);
+                    }
+                }))
+            })
+            .when(can_mark_done, |el| {
+                el.on_action(cx.listener(
+                    |this, _: &crate::agent_sessions::MarkSessionDone, window, cx| {
+                        if let Some(id) = this.agents.read(cx).selected_id().cloned() {
+                            this.mark_session_done(&id, window, cx);
+                        }
+                    },
+                ))
+            })
     }
 
     /// A right sidebar view, showing the sidebar if it was hidden.
@@ -1106,7 +1106,6 @@ mod tests {
         assert!(available(cx, &o, &crate::editing::ToggleWordWrap));
         for never in [
             Box::new(Pull) as Box<dyn Action>,
-            Box::new(NewFile),
             Box::new(RenameSession),
             Box::new(RunActiveFile),
         ] {
@@ -1116,6 +1115,49 @@ mod tests {
         let center = cx.update(|cx| o.shell.read(cx).center);
         dispatch(cx, &o, Pull);
         assert_eq!(cx.update(|cx| o.shell.read(cx).center), center);
+    }
+
+    /// Every item of the editor commands can act in some state, is a palette
+    /// command and is on the Keymap page (`068` SC-002).
+    #[gpui_kit::test]
+    fn every_editor_command_can_act(cx: &mut TestAppContext) {
+        use crate::agent_sessions::window_tests::wait_until;
+        use crate::edit_commands::tests as edits;
+        use coris_workspace::menu::{Contents, EDITOR_COMMANDS, Item, palette_entries};
+
+        cx.executor().allow_parking();
+        let o = open_proj(cx, |p| {
+            project(p);
+            edits::commit(p);
+        });
+        open_file(cx, &o, "a.rs");
+        // An edit: something to save, to revert, to visit and to go back to.
+        edits::type_in(cx, &o, "x");
+        cx.executor()
+            .advance_clock(2 * crate::blame_view::EDIT_DELAY);
+        wait_until(cx, "the changes", |cx| available(cx, &o, &NextChange));
+        let items: Vec<&Item> = MENUS
+            .iter()
+            .flat_map(|menu| menu.items)
+            .flat_map(|item| match item {
+                Item::Submenu {
+                    contents: Contents::Fixed(items),
+                    ..
+                } => *items,
+                _ => std::slice::from_ref(item),
+            })
+            .filter(|item| item.owner() == Some(EDITOR_COMMANDS))
+            .collect();
+        assert_eq!(items.len(), 26);
+        let palette = palette_entries();
+        for item in items {
+            let name = item.action().unwrap();
+            let action = cx.update(|cx| cx.build_action(name, None).unwrap());
+            assert!(available(cx, &o, &*action), "{name} is disabled");
+            assert!(palette.iter().any(|e| e.action == name), "{name}");
+            let catalogue = crate::keymap_view::CATALOGUE;
+            assert!(catalogue.iter().any(|a| a.action == name), "{name}");
+        }
     }
 
     /// Each handler this feature adds does what its item says (T019).

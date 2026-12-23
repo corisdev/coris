@@ -518,6 +518,10 @@ impl Diffs {
         })
     }
 
+    pub fn has_changes(&self, id: DiffId) -> bool {
+        !self.changes(id).is_empty()
+    }
+
     /// Previous (`step` -1) or Next (+1) Change, wrapping; the list scrolls
     /// to its header (`041`).
     pub fn go_to_change(&mut self, id: DiffId, step: isize, cx: &mut Context<Self>) {

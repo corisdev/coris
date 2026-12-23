@@ -797,6 +797,7 @@ impl Shell {
     ) {
         self.editors
             .update(cx, |editors, cx| editors.retarget(from, to, cx));
+        self.move_last_edit(from, to);
         self.sync_doc_watches(cx);
         self.save_layout(cx);
         if let Some(parent) = to.parent() {

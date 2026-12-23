@@ -126,6 +126,8 @@ const MENU_SPEC: &str = "035-menu-bar";
 const SHELL: &str = "001-app-shell";
 const WINDOWS: &str = "036-multi-window";
 const EDITOR: &str = "018-editor";
+/// The editor's commands (`068`); a window test goes through its items.
+pub const EDITOR_COMMANDS: &str = "068-editor-commands";
 const LSP: &str = "019-lsp";
 const PALETTE: &str = "008-command-palette";
 const SESSIONS: &str = "027-agent-sessions";
@@ -151,10 +153,10 @@ const FILE: Menu = Menu {
     name: "File",
     items: &[
         NEW_SESSION,
-        act("New File", "menu::NewFile", EDITOR),
+        act("New File", "menu::NewFile", EDITOR_COMMANDS),
         act("New Window", "menu::NewWindow", WINDOWS),
         SEP,
-        act("Open File\u{2026}", "menu::OpenFile", EDITOR),
+        act("Open File\u{2026}", "menu::OpenFile", EDITOR_COMMANDS),
         act("Open Folder\u{2026}", "menu::OpenFolder", SHELL),
         act(
             "Open Workspace from File\u{2026}",
@@ -171,22 +173,22 @@ const FILE: Menu = Menu {
         act("Save Workspace As\u{2026}", "menu::SaveWorkspaceAs", SHELL),
         SEP,
         act("Save", "editor::Save", EDITOR),
-        act("Save As\u{2026}", "menu::SaveAs", EDITOR),
-        act("Save All", "menu::SaveAll", EDITOR),
+        act("Save As\u{2026}", "menu::SaveAs", EDITOR_COMMANDS),
+        act("Save All", "menu::SaveAll", EDITOR_COMMANDS),
         act(
             "Save without Formatting",
             "menu::SaveWithoutFormatting",
             EDITOR,
         ),
         SEP,
-        tog("Auto Save", "menu::ToggleAutoSave", EDITOR),
+        tog("Auto Save", "menu::ToggleAutoSave", EDITOR_COMMANDS),
         sub(
             "Preferences",
             Contents::Dynamic(Source::SettingsPages),
             SETTINGS,
         ),
         SEP,
-        act("Revert File", "menu::RevertFile", EDITOR),
+        act("Revert File", "menu::RevertFile", EDITOR_COMMANDS),
         act("Close Editor", "editor::CloseTab", EDITOR),
         act("Close Folder", "menu::CloseFolder", SHELL),
         act("Close Window", "menu::CloseWindow", MENU_SPEC),
@@ -211,8 +213,16 @@ const EDIT: Menu = Menu {
         act("Find in Files", "search::FindInWorkspace", "010-search"),
         act("Replace in Files", "menu::ReplaceInFiles", "010-search"),
         SEP,
-        act("Toggle Line Comment", "menu::ToggleLineComment", EDITOR),
-        act("Toggle Block Comment", "menu::ToggleBlockComment", EDITOR),
+        act(
+            "Toggle Line Comment",
+            "menu::ToggleLineComment",
+            EDITOR_COMMANDS,
+        ),
+        act(
+            "Toggle Block Comment",
+            "menu::ToggleBlockComment",
+            EDITOR_COMMANDS,
+        ),
         SEP,
         act("Format Document", "menu::FormatDocument", LSP),
         act("Format Selection", "menu::FormatSelection", LSP),
@@ -223,27 +233,35 @@ const SELECTION: Menu = Menu {
     name: "Selection",
     items: &[
         act("Select All", "input::SelectAll", EDITOR),
-        act("Expand Selection", "menu::ExpandSelection", EDITOR),
-        act("Shrink Selection", "menu::ShrinkSelection", EDITOR),
+        act("Expand Selection", "menu::ExpandSelection", EDITOR_COMMANDS),
+        act("Shrink Selection", "menu::ShrinkSelection", EDITOR_COMMANDS),
         SEP,
-        act("Copy Line Up", "menu::CopyLineUp", EDITOR),
-        act("Copy Line Down", "menu::CopyLineDown", EDITOR),
-        act("Move Line Up", "menu::MoveLineUp", EDITOR),
-        act("Move Line Down", "menu::MoveLineDown", EDITOR),
-        act("Duplicate Selection", "menu::DuplicateSelection", EDITOR),
+        act("Copy Line Up", "menu::CopyLineUp", EDITOR_COMMANDS),
+        act("Copy Line Down", "menu::CopyLineDown", EDITOR_COMMANDS),
+        act("Move Line Up", "menu::MoveLineUp", EDITOR_COMMANDS),
+        act("Move Line Down", "menu::MoveLineDown", EDITOR_COMMANDS),
+        act(
+            "Duplicate Selection",
+            "menu::DuplicateSelection",
+            EDITOR_COMMANDS,
+        ),
         SEP,
-        act("Add Cursor Above", "menu::AddCursorAbove", EDITOR),
-        act("Add Cursor Below", "menu::AddCursorBelow", EDITOR),
+        act("Add Cursor Above", "menu::AddCursorAbove", EDITOR_COMMANDS),
+        act("Add Cursor Below", "menu::AddCursorBelow", EDITOR_COMMANDS),
         act(
             "Add Cursors to Line Ends",
             "menu::AddCursorsToLineEnds",
-            EDITOR,
+            EDITOR_COMMANDS,
         ),
-        act("Add Next Occurrence", "menu::AddNextOccurrence", EDITOR),
+        act(
+            "Add Next Occurrence",
+            "menu::AddNextOccurrence",
+            EDITOR_COMMANDS,
+        ),
         act(
             "Select All Occurrences",
             "menu::SelectAllOccurrences",
-            EDITOR,
+            EDITOR_COMMANDS,
         ),
         SEP,
         tog(
@@ -308,7 +326,11 @@ const VIEW: Menu = Menu {
         SEP,
         tog("Word Wrap", "editor::ToggleWordWrap", EDITOR),
         tog("Minimap", "menu::ToggleMinimap", EDITOR),
-        tog("Render Whitespace", "menu::ToggleRenderWhitespace", EDITOR),
+        tog(
+            "Render Whitespace",
+            "menu::ToggleRenderWhitespace",
+            EDITOR_COMMANDS,
+        ),
         tog("File Blame", "editor::ToggleFileBlame", EDITOR),
     ],
 };
@@ -318,7 +340,11 @@ const GO: Menu = Menu {
     items: &[
         act("Back", "palette::GoBack", PALETTE),
         act("Forward", "palette::GoForward", PALETTE),
-        act("Last Edit Location", "menu::LastEditLocation", EDITOR),
+        act(
+            "Last Edit Location",
+            "menu::LastEditLocation",
+            EDITOR_COMMANDS,
+        ),
         SEP,
         act("Go to File\u{2026}", "palette::GoToFile", PALETTE),
         act("Go to Session\u{2026}", "menu::GoToSession", PALETTE),
@@ -335,13 +361,13 @@ const GO: Menu = Menu {
         SEP,
         act("Go to Definition", "menu::GoToDefinition", LSP),
         act("Go to References", "menu::GoToReferences", LSP),
-        act("Go to Line\u{2026}", "menu::GoToLine", EDITOR),
-        act("Go to Bracket", "menu::GoToBracket", EDITOR),
+        act("Go to Line\u{2026}", "menu::GoToLine", EDITOR_COMMANDS),
+        act("Go to Bracket", "menu::GoToBracket", EDITOR_COMMANDS),
         SEP,
         act("Next Problem", "menu::NextProblem", LSP),
         act("Previous Problem", "menu::PreviousProblem", LSP),
-        act("Next Change", "menu::NextChange", EDITOR),
-        act("Previous Change", "menu::PreviousChange", EDITOR),
+        act("Next Change", "menu::NextChange", EDITOR_COMMANDS),
+        act("Previous Change", "menu::PreviousChange", EDITOR_COMMANDS),
         SEP,
         sub("Switch Editor", Contents::Off, EDITOR),
         sub("Switch Group", Contents::Off, SPLIT),
@@ -746,6 +772,8 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(owner("File", "Save"), EDITOR);
+        assert_eq!(owner("File", "Save All"), EDITOR_COMMANDS);
+        assert_eq!(owner("Go", "Go to Line\u{2026}"), EDITOR_COMMANDS);
         assert_eq!(owner("File", "Open Folder\u{2026}"), SHELL);
         assert_eq!(owner("Edit", "Format Document"), LSP);
         assert_eq!(owner("Session", "Open Side Chat"), "029-side-chat");

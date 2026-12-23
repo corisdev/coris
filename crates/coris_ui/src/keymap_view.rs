@@ -142,6 +142,8 @@ pub const CATALOGUE: &[CatalogueAction] = {
             Sessions,
         ),
         entry("palette::GoToFile", "Go to file", FilesSearch),
+        entry("menu::NewFile", "New file", FilesSearch),
+        entry("menu::OpenFile", "Open file", FilesSearch),
         entry("search::FindInWorkspace", "Find in workspace", FilesSearch),
         entry("search::NextMatch", "Next match", FilesSearch),
         entry("search::PreviousMatch", "Previous match", FilesSearch),
@@ -149,8 +151,44 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("graph::FindInGraph", "Find in graph", Git),
         entry("git_panel::Commit", "Commit staged changes", Git),
         entry("editor::Save", "Save", Editor),
+        entry("menu::SaveAs", "Save as", Editor),
+        entry("menu::SaveAll", "Save all", Editor),
+        entry("menu::ToggleAutoSave", "Toggle auto save", Editor),
+        entry("menu::RevertFile", "Revert file", Editor),
         entry("editor::CloseTab", "Close tab", Editor),
         entry("editor::ToggleWordWrap", "Toggle word wrap", Editor),
+        entry(
+            "menu::ToggleRenderWhitespace",
+            "Toggle render whitespace",
+            Editor,
+        ),
+        entry("menu::ToggleLineComment", "Toggle line comment", Editor),
+        entry("menu::ToggleBlockComment", "Toggle block comment", Editor),
+        entry("menu::MoveLineUp", "Move line up", Editor),
+        entry("menu::MoveLineDown", "Move line down", Editor),
+        entry("menu::CopyLineUp", "Copy line up", Editor),
+        entry("menu::CopyLineDown", "Copy line down", Editor),
+        entry("menu::DuplicateSelection", "Duplicate selection", Editor),
+        entry("menu::ExpandSelection", "Expand selection", Editor),
+        entry("menu::ShrinkSelection", "Shrink selection", Editor),
+        entry("menu::AddCursorAbove", "Add cursor above", Editor),
+        entry("menu::AddCursorBelow", "Add cursor below", Editor),
+        entry(
+            "menu::AddCursorsToLineEnds",
+            "Add cursors to line ends",
+            Editor,
+        ),
+        entry("menu::AddNextOccurrence", "Add next occurrence", Editor),
+        entry(
+            "menu::SelectAllOccurrences",
+            "Select all occurrences",
+            Editor,
+        ),
+        entry("menu::GoToLine", "Go to line", Editor),
+        entry("menu::GoToBracket", "Go to bracket", Editor),
+        entry("menu::LastEditLocation", "Go to last edit location", Editor),
+        entry("menu::NextChange", "Go to next change", Editor),
+        entry("menu::PreviousChange", "Go to previous change", Editor),
         entry("menu::NextProblem", "Go to next problem", Editor),
         entry("menu::PreviousProblem", "Go to previous problem", Editor),
         entry("input::ShowHover", "Show hover", Editor),
@@ -226,6 +264,7 @@ fn when_label(when: Option<&str>) -> String {
         Some("GitPanel") => "changes focused".into(),
         Some("GitGraph") => "git graph focused".into(),
         Some("InteractiveRebase") => "rebase focused".into(),
+        Some(crate::edit_commands::CONTEXT) => "file editor focused".into(),
         Some("Composer > Input") => "composer focused".into(),
         Some(other) => other.into(),
     }
@@ -1155,7 +1194,19 @@ mod tests {
                     d.keys.is_none(),
                     matches!(
                         d.action.as_str(),
-                        "agent::StopTurn" | "palette::TogglePalette"
+                        "agent::StopTurn"
+                            | "palette::TogglePalette"
+                            // `068`: those with no key of their own.
+                            | "menu::NewFile"
+                            | "menu::SaveAll"
+                            | "menu::ToggleAutoSave"
+                            | "menu::RevertFile"
+                            | "menu::ToggleRenderWhitespace"
+                            | "menu::ToggleBlockComment"
+                            | "menu::DuplicateSelection"
+                            | "menu::AddCursorsToLineEnds"
+                            | "menu::GoToBracket"
+                            | "menu::LastEditLocation"
                     ),
                     "{} has {:?}",
                     d.action,

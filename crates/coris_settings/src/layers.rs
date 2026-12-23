@@ -1019,18 +1019,20 @@ mod tests {
         assert_eq!(e.auto_save, crate::AutoSave::Off);
         assert!(e.confirm_close_unsaved);
         assert!(!e.word_wrap);
+        assert!(!e.render_whitespace);
         assert!(e.markdown_preview);
 
         let api = project(
             dir.path(),
             "web",
-            r#"{ "editor": { "auto_save": "after_delay", "confirm_close_unsaved": false, "word_wrap": true, "markdown_preview": false } }"#,
+            r#"{ "editor": { "auto_save": "after_delay", "confirm_close_unsaved": false, "word_wrap": true, "render_whitespace": true, "markdown_preview": false } }"#,
         );
         s.add_project(&api);
         let e = s.resolve(Some(&api)).editor;
         assert_eq!(e.auto_save, crate::AutoSave::AfterDelay);
         assert!(!e.confirm_close_unsaved);
         assert!(e.word_wrap);
+        assert!(e.render_whitespace);
         assert!(!e.markdown_preview);
     }
 

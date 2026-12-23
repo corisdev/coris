@@ -356,6 +356,8 @@ pub struct EditorSettings {
     pub confirm_close_unsaved: bool,
     /// Wrap long lines at the edge of the editor (View › Word Wrap, Alt Z).
     pub word_wrap: bool,
+    /// Mark spaces and tabs (View › Render Whitespace).
+    pub render_whitespace: bool,
     /// Markdown files opened from the Explorer or Changes, and restored
     /// with the workspace, show rendered.
     pub markdown_preview: bool,
@@ -368,6 +370,7 @@ impl Default for EditorSettings {
             auto_save: AutoSave::Off,
             confirm_close_unsaved: true,
             word_wrap: false,
+            render_whitespace: false,
             markdown_preview: true,
             font_size: FontSize::new(13),
         }

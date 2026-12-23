@@ -106,7 +106,7 @@ The centre of the title bar is a box with the workspace name; clicking it or pre
 
 1. **Given** the title bar, **When** it renders, **Then** the command center is Go Back and Go Forward (26 × 26, Ctrl Alt - and Ctrl Shift - on Linux, ⌃- and ⌃⇧- on macOS; Forward dimmed when there is nothing ahead) and a 420 × 26 box, radius 6, `sunken` with a `border-strong` outline, a search icon and the name of the open folder or workspace centred ("shop-platform (Workspace)"), in `foreground` at 12.
 2. **Given** a click on the box or Ctrl P, **When** the quick pick opens, **Then** it is 600 wide, anchored at the top over the command center, with no dimmed backdrop; the input has focus.
-3. **Given** an empty input in Files mode, **When** it renders, **Then** it lists the mode rows (Go to File · Ctrl P, Show and Run Commands `>` · Ctrl Shift P, Search for Text `%`, Go to Session `#`, Go to Symbol in Editor `@` · Ctrl Shift O, Open Recent · Ctrl R, More `?`), each 24 high at 13 with key chips on the right, then the recently opened sessions and files, the first marked "recently opened"; a session row reads "session · <folder> · <agent>", a file row "<folder> · <path>".
+3. **Given** an empty input in Files mode, **When** it renders, **Then** it lists the mode rows (Go to File · Ctrl P, Show and Run Commands `>` · Ctrl Shift P, Search for Text `%`, Go to Session `#`, Go to Symbol in Editor `@` · Ctrl Shift O, Go to Line `:` · Ctrl G (`068`), Open Recent · Ctrl R, More `?`), each 24 high at 13 with key chips on the right, then the recently opened sessions and files, the first marked "recently opened"; a session row reads "session · <folder> · <agent>", a file row "<folder> · <path>".
 4. **Given** typed text, **When** it does not start with a prefix, **Then** the mode rows are hidden and sessions and files are filtered by name; "No matching results" when none match.
 5. **Given** a mode row, **When** the user picks it, **Then** the input takes its prefix and the list switches to that mode.
 6. **Given** the footer, **When** it renders, **Then** it reads "Ctrl P files", "Ctrl Shift P commands", "Ctrl R recent folders and workspaces" and "Esc".
@@ -175,7 +175,7 @@ The centre of the title bar is a box with the workspace name; clicking it or pre
 **Design `de6c5d2` and `b0b3d17`** (not built yet)
 
 - **FR-010**: The quick pick MUST open with Ctrl P and a click on the command center (Files), Ctrl Shift P (Commands) and Ctrl R (Recent), and close with Escape or a click outside; Ctrl K MUST NOT open it.
-- **FR-011**: The prefixes `>`, `%`, `#`, `@` and `?` MUST switch mode as User Story 4 describes; `%` MUST hand the query to the Search view of `010-search`.
+- **FR-011**: The prefixes `>`, `%`, `#`, `@` and `?` MUST switch mode as User Story 4 describes, and `:` as `068-editor-commands` does; `%` MUST hand the query to the Search view of `010-search`.
 - **FR-012**: Every item of the menu bar MUST be a command under "<Menu>: <Item>" with the same enabled state.
 - **FR-013**: The recent list MUST be kept per user, outside any settings layer, and removing an entry MUST NOT touch the disk.
 - **FR-014**: Opening a recent folder MUST execute nothing in it (constitution III).
@@ -203,7 +203,7 @@ Editing key bindings, recently used ordering beyond the empty-query list (Clarif
 | COMMANDS | "New session · Ctrl N" | "New session" with no key | `cmd-n` is "Reject hunk" in the shell (`027`); settling the key belongs to `017-settings-keymap`. |
 | Group headings | Letter spacing 0.06em | No letter spacing | GPUI has no letter-spacing style. |
 | Go Back / Go Forward keys (macOS) | Alt ← / Alt → | ⌃- / ⌃⇧- on macOS, Ctrl Alt - / Ctrl Shift - on Linux | VS Code's keys; ⌥← and ⌥→ move by word in every text field on macOS (changed for Linux by the user, 2026-12-21). |
-| Files placeholder | "Search files by name (append : to go to line or @ to go to symbol)" | "Search files and sessions by name" | Going to a line and file-then-symbol queries are not in this spec. |
+| Files placeholder | "Search files by name (append : to go to line or @ to go to symbol)" | "Search files and sessions by name" | Going to a line came with `068-editor-commands`, for the file in front only (`:42`); a file name followed by a line or a symbol is not built. |
 
 ## Success Criteria *(mandatory)*
 

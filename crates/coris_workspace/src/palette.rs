@@ -34,6 +34,8 @@ pub enum Scope {
     Sessions,
     /// `@`: the symbols of the active editor.
     Symbols,
+    /// `:`: goes to a line of the active file; no results.
+    Line,
     /// `%`: hands the text to the Search view.
     Text,
     /// `?`: lists the modes.
@@ -52,7 +54,7 @@ impl Scope {
             Scope::Commands => group == Group::Commands,
             Scope::Sessions => group == Group::Sessions,
             Scope::Symbols | Scope::WorkspaceSymbols => group == Group::Symbols,
-            Scope::Text | Scope::Help | Scope::Recent => false,
+            Scope::Line | Scope::Text | Scope::Help | Scope::Recent => false,
         }
     }
 }
@@ -90,6 +92,7 @@ impl Query {
                 Some('%') => (Scope::Text, &input[1..]),
                 Some('#') => (Scope::Sessions, &input[1..]),
                 Some('@') => (Scope::Symbols, &input[1..]),
+                Some(':') => (Scope::Line, &input[1..]),
                 Some('?') => (Scope::Help, &input[1..]),
                 _ => (Scope::Files, input),
             },
@@ -98,6 +101,21 @@ impl Query {
             scope,
             text: rest.trim().to_owned(),
         }
+    }
+}
+
+/// The line and column of a [`Scope::Line`] text, counted from 1: "42" is
+/// column 1 of line 42, "42:7" column 7. `None` for anything else and for
+/// zero. A number too large counts as the largest.
+pub fn parse_line(text: &str) -> Option<(u32, u32)> {
+    let number = |text: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let number = digits.then(|| text.parse().unwrap_or(u32::MAX))?;
+        (number > 0).then_some(number)
+    };
+    match text.split_once(':') {
+        Some((line, column)) => Some((number(line)?, number(column)?)),
+        None => Some((number(text)?, 1)),
     }
 }
 
@@ -499,6 +517,17 @@ mod tests {
     }
 
     #[test]
+    fn a_line_and_a_column_count_from_one() {
+        assert_eq!(parse_line("42"), Some((42, 1)));
+        assert_eq!(parse_line("42:7"), Some((42, 7)));
+        assert_eq!(parse_line("99999999999"), Some((u32::MAX, 1)));
+        for text in ["", "0", "x", "4x", "+4", "4:0", "4:x", ":7", "4:7:1"] {
+            assert_eq!(parse_line(text), None, "{text}");
+        }
+        assert!(!Scope::Line.allows(Group::Files));
+    }
+
+    #[test]
     fn queries_parse_their_prefix_in_files_mode() {
         let parsed = |input: &str| {
             let query = q(input);
@@ -516,6 +545,7 @@ mod tests {
         assert!(Scope::WorkspaceSymbols.allows(Group::Symbols));
         assert!(!Scope::WorkspaceSymbols.allows(Group::Files));
         assert_eq!(parsed("#x"), (Scope::Sessions, "x".into()));
+        assert_eq!(parsed(": 42"), (Scope::Line, "42".into()));
         assert_eq!(parsed("?"), (Scope::Help, "".into()));
         assert_eq!(parsed("  "), (Scope::Files, "".into()));
         assert_eq!(parsed(">"), (Scope::Commands, "".into()));

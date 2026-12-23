@@ -12,7 +12,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use coris_workspace::command::route::{Place, Step, WindowInfo, route};
-use coris_workspace::command::{Answer, Incoming, OpenRequest, Reply, WindowChoice};
+use coris_workspace::command::{
+    Answer, FileTarget, Incoming, OpenRequest, Reply, Target, WindowChoice,
+};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -161,6 +163,24 @@ async fn receive(incoming: Incoming, cx: &mut AsyncApp) {
             }
         }),
     }
+}
+
+/// Opens files as `coris <file>` does when no window has a workspace (File ›
+/// Open File… on the welcome screen, `068` US3.10).
+pub(crate) fn open_files(files: Vec<PathBuf>, cx: &mut App) {
+    let targets = files.into_iter().map(|path| {
+        Target::File(FileTarget {
+            path,
+            line: None,
+            column: None,
+        })
+    });
+    let request = OpenRequest {
+        targets: targets.collect(),
+        ..Default::default()
+    };
+    cx.spawn(async move |cx| handle(0, request, Reply::new(|_| {}), cx).await)
+        .detach();
 }
 
 /// The open windows as `route` wants them, last active first.
@@ -595,7 +615,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use coris_agent::testing::Script;
-    use coris_workspace::command::{FileTarget, Origin, Target};
+    use coris_workspace::command::Origin;
     use gpui_kit::component::Root;
     use gpui_kit::{AppContext as _, TestAppContext, WindowHandle};
 

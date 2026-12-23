@@ -1,313 +1,342 @@
-//! Edits that depend on lines or selections, as rules from a text and its
-//! selections to a new text and new selections. The text has `\n` line
-//! endings, as [`crate::doc`] hands it to the editor.
+//! What the editor's commands do to a text and its selections
+//! (`specs/068-editor-commands`), without a window.
+//!
+//! A command takes the text and the selections, the active one first, and
+//! returns the one [`Edit`] that does it: the editor makes that a single undo
+//! step. Lines end with `\n`, as [`crate::doc`] hands the text out.
+
+mod comments;
+mod lines;
+mod select;
+mod typing;
 
 use std::ops::Range;
 
-/// One selection in bytes; an empty range is a cursor.
+pub use comments::{CommentForms, comment_forms, toggle_block_comment, toggle_line_comment};
+pub use lines::{copy_lines, duplicate, move_lines};
+pub use select::{expand, line_ends, matching_bracket, next_occurrence, occurrences, word_at};
+pub use typing::{cut_lines, paste_line, surround};
+
+/// A selection, or a cursor when `range` is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sel {
+    /// Bytes in the text, on character boundaries.
     pub range: Range<usize>,
     /// The cursor is at the start.
     pub reversed: bool,
 }
 
-/// One span to replace, and the selections in the text after it, in the
-/// order they were given.
+impl Sel {
+    pub fn new(range: Range<usize>, reversed: bool) -> Self {
+        let reversed = reversed && !range.is_empty();
+        Self { range, reversed }
+    }
+
+    /// Where the cursor is.
+    pub fn head(&self) -> usize {
+        if self.reversed {
+            self.range.start
+        } else {
+            self.range.end
+        }
+    }
+}
+
+/// One replacement, and the selections after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
+    /// The part of the text replaced: from the first change to the last.
     pub span: Range<usize>,
     pub text: String,
+    /// In the new text, the active one first.
     pub selections: Vec<Sel>,
 }
 
-fn cursor(at: usize) -> Sel {
-    Sel {
-        range: at..at,
-        reversed: false,
-    }
+/// One small change of a command.
+struct Change {
+    at: Range<usize>,
+    text: String,
+    /// A cursor where the text goes in ends up after it.
+    push: bool,
 }
 
-/// The line `at` is on, without its line break.
-fn line_at(text: &str, at: usize) -> Range<usize> {
-    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
-    start..end
-}
-
-/// The lines the cursors are on, each once, from the top.
-fn cursor_lines(text: &str, sels: &[Sel]) -> Vec<Range<usize>> {
-    let mut lines: Vec<_> = sels.iter().map(|s| line_at(text, s.range.start)).collect();
-    lines.sort_by_key(|l| l.start);
-    lines.dedup();
-    lines
-}
-
-/// Cut with nothing selected, as in VS Code: the whole line of each cursor
-/// goes. Returns the text to put on the clipboard, always ending in a line
-/// break, and the edit. `None` with a selection, or with no text.
-pub fn cut_lines(text: &str, sels: &[Sel]) -> Option<(String, Edit)> {
-    if text.is_empty() || sels.is_empty() || sels.iter().any(|s| !s.range.is_empty()) {
-        return None;
-    }
-    let lines = cursor_lines(text, sels);
-    let mut cut = String::new();
-    let mut gone: Vec<Range<usize>> = Vec::new();
-    for line in &lines {
-        cut.push_str(&text[line.clone()]);
-        cut.push('\n');
-        // The last line has no line break of its own: the one before it goes.
-        let range = if line.end < text.len() {
-            line.start..line.end + 1
-        } else {
-            line.start.saturating_sub(1)..line.end
-        };
-        match gone.last_mut() {
-            Some(last) if range.start <= last.end => last.end = range.end,
-            _ => gone.push(range),
+impl Change {
+    fn insert(at: usize, text: impl Into<String>, push: bool) -> Self {
+        Self {
+            at: at..at,
+            text: text.into(),
+            push,
         }
     }
-    let span = gone.first()?.start..gone.last()?.end;
-    let kept = gone
-        .windows(2)
-        .map(|pair| &text[pair[0].end..pair[1].start])
-        .collect();
-    let after = |at: usize| {
-        let before: usize = gone.iter().map(|g| g.end.min(at) - g.start.min(at)).sum();
-        cursor(at - before)
-    };
-    let mut selections: Vec<Sel> = Vec::new();
-    for sel in sels {
-        let sel = after(line_at(text, sel.range.start).start);
-        if !selections.contains(&sel) {
-            selections.push(sel);
+
+    fn delete(at: Range<usize>) -> Self {
+        Self {
+            at,
+            text: String::new(),
+            push: false,
         }
     }
-    Some((
-        cut,
-        Edit {
-            span,
-            text: kept,
-            selections,
-        },
-    ))
 }
 
-/// Paste of a line [`cut_lines`] took: it goes above the line of each
-/// cursor, which stays at its place in the text. `None` with a selection or
-/// when `line` is not one whole line; it is then pasted as any text.
-pub fn paste_line(text: &str, sels: &[Sel], line: &str) -> Option<Edit> {
-    if line.is_empty()
-        || line.find('\n') != Some(line.len() - 1)
-        || sels.is_empty()
-        || sels.iter().any(|s| !s.range.is_empty())
-    {
-        return None;
-    }
-    let starts: Vec<usize> = cursor_lines(text, sels).iter().map(|l| l.start).collect();
-    let span = *starts.first()?..*starts.last()?;
-    let mut out = String::new();
-    let mut from = span.start;
-    for &start in &starts {
-        out.push_str(&text[from..start]);
-        out.push_str(line);
-        from = start;
-    }
-    let selections = sels
-        .iter()
-        .map(|s| {
-            let at = s.range.start;
-            cursor(at + line.len() * starts.iter().filter(|start| **start <= at).count())
-        })
-        .collect();
-    Some(Edit {
-        span,
-        text: out,
-        selections,
-    })
+/// Small changes in the order of the text, none overlapping.
+struct Changes {
+    list: Vec<Change>,
+    /// How much the text grew before each change, and after the last.
+    grown: Vec<isize>,
 }
 
-/// A quote or an opening bracket typed over a selection goes around it, as
-/// in VS Code, and the same text stays selected. `None` when it replaces the
-/// selection instead: any other character, a cursor with nothing selected,
-/// only blanks selected, or a quote typed over a single quote.
-pub fn surround(text: &str, sels: &[Sel], typed: char) -> Option<Edit> {
-    let close = match typed {
-        '"' | '\'' | '`' => typed,
-        '(' => ')',
-        '[' => ']',
-        '{' => '}',
-        _ => return None,
-    };
-    let replaces = |s: &Sel| {
-        let selected = &text[s.range.clone()];
-        selected.trim().is_empty() || (close == typed && matches!(selected, "\"" | "'" | "`"))
-    };
-    if sels.is_empty() || sels.iter().any(replaces) {
-        return None;
+impl Changes {
+    fn new(list: Vec<Change>) -> Self {
+        debug_assert!(list.windows(2).all(|w| w[0].at.end <= w[1].at.start));
+        let mut grown = vec![0];
+        let mut total = 0;
+        for change in &list {
+            total += change.text.len() as isize - change.at.len() as isize;
+            grown.push(total);
+        }
+        Self { list, grown }
     }
-    let mut order: Vec<&Range<usize>> = sels.iter().map(|s| &s.range).collect();
-    order.sort_by_key(|r| r.start);
-    let span = order.first()?.start..order.last()?.end;
-    let mut out = String::new();
-    let mut from = span.start;
-    for range in &order {
-        out.push_str(&text[from..range.start]);
-        out.push(typed);
-        out.push_str(&text[(*range).clone()]);
-        out.push(close);
-        from = range.end;
-    }
-    let selections = sels
-        .iter()
-        .map(|s| {
-            // Two characters for each selection above, and its own opening one.
-            let shift = 1 + 2 * order.iter().filter(|r| r.start < s.range.start).count();
-            Sel {
-                range: s.range.start + shift..s.range.end + shift,
-                reversed: s.reversed,
+
+    /// Where `offset` is after the changes. `end` is for the end of a
+    /// selection, which never takes in what is inserted there.
+    fn map(&self, offset: usize, end: bool) -> usize {
+        let mut ix = self.list.partition_point(|c| c.at.start < offset);
+        if !end {
+            let here = self.list[ix..].iter().take_while(|c| c.at.start == offset);
+            if let Some(last) = here.enumerate().filter(|(_, c)| c.push).last() {
+                ix += last.0 + 1;
             }
+        }
+        // Inside a removed part: to its start.
+        let inside = ix
+            .checked_sub(1)
+            .map(|i| self.list[i].at.end.saturating_sub(offset))
+            .unwrap_or(0);
+        (offset + inside).saturating_add_signed(self.grown[ix])
+    }
+
+    fn map_sel(&self, sel: &Sel) -> Sel {
+        let start = self.map(sel.range.start, false);
+        let end = if sel.range.is_empty() {
+            start
+        } else {
+            self.map(sel.range.end, true).max(start)
+        };
+        Sel::new(start..end, sel.reversed)
+    }
+
+    /// The changes as one replacement; `None` when nothing changes.
+    fn into_edit(self, text: &str, selections: Vec<Sel>) -> Option<Edit> {
+        let span = self.list.first()?.at.start..self.list.last()?.at.end;
+        let mut out = String::new();
+        let mut at = span.start;
+        for change in &self.list {
+            out.push_str(&text[at..change.at.start]);
+            out.push_str(&change.text);
+            at = change.at.end;
+        }
+        (out != text[span.clone()]).then(|| Edit {
+            span,
+            text: out,
+            selections: merge(&selections),
         })
-        .collect();
-    Some(Edit {
-        span,
-        text: out,
-        selections,
-    })
+    }
+}
+
+/// The selections with those that meet made one: that overlap, or touch where
+/// one of them is a cursor. The active one stays first, the others follow in
+/// the order of the text.
+fn merge(sels: &[Sel]) -> Vec<Sel> {
+    let mut order: Vec<usize> = (0..sels.len()).collect();
+    order.sort_by_key(|&i| (sels[i].range.start, sels[i].range.end));
+    let mut out: Vec<(Sel, bool)> = Vec::with_capacity(sels.len());
+    for i in order {
+        let (sel, active) = (&sels[i], i == 0);
+        if let Some((last, last_active)) = out.last_mut()
+            && (sel.range.start < last.range.end
+                || (sel.range.start == last.range.end
+                    && (sel.range.is_empty() || last.range.is_empty())))
+        {
+            let reversed = if active || last.range.is_empty() {
+                sel.reversed
+            } else {
+                last.reversed
+            };
+            let range = last.range.start..last.range.end.max(sel.range.end);
+            *last = Sel::new(range, reversed);
+            *last_active |= active;
+        } else {
+            out.push((sel.clone(), active));
+        }
+    }
+    if let Some(at) = out.iter().position(|(_, active)| *active) {
+        out[..=at].rotate_right(1);
+    }
+    out.into_iter().map(|(sel, _)| sel).collect()
+}
+
+fn line_start(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |at| at + 1)
+}
+
+/// The end of the line, before its `\n`.
+fn line_end(text: &str, offset: usize) -> usize {
+    text[offset..]
+        .find('\n')
+        .map_or(text.len(), |at| offset + at)
+}
+
+/// The lines `sel` touches, without the last `\n`. The line a selection ends
+/// at column 0 of is not touched.
+fn touched(text: &str, sel: &Sel) -> Range<usize> {
+    let start = line_start(text, sel.range.start);
+    let mut last = sel.range.end;
+    if !sel.range.is_empty() && text[..last].ends_with('\n') {
+        last -= 1;
+    }
+    start..line_end(text, last)
+}
+
+/// The groups of lines the selections touch, in the order of the text, each
+/// line in one group. With `adjacent`, groups on lines that follow each
+/// other are one.
+fn groups(text: &str, sels: &[Sel], adjacent: bool) -> Vec<Range<usize>> {
+    let mut all: Vec<Range<usize>> = sels.iter().map(|sel| touched(text, sel)).collect();
+    all.sort_by_key(|g| (g.start, g.end));
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(all.len());
+    for group in all {
+        match out.last_mut() {
+            Some(last) if group.start < last.end + 1 + usize::from(adjacent) => {
+                last.end = last.end.max(group.end)
+            }
+            _ => out.push(group),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Reads `|` as a cursor and `<…>` as a selection.
-    fn parse(marked: &str) -> (String, Vec<Sel>) {
-        let (mut text, mut sels, mut open) = (String::new(), Vec::new(), 0);
-        for c in marked.chars() {
+    /// Reads `text` with its selections marked: `|` is a cursor, `[..]` a
+    /// selection, `<..]` one with the cursor at its start. The first one is
+    /// the active one unless `*` stands before another.
+    pub fn marked(text: &str) -> (String, Vec<Sel>) {
+        let (mut out, mut sels) = (String::new(), Vec::new());
+        let (mut open, mut active, mut next_active) = (None, 0, false);
+        for c in text.chars() {
             match c {
-                '|' => sels.push(cursor(text.len())),
-                '<' => open = text.len(),
-                '>' => sels.push(Sel {
-                    range: open..text.len(),
-                    reversed: false,
-                }),
-                c => text.push(c),
+                '*' => next_active = true,
+                '|' | '[' | '<' => {
+                    if next_active {
+                        active = sels.len();
+                        next_active = false;
+                    }
+                    if c == '|' {
+                        sels.push(Sel::new(out.len()..out.len(), false));
+                    } else {
+                        open = Some((out.len(), c == '<'));
+                    }
+                }
+                ']' => {
+                    let (start, reversed) = open.take().unwrap();
+                    sels.push(Sel::new(start..out.len(), reversed));
+                }
+                c => out.push(c),
             }
         }
-        (text, sels)
+        sels[..=active].rotate_right(1);
+        (out, sels)
     }
 
-    /// The text after `edit`, marked as [`parse`] reads it.
-    fn applied(text: &str, edit: &Edit) -> String {
-        let mut out = text.to_owned();
-        out.replace_range(edit.span.clone(), &edit.text);
-        let mut marks: Vec<(usize, char)> = Vec::new();
-        for s in &edit.selections {
-            if s.range.is_empty() {
-                marks.push((s.range.start, '|'));
+    /// The text after `edit`, marked as [`marked`] reads it.
+    pub fn applied(text: &str, edit: &Edit) -> String {
+        let new = format!(
+            "{}{}{}",
+            &text[..edit.span.start],
+            edit.text,
+            &text[edit.span.end..]
+        );
+        show(&new, &edit.selections)
+    }
+
+    pub fn show(text: &str, sels: &[Sel]) -> String {
+        let mut marks: Vec<(usize, usize, String)> = Vec::new();
+        let first = sels.iter().map(|s| s.range.start).min();
+        for (i, sel) in sels.iter().enumerate() {
+            let star = if i == 0 && Some(sel.range.start) != first {
+                "*"
             } else {
-                marks.push((s.range.start, '<'));
-                marks.push((s.range.end, '>'));
+                ""
+            };
+            if sel.range.is_empty() {
+                marks.push((sel.range.start, 1, format!("{star}|")));
+            } else {
+                let open = if sel.reversed { "<" } else { "[" };
+                marks.push((sel.range.start, 2, format!("{star}{open}")));
+                marks.push((sel.range.end, 0, "]".into()));
             }
         }
         marks.sort();
-        for (at, mark) in marks.into_iter().rev() {
-            out.insert(at, mark);
+        let mut out = text.to_string();
+        for (at, _, mark) in marks.iter().rev() {
+            out.insert_str(*at, mark);
         }
         out
     }
 
     #[test]
-    fn cut_takes_the_whole_line_of_each_cursor() {
-        for (before, after, clipboard) in [
-            ("a\nb|b\nc\n", "a\n|c\n", "bb\n"),
-            ("|a\nb", "|b", "a\n"),
-            // The last line takes the line break before it.
-            ("a\nb|", "a|", "b\n"),
-            ("a\n|", "a|", "\n"),
-            ("on|e", "|", "one\n"),
-            ("a\n|\nb", "a\n|b", "\n"),
-            // Each line once, apart or together.
-            ("a|a|\nb\nc|\nd", "|b\n|d", "aa\nc\n"),
-            ("a\nb|\nc|\nd", "a\n|d", "b\nc\n"),
-            ("đ|ường\nphố\n", "|phố\n", "đường\n"),
-        ] {
-            let (text, sels) = parse(before);
-            let (cut, edit) = cut_lines(&text, &sels).expect(before);
-            assert_eq!(applied(&text, &edit), after, "{before:?}");
-            assert_eq!(cut, clipboard, "{before:?}");
-        }
-        for none in ["|", "a<b>c", "a|\n<b>"] {
-            let (text, sels) = parse(none);
-            assert_eq!(cut_lines(&text, &sels), None, "{none:?}");
+    fn small_changes_become_one_and_carry_the_selections() {
+        let (text, sels) = marked("é|a [b🦀c] d|");
+        let b = text.find('b').unwrap();
+        let changes = Changes::new(vec![
+            Change::insert(2, "++", true),
+            Change::insert(b, "<<", true),
+            Change::delete(b + 1..b + 5),
+            Change::insert(b + 6, ">>", false),
+        ]);
+        let sels = sels.iter().map(|s| changes.map_sel(s)).collect();
+        let edit = changes.into_edit(&text, sels).unwrap();
+        assert_eq!(edit.span, 2..b + 6);
+        assert_eq!(edit.text, "++a <<bc>>");
+        assert_eq!(edit.selections[0].range, 4..4);
+        assert_eq!(edit.selections[1].range.len(), 2);
+    }
+
+    #[test]
+    fn a_cursor_in_a_removed_part_goes_to_its_start() {
+        let changes = Changes::new(vec![Change::delete(2..5)]);
+        for (from, to) in [(1, 1), (2, 2), (3, 2), (5, 2), (6, 3)] {
+            assert_eq!(changes.map(from, false), to, "{from}");
         }
     }
 
     #[test]
-    fn a_cut_line_is_pasted_above_the_cursor_s_line() {
-        for (before, after) in [
-            ("a\nb|b\n", "a\nx\nb|b\n"),
-            ("|", "x\n|"),
-            ("a|\nb\nc|", "x\na|\nb\nx\nc|"),
-            ("a|a|", "x\na|a|"),
-        ] {
-            let (text, sels) = parse(before);
-            let edit = paste_line(&text, &sels, "x\n").expect(before);
-            assert_eq!(applied(&text, &edit), after, "{before:?}");
-        }
-        let (text, sels) = parse("a|");
-        for other in ["", "x", "x\ny\n", "x\ny"] {
-            assert_eq!(paste_line(&text, &sels, other), None, "{other:?}");
-        }
-        let (text, sels) = parse("<a>");
-        assert_eq!(paste_line(&text, &sels, "x\n"), None);
+    fn changes_that_leave_the_text_are_none() {
+        let same = Change {
+            at: 0..1,
+            text: "a".into(),
+            push: false,
+        };
+        assert_eq!(Changes::new(vec![same]).into_edit("ab", vec![]), None);
+        assert_eq!(Changes::new(vec![]).into_edit("ab", vec![]), None);
     }
 
     #[test]
-    fn a_quote_or_bracket_goes_around_the_selection() {
-        for (before, typed, after) in [
-            ("a <bc> d", '"', "a \"<bc>\" d"),
-            ("<bc>", '\'', "'<bc>'"),
-            ("<bc>", '`', "`<bc>`"),
-            ("<bc>", '(', "(<bc>)"),
-            ("<bc>", '[', "[<bc>]"),
-            ("<bc>", '{', "{<bc>}"),
-            ("<a\nb>", '"', "\"<a\nb>\""),
-            ("<phố> <xá>", '"', "\"<phố>\" \"<xá>\""),
-            ("<\">", '(', "(<\">)"),
-        ] {
-            let (text, sels) = parse(before);
-            let edit = surround(&text, &sels, typed).expect(before);
-            assert_eq!(applied(&text, &edit), after, "{before:?}");
-        }
-        for (before, typed) in [
-            ("<a>", 'x'),
-            ("<a>", ')'),
-            ("a|", '"'),
-            ("<a> b|", '"'),
-            ("<  >", '"'),
-            ("<'>", '"'),
-        ] {
-            let (text, sels) = parse(before);
-            assert_eq!(surround(&text, &sels, typed), None, "{before:?}");
-        }
-    }
-
-    #[test]
-    fn the_active_selection_stays_first_and_keeps_its_direction() {
-        let sels = [
-            Sel {
-                range: 2..3,
-                reversed: true,
-            },
-            Sel {
-                range: 0..1,
-                reversed: false,
-            },
-        ];
-        let edit = surround("a b", &sels, '"').unwrap();
-        assert_eq!(edit.selections[0].range, 5..6);
-        assert!(edit.selections[0].reversed);
-        assert_eq!(edit.selections[1].range, 1..2);
+    fn selections_that_meet_become_one_and_the_active_one_stays_first() {
+        let sel = |range: Range<usize>| Sel::new(range, false);
+        // Overlapping, and a cursor at an edge.
+        assert_eq!(
+            merge(&[sel(8..9), sel(0..3), sel(2..5), sel(5..5)]),
+            [sel(8..9), sel(0..5)]
+        );
+        // Two that only touch stay two.
+        assert_eq!(merge(&[sel(2..4), sel(0..2)]), [sel(2..4), sel(0..2)]);
+        // The active one gives its direction.
+        assert_eq!(
+            merge(&[Sel::new(2..5, true), sel(0..3)]),
+            [Sel::new(0..5, true)]
+        );
     }
 }

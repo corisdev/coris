@@ -29,6 +29,7 @@ Not part of this feature:
 | Search in files, find in a file | `010-search`, Part B |
 | Completion, diagnostics, the Problems panel, the "Green bar" legend | A later LSP spec (M2 part 3) and `012-main-window-controls` Part B |
 | Splitting the center column | `011-split-view` |
+| Save As…, Save All, Revert File, comments, line and cursor commands, Go to Line… and changes, Render Whitespace | `068-editor-commands` |
 | Creating, renaming, deleting files | Not planned for M2 |
 
 ## Clarifications

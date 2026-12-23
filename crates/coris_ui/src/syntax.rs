@@ -5,9 +5,15 @@
 //! in Binaryify/OneDark-Pro), mapped from its TextMate scopes onto the
 //! tree-sitter capture names the highlighter uses (`one_dark_pro.json`).
 
+use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
-use gpui_kit::component::highlighter::{GrammarConfig, HighlightTheme, LanguageRegistry};
+use coris_project::doc::language_for;
+use gpui_kit::base::input::Rope;
+use gpui_kit::component::highlighter::{
+    GrammarConfig, HighlightTheme, LanguageRegistry, SyntaxHighlighter,
+};
 
 /// JSX tags and attributes, which the stock TSX grammar config leaves out.
 /// Listed before the TypeScript query so a tag is not coloured as a variable.
@@ -55,14 +61,93 @@ pub(crate) fn register_languages() {
     registry.register("tsx", &config);
 }
 
+/// The strings and comments of `text`, in order (`068` R5). Code inside a
+/// string, as in a template, is not part of it. None without a grammar.
+pub(crate) fn strings_and_comments(path: &Path, text: &str) -> Vec<Range<usize>> {
+    let mut highlighter = SyntaxHighlighter::new(language_for(path));
+    highlighter.update(None, &Rope::from(text), None);
+    let Some(tree) = highlighter.tree() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    // What the walk is inside of, by depth: a string, from where its next
+    // part starts, or code inside one.
+    let mut inside: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut cursor = tree.walk();
+    let mut depth = 0;
+    loop {
+        let node = cursor.node();
+        let (kind, range) = (node.kind(), node.start_byte()..node.end_byte());
+        let mut children = true;
+        if let Some((_, Some(from))) = inside.last().copied() {
+            if ["interpolation", "substitution", "expansion"]
+                .iter()
+                .any(|code| kind.contains(code))
+            {
+                out.push(from..range.start);
+                inside.push((depth, None));
+            }
+        } else if kind.contains("comment") {
+            out.push(range);
+            children = false;
+        } else if node.is_named()
+            && ["string", "quote_scalar", "char_literal", "rune_literal"]
+                .iter()
+                .any(|string| kind.contains(string))
+        {
+            inside.push((depth, Some(range.start)));
+        }
+        if children && cursor.goto_first_child() {
+            depth += 1;
+            continue;
+        }
+        loop {
+            // Leaving the node.
+            if inside.last().is_some_and(|(at, _)| *at == depth) {
+                let end = cursor.node().end_byte();
+                match (inside.pop(), inside.last_mut()) {
+                    (Some((_, Some(from))), _) => out.push(from..end),
+                    (_, Some((_, from))) => *from = Some(end),
+                    _ => {}
+                }
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                out.retain(|r| !r.is_empty());
+                return out;
+            }
+            depth -= 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coris_project::doc::language_for;
-    use gpui_kit::base::input::Rope;
-    use gpui_kit::component::highlighter::SyntaxHighlighter;
     use gpui_kit::{Hsla, rgb};
-    use std::path::Path;
+
+    fn parts<'a>(name: &str, text: &'a str) -> Vec<&'a str> {
+        register_languages();
+        let ranges = strings_and_comments(Path::new(name), text);
+        ranges.into_iter().map(|r| &text[r]).collect()
+    }
+
+    #[test]
+    fn strings_and_comments_are_found_and_code_inside_them_is_not() {
+        assert_eq!(
+            parts("a.rs", "// é (\nlet a = \"(\"; /* [ */ f('{', r#\"}\"#);\n"),
+            ["// é (", "\"(\"", "/* [ */", "'{'", "r#\"}\"#"]
+        );
+        assert_eq!(
+            parts("a.ts", "a(`x ${ f(\")\") } y`);"),
+            ["`x ", "\")\"", " y`"]
+        );
+        assert_eq!(parts("a.py", "f'{a}' # (\n"), ["f'", "'", "# ("]);
+        assert!(parts("a.txt", "\"(\" // x").is_empty());
+        assert!(parts("a.rs", "").is_empty());
+    }
 
     fn color_of(lang: &str, code: &str, needle: &str) -> Option<Hsla> {
         register_languages();

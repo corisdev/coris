@@ -31,9 +31,9 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the line and selection edits the editor component lacks (`edit`, `018`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
-| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`). | no |
+| `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
 | `coris_terminal` | PTY and terminal emulation. | no |
 | `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`). | no |
 
@@ -139,7 +139,8 @@ Dark Pro); the chat keeps the component's.
 
 The quick pick (`008-command-palette`) has three modes. Ctrl P (⌘P) opens
 Files: sessions and files, with the prefixes `>` (commands), `%` (text in
-files), `#` (sessions), `@` (symbols of the active file) and `?` (help).
+files), `#` (sessions), `@` (symbols of the active file), `:` (a line of the
+active file, `068`) and `?` (help).
 Ctrl Shift P (⌘⇧P) opens it on `>`. Ctrl R opens Recent, the folders and
 workspaces opened before. Ctrl K is free. The command center in the title bar
 shows the open folder and opens the same quick pick, beside Back and Forward.
@@ -189,6 +190,24 @@ same commands everywhere.
   so GPUI's action availability decides both the menu and the palette.
 - `MenuState` (checks, recents, folders) is computed at each render of the
   shell; `set_menus` is called only when it changed.
+
+### Editor commands
+
+The File, Edit, Selection and Go items that act on a file (`068-editor-commands`)
+are split by layer:
+
+- `coris_project::edit` holds the rules as pure functions over a text and its
+  selections: comments, moving and copying lines, occurrences, brackets,
+  expanding. One that changes the text returns one `Edit`: a single span, its
+  new text and the selections after.
+- `coris_ui::editor` applies it to the component's buffer as one undo step. The
+  component does not bring several selections back, so each open file remembers
+  the steps applied and sets the selections again after Undo and Redo.
+- `coris_ui::edit_commands` holds the keys and registers each handler only while
+  its item can act. The keys bind in the text of a file (`FileEditor`), not in
+  other fields; the menu and the palette show them wherever the focus is.
+- `coris_ui::line_changes` keeps the rows changed since the last commit, for
+  Next and Previous Change. They are compared in the background, as blame is.
 
 ### Settings
 

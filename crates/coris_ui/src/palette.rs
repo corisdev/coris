@@ -19,7 +19,7 @@ use coris_workspace::WorkspaceKey;
 use coris_workspace::nav::Place;
 use coris_workspace::palette::{
     Candidate, Group, ItemKey, Mode, PALETTE_RECENT_LIMIT, Query, Ranked, Scope, binding_label,
-    command_order, rank, recent_order, score_text,
+    command_order, parse_line, rank, recent_order, score_text,
 };
 use futures::StreamExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -357,6 +357,12 @@ const MODE_ROWS: &[ModeRow] = &[
         target: ModeTarget::Prefix("@"),
     },
     ModeRow {
+        name: "Go to Line",
+        hint: ":",
+        action: Some(|| Box::new(crate::menus::GoToLine)),
+        target: ModeTarget::Prefix(":"),
+    },
+    ModeRow {
         name: "Open Recent",
         hint: "",
         action: Some(|| Box::new(OpenRecent)),
@@ -435,6 +441,8 @@ enum Highlight {
     Recent(WorkspaceKey),
     /// The `%` row: search the text in files.
     Text,
+    /// The `:` row: go to this line and column, from 1.
+    Line(u32, u32),
     /// The clone prompt's row: clone the URL typed (`009` R6).
     Clone,
     /// Add server: a type in step 1, a place in step 4.
@@ -470,6 +478,8 @@ pub enum PaletteEvent {
     Choose(ItemKey),
     /// `%` and Enter: search this text in the files.
     SearchText(String),
+    /// `:42:7` and Enter: go to this line and column of the active file.
+    GoToLine(u32, u32),
     /// Clone repository: the URL typed in the clone prompt (`009` R6).
     Clone(String),
     /// A recent folder or workspace was chosen.
@@ -515,6 +525,9 @@ pub struct Palette {
     link_commands: Vec<Candidate>,
     symbols: Arc<Vec<Candidate>>,
     symbols_off: Option<String>,
+    /// The line of the cursor and the number of lines of the active file,
+    /// for `:`.
+    line: Option<(u32, u32)>,
     /// Rows of sessions, commands and symbols; file rows are made from
     /// their key.
     rows: HashMap<ItemKey, Row>,
@@ -552,6 +565,7 @@ struct Sources {
     /// "Language servers are off for <folder>" when the active file has no
     /// server for `@` (`019` US10 s4).
     symbols_off: Option<String>,
+    line: Option<(u32, u32)>,
     mode_keys: Vec<SharedString>,
     files: Vec<FolderFiles>,
     recents: Vec<ItemKey>,
@@ -633,6 +647,7 @@ impl Palette {
             link_commands,
             symbols,
             symbols_off: sources.symbols_off,
+            line: sources.line,
             rows,
             mode_keys: sources.mode_keys,
             files: sources.files,
@@ -949,6 +964,10 @@ impl Palette {
             if !query.text.is_empty() {
                 out.push(Highlight::Text);
             }
+        } else if query.scope == Scope::Line {
+            if let (Some(_), Some((line, column))) = (self.line, parse_line(&query.text)) {
+                out.push(Highlight::Line(line, column));
+            }
         } else if query.scope == Scope::Recent {
             out.extend(
                 self.recent_rows(&query)
@@ -1015,7 +1034,7 @@ impl Palette {
         }
         let query = self.query_of(cx);
         match query.scope {
-            Scope::Text | Scope::Help | Scope::Recent => {
+            Scope::Line | Scope::Text | Scope::Help | Scope::Recent => {
                 self.generation += 1;
                 self.set_results(Vec::new(), cx);
                 return;
@@ -1190,6 +1209,7 @@ impl Palette {
                 let text = self.query_of(cx).text;
                 cx.emit(PaletteEvent::SearchText(text));
             }
+            Highlight::Line(line, column) => cx.emit(PaletteEvent::GoToLine(line, column)),
             Highlight::Clone => cx.emit(PaletteEvent::Clone(self.text(cx).trim().to_owned())),
             Highlight::AddChoice(i) => self.add_mcp_choose(i, window, cx),
         }
@@ -1516,6 +1536,29 @@ impl Palette {
             .into_any_element()
     }
 
+    fn line_element(&self, line: u32, column: u32, cx: &mut Context<Self>) -> AnyElement {
+        let row = Highlight::Line(line, column);
+        let label = match column {
+            1 => format!("Go to line {line}."),
+            _ => format!("Go to line {line}, column {column}."),
+        };
+        Self::line(
+            "quick-pick-line".into(),
+            self.highlighted.as_ref() == Some(&row),
+        )
+        .aria_label(label.clone())
+        .child(
+            div()
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child(label),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.choose(row.clone(), false, window, cx)
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
     /// The clone prompt's one row: "Clone from URL <text>".
     /// A choice of Add server: 34 high, icon, label and description.
     fn add_choice_element(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1772,6 +1815,7 @@ impl Render for Palette {
                     }
                 }
                 Highlight::Text => self.text_element(&query.text, cx),
+                Highlight::Line(line, column) => self.line_element(*line, *column, cx),
                 Highlight::Clone => self.clone_element(cx),
                 Highlight::AddChoice(i) => self.add_choice_element(*i, cx),
             });
@@ -1784,9 +1828,17 @@ impl Render for Palette {
             || (query.scope == Scope::WorkspaceSymbols && self.workspace_off.is_some());
         let empty = entries.is_empty()
             && searching
-            && query.scope != Scope::Text
+            && !matches!(query.scope, Scope::Text | Scope::Line)
             && !self.clone_mode
             && self.add_mcp.is_none();
+        let prompt = !self.clone_mode && self.add_mcp.is_none();
+        let line_hint =
+            (entries.is_empty() && prompt && query.scope == Scope::Line).then(|| match self.line {
+                Some((line, lines)) => {
+                    format!("Current line: {line} of {lines}. Type a line number to go to.")
+                }
+                None => "Open a file to go to a line.".to_owned(),
+            });
         let clone_hint = entries.is_empty() && self.clone_mode;
         let empty_text = match (&self.symbols_off, &self.workspace_off, query.scope) {
             (Some(off), _, Scope::Symbols) | (_, Some(off), Scope::WorkspaceSymbols) => off.clone(),
@@ -1865,6 +1917,17 @@ impl Render for Palette {
                     .test_support()
             }))
             .when(!entries.is_empty(), |this| this.child(list.test_support()))
+            .children(line_hint.map(|text| {
+                div()
+                    .id("quick-pick-line-hint")
+                    .px(size(theme::SPACE_14))
+                    .py(size(theme::SPACE_6))
+                    .pb(size(theme::SPACE_8))
+                    .text_color(color(theme::MUTED))
+                    .aria_label(text.clone())
+                    .child(text)
+                    .test_support()
+            }))
             .when(clone_hint, |this| {
                 this.child(
                     div()
@@ -1962,26 +2025,36 @@ fn binding_of(
     window: &Window,
     action: Option<fn() -> Box<dyn Action>>,
     context: &Option<KeyContext>,
+    cx: &App,
 ) -> String {
     action
-        .zip(context.clone())
-        .and_then(|(action, context)| {
-            window.highest_precedence_binding_for_action_in_context(&*action(), context)
-        })
-        .map(|binding| binding_label(&keystrokes_text(&binding)))
+        .map(|action| binding_of_action(window, &*action(), context, cx))
         .unwrap_or_default()
 }
 
-/// The key binding of a built action, as [`binding_of`] reads it.
+/// The key binding of a built action, as [`binding_of`] reads it. One that
+/// acts in the file editor only is shown wherever the focus is (`068`).
 pub(crate) fn binding_of_action(
     window: &Window,
     action: &dyn Action,
     context: &Option<KeyContext>,
+    cx: &App,
 ) -> String {
+    let in_editor = |binding: &&KeyBinding| {
+        binding
+            .predicate()
+            .is_some_and(|p| p.to_string() == crate::edit_commands::CONTEXT)
+    };
     context
         .clone()
         .and_then(|context| {
             window.highest_precedence_binding_for_action_in_context(action, context)
+        })
+        .or_else(|| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let mut bindings = keymap.bindings_for_action(action).rev();
+            bindings.find(in_editor).cloned()
         })
         .map(|binding| binding_label(&keystrokes_text(&binding)))
         .unwrap_or_default()
@@ -2180,7 +2253,7 @@ impl Shell {
         let shell_context = KeyContext::parse(editing::CONTEXT).ok();
         let mode_keys = MODE_ROWS
             .iter()
-            .map(|row| binding_of(window, row.action, &shell_context).into())
+            .map(|row| binding_of(window, row.action, &shell_context, cx).into())
             .collect();
         let mut commands: Vec<(Candidate, Row)> = COMMANDS
             .iter()
@@ -2195,7 +2268,7 @@ impl Shell {
                         icon: RowIcon::None,
                         name: c.title().into(),
                         detail: "".into(),
-                        keys: binding_of(window, c.action, &shell_context).into(),
+                        keys: binding_of(window, c.action, &shell_context, cx).into(),
                     },
                 )
             })
@@ -2220,7 +2293,7 @@ impl Shell {
                     icon: RowIcon::None,
                     name: entry.title.into(),
                     detail: "".into(),
-                    keys: binding_of_action(window, &*action, &shell_context).into(),
+                    keys: binding_of_action(window, &*action, &shell_context, cx).into(),
                 },
             ));
         }
@@ -2253,6 +2326,16 @@ impl Shell {
             .filter(|s| active_file.as_ref() == Some(&s.path))
             .map(symbol_item)
             .collect();
+        let editors = self.editors.read(cx);
+        let line = self
+            .active_doc()
+            .and_then(|id| editors.doc(id))
+            .filter(|doc| doc.picture.as_ref().is_none_or(|p| !p.kind.is_raster()))
+            .map(|doc| {
+                let state = doc.state.read(cx);
+                let lines = state.value().matches('\n').count() as u32 + 1;
+                (state.cursor_position().line + 1, lines)
+            });
         let files = projects
             .iter()
             .map(|p| {
@@ -2301,6 +2384,7 @@ impl Shell {
             commands,
             symbols,
             symbols_off,
+            line,
             mode_keys,
             files,
             recents,
@@ -2320,6 +2404,12 @@ impl Shell {
                 PaletteEvent::Close => this.close_palette(window, cx),
                 PaletteEvent::Choose(key) => this.choose_palette_item(key.clone(), window, cx),
                 PaletteEvent::SearchText(text) => this.search_text(text, window, cx),
+                PaletteEvent::GoToLine(line, column) => {
+                    this.close_palette(window, cx);
+                    if let Some(id) = this.active_doc() {
+                        this.jump_to(id, line - 1, column - 1, window, cx);
+                    }
+                }
                 PaletteEvent::Clone(url) => {
                     this.close_palette(window, cx);
                     this.clone_dialog(url.clone(), window, cx);
@@ -2959,6 +3049,7 @@ pub(crate) mod tests {
                 "Search for Text",
                 "Go to Session",
                 "Go to Symbol in Editor",
+                "Go to Line",
                 "Open Recent",
                 "More",
             ]
@@ -3724,7 +3815,7 @@ pub(crate) mod tests {
         let o = open(cx);
         seed_recent(cx, &o);
         press(cx, &o, FILES_KEY);
-        click(cx, o.window, "quick-pick-mode-5");
+        click(cx, o.window, "quick-pick-mode-6");
         assert_eq!(rows(cx, &o).len(), 3);
         click(cx, o.window, "quick-pick-footer-files");
         assert_eq!(modes(cx, &o).len(), MODE_ROWS.len());

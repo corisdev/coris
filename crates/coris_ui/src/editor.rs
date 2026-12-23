@@ -5,6 +5,8 @@
 //! `coris_project::doc`; this entity only holds the open buffers and drives
 //! those functions.
 
+mod edits;
+
 use std::cell::RefCell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -15,7 +17,7 @@ use coris_project::doc::{
     self, DiskState, DiskVersion, OpenError, SavedMark, TextFormat, check_disk, language_for,
     read_text, write_text,
 };
-use coris_project::edit::{self, Edit, Sel};
+use coris_project::edit::{self, Sel};
 use coris_project::media::MediaKind;
 use coris_project::search::Matcher;
 use coris_settings::AutoSave;
@@ -58,8 +60,9 @@ pub enum EditorsEvent {
     /// Tabs were opened or closed, or a buffer started or stopped being
     /// changed.
     Changed,
-    /// The text of a buffer changed.
-    Edited(DocId),
+    /// The text of a buffer changed; `user` unless Coris wrote it: an agent's
+    /// write, a reload, or an edit made in another tab of the file.
+    Edited { id: DocId, user: bool },
     /// A buffer was written to disk.
     Saved(DocId),
     /// The user's save or auto save wrote this text; an agent's write
@@ -80,8 +83,9 @@ pub struct OpenDoc {
     disk: DiskVersion,
     saved: SavedMark,
     modified: bool,
-    /// Whether the buffer wraps, as last applied.
+    /// Whether the buffer wraps, and shows whitespace, as last applied.
     wrap: bool,
+    whitespace: bool,
     /// A Markdown or SVG file shown rendered instead of as text (Ctrl Shift
     /// V).
     pub preview: bool,
@@ -104,6 +108,14 @@ pub struct OpenDoc {
     autosave: Option<Task<()>>,
     /// The matches of the last search opened in this file.
     found: Option<Found>,
+    /// The commands applied, for their Undo and Redo (`068` R2).
+    steps: Vec<edits::EditStep>,
+    /// The running searches of Add Next Occurrence and Expand Selection.
+    occurrences: Option<edits::Occurrences>,
+    expansion: Option<edits::Expansion>,
+    /// The text Coris last wrote into the buffer: a change that leaves it is
+    /// not the user's (`068` R9).
+    own_text: Option<SavedMark>,
     /// The cursor when last seen, to re-render the status bar on a move.
     cursor: Position,
     /// Rows of the agents' pending hunks (US3a.4), set by the shell as it
@@ -230,6 +242,33 @@ pub fn offset_of(text: &str, line: u32, column: u32) -> usize {
         .map_or(end, |(at, _)| start + at)
 }
 
+/// Puts the cursor on `offset` of `text` and its line in the middle of the
+/// view, and focuses the editor.
+fn put_in_the_middle(
+    state: &Entity<EditorState>,
+    text: &str,
+    offset: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let position = position_of(text, offset);
+    state.update(cx, |state, cx| {
+        state.set_cursor_position(position, window, cx);
+        // The editor stops at the ends of the file (`067`).
+        match state.line_height() {
+            Some(line) => {
+                let row = state.display_map().offset_to_display_row(offset, false);
+                let line = f64::from(line.as_f32());
+                let view = f64::from(state.input_bounds().size.height.as_f32());
+                state.set_scroll_y_f64((view - line) / 2. - row as f64 * line, cx);
+            }
+            // Not drawn yet: the first layout brings the cursor in with
+            // this margin, which stops at half the view.
+            None => state.set_cursor_surrounding_lines(Some(usize::MAX), window, cx),
+        }
+    });
+}
+
 /// The line and column of the byte `offset`.
 fn position_of(text: &str, offset: usize) -> Position {
     let line = text[..offset].rsplit('\n').next().unwrap_or_default();
@@ -272,11 +311,29 @@ pub struct Editors {
     auto_save: AutoSave,
     /// `editor.word_wrap`; buffers take it when shown or toggled.
     word_wrap: bool,
+    /// `editor.render_whitespace`, taken as `word_wrap` is.
+    render_whitespace: bool,
     /// `editor.font_size`, in pixels.
     font_size: f32,
     /// The line or lines last cut whole. While the clipboard still holds
     /// them, Paste puts one line above the cursor's.
     cut_line: Option<String>,
+}
+
+/// What Save All could not save.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SaveAll {
+    /// The names of the files that changed or are gone on disk.
+    pub skipped: Vec<String>,
+    /// Messages that name the file and the reason.
+    pub failed: Vec<String>,
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into(),
+    )
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
@@ -288,6 +345,7 @@ impl Editors {
             next: 1,
             auto_save: AutoSave::Off,
             word_wrap: false,
+            render_whitespace: false,
             font_size: theme::TEXT_BASE,
             cut_line: None,
         }
@@ -353,6 +411,27 @@ impl Editors {
             doc.state
                 .update(cx, |s, cx| s.set_soft_wrap(wrap, window, cx));
         }
+    }
+
+    /// Whether buffers mark spaces and tabs; see
+    /// [`Self::apply_render_whitespace`].
+    pub fn set_render_whitespace(&mut self, show: bool) {
+        self.render_whitespace = show;
+    }
+
+    /// Brings every open buffer to the current setting.
+    pub fn apply_render_whitespace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let show = self.render_whitespace;
+        for doc in self.docs.iter_mut().filter(|d| d.whitespace != show) {
+            doc.whitespace = show;
+            doc.state
+                .update(cx, |s, cx| s.set_show_whitespaces(show, window, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn shows_whitespace(&self, id: DocId) -> Option<bool> {
+        self.doc(id).map(|d| d.whitespace)
     }
 
     /// Shows a Markdown or SVG file rendered or as text; other files stay
@@ -514,6 +593,7 @@ impl Editors {
         doc.format = loaded.format;
         doc.disk = loaded.disk;
         doc.saved = SavedMark::new(&loaded.text);
+        doc.steps.clear();
         cx.notify();
         Ok(())
     }
@@ -645,6 +725,7 @@ impl Editors {
             saved,
             modified: false,
             wrap: self.word_wrap,
+            whitespace: false,
             preview: false,
             picture: MediaKind::of(path)
                 .filter(|k| *k == MediaKind::Svg)
@@ -657,6 +738,10 @@ impl Editors {
             save_failed: false,
             autosave: None,
             found: None,
+            steps: Vec::new(),
+            occurrences: None,
+            expansion: None,
+            own_text: None,
             cursor: Position::new(0, 0),
             agent_rows,
             _agent_marks: agent_marks,
@@ -683,6 +768,7 @@ impl Editors {
             if old == text {
                 continue;
             }
+            self.wrote(twin, &text);
             let (start, old_end, new_end) = changed_span(&old, &text);
             let utf16 = |s: &str, at: usize| s[..at].encode_utf16().count();
             let range = utf16(&old, start)..utf16(&old, old_end);
@@ -709,6 +795,13 @@ impl Editors {
             if let Some(doc) = self.doc_mut(twin) {
                 doc.modified = modified;
             }
+        }
+    }
+
+    /// Coris is about to put `text` into the buffer.
+    fn wrote(&mut self, id: DocId, text: &str) {
+        if let Some(doc) = self.doc_mut(id) {
+            doc.own_text = Some(SavedMark::new(text));
         }
     }
 
@@ -870,6 +963,7 @@ impl Editors {
     /// The tab is about to be shown: apply what waited for a window.
     pub fn show(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_word_wrap(window, cx);
+        self.apply_render_whitespace(window, cx);
         let Some(doc) = self.doc_mut(id) else { return };
         let place = doc.pending.take();
         let state = doc.state.clone();
@@ -929,23 +1023,28 @@ impl Editors {
             doc.found = Some(found);
             doc.pending = None;
         }
-        let position = position_of(&text, offset);
-        state.update(cx, |state, cx| {
-            state.set_cursor_position(position, window, cx);
-            // The match sits in the middle of the view; the editor stops at
-            // the ends of the file (`067`).
-            match state.line_height() {
-                Some(line) => {
-                    let row = state.display_map().offset_to_display_row(offset, false);
-                    let line = f64::from(line.as_f32());
-                    let view = f64::from(state.input_bounds().size.height.as_f32());
-                    state.set_scroll_y_f64((view - line) / 2. - row as f64 * line, cx);
-                }
-                // Not drawn yet: the first layout brings the cursor in with
-                // this margin, which stops at half the view.
-                None => state.set_cursor_surrounding_lines(Some(usize::MAX), window, cx),
-            }
-        });
+        put_in_the_middle(&state, &text, offset, window, cx);
+        cx.notify();
+    }
+
+    /// Puts the cursor on `line` and `column`, from 0 and clamped to the
+    /// text, in the middle of the view, and focuses the editor (`068` R9).
+    pub fn jump(
+        &mut self,
+        id: DocId,
+        line: u32,
+        column: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The place is in the text, not in the rendered Markdown.
+        let Some(doc) = self.doc_mut(id) else { return };
+        doc.preview = false;
+        doc.pending = None;
+        let state = doc.state.clone();
+        let text = state.read(cx).value();
+        let offset = offset_of(&text, line, column);
+        put_in_the_middle(&state, &text, offset, window, cx);
         cx.notify();
     }
 
@@ -1062,29 +1161,6 @@ impl Editors {
         })
     }
 
-    /// Applies `edit` to `text`, the text of `id`, as one undo step.
-    fn apply_edit(
-        &mut self,
-        id: DocId,
-        text: &str,
-        edit: Edit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(doc) = self.doc(id) else { return };
-        let utf16 = |at: usize| text[..at].encode_utf16().count();
-        let span = utf16(edit.span.start)..utf16(edit.span.end);
-        let selections = edit
-            .selections
-            .into_iter()
-            .map(|s| (s.range, s.reversed))
-            .collect();
-        doc.state.clone().update(cx, |state, cx| {
-            state.replace_text_in_range(Some(span), &edit.text, window, cx);
-            state.set_selections(selections, cx);
-        });
-    }
-
     /// Cut with nothing selected takes the whole line, as in VS Code; the
     /// component would only empty the clipboard. With a selection it cuts.
     fn cut(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1101,7 +1177,7 @@ impl Editors {
         if let Some((line, edit)) = edit::cut_lines(&text, &sels) {
             cx.write_to_clipboard(ClipboardItem::new_string(line.clone()));
             self.cut_line = Some(line);
-            self.apply_edit(id, &text, edit, window, cx);
+            self.apply_edit(id, |_, _| Some(edit), window, cx);
         }
     }
 
@@ -1120,7 +1196,7 @@ impl Editors {
             && let Some(edit) = edit::paste_line(&text, &sels, &line)
         {
             cx.stop_propagation();
-            self.apply_edit(id, &text, edit, window, cx);
+            self.apply_edit(id, |_, _| Some(edit), window, cx);
         }
     }
 
@@ -1147,7 +1223,7 @@ impl Editors {
             && let Some(edit) = edit::surround(&text, &sels, typed)
         {
             cx.stop_propagation();
-            self.apply_edit(id, &text, edit, window, cx);
+            self.apply_edit(id, |_, _| Some(edit), window, cx);
         }
     }
 
@@ -1155,7 +1231,9 @@ impl Editors {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else {
             return;
         };
-        let modified = doc.saved.is_modified(&doc.state.read(cx).value());
+        let text = doc.state.read(cx).value();
+        let modified = doc.saved.is_modified(&text);
+        let user = doc.own_text.is_none_or(|own| own.is_modified(&text));
         // The agent's writes are saved at once; a change left unsaved is
         // the user's, and keeps the tab (`030` US1.7).
         let kept = modified && std::mem::take(&mut doc.preview_tab);
@@ -1163,17 +1241,20 @@ impl Editors {
         doc.modified = modified;
         doc.save_failed = false;
         doc.autosave = None;
+        doc.occurrences = None;
+        doc.expansion = None;
         if modified && self.auto_save == AutoSave::AfterDelay {
             doc.autosave = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(AUTO_SAVE_DELAY).await;
                 this.update(cx, |this, cx| this.auto_save_now(id, cx)).ok();
             }));
         }
+        self.restore_selections(id, cx);
         self.sync_twins(id, window, cx);
         if flipped {
             cx.emit(EditorsEvent::Changed);
         }
-        cx.emit(EditorsEvent::Edited(id));
+        cx.emit(EditorsEvent::Edited { id, user });
         self.follow_current(id, cx);
         cx.notify();
     }
@@ -1265,6 +1346,104 @@ impl Editors {
         }
     }
 
+    /// Saves every changed file once, but for those that changed or are gone
+    /// on disk (`068` R10): the disk is looked at first, as the watcher's
+    /// notice may be late.
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SaveAll {
+        let mut result = SaveAll::default();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for id in self.modified_ids() {
+            let Some(key) = self.doc(id).map(|d| d.key.clone()) else {
+                continue;
+            };
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            self.check(id, window, cx);
+            let Some(doc) = self.doc(id) else { continue };
+            if doc.notice.is_some() {
+                result.skipped.push(file_name(&doc.path));
+                continue;
+            }
+            match self.save(id, cx) {
+                Ok(()) => self.emit_user_saved(id, cx),
+                Err(message) => result.failed.push(message),
+            }
+        }
+        result
+    }
+
+    /// Writes the text of `id` to `to`, which the tab then is (`068` R11).
+    /// Returns the tabs of `to` it closed. Nothing changes when it fails; the
+    /// error is a message for the user.
+    pub fn save_as(
+        &mut self,
+        id: DocId,
+        to: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<DocId>, String> {
+        let Some(doc) = self.doc(id).filter(|d| !is_raster(d)) else {
+            return Ok(Vec::new());
+        };
+        if doc.key == canonical(to) {
+            self.save(id, cx)?;
+            self.emit_user_saved(id, cx);
+            return Ok(Vec::new());
+        }
+        let replaced = self.docs_of(to);
+        if replaced.iter().any(|d| self.is_modified(*d)) {
+            return Err(format!(
+                "{} is open with unsaved changes. Save or close it first.",
+                file_name(to)
+            ));
+        }
+        let text = doc.state.read(cx).value().to_string();
+        let disk = write_text(to, &text, &doc.format).map_err(|e| e.to_string())?;
+        for other in &replaced {
+            self.close(*other, cx);
+        }
+        let doc = self.doc_mut(id).expect("checked above");
+        doc.path = to.to_path_buf();
+        doc.key = canonical(to);
+        doc.disk = disk;
+        doc.saved = SavedMark::new(&text);
+        doc.modified = false;
+        doc.notice = None;
+        doc.save_failed = false;
+        doc.autosave = None;
+        doc.read_only = false;
+        doc.preview_tab = false;
+        doc.preview &= has_preview(to);
+        let picture = MediaKind::of(to)
+            .filter(|k| *k == MediaKind::Svg)
+            .map(|k| Picture::new(k, text.len() as u64));
+        let old = std::mem::replace(&mut doc.picture, picture);
+        doc.problem_rows.borrow_mut().clear();
+        doc.state.clone().update(cx, |state, cx| {
+            state.set_highlighter(language_for(to), cx);
+            // They hold the old path; the shell sets them again.
+            let lsp = state.lsp_mut();
+            lsp.hover_provider = None;
+            lsp.completion_provider = None;
+            lsp.definition_provider = None;
+            lsp.show_document = None;
+            lsp.inlay_hint_provider = None;
+            if let Some(diagnostics) = state.diagnostics_mut() {
+                diagnostics.clear();
+            }
+            state.refresh(cx);
+        });
+        if let Some(old) = old {
+            old.release(cx);
+        }
+        cx.emit(EditorsEvent::Changed);
+        cx.emit(EditorsEvent::Saved(id));
+        self.emit_user_saved(id, cx);
+        cx.notify();
+        Ok(replaced)
+    }
+
     /// Something changed in `dir`: look at the open files in it.
     pub fn on_dir_changed(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<DocId> = self
@@ -1328,6 +1507,7 @@ impl Editors {
             return Err("the file is not open".into());
         };
         let state = doc.state.clone();
+        self.wrote(id, &text);
         let text: SharedString = text.into();
         state.update(cx, |state, cx| state.replace_all(text, window, cx));
         self.save(id, cx)
@@ -1370,6 +1550,7 @@ impl Editors {
         let line = state.read(cx).cursor_position().line;
         let focused = state.read(cx).focus_handle(cx).is_focused(window);
         let last_line = loaded.text.matches('\n').count() as u32;
+        self.wrote(id, &loaded.text);
         let text: SharedString = loaded.text.clone().into();
         state.update(cx, |state, cx| {
             if was_modified {
@@ -1382,6 +1563,10 @@ impl Editors {
             }
         });
         let doc = self.doc_mut(id).expect("checked above");
+        if !was_modified {
+            // The component's history went with the old text.
+            doc.steps.clear();
+        }
         doc.format = loaded.format;
         doc.disk = loaded.disk;
         doc.saved = SavedMark::new(&loaded.text);
@@ -1777,6 +1962,7 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         .children(agent)
         .child(
             div()
+                .key_context(crate::edit_commands::FILE_EDITOR)
                 .flex_1()
                 .min_h_0()
                 .font_family(mono)
