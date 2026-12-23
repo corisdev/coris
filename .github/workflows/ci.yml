@@ -1,11 +1,15 @@
 name: CI
 
-# Runs on pull requests and on every push to main. Only main writes the Rust
+# Runs on pull requests and on pushes to main. Only main writes the Rust
 # cache: PRs and tags can read the default branch's cache but not each other's,
 # so a cache saved from a tag or PR would never be reused.
+#
+# A push to main that changes only documents is skipped. Markdown is listed for
+# the root only: coris_agent compiles its guides/*.md into the binary.
 on:
   push:
     branches: [main]
+    paths-ignore: ["docs/**", "specs/**", ".specify/**", ".claude/**", "*.md"]
   pull_request:
   workflow_dispatch:
 

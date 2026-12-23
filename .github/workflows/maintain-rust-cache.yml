@@ -2,11 +2,12 @@ name: Maintain Rust caches
 
 # Keeps the newest main cache per key and deletes the superseded ones, so the
 # repository stays under the 10 GB cache limit and main's caches are not evicted.
+# Daily is enough: a cache is superseded only when its key changes, mostly with
+# the dependencies or the toolchain.
 on:
-  workflow_run:
-    workflows: [CI, Cache release]
-    branches: [main]
-    types: [completed]
+  schedule:
+    - cron: "17 20 * * *"
+  workflow_dispatch:
 
 permissions:
   actions: write
@@ -17,7 +18,6 @@ concurrency:
 
 jobs:
   prune:
-    if: github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
