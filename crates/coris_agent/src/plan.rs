@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub use comments::{PlanComment, PlanComments};
 pub use compare::{Mark, change_line, compare};
-pub use parts::{Part, PartKind, drawn_lines, head, parts};
+pub use parts::{Part, PartKind, drawn_lines, head, parts, plain_head};
 
 use crate::conversation::{
     Entry, PermissionOption, PermissionOptionKind, PermissionRequest, PermissionState,

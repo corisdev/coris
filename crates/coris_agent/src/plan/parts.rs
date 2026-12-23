@@ -182,14 +182,39 @@ pub(super) fn leading_heading(text: &str) -> Option<(String, usize)> {
     Some((title, start + span(heading)?.end))
 }
 
+/// The words of the first `chars` characters of a Markdown text on one line,
+/// without its marks.
+pub fn plain_head(text: &str, chars: usize) -> String {
+    let end = text
+        .char_indices()
+        .nth(chars)
+        .map_or(text.len(), |(i, _)| i);
+    let mut words = String::new();
+    match parse(&text[..end]) {
+        Some(root) => plain(&root, &mut words),
+        None => words.push_str(&text[..end]),
+    }
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn plain(node: &Node, out: &mut String) {
     match node {
         Node::Text(t) => out.push_str(&t.value),
+        Node::Code(c) => {
+            out.push_str(&c.value);
+            out.push(' ');
+        }
         Node::InlineCode(c) => out.push_str(&c.value),
         Node::Break(_) => out.push(' '),
         _ => {
             for child in node.children().into_iter().flatten() {
                 plain(child, out);
+            }
+            if matches!(
+                node,
+                Node::Heading(_) | Node::Paragraph(_) | Node::TableCell(_)
+            ) {
+                out.push(' ');
             }
         }
     }

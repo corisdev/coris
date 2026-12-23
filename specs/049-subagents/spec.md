@@ -26,7 +26,7 @@
 - **Given** the main agent starts a subagent, **Then** a block appears where it started, on the timeline with a purple dot: border `#3e4452`, a 2 px purple left edge (`#c678dd`), radius 8, background `#252a33`.
 - Its header row: chevron, state icon, `bot` (14, purple), the type as a chip (purple text, border `#5a3f66`), the task (title) in `#d7dae0` with an ellipsis, the counts in mono 11.5 (`4 tools · 1m 12s`), Stop (`square`, tooltip "Stop this subagent") while it runs or waits, and the arrow (`arrow-up-right`, tooltip "Open the subagent's transcript").
 - While it runs or waits it is open and shows its last four steps under a separator (icon by tool kind, mono label, the running step with a spinner and `#d7dae0`); "Show all N steps" opens its transcript when there are more. The chevron folds and opens it.
-- **Given** it ends, **Then** it folds to its header (Stop gone) and "Returned: “…”" follows under it (indented 26, left border `#323842`, 12.5, `#9da5b4`) when it returned text.
+- **Given** it ends, **Then** it folds to its header (Stop gone) and "Returned: “…”" follows under it (indented 26, left border `#323842`, 12.5, `#9da5b4`) when it returned text: three lines of plain words while folded, the whole text as Markdown while open. A block with no steps shows only its header.
 - **Given** a turn started two or more, **Then** a header sits above the first: "N SUBAGENTS", "2 running · 1 waiting for you · 1 done", and "Stop all" while any runs.
 - The calls a subagent made, and its messages, are not drawn as the main agent's.
 

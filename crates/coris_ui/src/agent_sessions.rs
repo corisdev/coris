@@ -11058,7 +11058,11 @@ pub(crate) mod window_tests {
                 Step::child("c1", "Find every caller", "Explore", running()),
                 Step::child("c2", "List the tests", "Explore", running()),
                 Step::tool("r1", ToolKind::Read, "Read a.rs", ToolStatus::Completed).on("c2"),
-                Step::message("c2", "main", "3 test files\n\na.rs\nb.rs\nc.rs\nd.rs\ne.rs"),
+                Step::message(
+                    "c2",
+                    "main",
+                    "## 3 **test** files\n\n- `a.rs`\n- b.rs\n- c.rs\n- d.rs\n- e.rs",
+                ),
                 Step::child("c2", "List the tests", "Explore", ended()),
                 Step::WaitCancel,
             ],
@@ -11093,8 +11097,13 @@ pub(crate) mod window_tests {
             &format!("subagent-returned-{second}")
         ));
         assert!(!present(cx, o.window, &format!("subagent-steps-{second}")));
-        // What it returned is three lines folded, all of it open.
+        // What it returned is three lines of plain words folded, all of it
+        // as Markdown open.
         let returned = format!("subagent-returned-{second}");
+        assert_eq!(
+            label(cx, o.window, &returned),
+            "Returned: \u{201c}3 test files a.rs b.rs c.rs d.rs e.rs\u{201d}"
+        );
         let height = |cx: &mut TestAppContext| {
             let id = returned.clone();
             with(cx, o.window, |w, _| w.find(id).bounds().size.height)
@@ -11103,7 +11112,7 @@ pub(crate) mod window_tests {
         click(cx, o.window, &returned);
         assert!(present(cx, o.window, &format!("subagent-steps-{second}")));
         assert!(height(cx) > folded);
-        click(cx, o.window, &returned);
+        click(cx, o.window, &format!("subagent-toggle-{second}"));
         assert!(!present(cx, o.window, &format!("subagent-steps-{second}")));
         assert_eq!(height(cx), folded);
         assert!(!present(cx, o.window, &format!("subagent-stop-{second}")));
@@ -11125,6 +11134,8 @@ pub(crate) mod window_tests {
             vec![
                 Step::child("c1", "Find every caller", "Explore", running()),
                 Step::child("c2", "List the tests", "Explore", running()),
+                Step::tool("r1", ToolKind::Read, "Read a.rs", ToolStatus::Completed).on("c1"),
+                Step::tool("r2", ToolKind::Read, "Read b.rs", ToolStatus::Completed).on("c2"),
                 Step::ask_command("t1", "ls").then_on(
                     Some(PermissionOptionKind::AllowOnce),
                     vec![

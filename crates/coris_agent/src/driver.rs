@@ -3304,7 +3304,7 @@ impl Driver {
                 };
                 // A child's request is on one of its calls.
                 if self.children.contains_key(&session) {
-                    tool_call.parent.get_or_insert(session);
+                    tool_call.parent = Some(session);
                 }
                 self.permission(id, tool_call, (kind, plan), options, reply, cancelled);
             }
@@ -3495,13 +3495,15 @@ impl Driver {
         if replaying && !shown {
             return;
         }
+        // The adapter also names the call that started the child, an id the
+        // root never saw: the child is the parent.
         let update = match update {
             Update::ToolCall(mut f) => {
-                f.parent.get_or_insert_with(|| child.to_owned());
+                f.parent = Some(child.to_owned());
                 Update::ToolCall(f)
             }
             Update::ToolCallUpdate(mut f) => {
-                f.parent.get_or_insert_with(|| child.to_owned());
+                f.parent = Some(child.to_owned());
                 Update::ToolCallUpdate(f)
             }
             Update::AgentChunk { text, message_id } => Update::SubagentChunk {

@@ -929,6 +929,8 @@ pub const SUBAGENT_STEPS_SHOWN: usize = 4;
 pub const SUBAGENT_COUNTS_TEXT: f32 = 11.5;
 pub const SUBAGENT_RETURNED_INSET: f32 = 26.;
 pub const SUBAGENT_RETURNED_TEXT: f32 = 12.5;
+/// Characters read for the folded lines: more than three lines hold.
+pub const SUBAGENT_RETURNED_CHARS: usize = 1200;
 pub const SUBAGENT_REQUEST_RADIUS: f32 = 7.;
 pub const SUBAGENT_PANE_HEADER: f32 = 34.;
 /// The composer chip's two dots.

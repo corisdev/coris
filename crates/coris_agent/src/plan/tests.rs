@@ -385,3 +385,13 @@ fn the_drafts_of_a_plan_are_one_message_in_its_order() {
     c.discard(8);
     assert_eq!(c.drafts(8), 0);
 }
+
+#[test]
+fn the_plain_head_has_the_words_without_the_marks() {
+    let text = "# Report\n\n**1) Files**\n- `[default]` is [read](https://a.b)\n- two\n\n```\nx = 1\n```\n\n| a | b |\n|---|---|\n| c | d |";
+    assert_eq!(
+        plain_head(text, 1000),
+        "Report 1) Files [default] is read two x = 1 a b c d"
+    );
+    assert_eq!(plain_head("đường dẫn", 5), "đường");
+}

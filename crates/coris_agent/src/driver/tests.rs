@@ -2713,7 +2713,10 @@ fn a_childs_calls_and_messages_join_its_root_marked_with_it() {
         vec![
             Step::child("c1", "Find callers", "Explore", running()),
             Step::message("main", "c1", "List every caller"),
-            Step::tool("r1", ToolKind::Read, "Read a.rs", ToolStatus::Completed).on("c1"),
+            // As Claude Code's adapter: marked with the call that started c1.
+            Step::tool("r1", ToolKind::Read, "Read a.rs", ToolStatus::Completed)
+                .parent("toolu_1")
+                .on("c1"),
             Step::say("m1", &["found ", "7"]).on("c1"),
             Step::Title("Child title".into()).on("c1"),
             Step::message("c1", "main", "7 callers"),

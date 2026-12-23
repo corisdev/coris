@@ -3,6 +3,7 @@
 //! started several, its transcript beside the chat, and the rows of the
 //! Agent map and the sessions list.
 
+use coris_agent::plan::plain_head;
 use coris_agent::{
     Conversation, PermissionKind, PermissionRequest, SessionId, SubagentState, ToolCall, ToolKind,
     ToolStatus,
@@ -15,7 +16,7 @@ use gpui_kit::{
 };
 
 use crate::Shell;
-use crate::chat::{act, chevron, eid};
+use crate::chat::{act, agent_markdown, chevron, eid};
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::{dot, spinning};
@@ -529,7 +530,7 @@ pub(crate) fn block(
         );
     let shown = agent.steps.len().min(theme::SUBAGENT_STEPS_SHOWN);
     let earlier = agent.steps.len() - shown;
-    let body = (agent.open
+    let body = ((agent.open && !agent.steps.is_empty())
         || agent.request.is_some()
         || (agent.state == SubagentState::Failed && agent.error.is_some()))
     .then(|| {
@@ -617,19 +618,13 @@ pub(crate) fn block(
                 .child(header)
                 .children(body),
         );
-    // Folded, it is three lines of one paragraph: the clamp counts wrapped
-    // lines, not the text's own. Open, it is all of it. A click on it folds
-    // and opens it with the block.
+    // Folded, it is three lines of plain words, and a click opens the block.
+    // Open, it is all of it as the agent's Markdown, whose text and links take
+    // the clicks: the header folds it.
     let (returned_sid, returned_id) = (sid.clone(), agent.id.clone());
     let returned = agent.returned.as_ref().filter(|_| !live).map(|text| {
-        let text = if agent.open {
-            text.trim().to_owned()
-        } else {
-            text.split_whitespace().collect::<Vec<_>>().join(" ")
-        };
-        div()
+        let returned = div()
             .id(eid("subagent-returned", ix))
-            .cursor_pointer()
             .ml(size(theme::SUBAGENT_RETURNED_INSET))
             .mt(size(theme::SPACE_4))
             .py(size(theme::SPACE_6))
@@ -637,9 +632,28 @@ pub(crate) fn block(
             .border_l_2()
             .border_color(color(theme::SELECTED))
             .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
-            .text_color(color(theme::MUTED))
-            .when(!agent.open, |d| d.text_ellipsis().line_clamp(3))
-            .child(format!("Returned: \u{201c}{text}\u{201d}"))
+            .text_color(color(theme::MUTED));
+        if agent.open {
+            return returned
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_4))
+                .child("Returned:")
+                .child(agent_markdown(
+                    eid("subagent-returned-text", ix),
+                    text.trim().to_owned(),
+                    mono,
+                ))
+                .test_support();
+        }
+        let words = plain_head(text, theme::SUBAGENT_RETURNED_CHARS);
+        let line = format!("Returned: \u{201c}{words}\u{201d}");
+        returned
+            .cursor_pointer()
+            .text_ellipsis()
+            .line_clamp(3)
+            .aria_label(line.clone())
+            .child(line)
             .on_click(act(shell, move |this, _, cx| {
                 this.agents.update(cx, |a, cx| {
                     a.toggle_subagent(&returned_sid, &returned_id, cx)
@@ -746,7 +760,11 @@ pub(crate) fn pane(
                     .min_w_0()
                     .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(text.clone()),
+                    .child(agent_markdown(
+                        eid("subagent-pane-text", n),
+                        text.clone(),
+                        mono,
+                    )),
             )
             .test_support()
     });
@@ -787,7 +805,11 @@ pub(crate) fn pane(
                                 .text_color(color(theme::MUTED))
                                 .child("TASK FROM THE MAIN AGENT"),
                         )
-                        .child(agent.prompt.clone())
+                        .child(agent_markdown(
+                            "subagent-pane-prompt-text".into(),
+                            agent.prompt.clone(),
+                            mono,
+                        ))
                         .test_support(),
                 )
             })
