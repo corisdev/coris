@@ -1933,6 +1933,8 @@ pub struct FileView {
     pub dir: PathBuf,
     /// Git blame of the file (US8).
     pub blame: crate::blame_view::BlameView,
+    /// The lines changed since the last commit (`068` US1.9).
+    pub line_changes: Option<std::sync::Arc<Vec<coris_git::RowChange>>>,
     /// Why the file has no blame, once it was tried.
     pub blame_reason: Option<String>,
     /// `editor.font_size`, in pixels.
@@ -2309,6 +2311,11 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                             .h(relative(1.))
                                             .text_size(size(view.font_size)),
                                     ),
+                            )
+                            .children(
+                                view.line_changes
+                                    .clone()
+                                    .map(|c| crate::line_changes::marks(&view.state, c)),
                             )
                             .child(crate::blame_view::inline(
                                 &view.state,

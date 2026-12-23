@@ -207,6 +207,8 @@ pub const DOT_SIZE_SMALL: f32 = 6.;
 pub const INDICATOR_THICKNESS: f32 = 2.;
 /// The bar beside lines the agent wrote, in the open file.
 pub const AGENT_LINE_BAR_WIDTH: f32 = 3.;
+/// The bar beside lines changed since the last commit.
+pub const LINE_CHANGE_BAR_WIDTH: f32 = 3.;
 pub const TERMINAL_TAB_BAR_HEIGHT: f32 = 30.;
 /// The header of a pane in the split view (`011`).
 pub const PANE_HEADER_HEIGHT: f32 = 30.;

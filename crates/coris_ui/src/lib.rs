@@ -1700,6 +1700,7 @@ impl Shell {
                 count.map(|(current, total)| ("Match", current, total))
             },
             blame: self.blame_view(id),
+            line_changes: self.line_changes_of(id),
             blame_reason: self.blame_unavailable(id),
             font_size: editors.font_size(),
             read_only: doc.read_only,

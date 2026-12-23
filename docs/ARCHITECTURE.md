@@ -245,7 +245,9 @@ are split by layer:
   `coris_ui::syntax`: in the background, 100 ms after an edit, through the
   component's semantic token hook. No language server takes part.
 - `coris_ui::line_changes` keeps the rows changed since the last commit, for
-  Next and Previous Change. They are compared in the background, as blame is.
+  Next and Previous Change and for the marks it paints right of the line
+  numbers. They are compared in the background, as blame is; until then the
+  marks move with the lines typed (`coris_git::shift_changes`).
 
 ### Settings
 

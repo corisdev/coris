@@ -58,6 +58,7 @@ A developer reads what an agent changed. They jump from change to change in the 
 6. **Given** a diff tab in front, **When** the user runs Next Change or Previous Change, **Then** it does what the diff toolbar's button does (`041`).
 7. **Given** the user typed in a file and then went elsewhere, in the same file or another, **When** they run Last Edit Location, **Then** the file is shown with the cursor where the last edit ended; a closed file opens again.
 8. **Given** any jump of this story of more than 10 lines or to another file, **When** the user runs Go › Back, **Then** the cursor returns to where it was (`008`).
+9. **Given** a file with changes since the last commit, **When** it is shown, **Then** a hatched bar right of the line numbers marks each added line (`success`) and modified line (`warning`), and a small `danger` triangle marks where lines were removed. The marks move with the lines typed above them and are compared again after a pause in typing. A file that is not in the last commit has none.
 
 ---
 
@@ -215,6 +216,7 @@ The other commands have no default key. In a Review tab Alt ↑ and Alt ↓ keep
 | Previous Change | No key | Shift Alt F3 | VS Code's key; Next Change has one |
 | Go to Line… on macOS | Ctrl reads ⌘, so ⌘ G | ⌃ G | VS Code's key; ⌘ G means Find Next on macOS |
 | Expand, Shrink Selection on macOS | ⌥ ⇧ →, ← | ⌃ ⇧ ⌘ →, ← | macOS selects by word with ⌥ ⇧ and the arrows |
+| Marks on changed lines | Not drawn | A hatched bar right of the line numbers, in the colours of the file's Git status | Asked for on 2026-12-23, as in VS Code. Hatched, as the solid green bar means lines the agent added (`012`) |
 | New File | As VS Code: an unnamed file | The Explorer's New File row | Clarifications |
 
 ## Success Criteria *(mandatory)*

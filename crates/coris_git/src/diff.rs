@@ -359,9 +359,17 @@ fn text_hunks(
         .unwrap_or_default()
 }
 
-/// The rows of `new`, from 0, that differ from `old`, in order: a range for
-/// each change, empty where lines were only removed, at the row after them.
-pub fn changed_rows(old: &str, new: &str) -> Vec<Range<usize>> {
+/// Lines of a text that differ from an older one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowChange {
+    /// `Added`, `Modified` or `Deleted`.
+    pub kind: ChangeKind,
+    /// Rows from 0; empty for `Deleted`, at the row after the removed lines.
+    pub rows: Range<usize>,
+}
+
+/// The rows of `new` that differ from `old`, in order.
+pub fn changed_rows(old: &str, new: &str) -> Vec<RowChange> {
     let mut options = DiffOptions::new();
     options.context_lines(0).interhunk_lines(0);
     let Ok(patch) = Patch::from_buffers(
@@ -379,22 +387,48 @@ pub fn changed_rows(old: &str, new: &str) -> Vec<Range<usize>> {
             let (start, lines) = (hunk.new_start() as usize, hunk.new_lines() as usize);
             // A hunk without new lines names the line before it.
             let row = if lines == 0 { start } else { start - 1 };
-            row..row + lines
+            RowChange {
+                kind: match (hunk.old_lines(), lines) {
+                    (_, 0) => ChangeKind::Deleted,
+                    (0, _) => ChangeKind::Added,
+                    _ => ChangeKind::Modified,
+                },
+                rows: row..row + lines,
+            }
         })
         .collect()
 }
 
+/// Moves `changes` with an edit at `row` that added `delta` lines after it,
+/// or removed them, until they are compared again.
+pub fn shift_changes(changes: &mut [RowChange], row: usize, delta: isize) {
+    let shift = |at: usize| {
+        if at <= row {
+            at
+        } else {
+            at.saturating_add_signed(delta).max(row + 1)
+        }
+    };
+    for change in changes {
+        change.rows = shift(change.rows.start)..shift(change.rows.end);
+    }
+}
+
 /// The first row of the change after `row`, or before it: the one that holds
 /// `row` is skipped. Wraps at both ends; `None` without changes.
-pub fn next_change(rows: &[Range<usize>], row: usize, forward: bool) -> Option<usize> {
+pub fn next_change(changes: &[RowChange], row: usize, forward: bool) -> Option<usize> {
     let next = if forward {
-        rows.iter().find(|r| r.start > row).or(rows.first())
+        changes
+            .iter()
+            .find(|c| c.rows.start > row)
+            .or(changes.first())
     } else {
-        rows.iter()
-            .rfind(|r| r.start < row && r.end <= row)
-            .or(rows.last())
+        changes
+            .iter()
+            .rfind(|c| c.rows.start < row && c.rows.end <= row)
+            .or(changes.last())
     };
-    next.map(|r| r.start)
+    next.map(|c| c.rows.start)
 }
 
 impl FileDiff {
@@ -624,7 +658,9 @@ fn has_cr(diff: &FileDiff, line: &DiffLine) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_rows, diff_texts, line_ranges, next_change, patch_text};
+    use super::{
+        RowChange, changed_rows, diff_texts, line_ranges, next_change, patch_text, shift_changes,
+    };
     use crate::{ChangeKind, DiffSide, LineKind};
     use std::ops::Range;
     use std::path::Path;
@@ -632,6 +668,10 @@ mod tests {
     #[test]
     fn changed_rows_are_exact() {
         let old: String = (1..=20).map(|i| format!("{i}\n")).collect();
+        let changed_rows = |old: &str, new: &str| -> Vec<Range<usize>> {
+            let changes = changed_rows(old, new);
+            changes.into_iter().map(|c| c.rows).collect()
+        };
         let rows = |new: &str| changed_rows(&old, new);
         assert!(rows(&old).is_empty());
         // Three lines apart: two changes. Side by side: one.
@@ -657,9 +697,40 @@ mod tests {
         assert_eq!(changed_rows("a\n", ""), [Range { start: 0, end: 0 }]);
     }
 
+    fn change(kind: ChangeKind, rows: Range<usize>) -> RowChange {
+        RowChange { kind, rows }
+    }
+
+    #[test]
+    fn changed_rows_say_what_changed() {
+        assert_eq!(
+            changed_rows("a\nb\nc\nd\ne\n", "new\na\nB\nc\ne\n"),
+            [
+                change(ChangeKind::Added, 0..1),
+                change(ChangeKind::Modified, 2..3),
+                change(ChangeKind::Deleted, 4..4),
+            ]
+        );
+    }
+
+    #[test]
+    fn changes_move_with_the_lines_typed_above_them() {
+        let shifted = |row, delta| {
+            let mut changes = [2..4, 6..6, 8..9].map(|r| change(ChangeKind::Modified, r));
+            shift_changes(&mut changes, row, delta);
+            changes.map(|c| c.rows)
+        };
+        assert_eq!(shifted(0, 2), [4..6, 8..8, 10..11]);
+        // Inside a change it grows or shrinks; those above stay.
+        assert_eq!(shifted(3, 1), [2..5, 7..7, 9..10]);
+        assert_eq!(shifted(2, -1), [2..3, 5..5, 7..8]);
+        // A change whose lines are all gone is empty.
+        assert_eq!(shifted(4, -5), [2..4, 5..5, 5..5]);
+    }
+
     #[test]
     fn the_next_change_wraps_and_the_previous_skips_its_own() {
-        let rows = [2..5, 9..9, 20..21];
+        let rows = [2..5, 9..9, 20..21].map(|r| change(ChangeKind::Modified, r));
         let next = |row| next_change(&rows, row, true);
         let previous = |row| next_change(&rows, row, false);
         assert_eq!(
