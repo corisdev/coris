@@ -5,6 +5,40 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.23] - 2026-12-23
+
+### Features
+
+- **ui:** Terminal links, find, split and menu commands (071) ([`ab2ee2a`](https://github.com/corisdev/coris/commit/ab2ee2af88a63e7866497d00b8eeb88c71bf6358))
+- **ui:** Read, comment on and approve the agent's plan (069) ([`61c3241`](https://github.com/corisdev/coris/commit/61c3241f678930f520226545caec385457d073c3))
+- **ui:** Remote delete, pull, archive in the graph branch menu (038) ([`c68cbac`](https://github.com/corisdev/coris/commit/c68cbac10b0df4d1fcef37ec2ce113511c694b05))
+- **ui:** Search and fold the folders of the LSP menu (019) ([`9090d98`](https://github.com/corisdev/coris/commit/9090d989a90e5ce522eee9b02f84887e35ca8102))
+- **ui:** Find and replace in a file as in VS Code (010) ([`57d69d3`](https://github.com/corisdev/coris/commit/57d69d3ac1769057415068a4f71be1182cedea7e))
+- **ui:** Code colours of One Dark Pro Mix as in VS Code (018) ([`fdf39a0`](https://github.com/corisdev/coris/commit/fdf39a0ace5bcf5226a381b6976fd992eb9782ea))
+- **ui:** Open search results in a preview tab as in VS Code (010) ([`0bd3e3b`](https://github.com/corisdev/coris/commit/0bd3e3b725a7e12037891a77cd2b2f4008d006bb))
+- **ui:** Colour themes and the Appearance page (016) ([`37b36ce`](https://github.com/corisdev/coris/commit/37b36ced56d122fdbc489b8a1238d2122f4c26a9))
+- **ui:** Language servers panel and top list scrollbars (083) ([`ffb8f46`](https://github.com/corisdev/coris/commit/ffb8f467f34b1bd771134ca629c6369859cbae0c))
+- **ui:** List references in a tab of their own (019) ([`be68d96`](https://github.com/corisdev/coris/commit/be68d9679308764962c7d7d82734e49c1f417975))
+- **ui:** Editor context menu with vs code names (084) ([`0912f80`](https://github.com/corisdev/coris/commit/0912f801d020e2672dd5be1df96cd4a332c6b732))
+- **agent:** See, read and stop background tasks (073) ([`bb1d95d`](https://github.com/corisdev/coris/commit/bb1d95d8fa2bdccaebd09b83e11015798247c293))
+- **ui:** Check for updates from the menu without settings (045) ([`3a6f135`](https://github.com/corisdev/coris/commit/3a6f135f5ffe94e0bc923fee55934073a023a07e))
+- **workspace:** Follow the renamed release list (045) ([`7821964`](https://github.com/corisdev/coris/commit/7821964209edc027d609121a3dc1bdf6ec811dbd))
+
+### Bug fixes
+
+- **ui:** Resize the diff list when its data changes ([`d2ce868`](https://github.com/corisdev/coris/commit/d2ce8681ae9f49747d669c9348fad697855e9a0f))
+- **agent:** Keep the last log lines of a stopped mcp probe (051) ([`231124d`](https://github.com/corisdev/coris/commit/231124d621bb074aca0f5e0b07933e741473c1e9))
+
+### Specifications
+
+- **spec:** Plan and tasks for terminal links, find and split (071) ([`c802fbe`](https://github.com/corisdev/coris/commit/c802fbe30fb9d8022d8d215660582795a193fcc3))
+- **spec:** Plan and tasks for plan review (069) ([`a742d20`](https://github.com/corisdev/coris/commit/a742d203227acd2ea7220c61992b1c171a636ba1))
+- **spec:** Editor context menu with vs code names (084) ([`491395b`](https://github.com/corisdev/coris/commit/491395bc820fd540311cfb381d5527db65f40b04))
+- **spec:** Plan and tasks for background tasks (073) ([`f507d0f`](https://github.com/corisdev/coris/commit/f507d0fac27b25f92f9d551009c135c6203c52e7))
+
+### Tests
+
+- **ui:** Wait for terminal output on dash and slow machines (071) ([`9fc4a5f`](https://github.com/corisdev/coris/commit/9fc4a5fa734a2df8d9c93a4dce256b3ec668a6e7))
 ## [0.1.0-alpha.22] - 2026-12-23
 
 ### Features
