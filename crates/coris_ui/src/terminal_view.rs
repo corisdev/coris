@@ -284,6 +284,12 @@ impl TerminalPane {
         }
     }
 
+    /// The colours of the theme in use, after it changed.
+    pub(crate) fn recolor(&mut self, cx: &mut Context<Self>) {
+        self.terminal.set_palette(theme::terminal_palette());
+        cx.notify();
+    }
+
     pub fn focus_pane(pane: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let handle = pane.read(cx).focus.clone();
         window.focus(&handle, cx);

@@ -25,7 +25,7 @@ const LAST_OUTPUT: Duration = Duration::from_millis(500);
 #[derive(Clone)]
 pub(crate) struct Listener {
     pub(crate) writer: Sender<Vec<u8>>,
-    pub(crate) palette: Palette,
+    pub(crate) palette: Arc<Mutex<Palette>>,
     pub(crate) size: Arc<Mutex<TerminalSize>>,
     pub(crate) clipboard: Arc<Mutex<Option<String>>>,
 }
@@ -39,7 +39,8 @@ impl EventListener for Listener {
                 let _ = self.writer.send(text.into_bytes());
             }
             Event::ColorRequest(index, format) => {
-                let c = self.palette.by_index(index);
+                let palette = self.palette.lock().unwrap_or_else(|e| e.into_inner());
+                let c = palette.by_index(index);
                 let reply = format(VteRgb {
                     r: c.r,
                     g: c.g,

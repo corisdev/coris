@@ -22,7 +22,8 @@ use coris_git::{CommitId, DiffSide, FileDiff, Gap, GitError, Group, LineKind, Re
 use coris_project::doc::language_for;
 use gpui_kit::base::SelectableText;
 use gpui_kit::base::input::Rope;
-use gpui_kit::component::highlighter::SyntaxHighlighter;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, HighlightStyle, Hsla,
@@ -34,7 +35,6 @@ use gpui_kit::{
 use crate::dialog::{self, Destructive};
 use crate::git_panel::{HunkOp, OpenDiff, RepoId, icon_button, path_id};
 use crate::icons::{Codicon, codicon};
-use crate::syntax;
 use crate::theme::{self, color, size};
 use crate::widgets::Fonts;
 use crate::{CenterTab, Shell};
@@ -625,11 +625,7 @@ impl Diffs {
                 .ok()
                 .flatten();
             let Some(diffs) = to_color else { return };
-            let styles = cx
-                .background_executor()
-                .spawn(async move { diffs.iter().map(highlight).collect::<Vec<_>>() })
-                .await;
-            this.update(cx, |this, cx| this.apply_styles(id, generation, styles, cx))
+            this.update(cx, |this, cx| this.color(id, generation, diffs, cx))
                 .ok();
         })
         .detach();
@@ -694,15 +690,7 @@ impl Diffs {
             more: 0,
         });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let styles = cx
-                .background_executor()
-                .spawn(async move { to_color.iter().map(highlight).collect::<Vec<_>>() })
-                .await;
-            this.update(cx, |this, cx| this.apply_styles(id, generation, styles, cx))
-                .ok();
-        })
-        .detach();
+        self.color(id, generation, to_color, cx);
     }
 
     /// Focuses change `(file, hunk)` of a Review tab and scrolls to it.
@@ -768,6 +756,38 @@ impl Diffs {
                 tab.error = Some(error.to_string());
                 None
             }
+        }
+    }
+
+    /// Works out the syntax colours of `diffs`, those of tab `id`.
+    fn color(&mut self, id: DiffId, generation: u64, diffs: Vec<FileDiff>, cx: &mut Context<Self>) {
+        let theme = cx.theme().highlight_theme.clone();
+        let styles = cx
+            .background_executor()
+            .spawn(async move { diffs.iter().map(|d| highlight(d, &theme)).collect() });
+        cx.spawn(async move |this, cx| {
+            let styles = styles.await;
+            this.update(cx, |this, cx| this.apply_styles(id, generation, styles, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Colours every tab again, after the theme changed.
+    pub(crate) fn recolor(&mut self, cx: &mut Context<Self>) {
+        // A tab being read takes its colours after that.
+        let tabs: Vec<_> = self
+            .tabs
+            .iter_mut()
+            .filter(|t| !t.busy)
+            .map(|t| {
+                // Colours still being worked out are the old theme's.
+                t.generation += 1;
+                (t.id, t.generation, t.data.diffs.clone())
+            })
+            .collect();
+        for (id, generation, diffs) in tabs {
+            self.color(id, generation, diffs, cx);
         }
     }
 
@@ -844,14 +864,13 @@ fn read_diffs(
 }
 
 /// Syntax colors of both texts of a file.
-fn highlight(diff: &FileDiff) -> FileStyles {
+fn highlight(diff: &FileDiff, theme: &HighlightTheme) -> FileStyles {
     let colors = |text: &Option<String>| -> Vec<(Range<usize>, Hsla)> {
         let Some(text) = text else { return Vec::new() };
         let mut highlighter = SyntaxHighlighter::new(language_for(&diff.path));
         highlighter.update(None, &Rope::from(text.as_str()), None);
-        let theme = syntax::one_dark_pro();
         let mut found: Vec<(Range<usize>, Hsla)> = highlighter
-            .styles(&(0..text.len()), theme.as_ref())
+            .styles(&(0..text.len()), theme)
             .into_iter()
             .filter_map(|(range, style)| style.color.map(|c| (range, c)))
             .collect();
@@ -2883,6 +2902,29 @@ mod tests {
         // Staging the last hunk leaves nothing to show.
         click(cx, o.window, "hunk-stage-0");
         assert!(present(cx, o.window, "diff-empty"));
+    }
+
+    /// `016`: a tab that is open takes the colours of the new appearance.
+    #[gpui_kit::test]
+    fn colors_follow_the_theme(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            git(proj, &["init", "-q", "-b", "main"]);
+            write(proj, "main.rs", "fn main() {}\n");
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "init"]);
+            write(proj, "main.rs", "fn other() {}\n");
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-main.rs");
+        let keyword = |cx: &mut TestAppContext| tab_data(cx, &o, 0).styles[0].new[0].1;
+        assert_eq!(keyword(cx), gpui_kit::rgb(0xd55fde).into());
+        let classic = coris_settings::AppearanceSettings {
+            vivid: false,
+            ..Default::default()
+        };
+        cx.update(|cx| crate::apply_theme(classic, cx));
+        cx.run_until_parked();
+        assert_eq!(keyword(cx), gpui_kit::rgb(0xc678dd).into());
     }
 
     #[gpui_kit::test]

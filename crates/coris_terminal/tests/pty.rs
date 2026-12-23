@@ -711,3 +711,20 @@ fn links_and_find_are_quick_in_a_full_history() {
         start.elapsed()
     );
 }
+
+#[test]
+fn a_new_palette_recolours_the_screen_and_the_answers() {
+    // Asks for the background once `x` is typed, and shows the answer.
+    let t = sh(
+        "stty raw -echo; printf '\\033[31mr'; head -c 1 >/dev/null; printf '\\033]11;?\\007'; \
+         head -c 24 | tr -d '\\033\\007'; sleep 5",
+    );
+    wait_text(&t, "r");
+    let mut new = palette();
+    new.ansi[1] = Rgb::new(1, 2, 3);
+    new.background = Rgb::new(0x11, 0x22, 0x33);
+    t.set_palette(new);
+    assert_eq!(t.screen().rows[0][0].fg, Rgb::new(1, 2, 3));
+    t.write(b"x");
+    wait_text(&t, "rgb:1111/2222/3333");
+}

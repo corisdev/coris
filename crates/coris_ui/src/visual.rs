@@ -2,13 +2,16 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|find=<file>:<text>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|find=<file>:<text>|theme-picker|appearance][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
 //! and `toasts` shows the three toasts of `Notifications.dc.html`, with the
 //! design's sample content (`013`). `banners` ignores the folder: a 400 wide
 //! column with a window, a region and a panel banner.
+//!
+//! `@<theme>` after any view draws it with that colour theme (`016`), as in
+//! `"chat=review@Just Black"`.
 //!
 //! `agents` shows Settings › Agents with a newer adapter to install (`061`).
 //!
@@ -120,6 +123,15 @@ fn fake_installed(data: &Path) {
 /// Opens `folder` in a 1440×900 off-screen window, shows `view` in the right
 /// sidebar and writes the frame to `out`. Must run on the main thread.
 pub fn screenshot(folder: &Path, out: &Path, view: &str) {
+    let (view, theme) = view
+        .rsplit_once('@')
+        .and_then(|(view, name)| {
+            let theme = coris_settings::ColorTheme::ALL
+                .into_iter()
+                .find(|t| t.name() == name)?;
+            Some((view, theme))
+        })
+        .unwrap_or((view, Default::default()));
     let (view, query) = view.split_once('=').unwrap_or((view, ""));
     if view == "banners" {
         return banners(out);
@@ -138,7 +150,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         Fonts::install(cx);
-        apply_theme(cx);
+        apply_theme(Default::default(), cx);
         git_panel::init(cx);
         editing::init(cx);
         crate::agent_sessions::init(cx);
@@ -150,6 +162,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         crate::split::init(cx);
         crate::settings_view::init(cx);
         crate::palette::init(cx);
+        crate::theme_picker::init(cx);
         crate::init_shell_keys(cx);
         crate::menus::init(cx);
         crate::edit_commands::init(cx);
@@ -234,6 +247,14 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         )
         .expect("an off-screen window");
     let shell = shell.expect("the window ran its builder");
+    let appearance = coris_settings::AppearanceSettings {
+        theme,
+        ..Default::default()
+    };
+    cx.update(|cx| {
+        shell.update(cx, |shell, _| shell.appearance = appearance);
+        apply_theme(appearance, cx);
+    });
     for _ in 0..20 {
         cx.run_until_parked();
         cx.advance_clock(std::time::Duration::from_millis(100));
@@ -274,6 +295,20 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     }
     // `general` shows the first folder's scope: inherited values and the
     // locked user-only sections; `general=user` the user's own (`014`).
+    if view == "appearance" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_settings(cx);
+                shell.select_settings_section(
+                    crate::settings_view::SettingsSection::Appearance,
+                    window,
+                    cx,
+                );
+            })
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
     if view == "general" {
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| {
@@ -371,6 +406,14 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
+    }
+    // `theme-picker`: the picker of colour themes (`016`).
+    if view == "theme-picker" {
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.open_theme_picker(window, cx))
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
     }
     // `find=<file>:<text>`: the file with its find bar, Replace shown.
     if view == "find" {
@@ -1410,7 +1453,7 @@ fn banners(out: &Path) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         Fonts::install(cx);
-        apply_theme(cx);
+        apply_theme(Default::default(), cx);
     });
     let window = cx
         .open_offscreen_window(size(px(400.), px(160.)), |window, cx| {

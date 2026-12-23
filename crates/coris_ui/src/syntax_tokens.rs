@@ -17,11 +17,11 @@ use lsp_types::{SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokens
 const MAX_LEN: usize = 1024 * 1024;
 
 /// The styles of `one_dark_pro.json` used here. The component's list of names
-/// is fixed and has none for these, so three that no grammar uses stand for
-/// the second and third bracket (`primary`, `predictive`) and a parameter
+/// is fixed and has none for these, so four that no grammar uses stand for
+/// the three brackets (`enum`, `primary`, `predictive`) and a parameter
 /// (`hint`).
 const STYLES: [&str; 7] = [
-    "constant",
+    "enum",
     "primary",
     "predictive",
     "hint",

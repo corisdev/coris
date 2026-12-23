@@ -416,7 +416,7 @@ impl MergeView {
     }
 
     /// The shared rows and the warning ticks after any change.
-    fn relayout(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn relayout(&mut self, cx: &mut Context<Self>) {
         let panes: Vec<Pane> = self.panes.iter().map(|p| p.pane).collect();
         self.shared.borrow_mut().layout = self.doc.layout(&panes);
         for view in &mut self.panes {
@@ -1656,7 +1656,7 @@ impl MergeView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(Editor::new(&state).h(relative(1.))),
+                    .child(Editor::new(&state).bordered(false).h(relative(1.))),
             )
             .child(Overlay {
                 state,

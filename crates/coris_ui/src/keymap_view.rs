@@ -114,6 +114,7 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("palette::GoBack", "Go back", General),
         entry("palette::GoForward", "Go forward", General),
         entry("settings::OpenSettings", "Open settings", General),
+        entry("theme::SelectTheme", "Select color theme", General),
         entry("menu::CloseWindow", "Close window", General),
         entry(
             "shell::ToggleSessionsSidebar",
@@ -277,6 +278,7 @@ fn when_label(when: Option<&str>) -> String {
     match when {
         None | Some("Shell") => String::new(),
         Some("Terminal") => "terminal focused".into(),
+        Some(crate::theme_picker::CONTEXT) => "terminal not focused".into(),
         Some(crate::terminals::SPLIT_CONTEXT) => "split terminal focused".into(),
         Some("GitPanel") => "changes focused".into(),
         Some("GitGraph") => "git graph focused".into(),
@@ -834,7 +836,7 @@ impl Shell {
     }
 }
 
-fn scope_line() -> impl IntoElement {
+pub(crate) fn scope_line() -> impl IntoElement {
     div()
         .flex()
         .flex_shrink_0()

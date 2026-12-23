@@ -70,6 +70,13 @@ impl Shell {
         let all = self
             .settings
             .resolve(self.workspace.projects.first().map(|p| p.root.as_path()));
+        if all.appearance != self.appearance {
+            self.appearance = all.appearance;
+            crate::apply_theme(all.appearance, cx);
+            if let Some(picker) = &self.theme_picker {
+                picker.update(cx, |picker, _| picker.saved = all.appearance);
+            }
+        }
         let settings = all.editor;
         self.editors.update(cx, |e, _| {
             e.set_auto_save(settings.auto_save);
@@ -111,9 +118,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let written =
-            self.settings
-                .write(coris_settings::Scope::User, &format!("editor.{key}"), value);
+        self.write_user_setting(&format!("editor.{key}"), label, value, window, cx)
+    }
+
+    /// The same for any `key` of the user's settings.
+    pub(crate) fn write_user_setting(
+        &mut self,
+        key: &str,
+        label: &str,
+        value: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let written = self.settings.write(coris_settings::Scope::User, key, value);
         if let Err(error) = written {
             crate::toast::show(
                 crate::toast::Toast::error(format!("Could not save {label}: {error}")),

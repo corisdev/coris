@@ -237,8 +237,8 @@ is not written. The workspace file is plain JSON, rewritten by Coris.
 the most specific layer that sets a key there, and `remove(scope, key)` takes
 a key out of one file the same way `write` sets it. Settings › General
 (`014`) draws them as a dot, "From User" / "From Workspace" and Reset.
-Sections `startup`, `terminal`, `agents`, `notifications` and `updates` are
-user only: other layers' values are ignored and cannot be written.
+Sections `appearance`, `startup`, `terminal`, `agents`, `notifications` and
+`updates` are user only: other layers' values are ignored and cannot be written.
 Settings › Git (`026`) uses the same scopes and rows for `git.graph.*`
 (initial branches, stashes, tags, reflog-only commits, first parent only),
 which the Git Graph reads from the folder that holds the repository.
@@ -250,6 +250,23 @@ command rules) at the same scopes, but it does not merge like other keys:
 `coris_settings::SettingsStore::layer_value` hands each layer's raw value to
 `coris_agent::permissions`, where rules from every layer add up, and the
 workspace layer and an untrusted folder's layer can only make values stricter.
+
+### Colour themes
+
+`appearance` (`016`) holds the theme, one of the 18 palettes of the One Dark
+Pro extension by its VS Code name, and the switches `vivid`, `bold` and
+`italic` for code. `coris_ui::theme` names each colour by its value in the
+default theme, "One Dark Pro Mix"; `theme::color` gives that name's colour in
+the theme in use, from `coris_ui::themes`: a table of what the extension defines,
+and the design's rules for what it does not. So a view asks for
+`color(theme::PANEL)` and never for a number of its own, which would stay the
+same in every theme. A window applies the theme when its `appearance` changed,
+at start, from Settings › Appearance, from the picker (⌘K ⌘T, which previews as
+the highlight moves) or
+when the file changes on disk. `Shell::recolor` then updates what keeps a
+colour instead of asking at each draw: terminals (`Terminal::set_palette`),
+the syntax colours of diffs, search marks and the merge editor's ticks. A new
+part that stores a colour is added there.
 
 ### Keymap
 

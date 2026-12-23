@@ -157,7 +157,7 @@ pub struct Terminal {
     exit: Arc<Mutex<Option<ExitState>>>,
     clipboard: Arc<Mutex<Option<String>>>,
     size: Arc<Mutex<TerminalSize>>,
-    palette: Palette,
+    palette: Arc<Mutex<Palette>>,
     /// The cell where the current selection started.
     anchor: Mutex<Point>,
     start_folder: Option<PathBuf>,
@@ -224,6 +224,7 @@ impl Terminal {
         let exit = Arc::new(Mutex::new(None));
         let clipboard = Arc::new(Mutex::new(None));
         let shared_size = Arc::new(Mutex::new(size));
+        let palette = Arc::new(Mutex::new(palette));
         let listener = Listener {
             writer: tx.clone(),
             palette: palette.clone(),
@@ -282,6 +283,12 @@ impl Terminal {
 
     pub fn id(&self) -> TerminalId {
         self.id
+    }
+
+    /// Draws with `palette` from now on, what is on the screen too, and
+    /// answers a program that asks for a colour from it.
+    pub fn set_palette(&self, palette: Palette) {
+        *lock(&self.palette) = palette;
     }
 
     /// The pid of the program that was started.
@@ -437,13 +444,14 @@ impl Terminal {
         let rows = usize::from(lock(&self.size).rows);
         let cols = usize::from(lock(&self.size).cols);
         let offset = content.display_offset;
-        let blank = screen::view_cell(&Default::default(), &self.palette);
+        let palette = lock(&self.palette);
+        let blank = screen::view_cell(&Default::default(), &palette);
         let mut grid = vec![vec![blank; cols]; rows];
         for indexed in content.display_iter {
             let row = indexed.point.line.0 + offset as i32;
             let col = indexed.point.column.0;
             if (0..rows as i32).contains(&row) && col < cols {
-                grid[row as usize][col] = screen::view_cell(indexed.cell, &self.palette);
+                grid[row as usize][col] = screen::view_cell(indexed.cell, &palette);
             }
         }
         let cursor = screen::cursor_shape(content.cursor.shape).and_then(|shape| {

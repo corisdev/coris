@@ -36,6 +36,7 @@ use crate::git_panel::unique_names;
 use crate::icons::{Codicon, codicon};
 use crate::mcp_view::McpPlace;
 use crate::theme::{self, color, size};
+use crate::theme_picker::CodeStyle;
 use crate::widgets::{Fonts, key_caps};
 use crate::{CenterTab, Shell, editing, searching, settings_view};
 
@@ -176,6 +177,38 @@ const COMMANDS: &[PaletteCommand] = &[
         action: Some(|| Box::new(settings_view::OpenSettings)),
         available: always,
         run: |shell, _, cx| shell.open_settings(cx),
+    },
+    PaletteCommand {
+        id: "app.color_theme",
+        category: "Preferences",
+        name: "Color Theme",
+        action: Some(|| Box::new(crate::theme_picker::SelectTheme)),
+        available: always,
+        run: |shell, window, cx| shell.open_theme_picker(window, cx),
+    },
+    PaletteCommand {
+        id: "app.toggle_vivid",
+        category: "Preferences",
+        name: "Toggle Vivid Code Colors",
+        action: None,
+        available: always,
+        run: |shell, window, cx| shell.toggle_code_style(CodeStyle::Vivid, window, cx),
+    },
+    PaletteCommand {
+        id: "app.toggle_bold",
+        category: "Preferences",
+        name: "Toggle Bold Functions in Code",
+        action: None,
+        available: always,
+        run: |shell, window, cx| shell.toggle_code_style(CodeStyle::Bold, window, cx),
+    },
+    PaletteCommand {
+        id: "app.toggle_italic",
+        category: "Preferences",
+        name: "Toggle Italic Comments in Code",
+        action: None,
+        available: always,
+        run: |shell, window, cx| shell.toggle_code_style(CodeStyle::Italic, window, cx),
     },
     PaletteCommand {
         id: "file.open_recent",

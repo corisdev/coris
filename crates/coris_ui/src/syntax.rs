@@ -11,10 +11,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use coris_project::doc::language_for;
+use coris_settings::AppearanceSettings;
 use gpui_kit::base::input::Rope;
 use gpui_kit::component::highlighter::{
     GrammarConfig, HighlightTheme, LanguageRegistry, SyntaxHighlighter,
 };
+
+use crate::{theme, themes};
 
 /// JSX tags and attributes, which the stock TSX grammar config leaves out.
 /// Listed before the TypeScript query so a tag is not coloured as a variable.
@@ -90,11 +93,55 @@ const RUST_HIGHLIGHTS: &str = r#"
 (identifier) @variable
 "#;
 
-/// The One Dark Pro syntax theme.
-pub(crate) fn one_dark_pro() -> Arc<HighlightTheme> {
-    let theme: HighlightTheme = serde_json::from_str(include_str!("one_dark_pro.json"))
-        .expect("one_dark_pro.json is a valid highlight theme");
-    Arc::new(theme)
+/// The red, green, purple and cyan of `one_dark_pro.json`, and what they are
+/// without `appearance.vivid`.
+const VIVID: [(&str, &str); 4] = [
+    ("#ef596f", "#e06c75"),
+    ("#89ca78", "#98c379"),
+    ("#d55fde", "#c678dd"),
+    ("#2bbac5", "#56b6c2"),
+];
+
+/// The styles `syntax_tokens` gives the three levels of brackets, whose
+/// colours the extension fixes: `vivid` does not change them.
+const BRACKETS: [&str; 3] = ["enum", "primary", "predictive"];
+
+/// How code looks with `appearance` (`016`): the token colours are the same
+/// in every theme, as in VS Code, but for comments, which must read on its
+/// background; the editor's own are the theme's.
+pub(crate) fn highlight_theme(appearance: &AppearanceSettings) -> Arc<HighlightTheme> {
+    let mut theme: serde_json::Value = serde_json::from_str(include_str!("one_dark_pro.json"))
+        .expect("one_dark_pro.json is valid JSON");
+    let style = &mut theme["style"];
+    let hex = |c: u32| serde_json::Value::from(format!("#{c:06x}"));
+    style["editor.background"] = hex(themes::shown(theme::BACKGROUND));
+    style["editor.foreground"] = hex(themes::shown(theme::FOREGROUND));
+    style["editor.active_line.background"] = hex(themes::current().active_line);
+    style["editor.line_number"] = hex(themes::shown(theme::LINE_NUMBER));
+    style["editor.active_line_number"] = hex(themes::shown(theme::FOREGROUND));
+    for name in ["comment", "comment.doc"] {
+        style["syntax"][name]["color"] = hex(themes::shown(theme::COMMENT));
+    }
+    for (name, token) in style["syntax"].as_object_mut().into_iter().flatten() {
+        if BRACKETS.contains(&name.as_str()) {
+            continue;
+        }
+        if !appearance.vivid
+            && let Some((_, classic)) = VIVID.iter().find(|(vivid, _)| token["color"] == *vivid)
+        {
+            token["color"] = (*classic).into();
+        }
+        let Some(token) = token.as_object_mut() else {
+            continue;
+        };
+        if !appearance.bold {
+            token.remove("font_weight");
+        }
+        if !appearance.italic && token.get("font_style").is_some_and(|s| s == "italic") {
+            token.remove("font_style");
+        }
+    }
+    Arc::new(serde_json::from_value(theme).expect("one_dark_pro.json is a valid highlight theme"))
 }
 
 /// Registers grammars whose default config highlights too little.
@@ -242,7 +289,7 @@ mod tests {
         let rope = Rope::from(code);
         highlighter.update(None, &rope, None);
         let start = code.find(needle).expect("needle in code");
-        let theme = one_dark_pro();
+        let theme = highlight_theme(&AppearanceSettings::default());
         highlighter
             .styles(&(start..start + needle.len()), theme.as_ref())
             .into_iter()
@@ -256,7 +303,7 @@ mod tests {
 
     #[test]
     fn theme_parses_with_one_dark_pro_colours() {
-        let theme = one_dark_pro();
+        let theme = highlight_theme(&AppearanceSettings::default());
         assert_eq!(theme.name, "One Dark Pro");
         let keyword = theme.style("keyword").and_then(|s| s.color);
         assert_eq!(keyword, hex(0xd55fde));

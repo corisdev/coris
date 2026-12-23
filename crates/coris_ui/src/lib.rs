@@ -12,6 +12,7 @@
 mod adapter_updates;
 mod agent_sessions;
 mod agent_usage;
+mod appearance_view;
 mod assets;
 mod banner;
 mod blame_view;
@@ -90,6 +91,8 @@ mod terminal_find;
 mod terminal_view;
 mod terminals;
 mod theme;
+mod theme_picker;
+mod themes;
 mod timeline_panel;
 mod timelining;
 mod title_bar;
@@ -215,7 +218,7 @@ pub fn run(launch: Launch) {
     app.run(move |cx| {
         gpui_kit::init(cx);
         Fonts::install(cx);
-        apply_theme(cx);
+        apply_theme(Default::default(), cx);
         git_panel::init(cx);
         terminals::init(cx);
         graph_view::init(cx);
@@ -227,6 +230,7 @@ pub fn run(launch: Launch) {
         split::init(cx);
         settings_view::init(cx);
         palette::init(cx);
+        theme_picker::init(cx);
         init_shell_keys(cx);
         menus::init(cx);
         commanding::init(cx);
@@ -312,8 +316,16 @@ fn open_start_windows(
 /// which start at 10 and take one more for each open dialog.
 const TOAST_PRIORITY: usize = 100;
 
-fn apply_theme(cx: &mut App) {
+/// The appearance the windows are drawn with (`016`).
+struct Appearance;
+
+impl gpui_kit::Global for Appearance {}
+
+/// Draws every window with `appearance` from now on; each [`Shell`] follows
+/// in [`Shell::recolor`].
+fn apply_theme(appearance: coris_settings::AppearanceSettings, cx: &mut App) {
     syntax::register_languages();
+    themes::set(appearance.theme);
     Theme::change(ThemeMode::Dark, None, cx);
     let fonts = cx.global::<Fonts>().clone();
     Theme::update(cx, |t| {
@@ -333,8 +345,10 @@ fn apply_theme(cx: &mut App) {
         t.title_bar = color(theme::PANEL).into();
         t.title_bar_border = color(theme::BORDER).into();
         t.overlay = gpui_kit::hsla(0., 0., 0., theme::OVERLAY_OPACITY);
-        t.highlight_theme = syntax::one_dark_pro();
+        t.highlight_theme = syntax::highlight_theme(&appearance);
     });
+    cx.set_global(Appearance);
+    cx.refresh_windows();
 }
 
 /// Where `window` is and how it is shown, to open it there again (`044`).
@@ -617,6 +631,10 @@ pub struct Shell {
     lsp_menu: Option<lsp_menu::LspMenu>,
     /// The folders folded in that menu.
     lsp_collapsed: std::collections::HashSet<PathBuf>,
+    /// `appearance` as last read (`016`), and the picker of themes, which
+    /// draws the windows with another one while open.
+    appearance: coris_settings::AppearanceSettings,
+    theme_picker: Option<Entity<theme_picker::ThemePicker>>,
     /// The PROBLEMS panel is open under the editor (`019` US3).
     problems: Option<problems::Problems>,
     /// The welcome screen's state (`009`).
@@ -850,6 +868,8 @@ impl Shell {
             mcp_page: mcp_view::McpPage::default(),
             mcp: mcp_view::McpModel::default(),
             lsp: Self::init_lsp(cx),
+            appearance: Default::default(),
+            theme_picker: None,
             lsp_menu: None,
             lsp_collapsed: Default::default(),
             problems: None,
@@ -984,6 +1004,8 @@ impl Shell {
         shell.init_git_page(window, cx);
         shell.init_permissions_page(window, cx);
         shell.sync_settings_watches();
+        cx.observe_global::<Appearance>(|this, cx| this.recolor(cx))
+            .detach();
         shell.sync_editor_settings(cx);
         shell.sync_search(cx);
         shell.sync_tasks(cx);
@@ -1291,6 +1313,11 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &settings_view::OpenSettings, _, cx| this.open_settings(cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &theme_picker::SelectTheme, window, cx| {
+                    this.open_theme_picker(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &palette::TogglePalette, window, cx| {
                 this.toggle_palette(window, cx)
             }))
@@ -1525,6 +1552,7 @@ impl Render for Shell {
                 Some(sessions::row_menu(&info, at, cx))
             }))
             .children(self.picker_overlay(cx))
+            .children(self.theme_picker_overlay(cx))
             .children(self.palette_overlay(cx))
             .child(self.toast_layer(window, cx))
     }
@@ -1718,7 +1746,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             Fonts::install(cx);
-            apply_theme(cx);
+            apply_theme(Default::default(), cx);
             git_panel::init(cx);
             terminals::init(cx);
             graph_view::init(cx);
@@ -1730,6 +1758,7 @@ pub(crate) mod tests {
             split::init(cx);
             settings_view::init(cx);
             palette::init(cx);
+            theme_picker::init(cx);
             init_shell_keys(cx);
             menus::init(cx);
             commanding::init(cx);

@@ -22,7 +22,7 @@
       "embedded": { "color": "#abb2bf" },
       "emphasis": { "color": "#d55fde", "font_style": "italic" },
       "emphasis.strong": { "color": "#d19a66", "font_weight": 700 },
-      "enum": { "color": "#e5c07b" },
+      "enum": { "color": "#d19a66" },
       "function": { "color": "#61afef", "font_weight": 700 },
       "hint": { "color": "#ef596f", "font_style": "italic" },
       "keyword": { "color": "#d55fde" },

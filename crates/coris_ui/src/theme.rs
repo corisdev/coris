@@ -4,13 +4,16 @@
 //! can be traced back to `themes/OneDark-Pro.json` in Binaryify/OneDark-Pro.
 //! The values follow the token table in the design repository's README
 //! (`corisdev/coris-design`), which wins where the two differ.
-//! Loading themes from files arrives with milestone M7.
+//! They are the default theme's; [`color`] gives the same token in the theme
+//! in use (`themes`).
 //!
 //! The whole token table is kept, including tokens the shell does not draw
 //! yet, so it can be compared with the design line by line.
 #![allow(dead_code)]
 
 use gpui_kit::{Pixels, Rgba, px, rgb};
+
+use crate::themes::shown;
 
 /// `editor.background`: chat, editor, terminal, the active tab.
 pub const BACKGROUND: u32 = 0x282c34;
@@ -471,8 +474,15 @@ pub const DRAFT_ATTACH_SIZE: f32 = 26.;
 pub const DRAFT_ICON: f32 = 16.;
 pub const DRAFT_SIDE_PADDING: f32 = 28.;
 
+/// `token` in the theme in use.
 pub fn color(token: u32) -> Rgba {
-    rgb(token)
+    rgb(shown(token))
+}
+
+/// `activityBar.background`, the icon bar of the right sidebar: `PANEL` in
+/// the default theme, but not in every one, so it is not a token.
+pub fn activity_bar() -> Rgba {
+    rgb(crate::themes::current().activity_bar)
 }
 
 /// A size token as GPUI pixels.
@@ -667,11 +677,11 @@ fn terminal_rgb(c: u32) -> coris_terminal::Rgb {
 /// The colours a terminal resolves cell colours with.
 pub fn terminal_palette() -> coris_terminal::Palette {
     coris_terminal::Palette {
-        ansi: TERMINAL_ANSI.map(terminal_rgb),
-        foreground: terminal_rgb(FOREGROUND),
-        background: terminal_rgb(BACKGROUND),
-        cursor: terminal_rgb(FOREGROUND_BRIGHT),
-        selection: terminal_rgb(TERMINAL_SELECTION),
+        ansi: crate::themes::ansi().map(terminal_rgb),
+        foreground: terminal_rgb(shown(FOREGROUND)),
+        background: terminal_rgb(shown(BACKGROUND)),
+        cursor: terminal_rgb(shown(FOREGROUND_BRIGHT)),
+        selection: terminal_rgb(shown(TERMINAL_SELECTION)),
     }
 }
 
@@ -745,6 +755,23 @@ pub const GENERAL_AGENT_MENU_WIDTH: f32 = 220.;
 pub const GENERAL_NOTIFY_MENU_WIDTH: f32 = 260.;
 /// A section a wider scope may not change.
 pub const GENERAL_LOCKED_OPACITY: f32 = 0.45;
+
+// Appearance page (`SettingsAppearance.dc.html`, `016-settings-appearance`).
+
+/// A card of a One Dark Pro theme: its least width, its swatch, the strips
+/// of the activity bar and the sidebar in it, and a line of "text".
+pub const APPEARANCE_CARD_MIN: f32 = 96.;
+pub const APPEARANCE_SWATCH_HEIGHT: f32 = 48.;
+pub const APPEARANCE_SWATCH_ACTIVITY: f32 = 8.;
+pub const APPEARANCE_SWATCH_PANEL: f32 = 0.28;
+pub const APPEARANCE_SWATCH_LINE: f32 = 4.;
+pub const APPEARANCE_CHECK: f32 = 16.;
+/// The chip of a palette, its swatch and the check on it.
+pub const APPEARANCE_CHIP_HEIGHT: f32 = 22.;
+pub const APPEARANCE_CHIP_SWATCH_WIDTH: f32 = 24.;
+pub const APPEARANCE_CHIP_SWATCH_HEIGHT: f32 = 16.;
+pub const APPEARANCE_CHIP_CHECK: f32 = 14.;
+pub const APPEARANCE_PREVIEW_WIDTH: f32 = 380.;
 
 // Git page (`SettingsGit.dc.html`, `026-settings-git`).
 

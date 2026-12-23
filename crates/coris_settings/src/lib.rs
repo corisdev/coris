@@ -10,6 +10,7 @@
 //! reloads a layer when its file changes, and writes one key to one layer
 //! without touching the rest of the file.
 
+mod appearance;
 pub mod keymap;
 mod layers;
 mod write;
@@ -17,6 +18,7 @@ mod write;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub use appearance::{AppearanceSettings, ColorTheme};
 pub use layers::{Layer, LayerError, SettingsStore};
 
 /// The content of one layer: a JSON object.
@@ -27,6 +29,7 @@ pub use write::{Scope, SettingsError};
 /// Dotted keys (and whole sections) that only the user layer may set. A
 /// workspace or project layer that sets one is ignored.
 pub const USER_ONLY: &[&str] = &[
+    "appearance",
     "startup",
     "terminal",
     "agents",
@@ -53,6 +56,7 @@ pub enum SettingsScope {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub appearance: AppearanceSettings,
     pub lsp: LspSettings,
     pub files: FilesSettings,
     pub editor: EditorSettings,

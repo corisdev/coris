@@ -142,7 +142,7 @@ impl Shell {
             SettingsSection::Permissions => self.permissions_page(cx),
             SettingsSection::McpServers => self.mcp_page(cx),
             SettingsSection::LanguageServers => self.lsp_settings_page(cx),
-            other => placeholder(other).into_any_element(),
+            SettingsSection::Appearance => self.appearance_page(cx),
         };
         div()
             .id("settings-view")
@@ -241,13 +241,6 @@ pub(crate) fn section_head(title: &'static str, description: &'static str) -> im
                 .text_color(color(theme::MUTED))
                 .child(description),
         )
-}
-
-fn placeholder(section: SettingsSection) -> impl IntoElement {
-    div()
-        .id("settings-placeholder")
-        .child(section_head(section.label(), "Not available yet"))
-        .test_support()
 }
 
 impl Shell {
@@ -916,7 +909,7 @@ pub(crate) mod tests {
         let id = "settings-nav-appearance";
         click(cx, o.window, id);
         assert!(label(cx, o.window, id).ends_with("(current)"));
-        assert!(present(cx, o.window, "settings-placeholder"));
+        assert!(present(cx, o.window, "appearance-page"));
         assert!(!present(cx, o.window, "settings-agents"));
         // Git has its page (`026`), between Permissions and Appearance.
         let y = |cx: &mut TestAppContext, id: &str| bounds(cx, o.window, id).origin.y;
@@ -925,14 +918,11 @@ pub(crate) mod tests {
         assert!(git < y(cx, "settings-nav-appearance"));
         click(cx, o.window, "settings-nav-git");
         assert!(present(cx, o.window, "git-page"));
-        assert!(!present(cx, o.window, "settings-placeholder"));
         // Keymap has its page (`017`).
         click(cx, o.window, "settings-nav-keymap");
         assert!(present(cx, o.window, "keymap-page"));
-        assert!(!present(cx, o.window, "settings-placeholder"));
         click(cx, o.window, "settings-nav-agents");
         assert!(present(cx, o.window, "settings-agents"));
-        assert!(!present(cx, o.window, "settings-placeholder"));
     }
 
     #[gpui_kit::test]

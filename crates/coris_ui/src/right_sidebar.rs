@@ -44,6 +44,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 .items_center()
                 .gap(size(theme::SPACE_4))
                 .px(size(theme::SPACE_8))
+                .bg(theme::activity_bar())
                 .border_t_1()
                 .border_color(color(theme::BORDER))
                 .role(Role::TabList)

@@ -19,9 +19,10 @@ use coris_workspace::updates::UpdateState;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, deferred, div,
+    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    deferred, div,
 };
 use serde_json::{Value, json};
 
@@ -1266,28 +1267,7 @@ impl Shell {
                     .child(label),
             )
             .child(
-                div()
-                    .id(SharedString::from(format!("general-switch-{id}")))
-                    .w(size(theme::GENERAL_SWITCH_WIDTH))
-                    .h(size(theme::GENERAL_SWITCH_HEIGHT))
-                    .flex_shrink_0()
-                    .rounded(size(theme::GENERAL_SWITCH_HEIGHT / 2.))
-                    .px(size(theme::SPACE_2))
-                    .flex()
-                    .items_center()
-                    .bg(color(if on {
-                        theme::SUCCESS
-                    } else {
-                        theme::BORDER_STRONG
-                    }))
-                    .when(on, |s| s.justify_end())
-                    .child(
-                        div()
-                            .size(size(theme::GENERAL_SWITCH_KNOB))
-                            .rounded_full()
-                            .bg(color(theme::FOREGROUND_BRIGHT)),
-                    )
-                    .aria_label(label)
+                switch(format!("general-switch-{id}"), on)
                     .when(enabled, |s| {
                         s.cursor_pointer().on_click(cx.listener(
                             move |this, _: &ClickEvent, window, cx| {
@@ -1745,6 +1725,32 @@ pub(crate) fn column<const N: usize>(sections: [AnyElement; N]) -> impl IntoElem
 }
 
 /// A chip with "▾", 26 high.
+/// A switch, on or off; the caller makes it act.
+pub(crate) fn switch(id: String, on: bool) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .w(size(theme::GENERAL_SWITCH_WIDTH))
+        .h(size(theme::GENERAL_SWITCH_HEIGHT))
+        .flex_shrink_0()
+        .rounded(size(theme::GENERAL_SWITCH_HEIGHT / 2.))
+        .px(size(theme::SPACE_2))
+        .flex()
+        .items_center()
+        .bg(color(if on {
+            theme::SUCCESS
+        } else {
+            theme::BORDER_STRONG
+        }))
+        .when(on, |s| s.justify_end())
+        .child(
+            div()
+                .size(size(theme::GENERAL_SWITCH_KNOB))
+                .rounded_full()
+                .bg(color(theme::FOREGROUND_BRIGHT)),
+        )
+        .aria_label(if on { "On" } else { "Off" })
+}
+
 pub(crate) fn dropdown_chip(
     id: impl Into<gpui_kit::ElementId>,
     text: String,

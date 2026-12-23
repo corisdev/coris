@@ -146,6 +146,19 @@ struct Found {
     current: usize,
 }
 
+/// Matches of a search, marked in the text.
+pub(crate) fn match_marks(ranges: impl IntoIterator<Item = Range<usize>>) -> Vec<TextDecoration> {
+    let style = HighlightStyle {
+        background_color: Some(color(theme::MATCH_HIGHLIGHT).into()),
+        color: Some(color(theme::FOREGROUND_BRIGHT).into()),
+        ..HighlightStyle::default()
+    };
+    ranges
+        .into_iter()
+        .map(|r| TextDecoration::new(r, style))
+        .collect()
+}
+
 /// Paints the row of the current match.
 struct CurrentRow(usize);
 
@@ -1010,6 +1023,18 @@ impl Editors {
         });
     }
 
+    /// Draws the marks that keep their colour again, after the theme changed.
+    pub(crate) fn recolor(&mut self, cx: &mut Context<Self>) {
+        for doc in &self.docs {
+            if let Some(found) = &doc.found {
+                found.text.set(match_marks(found.text.get_ranges(cx)), cx);
+            }
+            if let Some(find) = &doc.find {
+                find.update(cx, |find, cx| find.recolor(cx));
+            }
+        }
+    }
+
     /// Highlights every match of `matcher` in the file and puts the cursor
     /// on the match at `line` and `column` (clamped to the text).
     pub fn show_match(
@@ -1032,15 +1057,7 @@ impl Editors {
             .iter()
             .position(|r| r.end > offset)
             .unwrap_or(ranges.len().saturating_sub(1));
-        let style = HighlightStyle {
-            background_color: Some(color(theme::MATCH_HIGHLIGHT).into()),
-            color: Some(color(theme::FOREGROUND_BRIGHT).into()),
-            ..HighlightStyle::default()
-        };
-        let decorations = ranges
-            .iter()
-            .map(|r| TextDecoration::new(r.clone(), style))
-            .collect();
+        let decorations = match_marks(ranges.iter().cloned());
         let row = ranges
             .get(current)
             .map_or(row_of(&text, offset), |r| row_of(&text, r.start));
@@ -2129,6 +2146,7 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                     .on_action(|_: &gpui_kit::base::input::Enter, _, _| {})
                                     .child(
                                         Editor::new(&view.state)
+                                            .bordered(false)
                                             .context_menu({
                                                 let state = view.state.clone();
                                                 move |menu, _, cx| {

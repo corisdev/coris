@@ -201,17 +201,8 @@ impl FindBar {
         if repaint || self.ranges.len() > PAINTED {
             let at = self.ranges.partition_point(|r| r.start < selected.start);
             let from = at.saturating_sub(PAINTED / 2);
-            let style = HighlightStyle {
-                background_color: Some(color(theme::MATCH_HIGHLIGHT).into()),
-                color: Some(color(theme::FOREGROUND_BRIGHT).into()),
-                ..HighlightStyle::default()
-            };
-            let marks = self.ranges[from..]
-                .iter()
-                .take(PAINTED)
-                .map(|r| TextDecoration::new(r.clone(), style))
-                .collect();
-            self.marks.set(marks, cx);
+            let shown = self.ranges[from..].iter().take(PAINTED).cloned();
+            self.marks.set(crate::editor::match_marks(shown), cx);
         }
         let frame = current.map(|k| {
             RangeDecoration::new(self.ranges[k].clone())
@@ -353,6 +344,14 @@ impl FindBar {
             self.set_scope(selected, cx);
         }
         self.refresh(cx);
+    }
+
+    /// Draws the marks again, after the theme changed.
+    pub(crate) fn recolor(&mut self, cx: &mut Context<Self>) {
+        if let Some(scope) = self.scope.as_ref().map(|s| s.get_ranges(cx)) {
+            self.set_scope(scope, cx);
+        }
+        self.follow_selection(true, cx);
     }
 
     fn set_scope(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
