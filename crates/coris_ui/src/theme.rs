@@ -577,7 +577,6 @@ pub const HISTORY_WIDTH: f32 = 400.;
 pub const HISTORY_TOP: f32 = 34.;
 pub const HISTORY_TABS_HEIGHT: f32 = 38.;
 pub const HISTORY_ROW_HEIGHT: f32 = 30.;
-pub const HISTORY_AGE_WIDTH: f32 = 62.;
 /// Not in the design: the tallest the history list grows before it scrolls.
 pub const HISTORY_LIST_HEIGHT: f32 = 360.;
 pub const USAGE_BUTTON_WIDTH: f32 = 26.;

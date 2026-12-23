@@ -52,8 +52,8 @@ Layout, sizes, colors and wording come from `ChatDetails.dc.html` (cards 1–7 a
 
 ## History (`history.rs`)
 
-- A closed session's row shows an "Archived" label and an Unarchive action, which reopens it as today.
-- "(before clear)" rows show the label but not Unarchive.
+- A closed session's row shows an archive icon in the dot's place, labelled "Archived" (tooltip and accessible name), and an Unarchive icon button, which reopens it as today. Icons, not words, so the title keeps the width.
+- "(before clear)" rows show the archive icon but not Unarchive.
 
 ## Window tests (SC-007)
 

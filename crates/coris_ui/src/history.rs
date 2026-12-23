@@ -6,12 +6,13 @@ use std::path::PathBuf;
 
 use coris_agent::{ListedSession, SessionId, SessionState, now_millis};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
     InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
-    anchored, deferred, div,
+    anchored, deferred, div, relative,
 };
 
 use crate::Shell;
@@ -367,13 +368,28 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                 .cursor_pointer()
                 .when(row.selected, |r| r.bg(color(theme::SELECTED)))
                 .hover(|r| r.bg(color(theme::BORDER_STRONG)))
-                .child(match dot_color {
-                    Some(c) => dot(c, theme::DOT_SIZE).into_any_element(),
-                    None => div()
-                        .size(size(theme::DOT_SIZE))
+                .child(
+                    div()
+                        .w(size(theme::BRANCH_ICON_SIZE))
                         .flex_shrink_0()
-                        .into_any_element(),
-                })
+                        .flex()
+                        .justify_center()
+                        .child(match dot_color {
+                            Some(c) => dot(c, theme::DOT_SIZE).into_any_element(),
+                            None if archived => div()
+                                .id(ElementId::Name(format!("history-archived-{index}").into()))
+                                .aria_label("Archived")
+                                .tooltip(|window, cx| Tooltip::new("Archived").build(window, cx))
+                                .child(codicon(
+                                    Codicon::Archive,
+                                    theme::BRANCH_ICON_SIZE,
+                                    theme::MUTED,
+                                ))
+                                .test_support()
+                                .into_any_element(),
+                            None => div().into_any_element(),
+                        }),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -386,26 +402,25 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                         }))
                         .child(row.title),
                 )
-                .when(archived, |r| {
-                    r.child(
-                        div()
-                            .id(ElementId::Name(format!("history-archived-{index}").into()))
-                            .aria_label("Archived")
-                            .text_size(size(theme::TEXT_SM))
-                            .text_color(color(theme::MUTED))
-                            .child("Archived")
-                            .test_support(),
-                    )
-                })
                 .when(archived && !read_only, |r| {
                     r.child(
                         div()
                             .id(ElementId::Name(format!("history-unarchive-{index}").into()))
                             .aria_label("Unarchive")
                             .cursor_pointer()
-                            .text_size(size(theme::TEXT_SM))
-                            .text_color(color(theme::PRIMARY))
-                            .child("Unarchive")
+                            .size(size(theme::SESSIONS_ICON_BUTTON))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(size(theme::RADIUS_ICON_BUTTON))
+                            .hover(|b| b.bg(color(theme::ELEVATED)))
+                            .tooltip(|window, cx| Tooltip::new("Unarchive").build(window, cx))
+                            .child(codicon(
+                                Codicon::Discard,
+                                theme::BRANCH_ICON_SIZE,
+                                theme::PRIMARY,
+                            ))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.open_history_row(unarchive_target.clone(), window, cx)
@@ -415,13 +430,14 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                 })
                 .child(
                     div()
+                        .max_w(relative(0.4))
+                        .truncate()
                         .text_size(size(theme::TEXT_BRANCH))
                         .text_color(color(theme::MUTED))
                         .child(tag),
                 )
                 .child(
                     div()
-                        .w(size(theme::HISTORY_AGE_WIDTH))
                         .flex_shrink_0()
                         .text_right()
                         .text_size(size(theme::TEXT_SM))
