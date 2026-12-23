@@ -605,9 +605,9 @@ impl Shell {
         .detach();
     }
 
-    /// "Check now" and the menu's "Check for Updates…" (`045` FR-014): the
-    /// app's update model checks, and every window shows the result.
-    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+    /// "Check now": the app's update model checks, and every window shows
+    /// the result.
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
         let settings = self.settings.resolve_at(Scope::User).updates;
         if let Some(model) = UpdateModel::global(cx) {
             model.update(cx, |model, cx| model.check(true, &settings, cx));

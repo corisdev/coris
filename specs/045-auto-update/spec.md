@@ -103,7 +103,7 @@
 - **FR-011**: Coris MUST NOT log, store or send credentials or tokens; the only requests are the release list and the verified asset downloads.
 - **FR-012**: `docs/ARCHITECTURE.md` MUST record the new dependencies (signature and hash crates), the install kinds and the signing key's location, in the same change.
 - **FR-013**: At start, Coris MUST remove what a cut-off swap left behind and ignore a stale lock (Edge Cases), and MUST offer or delete a ready update only when it belongs to the running install. Tests on temporary folders.
-- **FR-014**: The menu item "Check for Updates…" MUST run the same check as "Check now" and show its result in the banner and the Updates row.
+- **FR-014**: The menu item "Check for Updates…" MUST run the same check as "Check now" without opening Settings, and tell its result in a toast of that window, as VS Code does: "Checking for updates…", then "There are currently no updates available.", "Coris X is available" with "Update" (or "Release Notes" on an announce-only install), "Coris X is ready" with "Restart to Update", or why it could not check. The title bar, the banner and the Updates row show the state as after "Check now". Window tests for the toasts.
 - **FR-015**: Release builds of the macOS app MUST be signed with the self-signed certificate from the repository's secrets, so that two releases have the same designated requirement (bundle id and certificate, never a binary hash). The release workflow MUST fail when the certificate is missing, and MUST check the requirement of the built app. Builds without the certificate (local, forks) stay ad hoc signed.
 
 ### Key Entities

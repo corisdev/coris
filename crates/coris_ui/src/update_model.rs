@@ -18,9 +18,10 @@ use coris_workspace::updates::{
     self, ApplyMode, CheckContext, Downloaded, FetchError, InstallKind, Offer, ReadyInfo,
     UpdateDir, UpdateRecord, UpdateState,
 };
-use gpui_kit::{App, AppContext as _, Context, Entity, Global};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global, Window};
 
 use crate::banner::{Banner, Handler, Tone};
+use crate::toast::{self, Toast};
 
 /// The version this build is.
 pub(crate) const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -69,6 +70,9 @@ pub(crate) struct UpdateModel {
     pub now: Rc<dyn Fn() -> i64>,
     /// A check is out; a second one waits for it.
     checking: bool,
+    /// The window whose menu asked for the check that is out: it is told
+    /// the result.
+    asked_by: Option<AnyWindowHandle>,
 }
 
 /// The global that holds the model.
@@ -97,6 +101,7 @@ impl UpdateModel {
                 store,
                 now: Rc::new(now_ms),
                 checking: false,
+                asked_by: None,
             };
             if automatic {
                 model.schedule(cx);
@@ -137,7 +142,15 @@ impl UpdateModel {
     /// (and the menu): it shows its result whatever it is, and ignores a
     /// dismissed or skipped version (data-model.md, Rules).
     pub fn check(&mut self, manual: bool, settings: &UpdateSettings, cx: &mut Context<Self>) {
-        if self.checking || matches!(self.state, UpdateState::Downloading { .. }) {
+        if self.checking {
+            // The user joins an automatic check: its result shows too.
+            if manual {
+                self.state = UpdateState::Checking { manual };
+                cx.notify();
+            }
+            return;
+        }
+        if matches!(self.state, UpdateState::Downloading { .. }) {
             return;
         }
         self.checking = true;
@@ -148,7 +161,16 @@ impl UpdateModel {
         cx.spawn(async move |this, cx| {
             let reply = task.await;
             this.update(cx, |model, cx| {
-                model.checked(reply, before, manual, &settings, cx)
+                let manual = model.state == UpdateState::Checking { manual: true };
+                model.checked(reply, before, manual, &settings, cx);
+                if let Some(window) = model.asked_by.take() {
+                    // Outside this model's update: the toast reads it.
+                    cx.defer(move |cx| {
+                        window
+                            .update(cx, |_, window, cx| show_result(window, cx))
+                            .ok();
+                    });
+                }
             })
             .ok();
         })
@@ -560,6 +582,57 @@ impl UpdateModel {
     }
 }
 
+/// The menu's "Check for Updates…": checks and tells the result in a toast
+/// of `window`, where the user is, as VS Code does (`045` FR-014).
+pub(crate) fn check_from_menu(settings: &UpdateSettings, window: &mut Window, cx: &mut App) {
+    let Some(model) = UpdateModel::global(cx) else {
+        return;
+    };
+    model.update(cx, |model, cx| {
+        model.check(true, settings, cx);
+        if model.checking {
+            model.asked_by = Some(window.window_handle());
+        }
+    });
+    show_result(window, cx);
+}
+
+/// The toast of the state; each one replaces the last.
+fn show_result(window: &mut Window, cx: &mut App) {
+    let Some(model) = UpdateModel::global(cx) else {
+        return;
+    };
+    let press: toast::Handler = Rc::new(|_, cx| {
+        if let Some(model) = UpdateModel::global(cx) {
+            model.update(cx, |model, cx| model.press(cx));
+        }
+    });
+    let model = model.read(cx);
+    let toast = match &model.state {
+        UpdateState::Checking { .. } => Toast::note("Checking for updates\u{2026}").stay(),
+        UpdateState::UpToDate => Toast::note("There are currently no updates available."),
+        UpdateState::CheckFailed(reason) => {
+            Toast::error("Could not check for updates").detail(reason.clone())
+        }
+        UpdateState::Available {
+            offer,
+            download: false,
+        } => {
+            let url = offer.page_url.clone();
+            Toast::note(model.hint())
+                .stay()
+                .action("Release Notes", Rc::new(move |_, cx| cx.open_url(&url)))
+        }
+        UpdateState::Available { .. } => Toast::note(model.hint()).stay().action("Update", press),
+        UpdateState::Ready { .. } => Toast::note(model.hint())
+            .stay()
+            .action("Restart to Update", press),
+        UpdateState::Downloading { .. } => Toast::note(model.hint()),
+        UpdateState::Idle | UpdateState::Failed { .. } => return,
+    };
+    toast::show(toast.key("update-check").wrap(), window, cx);
+}
+
 /// Downloads the offer's files and verifies them; the error says whether
 /// the next interval should try again.
 fn fetch_and_verify(
@@ -652,11 +725,14 @@ pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use gpui_kit::TestAppContext;
+    use gpui_kit::base::Root;
+    use gpui_kit::{TestAppContext, WindowHandle};
     use serde_json::json;
 
     use super::*;
     use crate::Shell;
+    use crate::files::tests::open_proj;
+    use crate::git_panel::tests::{click, present, with};
     use crate::tests::{open_boot, open_second};
 
     struct Opened {
@@ -823,6 +899,80 @@ pub(crate) mod tests {
                 .last_checked
         });
         assert!(checked.is_some());
+    }
+
+    fn toasts(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Vec<String> {
+        with(cx, window, |window, cx| toast::texts(window, cx))
+    }
+
+    fn check_in_menu(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+        with(cx, window, |window, cx| {
+            window.dispatch_action(Box::new(crate::menus::CheckForUpdates), cx)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_tells_the_result_in_a_toast_and_opens_no_settings(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        for (reply, text) in [
+            (
+                Ok(json!([]).to_string()),
+                "There are currently no updates available.",
+            ),
+            (Err("no network".into()), "Could not check for updates"),
+            (
+                Ok(json!([release("v99.0.0")]).to_string()),
+                "Coris 99.0.0 is available",
+            ),
+        ] {
+            let fakes = fake(cx, reply);
+            check_in_menu(cx, o.window);
+            cx.run_until_parked();
+            assert_eq!(fakes.checks.load(Ordering::SeqCst), 1);
+            assert_eq!(toasts(cx, o.window), [text]);
+        }
+        assert!(!present(cx, o.window, "general-page"));
+        let fakes = fake(cx, Err("not asked".into()));
+        click(cx, o.window, "update-check-action");
+        cx.run_until_parked();
+        assert_eq!(fakes.downloads.load(Ordering::SeqCst), 1);
+    }
+
+    #[gpui_kit::test]
+    fn an_announced_version_links_its_release_notes_in_the_toast(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let fakes = fake(cx, Ok(json!([release("v99.0.0")]).to_string()));
+        cx.update(|cx| {
+            UpdateModel::global(cx).unwrap().update(cx, |m, _| {
+                m.kind = InstallKind::Announce(updates::AnnounceReason::PackageManaged)
+            })
+        });
+        check_in_menu(cx, o.window);
+        cx.run_until_parked();
+        click(cx, o.window, "update-check-action");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.test/v99.0.0")
+        );
+        assert_eq!(fakes.downloads.load(Ordering::SeqCst), 0);
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_joins_an_automatic_check(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        let fakes = fake(cx, Err("no network".into()));
+        with(cx, o.window, |window, cx| {
+            let settings = user_update_settings(cx).unwrap();
+            UpdateModel::global(cx)
+                .unwrap()
+                .update(cx, |m, cx| m.check(false, &settings, cx));
+            check_from_menu(&settings, window, cx);
+            assert_eq!(toast::texts(window, cx), ["Checking for updates\u{2026}"]);
+        });
+        cx.run_until_parked();
+        assert_eq!(fakes.checks.load(Ordering::SeqCst), 1);
+        assert_eq!(state(cx), UpdateState::CheckFailed("no network".into()));
+        assert_eq!(toasts(cx, o.window), ["Could not check for updates"]);
     }
 
     fn press(cx: &mut TestAppContext) {

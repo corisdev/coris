@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 
 use coris_project::references::AskedKind;
+use coris_settings::Scope;
 use coris_workspace::menu::{self, Contents, Item, Platform, Source};
 use coris_workspace::{StateStore, WorkspaceKey};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -568,9 +569,8 @@ impl Shell {
                 this.select_settings_section(SettingsSection::Agents, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
-                this.open_settings(cx);
-                this.select_settings_section(SettingsSection::General, window, cx);
-                this.check_for_updates(cx);
+                let settings = this.settings.resolve_at(Scope::User).updates;
+                crate::update_model::check_from_menu(&settings, window, cx);
             }))
             .on_action(cx.listener(|_, _: &InstallCommand, window, cx| {
                 crate::command_link::install(window, cx)
