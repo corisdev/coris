@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-22
 
-**Status**: Draft
+**Status**: Implemented; the walk by hand of the quickstart, on macOS and on Linux, is still to do (T035)
 
 **Input**: User description: "Replace in Files: make the Replace field, Preserve Case, Replace All and the Replace and Dismiss buttons of the Search view work, and enable Edit › Replace in Files"
 
@@ -31,7 +31,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 ### Session 2026-12-22
 
-Choices made while writing this spec; each can still be changed before the plan.
+Choices made while writing this spec; the first four were confirmed by the user on 2026-12-23.
 
 - Q: Are files that are not open in a tab written straight to disk? → A: Yes, as in VS Code, with one Undo for the whole replacement.
 - Q: What happens to a file open with unsaved edits? → A: The replacement is made in the tab and left unsaved, so edits the user has not saved are never written for them. Files open without unsaved edits are changed and saved.
@@ -121,8 +121,9 @@ A developer reorders arguments with a regular expression, or renames `userId`, `
 - **File in two tab groups**: both tabs show the change. A file open in another Coris window with unsaved edits is written on disk, and that window shows "Changed on disk" (`018` US4).
 - **Long line shown cut** (`010`): every match on the line is counted and replaced, also those the row does not show.
 - **More than 10,000 matches**: only the listed ones are replaced. The dialog says "Replace the first 10,000 matches…", and the search runs again afterwards.
+- **Match too long to preview**: on a line shown cut, a match of over 1 KiB shows "…" as its new text and says "Too long to preview". It is counted and replaced like others.
 - **Several matches on one line**: they are replaced together, once each; new text that matches the search again is not replaced again.
-- **The new text equals the old**: nothing is written for that match, and it stays in the list.
+- **The new text equals the old**: nothing is written for that match and it is not counted. Its row stays in the list when this is so for every match of the line.
 - **Search in ignored files on** (`055`): listed ignored files are replaced like others. Files under `.git` are never searched, so never written.
 - **Symbolic links**: not followed by the search, so not written.
 - **Closing the window while a large replacement runs**: it stops after the file being written; no file is left half written.
@@ -136,7 +137,7 @@ A developer reorders arguments with a regular expression, or renames `userId`, `
 
 - **FR-001**: The Replace field, Preserve Case, Replace All, and Replace and Dismiss on rows MUST work and no longer be faded; `010` FR-013 keeps only the parts named under "Left out".
 - **FR-002**: Typing in the Replace field MUST update the preview without running the search again. Enter in it MUST NOT replace anything.
-- **FR-003**: The preview MUST show for each match exactly the text that will be written, with colours and names for screen readers that tell the old text from the new.
+- **FR-003**: The preview MUST show for each match exactly the text that will be written (but for a match too long to preview, see Edge Cases), with colours and names for screen readers that tell the old text from the new.
 - **FR-004**: The replacement text and Preserve Case MUST be kept for the session, not saved, like the other fields (`055` FR-010).
 - **FR-005**: Replace in Files MUST be enabled whenever Find in Files is, from the menu, the palette and its key.
 
@@ -144,15 +145,15 @@ A developer reorders arguments with a regular expression, or renames `userId`, `
 
 - **FR-006**: Only matches in the list MUST be replaced: never one that was dismissed, was not listed, or whose line no longer reads as it did when found. The check MUST be made on the text as it is when the file is written: the tab's for an open file, the disk's otherwise.
 - **FR-007**: Each file MUST be written atomically and at most once per replacement, keeping its byte order mark, line endings, final newline and permissions.
-- **FR-008**: A file with unsaved edits MUST be changed in its tab only and left unsaved, also when auto save is off; with auto save on, auto save then follows its own rule.
+- **FR-008**: A file with unsaved edits MUST be changed in its tab only and left unsaved, also when auto save is off; with auto save on, auto save then follows its own rule. This also holds for a file opened while a replacement or an Undo runs.
 - **FR-009**: A file that is not valid UTF-8 MUST NOT be written.
-- **FR-010**: Replacing over many files MUST NOT block the window. While it runs for more than one second, the view MUST show its progress and a Cancel button; cancelling keeps what was done, and the message and Undo cover that part.
-- **FR-011**: One message MUST sum up each replacement: matches and files replaced, matches skipped because their line changed, files left unsaved, and files that failed with the reason for each. Replacing a single line shows no message unless something was skipped or failed.
+- **FR-010**: Replacing over many files MUST NOT block the window. While it runs for more than one second, the view MUST show its progress and a Cancel button; cancelling keeps what was done, and the message and Undo cover that part. The same holds for Undo over many files; what a cancelled Undo did not reach can still be undone.
+- **FR-011**: One message MUST sum up each replacement: matches and files replaced, matches skipped because their line changed, files left unsaved, and files that failed with the reason for each. When more than three failed, the message names the first three and the Search view offers the whole list with the reasons. Replacing a single line shows no message unless something was skipped or failed.
 - **FR-012**: Replacing MUST NOT run any program, hook or formatter, stage anything in git, or trust a folder (constitution III).
 
 **Undo**
 
-- **FR-013**: The last replacement of the window, of any size, MUST be undoable as in User Story 3 until the next one or until the window closes or changes workspace. The palette command "Undo Last Change in Files" is shared with the language server's changes over several files (`075` FR-005): it undoes whichever was made last.
+- **FR-013**: The last replacement of the window, of any size, MUST be undoable as in User Story 3 until the next one that changed something or until the window closes or changes workspace. The palette command "Undo Last Change in Files" is shared with the language server's changes over several files (`075` FR-005): it undoes whichever was made last.
 - **FR-014**: Undo MUST give back the exact bytes of each file it puts back, and MUST NOT touch a file that changed since.
 - **FR-015**: Files saved by a replacement or its Undo MUST be recorded in local history as saves from the editor are, within its limits (`034` FR-004).
 
@@ -187,6 +188,8 @@ They are listed in Settings › Keymap (`017`).
 |---|---|---|---|
 | Matches with a replacement | Only the match highlight | Old text struck through, then the new | The user must see what is written; VS Code does the same. The colours are the diff view's |
 | Replace and Dismiss | On the selected match | Also on hover, and on file, directory and folder rows | Needed to choose by file; as in VS Code |
+| Replace and Dismiss under the pointer | – | Drawn over the end of the row; on the selected row beside the text | At rest a match keeps the whole width of the row |
+| Replace All in the search of an empty list | Drawn bright | Faded, with the reason in its tooltip | It cannot act |
 | Dialog, message, progress | Not drawn | The dialog of `013-dialogs`, a notification, the summary line | Existing parts |
 
 ## Success Criteria *(mandatory)*

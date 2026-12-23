@@ -32,5 +32,5 @@
 ## Notes
 
 - `coris_project` (FR-016) and the quality gates (SC-001) appear on purpose: the repository's spec convention requires naming where core logic lives.
-- The choices under Clarifications were made by the author of the spec, not by the user; review them before `/speckit-plan`.
+- The choices under Clarifications were made by the author of the spec, not by the user; the user confirmed the first four on 2026-12-23.
 - Open point for the plan: matches beyond the cut of a long line, which the search does not list today (Assumptions).
