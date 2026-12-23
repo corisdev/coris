@@ -21,10 +21,10 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 ## What happens today
 
-Checked in the code of `main` (`56a7c79`) and of the adapters Coris installs, on 2026-12-22; not yet tried with the real agents.
+Checked in the code of `main` (`56a7c79`) and of the adapters Coris installs, on 2026-12-22, and tried with both agents on 2026-12-23 (`research.md` R0).
 
 - A background command's card reads as done as soon as the command has started. Nothing shows that it runs, for how long, or how it ended.
-- The agents report background tasks only to a client that says it takes them. Coris does not.
+- The agents report background tasks only over version 2 of the Agent Client Protocol, or to a client that announces another client's extension. Coris does neither.
 - The idle stop (`027` User Story 5, scenario 10) looks only at turns: 30 minutes after the last one it ends the agent's process, also when a quiet dev server of it still runs.
 
 ## Relation to other specs
@@ -34,8 +34,10 @@ Checked in the code of `main` (`56a7c79`) and of the adapters Coris installs, on
 - `033-tasks` and Run of `065-worktree-setup-run`: commands the user starts, in the terminal. They are not listed here, and background tasks are not listed there. Archive (`065` User Story 3) also names background tasks.
 - `040-agent-polish`: turns another client starts through Remote Control keep their own wording.
 - `049-subagents`: keeps its chip and map. A task that a sub-agent started belongs to its session's list.
+- `051-mcp-servers`: version 2 of the protocol has no SSE. Claude Code no longer gets a server of type SSE set in Coris, and the page names it as an agent that does not accept it, as for Codex. stdio and HTTP servers, and those in Claude Code's own settings, are not affected.
+- `052-mcp-in-session`: Claude Code no longer sends its server list when a turn starts. The popover reads it when it opens, with each server's state and number of tools, without the tools' names.
 - `059-prompt-suggestions`: none is shown while a turn the agent started by itself runs.
-- `061-adapter-updates`: an update of an adapter waits for, or asks about, running tasks.
+- `061-adapter-updates`: an update of an adapter waits for running tasks.
 - `070-session-saving`: tasks and the kept end of their output are part of what is saved.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -52,7 +54,7 @@ The agent starts the dev server and the full test suite in the background and en
 
 1. **Given** the agent sends a command to the background, **When** it reports the task, **Then** the command's card shows a spinner, "In background · <time>", Stop, the last two lines of output, if any, and "Open output".
 2. **Given** a task runs, **When** the turn ends or another starts, **Then** its card stays where it is and goes on counting.
-3. **Given** a task ends, **When** the agent reports it, **Then** the card reads "Finished", "Failed" or "Stopped" with its time, and the agent's reason when it gives one.
+3. **Given** a task ends, **When** the agent reports it, **Then** the card reads "Finished", "Failed" or "Stopped" with its time, and the agent's reason when it gives one. An agent that reports the end but not the result, as Claude Code does for commands, gives "Ended" with the time and the last line of output.
 4. **Given** at least one task runs in the session, **When** the composer renders, **Then** a chip "<n> running" is beside the sub-agents' chip; it goes when none runs.
 5. **Given** the chip, **When** pressed, **Then** a list opens with RUNNING, newest first, and ENDED, the last 10 of this session: name, last line of output or state, time, Open output, and Stop for running ones. Esc, × or a click outside closes it.
 6. **Given** a task without a card in the chat, such as a monitor, **When** it runs, **Then** it is in the list only, with "Monitor" and what it waits for.
@@ -91,7 +93,7 @@ The developer leaves a dev server running over lunch. When they are back it stil
 1. **Given** a task runs, **When** the agent has had no turn for 30 minutes, **Then** its process is not stopped. The 30 minutes count from the later of the last turn's and the last task's end.
 2. **Given** tasks run in a session, **When** the user chooses End session, Mark as done, Clear or Archive, **Then** a question (`013-dialogs`, destructive) names up to three of them and the number of others before they stop. An action that already asks names them in its own question.
 3. **Given** tasks run in any window, **When** the user quits, **Then** the question of `027` also gives their number; it is asked also when no session has a running turn.
-4. **Given** an adapter update is ready, **When** tasks of that agent run, **Then** Coris does not restart it by itself; the user's own Update asks as in scenario 2.
+4. **Given** an adapter update is ready, **When** tasks of that agent run, **Then** neither Coris nor the user's own Update stops them: the running process keeps its version, and the new one starts with the next session after they end.
 5. **Given** Coris quit or crashed with tasks running, **When** the session is shown again, **Then** its tasks read "Stopped when Coris closed" and nothing is started again.
 6. **Given** the agent's process ends by itself, **When** its tasks had not ended, **Then** they read "Not known" with "<agent> has gone; it may still run".
 
@@ -151,8 +153,8 @@ The browser tests fail after the agent's turn ended. The agent starts to look in
 ### Functional Requirements
 
 - **FR-001**: Coris MUST tell agents that it takes background tasks, and MUST show each task an agent reports, from its start to its end, once, in its own session.
-- **FR-002**: Announcing this MUST NOT change anything else an agent sends that Coris draws today: tool calls, permission requests, modes, diffs, plans. Tests compare a recorded conversation of each built-in agent with and without it.
-- **FR-003**: Coris MUST show only what the agent reports. It MUST NOT guess tasks from the text of a command or its output, and MUST NOT look for processes itself.
+- **FR-002**: Taking tasks MUST NOT change anything else an agent sends that Coris draws today: tool calls, permission requests, modes, diffs, plans, sub-agents. The only exceptions are the two under `051` and `052` above. Tests compare a recorded conversation of each built-in agent over both versions of the protocol.
+- **FR-003**: Coris MUST show only what the agent reports. It MUST NOT guess tasks, or how one ended, from the text of a command or its output, and MUST NOT look for processes itself.
 - **FR-004**: Stop MUST go to the agent for that one task. Coris MUST NOT end a process of an agent's task itself, except by ending the agent's process as `027` does.
 - **FR-005**: The idle stop and automatic adapter restarts MUST NOT happen while a task of that agent runs. A task that reads "Not known" does not hold them.
 - **FR-006**: No action in Coris may end a running task without a question that names it, except Stop on that task.
@@ -168,14 +170,15 @@ The browser tests fail after the agent's turn ended. The agent starts to look in
 
 ### Key Entities
 
-- **Background task**: the session, the agent's id for it, name, kind (command, monitor, other), the tool call it came from if any, whether it can be stopped, state (running, stopping, finished, failed, stopped, not known), start, end, reason, output.
+- **Background task**: the session, the agent's id for it, name, kind (command, monitor, other), the tool call it came from if any, whether it can be stopped, state (running, stopping, finished, failed, ended without a known result, stopped, not known), start, end, reason, output.
 - **Self-started turn**: a turn without a user message, with the agent's reason if given.
 
 ## Deviations
 
 | Where | The design | This spec | Why |
 |---|---|---|---|
-| Card 5 | "Clear, an update of the agent" ask first | An update waits by itself; only the user's own Update asks | A question that comes by itself would interrupt the user. |
+| Card 5 | "Clear, an update of the agent" ask first | An update asks nothing about tasks, also the user's own | It stops none: the new version waits until they end. |
+| Cards 1, 2, 6 | "Finished" or "Failed" for every end | Also "Ended" | Claude Code does not report the result of a background command. |
 | Card 6 | A finished task does not notify | The same; the turn it starts does | One event, one notification. |
 
 ## Success Criteria *(mandatory)*
@@ -190,10 +193,13 @@ The browser tests fail after the agent's turn ended. The agent starts to look in
 
 ## Assumptions
 
-- Read in the adapters' code (Claude Code 0.117.1, Codex 2.14.1), not yet tried; the plan starts by confirming it:
-  - Both report a task's start, progress and end, and take a stop for one task, through the same extension of the Agent Client Protocol. It belongs to another client and is not part of the protocol, so it can change with an adapter version; Coris updates adapters on its own schedule (`061`).
-  - Both adapters treat any client that uses that extension as that other client in further ways, such as the shape of tool calls. FR-002 is there for this. If it cannot be met, the plan looks at the protocol's version 2, which has background work of its own, before giving up a part of this spec.
-  - Claude Code names a file with the task's output and says when it goes on by itself. Codex names no file; whether it sends output of a background command is not known. User Story 4, scenario 4 is the least that is promised.
-  - Claude Code's monitors cannot be stopped alone.
+- Tried with the real adapters (Claude Code 0.119, Codex 2.14 and 2.17) on 2026-12-23; details in `research.md`:
+  - The other client's extension cannot meet FR-002: with it, both agents leave out the output of Read calls, and sub-agents lose their type and their own Stop. Coris does not announce it.
+  - Version 2 of the protocol reports background work of both agents, sends its output and stops one item. It is a preview and can change with an adapter version; Coris updates adapters on its own schedule (`061`). Agents the user added stay on version 1 and report no tasks (FR-014).
+  - Claude Code comes first. Codex stays on version 1 and reports no tasks until its recordings pass FR-002 (decided with the user, 2026-12-23).
+  - Claude Code reports that a background command ended, not whether it succeeded. Its own last line of output says so, and is shown as output only. Codex reports the exit code.
+  - Both agents send the output themselves, so no file is read (FR-009 holds for an agent that would name one).
+  - Neither agent gives a reason for a turn it starts by itself, so User Story 5, scenario 1 shows the line without one.
+  - Claude Code's monitors can be stopped alone. User Story 2, scenario 2 is for an item the agent says cannot.
 - What the agent does when a task ends is the agent's decision; Coris offers no switch for it.
 - Out of scope: typing into a task, starting or restarting one, sending a running command to the background, and listing the tasks of all sessions in one place.
