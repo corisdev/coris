@@ -22,9 +22,10 @@ use lsp_types::{
 };
 use serde_json::{Value, json};
 
+use crate::change::{ApplyReply, Snapshot};
 use crate::convert::{self, path_to_uri, uri_to_path};
 use crate::document::Document;
-use crate::registry::LspEvent;
+use crate::registry::{Docs, LspEvent};
 use crate::rpc::{self, Incoming};
 use crate::{ServerKey, ServerState};
 
@@ -82,6 +83,25 @@ pub(crate) fn spawn_process(
 struct Pending {
     tx: oneshot::Sender<Result<Value, String>>,
     deadline: Option<Instant>,
+    /// Sent again when the server drops it over files that changed; not once
+    /// a text it was made for changed.
+    again: Option<Again>,
+}
+
+struct Again {
+    body: Vec<u8>,
+    changes: u64,
+    left: u8,
+}
+
+/// How many times a request is sent again.
+const TRIES: u8 = 10;
+
+/// A running `workspace/executeCommand`.
+struct RunningCommand {
+    request: i64,
+    asked: Snapshot,
+    docs: Docs,
 }
 
 struct Served {
@@ -91,12 +111,14 @@ struct Served {
     sent: Option<i32>,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     key: ServerKey,
     generation: u64,
     next_id: i64,
     init_id: i64,
     pending: HashMap<i64, Pending>,
+    /// How many changes of texts were sent.
+    changes: u64,
     /// `None` until `initialize` answers: the startup gate.
     caps: Option<ServerCapabilities>,
     docs: BTreeMap<PathBuf, Served>,
@@ -106,6 +128,9 @@ struct Shared {
     progress_sent: Option<Instant>,
     since: Option<Instant>,
     stopping: bool,
+    /// The command of the user's that runs: the server may ask for changes
+    /// only meanwhile (`075` R4).
+    command: Option<RunningCommand>,
     events: UnboundedSender<LspEvent>,
     out: mpsc::Sender<Vec<u8>>,
 }
@@ -219,6 +244,9 @@ impl Drop for Request {
         if let Some(shared) = self.shared.upgrade() {
             let mut s = shared.lock().expect("server lock");
             if s.pending.remove(&self.id).is_some() {
+                if s.command.as_ref().is_some_and(|c| c.request == self.id) {
+                    s.command = None;
+                }
                 s.send(rpc::notification(
                     "$/cancelRequest",
                     json!({ "id": self.id }),
@@ -244,6 +272,7 @@ impl Server {
             next_id: 1,
             init_id: 0,
             pending: HashMap::new(),
+            changes: 0,
             caps: None,
             docs: BTreeMap::new(),
             log: VecDeque::new(),
@@ -252,6 +281,7 @@ impl Server {
             progress_sent: None,
             since: None,
             stopping: false,
+            command: None,
             events,
             out,
         }));
@@ -344,7 +374,11 @@ impl Server {
                     "workspaceFolders": true,
                     "configuration": true,
                     "didChangeWatchedFiles": { "dynamicRegistration": false },
-                    "symbol": { "dynamicRegistration": false }
+                    "symbol": { "dynamicRegistration": false },
+                    "applyEdit": true,
+                    // No files created, renamed or deleted (`075` FR-006).
+                    "workspaceEdit": { "documentChanges": true, "resourceOperations": [] },
+                    "executeCommand": { "dynamicRegistration": false }
                 },
                 "textDocument": {
                     "synchronization": { "didSave": true, "dynamicRegistration": false },
@@ -354,11 +388,33 @@ impl Server {
                     "typeDefinition": { "linkSupport": true },
                     "implementation": { "linkSupport": true },
                     "references": {},
+                    "codeAction": {
+                        "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
+                            "", "quickfix", "refactor", "refactor.extract",
+                            "refactor.inline", "refactor.rewrite", "source"
+                        ] } },
+                        "isPreferredSupport": true,
+                        "disabledSupport": true,
+                        "dataSupport": true,
+                        "resolveSupport": { "properties": ["edit"] }
+                    },
+                    "rename": { "prepareSupport": true },
+                    "signatureHelp": { "signatureInformation": {
+                        "documentationFormat": ["markdown", "plaintext"],
+                        "parameterInformation": { "labelOffsetSupport": true },
+                        "activeParameterSupport": true
+                    } },
+                    "formatting": {},
+                    "rangeFormatting": {},
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "completion": {
                         "contextSupport": true,
                         "completionItem": {
-                            "snippetSupport": false,
+                            "snippetSupport": true,
+                            "labelDetailsSupport": true,
+                            "resolveSupport": { "properties": [
+                                "additionalTextEdits", "documentation", "detail"
+                            ] },
                             "insertReplaceSupport": true,
                             "documentationFormat": ["markdown", "plaintext"]
                         }
@@ -376,6 +432,10 @@ impl Server {
         self.shared.lock().expect("server lock").caps.clone()
     }
 
+    pub fn name(&self) -> String {
+        self.shared.lock().expect("server lock").key.server.clone()
+    }
+
     pub fn is_ready(&self) -> bool {
         self.shared.lock().expect("server lock").caps.is_some()
     }
@@ -390,14 +450,21 @@ impl Server {
         if s.caps.is_none() || s.stopping {
             let _ = tx.send(Err(format!("{} is not ready", s.key.server)));
         } else {
+            let body = rpc::request(id, method, params);
+            let again = (method != "workspace/executeCommand").then(|| Again {
+                body: body.clone(),
+                changes: s.changes,
+                left: TRIES,
+            });
             s.pending.insert(
                 id,
                 Pending {
                     tx,
                     deadline: timeout.map(|t| Instant::now() + t),
+                    again,
                 },
             );
-            s.send(rpc::request(id, method, params));
+            s.send(body);
         }
         Request {
             rx,
@@ -405,6 +472,19 @@ impl Server {
             done: false,
             shared: Arc::downgrade(&self.shared),
         }
+    }
+
+    /// Runs one of the server's commands; until it ends, the server may ask
+    /// for changes to the texts of `docs`.
+    pub fn run_command(&self, params: Value, asked: Snapshot, docs: Docs, t: Duration) -> Request {
+        let mut s = self.shared.lock().expect("server lock");
+        s.command = Some(RunningCommand {
+            request: s.next_id,
+            asked,
+            docs,
+        });
+        drop(s);
+        self.request("workspace/executeCommand", params, Some(t))
     }
 
     pub fn notify(&self, method: &str, params: Value) {
@@ -473,6 +553,7 @@ impl Server {
             json!({ "textDocument": { "uri": path_to_uri(path), "version": new },
                     "contentChanges": content }),
         );
+        s.changes += 1;
         s.send(body);
     }
 
@@ -534,6 +615,7 @@ impl Server {
                         Pending {
                             tx,
                             deadline: Some(Instant::now() + STOP_GRACE),
+                            again: None,
                         },
                     );
                     s.send(rpc::request(id, "shutdown", Value::Null));
@@ -586,6 +668,11 @@ fn log(s: &mut Shared, line: String) {
     s.log.push_back(line);
 }
 
+/// What a request past its deadline ends with.
+pub(crate) fn no_answer(server: &str) -> String {
+    format!("{server} did not answer")
+}
+
 /// Fails the requests past their deadline and cancels them.
 fn expire(shared: &Mutex<Shared>) {
     let mut s = shared.lock().expect("server lock");
@@ -598,7 +685,10 @@ fn expire(shared: &Mutex<Shared>) {
         .collect();
     for id in late {
         if let Some(p) = s.pending.remove(&id) {
-            let _ = p.tx.send(Err(format!("{} did not answer", s.key.server)));
+            if s.command.as_ref().is_some_and(|c| c.request == id) {
+                s.command = None;
+            }
+            let _ = p.tx.send(Err(no_answer(&s.key.server)));
             s.send(rpc::notification("$/cancelRequest", json!({ "id": id })));
         }
     }
@@ -657,11 +747,32 @@ fn receive(shared: &Arc<Mutex<Shared>>, incoming: Incoming) {
                 }
                 return;
             }
+            if s.command.as_ref().is_some_and(|c| c.request == id) {
+                s.command = None;
+            }
             if let Some(p) = s.pending.remove(&id) {
                 let _ = p.tx.send(result);
             }
         }
+        Incoming::Outdated { id } => {
+            let mut s = shared.lock().expect("server lock");
+            let changes = s.changes;
+            let again = s.pending.get_mut(&id).and_then(|p| p.again.as_mut());
+            if let Some(again) = again.filter(|a| a.left > 0 && a.changes == changes) {
+                again.left -= 1;
+                let body = again.body.clone();
+                s.send(body);
+                return;
+            }
+            drop(s);
+            let result = Err("The files changed meanwhile".into());
+            receive(shared, Incoming::Response { id, result });
+        }
         Incoming::Request { id, method, params } => {
+            if method == "workspace/applyEdit" {
+                apply_edit(shared, id, params);
+                return;
+            }
             let mut s = shared.lock().expect("server lock");
             let reply = match method.as_str() {
                 "workspace/configuration" => {
@@ -675,7 +786,6 @@ fn receive(shared: &Arc<Mutex<Shared>>, incoming: Incoming) {
                 | "client/unregisterCapability"
                 | "window/workDoneProgress/create"
                 | "window/showMessageRequest" => rpc::response(&id, Value::Null),
-                "workspace/applyEdit" => rpc::response(&id, json!({ "applied": false })),
                 "window/showDocument" => rpc::response(&id, json!({ "success": false })),
                 "workspace/workspaceFolders" => {
                     let root = &s.key.project_root;
@@ -703,6 +813,53 @@ fn receive(shared: &Arc<Mutex<Shared>>, incoming: Incoming) {
             }
             _ => {}
         },
+    }
+}
+
+/// The server asks for a change: passed on while a command of the user's
+/// runs on it, refused at once otherwise (`075` FR-001).
+fn apply_edit(shared: &Arc<Mutex<Shared>>, id: Value, params: Value) {
+    // Dropped, it answers that nothing was changed.
+    let reply = ApplyReply {
+        server: Arc::downgrade(shared),
+        id,
+        done: false,
+    };
+    let (key, events, asked, docs) = {
+        let s = shared.lock().expect("server lock");
+        let Some(command) = &s.command else {
+            drop(s);
+            return;
+        };
+        (
+            s.key.clone(),
+            s.events.clone(),
+            command.asked.clone(),
+            command.docs.clone(),
+        )
+    };
+    let edit = params.get("edit").cloned().unwrap_or(Value::Null);
+    let change = convert::workspace_edit(edit, &asked, &docs);
+    let _ = events.unbounded_send(LspEvent::ApplyEdit {
+        server: key,
+        change,
+        reply,
+    });
+}
+
+/// Answers a change the server asked for. After one that was made, the next
+/// one of the same command is about the texts as they are now.
+pub(crate) fn answer_edit(shared: &Mutex<Shared>, id: &Value, applied: bool) {
+    let docs = {
+        let mut s = shared.lock().expect("server lock");
+        s.send(rpc::response(id, json!({ "applied": applied })));
+        s.command.as_ref().map(|c| c.docs.clone())
+    };
+    if let Some(docs) = docs.filter(|_| applied) {
+        let now = crate::registry::snapshot(&docs);
+        if let Some(command) = &mut shared.lock().expect("server lock").command {
+            command.asked = now;
+        }
     }
 }
 

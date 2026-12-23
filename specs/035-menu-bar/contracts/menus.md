@@ -4,7 +4,7 @@ The table `coris_workspace::menu` holds (R1), in board order (`MenuBar.dc.html` 
 separator. **Action** is the GPUI action the item runs: an existing one, or a new one declared in
 `coris_ui::menus` under the `menu` namespace (R2). **Now** says whether this feature gives it a
 handler: `yes` (enabled whenever its condition holds), or `—` (disabled until the owner of
-`spec.md` FR-012 adds the handler; "yes (`068`)" where `068-editor-commands` did, "yes (`071`)" where `071-terminal-links-find-split` did). **When** is the condition under which the handler is registered.
+`spec.md` FR-012 adds the handler; "yes (`068`)" where `068-editor-commands` did, "yes (`071`)" where `071-terminal-links-find-split` did, "yes (`075`)" where `075-lsp-code-edits` did). **When** is the condition under which the handler is registered.
 
 Toggles are marked ✓ (checked state from `MenuState`, R6). Submenus are marked ›; "dyn" means its
 items come from state, "fixed" lists them, "off" is sent disabled and empty (R6).
@@ -28,7 +28,7 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Save | `editor::Save` | yes | a file tab is active |
 | Save As… | `menu::SaveAs` | yes (`068`) | a file tab with text is active |
 | Save All | `menu::SaveAll` | yes (`068`) | any file is changed |
-| Save without Formatting | `menu::SaveWithoutFormatting` | — | |
+| Save without Formatting | `menu::SaveWithoutFormatting` | yes (`075`) | as Save |
 | --- | | | |
 | ✓ Auto Save | `menu::ToggleAutoSave` | yes (`068`) | always |
 | Preferences › (fixed: one item per Settings page, in the Settings navigation order) | `menu::OpenSettingsPage { page }` | yes | always |
@@ -60,8 +60,8 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Toggle Line Comment | `menu::ToggleLineComment` | yes (`068`) | the active file can be edited and its language has comments |
 | Toggle Block Comment | `menu::ToggleBlockComment` | yes (`068`) | the same, with block comments |
 | --- | | | |
-| Format Document | `menu::FormatDocument` | — | |
-| Format Selection | `menu::FormatSelection` | — | |
+| Format Document | `menu::FormatDocument` | yes (`075`) | the active file can be edited and its server formats |
+| Format Selection | `menu::FormatSelection` | yes (`075`) | the same, with a selection |
 
 ## Selection
 

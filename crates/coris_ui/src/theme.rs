@@ -494,6 +494,12 @@ pub fn size(token: f32) -> Pixels {
     px(token)
 }
 
+/// A size drawn for code at `TEXT_BASE`, for code at `font`
+/// (`editor.font_size`): what opens over the text is as large as the text.
+pub fn scaled(token: f32, font: f32) -> Pixels {
+    px((token * font / TEXT_BASE).round())
+}
+
 /// Window banner under the title bar (`Notifications.dc.html`).
 pub const BANNER_HEIGHT: f32 = 34.;
 pub const BANNER_WARNING: u32 = WARNING_TINT;
@@ -621,6 +627,30 @@ pub const RADIUS_POPOVER: f32 = 10.;
 pub const MENU_WIDTH: f32 = 240.;
 /// The blame commit card (`EditorDetails.dc.html` card 4).
 pub const BLAME_CARD_WIDTH: f32 = 300.;
+/// Quick fixes (`CodeEdits.dc.html` cards 1 and 2): the most the menu and
+/// the card of a problem take, the server's text in that card, and the bulb.
+pub const QUICK_FIX_MENU_MAX: f32 = 420.;
+pub const QUICK_FIX_DOCS_HEIGHT: f32 = 240.;
+/// The hover of a symbol, and the room above the line it needs.
+pub const HOVER_WIDTH: f32 = 500.;
+pub const HOVER_ROOM: f32 = 262.;
+/// Rename Symbol: the field over the name, whose text covers the name's.
+pub const RENAME_HEIGHT: f32 = 23.;
+pub const RENAME_MIN_WIDTH: f32 = 170.;
+pub const RENAME_PADDING: f32 = 6.;
+pub const QUICK_FIX_BULB: f32 = 15.;
+/// The indentation the bulb needs in the line of the cursor.
+pub const QUICK_FIX_BULB_ROOM: f32 = 22.;
+/// The completion list (card 7), and the docs beside it.
+pub const COMPLETION_WIDTH: f32 = 420.;
+pub const COMPLETION_ROW_HEIGHT: f32 = 24.;
+pub const COMPLETION_ROWS: usize = 10;
+pub const COMPLETION_KIND_WIDTH: f32 = 34.;
+pub const COMPLETION_DOCS_WIDTH: f32 = 360.;
+/// The parameter popover (card 8), and the room above the line it needs.
+pub const HINTS_WIDTH: f32 = 520.;
+pub const HINTS_DOCS_HEIGHT: f32 = 100.;
+pub const HINTS_ROOM: f32 = 170.;
 /// The tab context menu (`EditorDetails.dc.html` card 1).
 pub const TAB_MENU_WIDTH: f32 = 280.;
 pub const MENU_PADDING: f32 = 5.;

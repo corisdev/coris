@@ -135,6 +135,50 @@ impl Document {
     }
 }
 
+/// `edits` of `old` cut down to what differs, so a server that replaces
+/// the whole file moves no cursor: as long as only the space between the
+/// text differs, each run of it is an edit of its own (`075` R11).
+pub(crate) fn reduce(old: &str, edits: Vec<Edit>) -> Vec<Edit> {
+    let mut out = Vec::new();
+    for edit in edits {
+        let from = &old[edit.range.clone()];
+        let to = edit.text.as_str();
+        let (mut i, mut j) = (0, 0);
+        loop {
+            let space = |s: &str| s.len() - s.trim_start().len();
+            let (a, b) = (space(&from[i..]), space(&to[j..]));
+            if from[i..i + a] != to[j..j + b]
+                && let Some(d) = diff(&from[i..i + a], &to[j..j + b])
+            {
+                let at = edit.range.start + i;
+                out.push(Edit {
+                    range: at + d.range.start..at + d.range.end,
+                    text: d.text,
+                });
+            }
+            (i, j) = (i + a, j + b);
+            let same: usize = from[i..]
+                .chars()
+                .zip(to[j..].chars())
+                .take_while(|(x, y)| x == y && !x.is_whitespace())
+                .map(|(x, _)| x.len_utf8())
+                .sum();
+            if same == 0 {
+                if let Some(d) = diff(&from[i..], &to[j..]) {
+                    let at = edit.range.start + i;
+                    out.push(Edit {
+                        range: at + d.range.start..at + d.range.end,
+                        text: d.text,
+                    });
+                }
+                break;
+            }
+            (i, j) = (i + same, j + same);
+        }
+    }
+    out
+}
+
 /// The one edit that turns `old` into `new`: the differing span between
 /// their common start and end, on character boundaries. `None` when equal.
 pub(crate) fn diff(old: &str, new: &str) -> Option<Edit> {
@@ -175,6 +219,34 @@ fn line_starts(text: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_file_comes_down_to_its_spaces() {
+        let made = |old: &str, new: &str| {
+            let whole = Edit {
+                range: 0..old.len(),
+                text: new.into(),
+            };
+            let edits = reduce(old, vec![whole]);
+            let mut text = old.to_owned();
+            for e in edits.iter().rev() {
+                text.replace_range(e.range.clone(), &e.text);
+            }
+            assert_eq!(text, new);
+            edits
+        };
+        let edits = made("fn  a() {\nlet x=1;\n}\n", "fn a() {\n    let x=1;\n}\n");
+        assert_eq!(edits.len(), 2);
+        assert!(edits.iter().all(|e| e.text.trim().is_empty()));
+        // From the first other character on, one edit without the common end.
+        let edits = made("a  b, c\nz\n", "a b; c\nz\n");
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[1].text, ";");
+        assert!(made("same\n", "same\n").is_empty());
+        made("", "x\n");
+        made("  é  x  ", "é x");
+        made("a", "");
+    }
 
     #[test]
     fn positions_count_utf16_units() {

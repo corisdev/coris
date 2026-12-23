@@ -176,7 +176,7 @@ The developer closes Coris and reopens the same workspace.
 
 ### User Story 8 - Git blame in the editor (Priority: P3)
 
-*`EditorDetails.dc.html` card 4. Built, except the View › File Blame menu item, which waits for `035-menu-bar`. The editor has no gutter hook, so the gutter and the inline text are painted by Coris at the rows the editor lays out. The toolbar button is a "Blame" chip on the path bar. Lines changed on disk since HEAD, not only unsaved ones, read "Not committed yet": the text shown is what is blamed. The card does not name a session, since Coris does not tell agent commits apart.*
+*`EditorDetails.dc.html` card 4. Built, except the View › File Blame menu item, which waits for `035-menu-bar`. The editor has no gutter hook, so the gutter and the inline text are painted by Coris at the rows the editor lays out. The toolbar button is a "Blame" chip on the path bar. Lines changed on disk since HEAD, not only unsaved ones, read "Not committed yet": the text shown is what is blamed. The inline text is drawn in the code's font and size, and after a problem's message when the line has one (`075-lsp-code-edits`). The card does not name a session, since Coris does not tell agent commits apart.*
 
 **Why this priority**: Tells human lines from agent lines at a glance; useful, not essential.
 

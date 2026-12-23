@@ -13,11 +13,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use coris_project::change;
 use coris_project::doc::{
     self, DiskState, DiskVersion, OpenError, SavedMark, TextFormat, check_disk, language_for,
     read_text, write_text,
 };
 use coris_project::edit::{self, Sel};
+use coris_project::indent::{self, Indent};
 use coris_project::media::MediaKind;
 use coris_project::replace::{self, FileError, LineOutcome, Replacement, UndoText};
 use coris_project::results::FileLines;
@@ -26,13 +28,13 @@ use coris_settings::AutoSave;
 use gpui_kit::component::input::{
     Cut, Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, InputEvent,
     LineDecoration, LineDecorationCollection, LineDecorationProvider, Paste, Position, Replace,
-    Search, TextDecoration, TextDecorationCollection,
+    Search, TabSize, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity,
     EntityInputHandler as _, EventEmitter, Focusable as _, HighlightStyle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, Keystroke, ParentElement as _, SharedString,
+    IntoElement, KeyDownEvent, Keystroke, MouseMoveEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, relative,
 };
@@ -82,6 +84,8 @@ pub struct OpenDoc {
     /// The canonical path, so one file is one tab.
     pub(crate) key: PathBuf,
     pub state: Entity<EditorState>,
+    /// What Tab puts in, and what formatting is asked for.
+    pub(crate) indent: Indent,
     format: TextFormat,
     disk: DiskVersion,
     saved: SavedMark,
@@ -147,6 +151,24 @@ pub struct TabChange {
     /// `None` when nothing changed. Over the text of the tab when `unsaved`,
     /// else over the file's.
     pub undo: Option<UndoText>,
+    pub unsaved: bool,
+}
+
+/// The edits for one open file, over the text its tabs show (`075`).
+pub struct TabEdits {
+    pub id: DocId,
+    pub path: PathBuf,
+    /// The text they were made for.
+    pub text: SavedMark,
+    pub edits: Vec<(Range<usize>, String)>,
+}
+
+/// An open file that [`Editors::change_files`] changed.
+pub struct ChangedTab {
+    pub root: PathBuf,
+    pub rel: PathBuf,
+    /// Over the text of the tab when `unsaved`, else over the file's.
+    pub undo: UndoText,
     pub unsaved: bool,
 }
 
@@ -378,6 +400,13 @@ fn file_name(path: &Path) -> String {
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
+
+fn tab_size(indent: Indent) -> TabSize {
+    TabSize {
+        tab_size: indent.size,
+        hard_tabs: indent.tabs,
+    }
+}
 
 impl Editors {
     pub fn new() -> Self {
@@ -627,6 +656,7 @@ impl Editors {
         let state = doc.state.clone();
         let text: SharedString = loaded.text.clone().into();
         state.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.read_indent(id, &loaded.text, cx);
         let doc = self.doc_mut(id).expect("checked above");
         if let Some(picture) = doc.picture.take() {
             picture.release(cx);
@@ -705,6 +735,14 @@ impl Editors {
         cx.notify();
     }
 
+    /// Tab follows the text that was loaded (`075` FR-010).
+    fn read_indent(&mut self, id: DocId, text: &str, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc_mut(id) else { return };
+        doc.indent = indent::detect(text);
+        let (state, size) = (doc.state.clone(), tab_size(doc.indent));
+        state.update(cx, |state, cx| state.set_tab_size(size, cx));
+    }
+
     fn add_doc(
         &mut self,
         path: &Path,
@@ -716,6 +754,7 @@ impl Editors {
         let id = DocId(self.next);
         self.next += 1;
         let language = language_for(path);
+        let indent = indent::detect(&text);
         let text_len = text.len() as u64;
         let text: SharedString = text.into();
         let state = cx.new(|cx| {
@@ -726,6 +765,7 @@ impl Editors {
                 .searchable(false)
                 .default_value(text)
         });
+        state.update(cx, |state, cx| state.set_tab_size(tab_size(indent), cx));
         state.update(cx, |state, _| {
             state.lsp_mut().semantic_tokens_provider =
                 Some(crate::syntax_tokens::provider(language));
@@ -768,6 +808,7 @@ impl Editors {
             key: canonical(path),
             state,
             format,
+            indent,
             disk,
             saved,
             modified: false,
@@ -1456,20 +1497,32 @@ impl Editors {
         }
     }
 
-    /// Saves every changed file once, but for those that changed or are gone
-    /// on disk (`068` R10): the disk is looked at first, as the watcher's
-    /// notice may be late.
-    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SaveAll {
+    /// One tab of every changed file.
+    pub fn modified_files(&self) -> Vec<DocId> {
+        let mut seen: Vec<&Path> = Vec::new();
+        let mut ids = self.modified_ids();
+        ids.retain(|id| {
+            let key = self.doc(*id).map(|d| d.key.as_path());
+            key.is_some_and(|key| {
+                let new = !seen.contains(&key);
+                seen.push(key);
+                new
+            })
+        });
+        ids
+    }
+
+    /// Saves the files of `ids`, but for those that changed or are gone on
+    /// disk (`068` R10): the disk is looked at first, as the watcher's notice
+    /// may be late.
+    pub fn save_all(
+        &mut self,
+        ids: Vec<DocId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SaveAll {
         let mut result = SaveAll::default();
-        let mut seen: Vec<PathBuf> = Vec::new();
-        for id in self.modified_ids() {
-            let Some(key) = self.doc(id).map(|d| d.key.clone()) else {
-                continue;
-            };
-            if seen.contains(&key) {
-                continue;
-            }
-            seen.push(key);
+        for id in ids {
             self.check(id, window, cx);
             let Some(doc) = self.doc(id) else { continue };
             if doc.notice.is_some() {
@@ -1674,6 +1727,86 @@ impl Editors {
         Ok(true)
     }
 
+    /// Makes one change in several open files, or in none (`075` R2): those
+    /// without unsaved edits are written too. One undo step in each.
+    pub fn change_files(
+        &mut self,
+        roots: &[PathBuf],
+        files: &[TabEdits],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<ChangedTab>, change::Failed> {
+        let mut unsaved = Vec::new();
+        let mut to_write = Vec::new();
+        for file in files {
+            let refuse = |reason: &str| FileError {
+                path: file.path.clone(),
+                reason: reason.into(),
+            };
+            let text = self.text_to_change(file.id, &file.path, window, cx)?;
+            // Typed in, or read again from the disk.
+            if file.text.is_modified(&text) {
+                return Err(refuse(change::CHANGED).into());
+            }
+            if self.is_modified(file.id) {
+                let (root, rel) = change::check_place(roots, &file.path)?;
+                let applied = change::apply(&text, &file.edits, "\n")
+                    .ok_or_else(|| refuse(change::CHANGED))?;
+                unsaved.push(ChangedTab {
+                    root,
+                    rel,
+                    undo: UndoText::new(&applied),
+                    unsaved: true,
+                });
+            } else if let Some(disk) = self.doc(file.id).map(|d| d.disk) {
+                let raw = std::fs::read_to_string(&file.path).unwrap_or_default();
+                let edits = change::to_raw(&raw, &file.edits);
+                let path = file.path.clone();
+                let file = change::FileChange { path, edits, disk };
+                to_write.push(change::prepare(roots, &file)?);
+            }
+        }
+        let written = change::write_all(to_write, true)?;
+        let mut done = unsaved;
+        for file in written {
+            let path = file.path();
+            if let Some(tab) = files.iter().find(|f| f.path == path) {
+                let text = doc::normalize(&file.applied.text).0;
+                self.written(tab.id, &text, file.disk, cx);
+            }
+            done.push(ChangedTab {
+                undo: UndoText::new(&file.applied),
+                root: file.root,
+                rel: file.rel,
+                unsaved: false,
+            });
+        }
+        // Checked above, so none of these fails.
+        for file in files {
+            self.change_text(file.id, &file.edits, window, cx);
+        }
+        Ok(done)
+    }
+
+    /// Makes `edits` in the tabs of a file, which stays unsaved (`075`
+    /// FR-004).
+    pub fn change_tab(
+        &mut self,
+        file: &TabEdits,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), FileError> {
+        let text = self.text_to_change(file.id, &file.path, window, cx)?;
+        if file.text.is_modified(&text) {
+            return Err(FileError {
+                path: file.path.clone(),
+                reason: change::CHANGED.into(),
+            });
+        }
+        self.change_text(file.id, &file.edits, window, cx);
+        Ok(())
+    }
+
     /// The text of a tab, after a look at the disk, or why it cannot be
     /// changed now.
     fn text_to_change(
@@ -1784,6 +1917,7 @@ impl Editors {
                 state.set_cursor_position(Position::new(line.min(last_line), 0), window, cx);
             }
         });
+        self.read_indent(id, &loaded.text, cx);
         let doc = self.doc_mut(id).expect("checked above");
         if !was_modified {
             // The component's history went with the old text.
@@ -2204,10 +2338,17 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 .on_key_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 // The user's own scroll, click or key pauses following.
-                .capture_any_mouse_down(
-                    cx.listener(move |this, _, _, cx| this.follow_input(id, cx)),
-                )
-                .on_scroll(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
+                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                    this.follow_input(id, cx);
+                    this.drop_notes(cx);
+                }))
+                .on_scroll(cx.listener(move |this, _, _, cx| {
+                    this.follow_input(id, cx);
+                    this.drop_notes(cx);
+                }))
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                    this.follow_card(event.position, cx)
+                }))
                 .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     this.follow_input(id, cx);
                     this.editors
@@ -2288,10 +2429,9 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    // The completion menu takes Enter but lets
-                                    // it go on, so it would also be typed as a
-                                    // new line; the editor itself never does.
-                                    .on_action(|_: &gpui_kit::base::input::Enter, _, _| {})
+                                    // What is open over the text has its
+                                    // keys before the text.
+                                    .map(|text| crate::completion_menu::over_text(text, id, cx))
                                     .child(
                                         Editor::new(&view.state)
                                             .bordered(false)
@@ -2319,7 +2459,8 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                             )
                             .child(crate::blame_view::inline(
                                 &view.state,
-                                view.blame.blame.clone(),
+                                &view.blame,
+                                view.font_size,
                             ))
                             .children(view.find.clone()),
                     ),

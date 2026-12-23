@@ -141,7 +141,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 | File | New Session | `006-new-session`, `027-agent-sessions` |
 | File | Save, Close Editor | `018-editor` |
 | File | New File, Open File…, Save As…, Save All, Auto Save, Revert File | `068-editor-commands` |
-| File | Save without Formatting | `018-editor`, `019-lsp` (formatting) |
+| File | Save without Formatting | `018-editor`, `075-lsp-code-edits` (formatting) |
 | File | New Window, Open Folder…, Open Workspace from File…, Add Folder to Workspace…, Save Workspace As…, Close Folder | `001-app-shell` |
 | File | Open Recent › | `009-welcome`, `008-command-palette` (Recent mode) |
 | File | Preferences › | `007-settings` (one item per Settings page) |
@@ -150,7 +150,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 | Edit | Toggle Line Comment, Toggle Block Comment | `068-editor-commands` |
 | Edit | Find in Files | `010-search` |
 | Edit | Replace in Files | `072-replace-in-files` |
-| Edit | Format Document, Format Selection | `019-lsp` |
+| Edit | Format Document, Format Selection | `075-lsp-code-edits` |
 | Selection | Select All, Column Selection Mode | `018-editor` |
 | Selection | every other item | `068-editor-commands` |
 | View | Command Palette…, Open View… | `008-command-palette` |

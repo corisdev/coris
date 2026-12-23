@@ -38,6 +38,12 @@ impl Recorder {
             .collect()
     }
 
+    /// What Coris answered to the server's own request `id`.
+    pub fn answer(&self, id: &str) -> Option<Value> {
+        let mut all = self.messages().into_iter();
+        all.find(|m| m.get("method").is_none() && m["id"] == id)
+    }
+
     fn push(&self, message: Value) {
         self.0.lock().expect("recorder lock").push(message);
     }
@@ -53,6 +59,18 @@ pub struct Script {
     pub capabilities: Option<Value>,
     /// The result of each request method (default `null`).
     pub replies: BTreeMap<String, Value>,
+    /// The results of a method's calls in turn, before `replies`; one with
+    /// an `error` key is answered as that error.
+    pub calls: BTreeMap<String, Vec<Value>>,
+    /// A method whose result the test sets while the server runs.
+    #[serde(skip)]
+    pub shared_reply: Option<(String, Arc<Mutex<Value>>)>,
+    /// Edits it asks for (`workspace/applyEdit`) right after `initialized`.
+    pub edit_at_start: Option<Value>,
+    /// Edits it asks for on `workspace/executeCommand`, before and after
+    /// answering it.
+    pub edit_during: Vec<Value>,
+    pub edit_after: Option<Value>,
     /// Diagnostics published for a file name whenever that file is opened,
     /// changed or saved.
     pub diagnostics: BTreeMap<String, Value>,
@@ -130,6 +148,11 @@ pub fn run(script: &Script, input: impl Read, mut output: impl Write) {
         return;
     }
     let mut input = BufReader::new(input);
+    let mut called: BTreeMap<String, usize> = BTreeMap::new();
+    let apply = |id: String, edit: &Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "workspace/applyEdit",
+                "params": { "edit": edit } })
+    };
     let mut send = |value: Value| {
         let _ = rpc::write_message(&mut output, &serde_json::to_vec(&value).unwrap_or_default());
     };
@@ -150,6 +173,9 @@ pub fn run(script: &Script, input: impl Read, mut output: impl Write) {
                     .unwrap_or_else(Script::default_capabilities) }
             })),
             "initialized" => {
+                if let Some(edit) = &script.edit_at_start {
+                    send(apply("edit-start".into(), edit));
+                }
                 for (uri, diagnostics) in &script.publish {
                     send(
                         json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
@@ -185,9 +211,30 @@ pub fn run(script: &Script, input: impl Read, mut output: impl Write) {
                 }
             }
             _ => {
-                if let Some(id) = id {
-                    let result = script.replies.get(method).cloned().unwrap_or(Value::Null);
-                    send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                // An answer to a request of its own has no method.
+                let Some(id) = id.filter(|_| !method.is_empty()) else {
+                    continue;
+                };
+                let command = method == "workspace/executeCommand";
+                if command {
+                    for (n, edit) in script.edit_during.iter().enumerate() {
+                        send(apply(format!("edit-{n}"), edit));
+                    }
+                }
+                let call = called.entry(method.to_owned()).or_default();
+                let result = script.calls.get(method).and_then(|c| c.get(*call));
+                *call += 1;
+                let shared = script.shared_reply.as_ref();
+                let shared = shared.filter(|(m, _)| m == method);
+                let shared = shared.map(|(_, r)| r.lock().expect("reply lock").clone());
+                let result = result.or(script.replies.get(method)).cloned().or(shared);
+                let result = result.unwrap_or(Value::Null);
+                match result.get("error") {
+                    Some(e) => send(json!({ "jsonrpc": "2.0", "id": id, "error": e })),
+                    None => send(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+                }
+                if let Some(edit) = script.edit_after.as_ref().filter(|_| command) {
+                    send(apply("edit-after".into(), edit));
                 }
             }
         }

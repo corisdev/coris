@@ -18,10 +18,13 @@ mod background_tasks;
 mod banner;
 mod blame_view;
 mod branch_picker;
+mod changing;
 mod chat;
+mod code_actions;
 mod command_link;
 mod commanding;
 mod compare_view;
+mod completion_menu;
 mod composer;
 mod context_panel;
 mod dialog;
@@ -36,6 +39,7 @@ mod files;
 mod find_bar;
 mod folder_dialog;
 mod follow_view;
+mod formatting;
 mod general_view;
 mod git_panel;
 mod git_settings_view;
@@ -59,6 +63,7 @@ mod merge_view;
 mod new_session;
 mod palette;
 mod panels;
+mod parameter_hints;
 mod permissions_view;
 mod plan_card;
 mod plan_tab;
@@ -69,6 +74,7 @@ mod pull_request;
 mod question_card;
 mod rebase_view;
 mod references;
+mod rename_symbol;
 mod replacing;
 mod review_diff;
 mod right_sidebar;
@@ -548,6 +554,16 @@ pub struct Shell {
     pub(crate) last_edit: Option<edit_commands::LastEdit>,
     /// The replacement in files that runs, and what the last one did (`072`).
     pub(crate) replacing: replacing::Replacing,
+    /// The request to a language server that the user waits for, and how
+    /// many there were (`075`).
+    waiting: Option<changing::Waiting>,
+    /// Saves that wait for their files to be formatted.
+    saves: Vec<formatting::WaitingSave>,
+    rename: Option<rename_symbol::RenameField>,
+    waits: u64,
+    code_actions: code_actions::CodeActions,
+    completing: completion_menu::Completing,
+    hinting: parameter_hints::Hinting,
     /// The file tab whose right-click menu is open, and where.
     tab_menu: Option<(CenterTab, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// The context menu of a file's text, while open (`084`).
@@ -778,6 +794,9 @@ impl Shell {
                     this.lsp_sync_docs(cx);
                     this.blame_prune(cx);
                     this.line_changes_prune(cx);
+                    this.code_actions_prune(cx);
+                    this.follow_completion(cx);
+                    this.follow_hints(cx);
                     this.line_changes_active(cx);
                     this.groups_follow(cx);
                     this.save_layout(cx);
@@ -803,7 +822,14 @@ impl Shell {
             },
         )
         .detach();
-        cx.observe(&editors, |_, _, cx| cx.notify()).detach();
+        cx.observe(&editors, |this, _, cx| {
+            this.follow_bulb(cx);
+            cx.notify()
+        })
+        .detach();
+        // Keys with a binding never reach the text's own listeners.
+        cx.observe_keystrokes(|this, _, _, cx| this.drop_notes(cx))
+            .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 windows::Windows::activated(window.window_handle(), cx);
@@ -872,6 +898,13 @@ impl Shell {
             line_changes: Default::default(),
             last_edit: None,
             replacing: Default::default(),
+            waiting: None,
+            saves: Vec::new(),
+            rename: None,
+            waits: 0,
+            code_actions: Default::default(),
+            completing: Default::default(),
+            hinting: Default::default(),
             history: None,
             agent_usage: None,
             split: None,
@@ -1221,6 +1254,7 @@ impl Shell {
         self.record_place(cx);
         self.blame_active(false, cx);
         self.line_changes_active(cx);
+        self.follow_bulb(cx);
         self.timeline_follow(cx);
         cx.notify();
     }
@@ -1317,27 +1351,34 @@ impl Render for Shell {
             ))
             .map(|el| self.menu_handlers(el, cx))
             .when(has_file, |el| {
-                el.on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_active(cx)))
-                    .on_action(
-                        cx.listener(|this, _: &editing::ToggleWordWrap, window, cx| {
-                            this.toggle_word_wrap(window, cx)
-                        }),
-                    )
-                    .on_action(
-                        cx.listener(|this, _: &editing::ToggleFileBlame, window, cx| {
-                            this.toggle_file_blame(window, cx)
-                        }),
-                    )
-                    .on_action(cx.listener(|this, _: &editing::CopyRemoteUrl, window, cx| {
-                        if let Some(doc) = this.active_doc() {
-                            this.copy_remote_url(doc, window, cx)
-                        }
-                    }))
-                    .on_action(
-                        cx.listener(|this, _: &palette::GoToSymbolInEditor, window, cx| {
-                            this.open_palette_symbols(window, cx)
-                        }),
-                    )
+                el.on_action(
+                    cx.listener(|this, _: &editing::Save, window, cx| this.save(window, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &menus::SaveWithoutFormatting, _, cx| {
+                        this.save_as_it_is(cx)
+                    }),
+                )
+                .on_action(
+                    cx.listener(|this, _: &editing::ToggleWordWrap, window, cx| {
+                        this.toggle_word_wrap(window, cx)
+                    }),
+                )
+                .on_action(
+                    cx.listener(|this, _: &editing::ToggleFileBlame, window, cx| {
+                        this.toggle_file_blame(window, cx)
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &editing::CopyRemoteUrl, window, cx| {
+                    if let Some(doc) = this.active_doc() {
+                        this.copy_remote_url(doc, window, cx)
+                    }
+                }))
+                .on_action(cx.listener(
+                    |this, _: &palette::GoToSymbolInEditor, window, cx| {
+                        this.open_palette_symbols(window, cx)
+                    },
+                ))
             })
             .on_action(
                 cx.listener(|this, _: &editing::ToggleMarkdownPreview, window, cx| {
@@ -1468,13 +1509,12 @@ impl Render for Shell {
                 }))
             })
             .when(merge_active, |el| {
-                el.on_action(cx.listener(|this, _: &editing::Save, _, cx| {
-                    if let CenterTab::Merge(id) = this.center
-                        && let Some(merge) = this.merge(id)
-                    {
-                        merge.update(cx, |merge, cx| merge.save(cx));
-                    }
-                }))
+                el.on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_merge(cx)))
+                    .on_action(
+                        cx.listener(|this, _: &menus::SaveWithoutFormatting, _, cx| {
+                            this.save_merge(cx)
+                        }),
+                    )
             })
             .when(can_close_tab, |el| {
                 el.on_action(cx.listener(|this, _: &editing::CloseTab, window, cx| {
@@ -1588,6 +1628,7 @@ impl Render for Shell {
                         pane_branches,
                         settings_status,
                         git_remote,
+                        self.waiting_label(cx),
                         lsp_panel::item(self, cx),
                         self.lsp_problem_counts(cx),
                         &self.agents,
@@ -1609,6 +1650,10 @@ impl Render for Shell {
                 let has_path = self.tab_path(tab, cx).is_some();
                 tab_menu::render(tab, at, pinned, has_path, cx)
             }))
+            .children(self.render_code_actions(window, cx))
+            .children(self.render_hints(cx))
+            .children(self.render_completions(window, cx))
+            .children(self.render_rename(cx))
             .children(self.render_editor_menu())
             .children(self.session_menu.clone().and_then(|(id, at)| {
                 let info = self.agents.read(cx).session(&id)?.info.clone();
@@ -1623,6 +1668,14 @@ impl Render for Shell {
 }
 
 impl Shell {
+    fn save_merge(&mut self, cx: &mut Context<Self>) {
+        if let CenterTab::Merge(id) = self.center
+            && let Some(merge) = self.merge(id)
+        {
+            merge.update(cx, |merge, cx| merge.save(cx));
+        }
+    }
+
     /// The window's toasts (`013`): bottom right, above the right sidebar's
     /// icon bar, or above the status bar when the sidebar is closed. Drawn
     /// last, above dialogs too, so a toast can be read while one is open.
@@ -1699,7 +1752,7 @@ impl Shell {
                 let count = editors.match_counter(id, cx);
                 count.map(|(current, total)| ("Match", current, total))
             },
-            blame: self.blame_view(id),
+            blame: self.blame_view(id, cx),
             line_changes: self.line_changes_of(id),
             blame_reason: self.blame_unavailable(id),
             font_size: editors.font_size(),

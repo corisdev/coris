@@ -248,6 +248,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.save_layout(cx);
+        self.write_waiting(None, cx);
         self.editors.update(cx, |editors, cx| editors.close_all(cx));
         self.center = CenterTab::Chat;
         self.previous = CenterTab::Chat;
@@ -255,6 +256,8 @@ impl Shell {
         self.task_outputs = Default::default();
         self.nav.clear();
         self.replacing = Default::default();
+        self.waiting = None;
+        self.rename = None;
         self.reset_references(cx);
         // The sessions are saved under the old workspace's key, before it goes.
         self.stop_agents(cx);

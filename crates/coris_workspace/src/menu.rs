@@ -130,6 +130,7 @@ const WINDOWS: &str = "036-multi-window";
 const EDITOR: &str = "018-editor";
 /// The editor's commands (`068`); a window test goes through its items.
 pub const EDITOR_COMMANDS: &str = "068-editor-commands";
+const CODE_EDITS: &str = "075-lsp-code-edits";
 const LSP: &str = "019-lsp";
 const PALETTE: &str = "008-command-palette";
 const SESSIONS: &str = "027-agent-sessions";
@@ -182,7 +183,7 @@ const FILE: Menu = Menu {
         act(
             "Save without Formatting",
             "menu::SaveWithoutFormatting",
-            EDITOR,
+            CODE_EDITS,
         ),
         SEP,
         tog("Auto Save", "menu::ToggleAutoSave", EDITOR_COMMANDS),
@@ -232,8 +233,8 @@ const EDIT: Menu = Menu {
             EDITOR_COMMANDS,
         ),
         SEP,
-        act("Format Document", "menu::FormatDocument", LSP),
-        act("Format Selection", "menu::FormatSelection", LSP),
+        act("Format Document", "menu::FormatDocument", CODE_EDITS),
+        act("Format Selection", "menu::FormatSelection", CODE_EDITS),
     ],
 };
 
@@ -806,7 +807,9 @@ mod tests {
         assert_eq!(owner("File", "Save All"), EDITOR_COMMANDS);
         assert_eq!(owner("Go", "Go to Line\u{2026}"), EDITOR_COMMANDS);
         assert_eq!(owner("File", "Open Folder\u{2026}"), SHELL);
-        assert_eq!(owner("Edit", "Format Document"), LSP);
+        assert_eq!(owner("Edit", "Format Document"), CODE_EDITS);
+        assert_eq!(owner("File", "Save without Formatting"), CODE_EDITS);
+        assert_eq!(owner("Go", "Go to Definition"), LSP);
         assert_eq!(owner("Session", "Open Side Chat"), "029-side-chat");
         assert_eq!(owner("Git", "Pull"), GIT_OPS);
         assert_eq!(owner("Git", "Stash"), STASHES);

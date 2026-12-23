@@ -6,7 +6,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
 use coris_git::RefKind;
@@ -150,7 +150,8 @@ fn sync_item(sync: SyncStatus, cx: &mut Context<Shell>) -> AnyElement {
 /// bar then reads only "Settings" and where it was saved (`007` R7).
 /// `merge` is set while a merge tab is active: the repository's conflicted
 /// files and what is being merged (`032` US1.16). `git_remote` says what a
-/// running call to a remote does, with a turning sync icon (`042`).
+/// running call to a remote does, with a turning sync icon (`042`); `waiting`
+/// what the user waits for from a language server (`075`).
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     branch: Option<BranchStatus>,
@@ -162,6 +163,7 @@ pub fn render(
     pane_branches: Option<[Option<String>; 2]>,
     settings: Option<Option<String>>,
     git_remote: Option<String>,
+    waiting: Option<&'static str>,
     lsp: AnyElement,
     problems: Option<(usize, usize)>,
     agents: &gpui_kit::Entity<crate::agent_sessions::AgentSessions>,
@@ -290,6 +292,39 @@ pub fn render(
                 ))
                 .child(text)
                 .test_support()
+        }))
+        .children(waiting.map(|text| {
+            div()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .child(crate::widgets::spinning(
+                    crate::icons::codicon(
+                        crate::icons::Codicon::Sync,
+                        theme::ICON_SIZE_SMALL,
+                        theme::PRIMARY,
+                    ),
+                    "status-waiting-spinner",
+                ))
+                .child(
+                    div()
+                        .id("status-waiting")
+                        .role(Role::Status)
+                        .aria_label(text)
+                        .child(text)
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id("status-waiting-cancel")
+                        .role(Role::Button)
+                        .cursor_pointer()
+                        .aria_label("Cancel")
+                        .text_color(color(theme::PRIMARY))
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_waiting(cx)))
+                        .test_support(),
+                )
         }))
         .when(split, |bar| {
             bar.child(

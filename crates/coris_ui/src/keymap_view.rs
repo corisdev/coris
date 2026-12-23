@@ -171,6 +171,11 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("editor::Save", "Save", Editor),
         entry("menu::SaveAs", "Save As", Editor),
         entry("menu::SaveAll", "Save All", Editor),
+        entry(
+            "menu::SaveWithoutFormatting",
+            "Save without Formatting",
+            Editor,
+        ),
         entry("menu::ToggleAutoSave", "Toggle Auto Save", Editor),
         entry("menu::RevertFile", "Revert File", Editor),
         entry("editor::CloseTab", "Close Tab", Editor),
@@ -209,6 +214,12 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("menu::PreviousChange", "Go to Previous Change", Editor),
         entry("menu::NextProblem", "Go to Next Problem", Editor),
         entry("menu::PreviousProblem", "Go to Previous Problem", Editor),
+        entry("editor::QuickFix", "Quick Fix", Editor),
+        entry("editor::Refactor", "Refactor", Editor),
+        entry("editor::RenameSymbol", "Rename Symbol", Editor),
+        entry("editor::ParameterHints", "Parameter Hints", Editor),
+        entry("menu::FormatDocument", "Format Document", Editor),
+        entry("menu::FormatSelection", "Format Selection", Editor),
         entry("input::ShowHover", "Show Hover", Editor),
         entry("input::ShowCompletions", "Show Completions", Editor),
         entry("menu::GoToDefinition", "Go to Definition", Editor),
@@ -1260,6 +1271,10 @@ mod tests {
                             | "agent::AddFileToChat"
                             | "agent::AddSelectionToChat"
                             | "agent::ExplainSelection"
+                            // `075`.
+                            | "editor::Refactor"
+                            | "menu::FormatSelection"
+                            | "menu::SaveWithoutFormatting"
                             // `072`.
                             | "search::UndoFilesChange"
                             | "editor::ToggleFileBlame"

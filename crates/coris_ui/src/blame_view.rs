@@ -8,6 +8,7 @@
 //! itself is `coris_git::Blame`, read off the UI thread.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use gpui_kit::{
 
 use crate::diff_view::DiffKey;
 use crate::editor::DocId;
+use crate::lsp::{LspModel, line_message};
 use crate::theme::{self, color, size};
 use crate::widgets::Fonts;
 use crate::{CenterTab, Shell};
@@ -77,6 +79,10 @@ pub struct Card {
 /// What the file view needs to draw blame.
 #[derive(Clone)]
 pub struct BlameView {
+    /// The file, and who knows its problems: the inline blame stands after
+    /// the message at the end of the line.
+    pub path: PathBuf,
+    pub lsp: Entity<LspModel>,
     pub blame: Option<Arc<Blame>>,
     pub gutter: bool,
     pub card: Option<Card>,
@@ -111,7 +117,14 @@ fn hsla(token: u32) -> Hsla {
 }
 
 /// `text` shaped in the monospace font or the interface font.
-fn shape(text: SharedString, mono: bool, token: u32, window: &Window, cx: &App) -> ShapedLine {
+fn shape(
+    text: SharedString,
+    mono: bool,
+    font_size: f32,
+    token: u32,
+    window: &Window,
+    cx: &App,
+) -> ShapedLine {
     let run = TextRun {
         len: text.len(),
         font: ui_font(mono, cx),
@@ -122,7 +135,7 @@ fn shape(text: SharedString, mono: bool, token: u32, window: &Window, cx: &App) 
     };
     window
         .text_system()
-        .shape_line(text, px(TEXT_SIZE), &[run], None)
+        .shape_line(text, px(font_size), &[run], None)
 }
 
 /// Paints `text` at `origin` on one row of `height`, in the monospace font
@@ -140,7 +153,7 @@ fn paint_text(
     if text.is_empty() {
         return;
     }
-    let line = shape(text, mono, token, window, cx);
+    let line = shape(text, mono, TEXT_SIZE, token, window, cx);
     let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
 }
 
@@ -282,14 +295,17 @@ pub(crate) fn painted_rows(
     .size_full()
 }
 
-/// The blame of the caret's line: the line, its text shaped, and the bounds
-/// it is painted at, after the code.
+/// The blame of the caret's line: the line, its text shaped as the code is,
+/// and the bounds it is painted at, after the code and what a language server
+/// says there.
 fn inline_text(
     state: &Entity<EditorState>,
-    blame: &Blame,
+    view: &BlameView,
+    font_size: f32,
     window: &Window,
     cx: &App,
 ) -> Option<(usize, ShapedLine, Bounds<Pixels>)> {
+    let blame = view.blame.as_ref()?;
     let (line, end, height) = {
         let s = state.read(cx);
         let line = s.cursor_position().line as usize;
@@ -310,22 +326,23 @@ fn inline_text(
         None if blame.is_uncommitted(line) => "Not committed yet".into(),
         None => return None,
     };
-    let shaped = shape(text.into(), false, theme::SUBTLE, window, cx);
-    let at = point(end.right() + px(INLINE_GAP), end.top());
+    let shape = |text: String| shape(text.into(), true, font_size, theme::SUBTLE, window, cx);
+    let shaped = shape(text);
+    // The editor paints the message right after the code, a space before it.
+    let message = line_message(&view.lsp.read(cx).registry, &view.path, line);
+    let message = message.map_or(px(0.), |message| shape(format!(" {message}")).width);
+    let at = point(end.right() + message + px(INLINE_GAP), end.top());
     let bounds = Bounds::new(at, gsize(shaped.width, height));
     Some((line, shaped, bounds))
 }
 
 /// The blame of the caret's line, after its code in subtle text.
-pub fn inline(state: &Entity<EditorState>, blame: Option<Arc<Blame>>) -> AnyElement {
-    let state = state.clone();
+pub fn inline(state: &Entity<EditorState>, view: &BlameView, font_size: f32) -> AnyElement {
+    let (state, view) = (state.clone(), view.clone());
     canvas(
         |_, _, _| (),
         move |_, _, window, cx| {
-            let Some(blame) = &blame else {
-                return;
-            };
-            if let Some((_, shaped, bounds)) = inline_text(&state, blame, window, cx) {
+            if let Some((_, shaped, bounds)) = inline_text(&state, &view, font_size, window, cx) {
                 let height = bounds.size.height;
                 let _ = shaped.paint(bounds.origin, height, TextAlign::Left, None, window, cx);
             }
@@ -455,8 +472,11 @@ pub fn card(card: &Card, blame: &Blame, cx: &mut Context<Shell>) -> Option<AnyEl
 
 impl Shell {
     /// What the file view draws for blame of `id`.
-    pub(crate) fn blame_view(&self, id: DocId) -> BlameView {
+    pub(crate) fn blame_view(&self, id: DocId, cx: &App) -> BlameView {
+        let doc = self.editors.read(cx).doc(id);
         BlameView {
+            path: doc.map(|d| d.path.clone()).unwrap_or_default(),
+            lsp: self.lsp.clone(),
             blame: self
                 .blame
                 .docs
@@ -595,12 +615,8 @@ impl Shell {
         if event.pressed_button.is_some() {
             return;
         }
-        let spot = self
-            .blame
-            .docs
-            .get(&doc)
-            .and_then(|r| r.as_ref().ok())
-            .and_then(|blame| inline_text(state, blame, window, cx))
+        let font_size = self.editors.read(cx).font_size();
+        let spot = inline_text(state, &self.blame_view(doc, cx), font_size, window, cx)
             .map(|(line, _, bounds)| (line, bounds));
         match spot.filter(|(_, b)| b.contains(&event.position)) {
             Some((line, bounds)) if self.blame.armed == Some((doc, line)) => {
@@ -974,11 +990,48 @@ mod tests {
         with(cx, o.window, move |w, cx| {
             let shell = shell.read(cx);
             let state = shell.editors.read(cx).doc(DocId(1)).unwrap().state.clone();
-            let blame = shell.blame.docs[&DocId(1)].clone().unwrap();
-            let (_, _, bounds) = super::inline_text(&state, &blame, w, cx).unwrap();
+            let view = shell.blame_view(DocId(1), cx);
+            let (_, _, bounds) =
+                super::inline_text(&state, &view, crate::theme::TEXT_BASE, w, cx).unwrap();
             let code = point(bounds.left() - px(40.), bounds.top() + px(2.));
             (bounds, code)
         })
+    }
+
+    /// `075`: a problem's message stands at the end of the line too.
+    #[gpui_kit::test]
+    fn the_inline_blame_stands_after_a_problems_message(cx: &mut TestAppContext) {
+        use crate::lsp::tests::{act, settings_on, wait, with_proj};
+        let script = coris_lsp::testing::Script::default().publish(
+            "a.txt",
+            serde_json::json!([{ "message": "a long message of a problem", "severity": 1,
+                "range": { "start": { "line": 0, "character": 0 },
+                           "end": { "line": 0, "character": 1 } } }]),
+        );
+        let o = open_proj(cx, |proj| {
+            write(proj, "a.txt", "hello\n");
+            repo(proj);
+            let user = with_proj(&settings_on().to_string(), proj);
+            write(&proj.parent().unwrap().join("user"), "settings.json", &user);
+        });
+        let root = o.proj();
+        act(cx, &o, move |shell, _, cx| {
+            shell.state.set_trusted(&root, true).unwrap();
+            let start = move |_: &_| script.clone();
+            shell.set_lsp_launcher(coris_lsp::Launcher::Fake(super::Arc::new(start)), cx);
+        });
+        click(cx, o.window, "files-row-proj-a.txt");
+        wait_until(cx, "the blame", |cx| blamed(cx, &o) == Some(Ok(())));
+        let letters = " a long message of a problem".len() as f32;
+        wait(cx, "the message", |cx| {
+            let blame = inline_spot(cx, &o).0.left();
+            let shell = o.shell.clone();
+            let code = with(cx, o.window, move |_, cx| {
+                let doc = shell.read(cx).editors.read(cx).doc(DocId(1)).unwrap();
+                doc.state.read(cx).range_to_bounds(&(5..5)).unwrap().right()
+            });
+            blame > code + px(super::INLINE_GAP + letters * 5.)
+        });
     }
 
     fn move_to(cx: &mut TestAppContext, o: &Opened, position: Point<Pixels>) {

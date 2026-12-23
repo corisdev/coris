@@ -51,7 +51,12 @@ fn row(entry: Entry, keys: &str) -> impl IntoElement + use<> {
 
 /// The key that runs `action` in the text `text`, so the editor's own ones
 /// (Cut, Copy, …) are found too (FR-007).
-fn keys_in_text(window: &Window, action: &dyn Action, text: &FocusHandle, cx: &App) -> String {
+pub(crate) fn keys_in_text(
+    window: &Window,
+    action: &dyn Action,
+    text: &FocusHandle,
+    cx: &App,
+) -> String {
     match window.highest_precedence_binding_for_action_in(action, text) {
         Some(binding) => binding_label(&keystrokes_text(&binding)),
         None => {
@@ -74,6 +79,10 @@ impl Shell {
             type_definition: offers.type_definition,
             implementation: offers.implementation,
             references: offers.references,
+            code_action: offers.code_action,
+            rename: offers.rename,
+            format: offers.format,
+            format_selection: offers.format_selection,
             selection: !doc.state.read(cx).selected_range().is_empty(),
             read_only: doc.read_only,
             repository: blamed || repos.iter().any(|r| doc.path.starts_with(&r.root)),
@@ -454,6 +463,10 @@ mod tests {
                 type_definition: true,
                 implementation: true,
                 references: true,
+                code_action: true,
+                rename: true,
+                format: true,
+                format_selection: true,
                 selection,
                 read_only: false,
                 repository: true,
@@ -487,7 +500,7 @@ mod tests {
         }
         for row in CATALOGUE {
             for (n, word) in row.label.split(' ').enumerate() {
-                let small = ["to", "and", "in", "the", "of"].contains(&word);
+                let small = ["to", "and", "in", "the", "of", "without"].contains(&word);
                 let capital = word.starts_with(|c: char| c.is_uppercase());
                 assert!(capital || (n > 0 && small), "{}", row.label);
             }

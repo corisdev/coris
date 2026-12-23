@@ -48,8 +48,10 @@ Not part of this feature:
 
 | Left out | Where it goes |
 |---|---|
-| Rename, code actions and quick fixes, formatting, inlay hints, signature help | A later spec; apart from completion, this one is about reading code |
-| Completion placeholders (snippets) and an item's extra edits (automatic imports) | The same later spec, with code actions; the editor component inserts completions as plain text only (plan research) |
+| Rename, code actions and quick fixes, formatting | Built by `075-lsp-code-edits` |
+| Signature help | `075-lsp-code-edits`, User Story 5 (built) |
+| Inlay hints | A later spec; apart from completion, this one is about reading code |
+| Completion placeholders (snippets) and an item's extra edits (automatic imports) | `075-lsp-code-edits`, User Story 4 (built) |
 | The trusted folders page | `015-settings-permissions`; this feature only reads whether a folder is trusted |
 | The green bar of agent-added lines and its legend | Agent review; not a language server feature |
 | Editing settings as text from the Settings page | Settings files are edited in the editor, as for every other page |
@@ -338,7 +340,7 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 - **FR-022**: A downloaded program MUST come from the server's official releases for the current platform, MUST match its published checksum (or the one Coris ships for a release that publishes none) before it is ever run, and MUST be stored under Coris's data folder; a failed or partial download MUST NOT be run.
 - **FR-023**: Downloaded servers MUST be checked for updates at most once a day, updated in the background without stopping the running copy, and older copies MUST be removed after the new one starts.
 - **FR-024**: Users MUST be able to declare a server in settings with a name, a program and arguments, and the files it serves; a declared server MUST follow the same per-folder switch, trust warning and lifecycle as built-in servers and MUST NOT be downloaded.
-- **FR-025**: With servers on, completion MUST open on the server's trigger characters, on word characters and on Ctrl Space, MUST filter locally as the user types, MUST show the selected item's docs, and MUST insert the item as plain text on Enter or Tab, as one undo step.
+- **FR-025**: With servers on, completion MUST open on the server's trigger characters, on word characters and on Ctrl Space, MUST filter locally as the user types, MUST show the selected item's docs, and MUST insert the item on Enter or Tab, as one undo step. Its import and placeholders are `075-lsp-code-edits` FR-013, which replaces inserting it as plain text.
 - **FR-026**: A folder that is not trusted MUST run no language server, whatever any settings layer says; turning its servers on MUST go through the warning dialog, whose confirmation marks the folder trusted in the existing trusted folder records (never in a settings file); losing trust MUST stop its servers within 2 seconds.
 - **FR-027**: Settings › Language servers MUST list every workspace folder with its servers and switch, list the servers of each folder that is on with Restart and a lasting Turn off / Turn on (kept in the user's settings under the folder), and preview the JSON entry it writes.
 - **FR-028**: The palette's SYMBOLS group, its `@` mode and "Go to Symbol in Workspace…" MUST be filled from running servers only, MUST never start one, and MUST drop answers for an older query.
@@ -348,7 +350,7 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 
 - **Server definition**: a server's name as used in settings (`rust-analyzer`), the file extensions and file names it serves, and how to start it; built in (with where its releases come from) or declared by the user.
 - **Installed server**: a downloaded copy of a built-in server: its version, where it is stored, its checksum, and when updates were last checked.
-- **Completion item**: label, kind, detail, documentation, and the plain text to insert with the range it replaces.
+- **Completion item**: label, kind, detail, documentation, and the text to insert with the range it replaces (`075-lsp-code-edits` adds placeholders and extra edits).
 - **Server instance**: one definition running for one folder; its state (off, starting, running, failed), the latest progress message, the failure reason, and the open documents it knows.
 - **Diagnostic**: file, range, severity (error, warning, information, hint), message, source and code; owned by the server instance that reported it.
 - **Symbol**: name, kind (function, struct, method and the like), range, and its enclosing symbols; used for the path bar and later by the palette.

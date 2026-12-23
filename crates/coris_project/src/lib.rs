@@ -10,12 +10,14 @@
 //! on the user's request (setup only once the user trusted the folder and
 //! approved its commands).
 
+pub mod change;
 mod create;
 pub mod doc;
 pub mod edit;
 mod entries;
 pub mod files;
 mod ignore_rules;
+pub mod indent;
 pub mod media;
 mod read;
 pub mod references;

@@ -10,6 +10,10 @@ pub struct Place {
     pub type_definition: bool,
     pub implementation: bool,
     pub references: bool,
+    pub code_action: bool,
+    pub rename: bool,
+    pub format: bool,
+    pub format_selection: bool,
     /// Some text is selected.
     pub selection: bool,
     pub read_only: bool,
@@ -25,8 +29,8 @@ pub struct Entry {
     pub enabled: bool,
 }
 
-/// The menu's groups in order; none is empty. The items of `075`, `077` and
-/// `078` have their places in the spec's FR-002.
+/// The menu's groups in order; none is empty. The items of `077` and `078`
+/// have their places in the spec's FR-002.
 pub fn groups(place: &Place) -> Vec<Vec<Entry>> {
     let item = |shown: bool, label, action, enabled| {
         shown.then_some(Entry {
@@ -81,12 +85,44 @@ pub fn groups(place: &Place) -> Vec<Vec<Entry>> {
             ),
             item(true, "Explain", "agent::ExplainSelection", selection),
         ],
-        vec![item(
-            true,
-            "Change All Occurrences",
-            "menu::SelectAllOccurrences",
-            editable,
-        )],
+        vec![
+            item(
+                place.code_action,
+                "Quick Fix\u{2026}",
+                "editor::QuickFix",
+                editable,
+            ),
+            item(
+                place.rename,
+                "Rename Symbol",
+                "editor::RenameSymbol",
+                editable,
+            ),
+            item(
+                true,
+                "Change All Occurrences",
+                "menu::SelectAllOccurrences",
+                editable,
+            ),
+            item(
+                place.format,
+                "Format Document",
+                "menu::FormatDocument",
+                editable,
+            ),
+            item(
+                place.format_selection,
+                "Format Selection",
+                "menu::FormatSelection",
+                selection && editable,
+            ),
+            item(
+                place.code_action,
+                "Refactor\u{2026}",
+                "editor::Refactor",
+                editable,
+            ),
+        ],
         vec![
             item(
                 place.repository,
@@ -130,6 +166,10 @@ mod tests {
         type_definition: true,
         implementation: true,
         references: true,
+        code_action: true,
+        rename: true,
+        format: true,
+        format_selection: true,
         selection: true,
         read_only: false,
         repository: true,
@@ -156,7 +196,9 @@ mod tests {
             shown(ALL),
             "Go to Definition, Go to Type Definition, Go to Implementations | \
              Find All References, Find All Implementations | \
-             Add Selection to Chat, Explain | Change All Occurrences | \
+             Add Selection to Chat, Explain | \
+             Quick Fix\u{2026}, Rename Symbol, Change All Occurrences, \
+             Format Document, Format Selection, Refactor\u{2026} | \
              Toggle File Blame, Copy Remote URL + Line | \
              Cut, Copy, Paste, Select All | Command Palette\u{2026}"
         );
@@ -196,7 +238,15 @@ mod tests {
             read_only: true,
             ..ALL
         });
-        assert!(read_only.contains("| -Change All Occurrences |"));
+        assert!(read_only.contains(
+            "| -Quick Fix\u{2026}, -Rename Symbol, -Change All Occurrences, \
+             -Format Document, -Format Selection, -Refactor\u{2026} |"
+        ));
+        let cursor = shown(Place {
+            selection: false,
+            ..ALL
+        });
+        assert!(cursor.contains("Format Document, -Format Selection, Refactor"));
         assert!(read_only.contains("| -Cut, Copy, -Paste, Select All |"));
     }
 }

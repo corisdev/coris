@@ -214,19 +214,27 @@ pub struct FileDone {
     pub disk: DiskVersion,
 }
 
-/// The file's text and version, if it is one that may be written.
-fn read(root: &Path, rel: &Path) -> Result<(String, DiskVersion), String> {
-    let path = root.join(rel);
-    let io = |e: std::io::Error| match e.kind() {
+fn io(e: std::io::Error) -> String {
+    match e.kind() {
         std::io::ErrorKind::NotFound => "no longer there".to_owned(),
         _ => e.to_string(),
-    };
-    // The search follows no link, so neither the file nor a directory on
-    // the way to it may have become one.
-    let real = std::fs::canonicalize(&path).map_err(io)?;
+    }
+}
+
+/// The search follows no link, so neither the file nor a directory on the
+/// way to it may have become one.
+pub(crate) fn not_through_a_link(root: &Path, rel: &Path) -> Result<(), String> {
+    let real = std::fs::canonicalize(root.join(rel)).map_err(io)?;
     if real != std::fs::canonicalize(root).map_err(io)?.join(rel) {
         return Err("reached through a link".into());
     }
+    Ok(())
+}
+
+/// The file's text and version, if it is one that may be written.
+pub(crate) fn read(root: &Path, rel: &Path) -> Result<(String, DiskVersion), String> {
+    not_through_a_link(root, rel)?;
+    let path = root.join(rel);
     let meta = std::fs::metadata(&path).map_err(io)?;
     if !meta.is_file() {
         return Err("not a file".into());

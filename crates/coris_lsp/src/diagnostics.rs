@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::ServerKey;
+use crate::change::Raw;
 use crate::document::Edit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -29,6 +30,8 @@ pub struct Diagnostic {
     pub source: Option<String>,
     pub code: Option<String>,
     pub server: ServerKey,
+    /// As the server sent it: asking for its fixes needs it back.
+    pub raw: Raw,
 }
 
 /// Moves `ranges` through `edits` (each against the text before it): text
@@ -252,6 +255,7 @@ mod tests {
                 project_root: "/api".into(),
                 server: server.into(),
             },
+            raw: Raw(serde_json::Value::Null),
         }
     }
 

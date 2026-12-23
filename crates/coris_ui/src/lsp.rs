@@ -5,16 +5,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use coris_lsp::completion::{CompletionList, filter};
+use coris_lsp::change::{ApplyReply, Change, Refused};
 use coris_lsp::defs::{ServerDef, languages};
 use coris_lsp::diagnostics::{Diagnostic, Severity};
 use coris_lsp::plan::{FolderPlan, FolderSwitch, plan};
 use coris_lsp::{HoverBlock, Location};
 use coris_lsp::{Launcher, LspEvent, Registry, ServerState};
 use coris_project::references::{Asked, AskedKind, Place};
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::{FutureExt, StreamExt as _};
 use gpui_kit::base::input::{
     CompletionProvider, DefinitionProvider, Diagnostic as ComponentDiagnostic, DiagnosticSeverity,
@@ -24,9 +24,7 @@ use gpui_kit::component::input::{InlayHintProvider, Position, Rope, RopeExt as _
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, SharedString, Task, WeakEntity, Window,
 };
-use lsp_types::{
-    Hover, HoverContents, InlayHint, InlayHintLabel, LocationLink, MarkupContent, MarkupKind,
-};
+use lsp_types::{Hover, InlayHint, InlayHintLabel, LocationLink};
 
 use crate::Shell;
 use crate::editor::DocId;
@@ -49,6 +47,9 @@ pub(crate) enum Show {
     /// List them; asked from the References tab, which keeps the keys.
     Again,
 }
+
+/// A change a server asks for, and where to answer.
+pub(crate) type AskedEdit = (Result<Change, Refused>, ApplyReply);
 
 /// The window's language servers.
 pub(crate) struct LspModel {
@@ -76,6 +77,12 @@ pub(crate) struct LspModel {
     /// What is installed, for the Settings page (`053` US4); read on a
     /// thread when the page opens and after each install or removal.
     pub(crate) installed: Vec<coris_lsp::install::Installed>,
+    /// Where a change goes that a server asks for: to the command the user
+    /// picked, while it runs (`075` R4). Not taken, it is refused.
+    pub(crate) edits: Option<UnboundedSender<AskedEdit>>,
+    /// When the folders were last looked through for changed files, before a
+    /// rename (`075` R1).
+    pub(crate) walked: SystemTime,
     /// Logs shown in tabs: the server, its file and the text last written.
     logs: Vec<(coris_lsp::ServerKey, PathBuf, String)>,
 }
@@ -95,6 +102,8 @@ impl LspModel {
             open: BTreeSet::new(),
             offers: BTreeMap::new(),
             languages: BTreeMap::new(),
+            edits: None,
+            walked: SystemTime::now(),
             logs: Vec::new(),
             pushed: BTreeMap::new(),
             symbols: BTreeMap::new(),
@@ -191,6 +200,13 @@ impl LspModel {
         }
     }
 
+    /// Brings the servers' copy of an open file to `text`.
+    pub(crate) fn tell(&mut self, path: &Path, text: &str) {
+        if self.open.contains(path) {
+            self.registry.sync(path, text);
+        }
+    }
+
     /// Brings the registry to the open buffers: new paths opened, closed
     /// ones closed, and each text sent if it changed. Returns the paths
     /// opened.
@@ -248,8 +264,27 @@ fn component_diagnostic(item: &Diagnostic, text: &str) -> ComponentDiagnostic {
 /// The longest end-of-line message, in characters, before "…".
 const HINT_CHARS: usize = 120;
 
-/// Each line's worst problem, after its end (US2.2): the message and the
-/// server's name.
+/// What the end of a line says of its worst problem (US2.2): the message and
+/// the server's name.
+fn hint_label(item: &Diagnostic) -> String {
+    let mut label: String = item.message.lines().next().unwrap_or("").to_owned();
+    if let Some(source) = &item.source {
+        label = format!("{label}  {source}");
+    }
+    if label.chars().count() > HINT_CHARS {
+        label = label.chars().take(HINT_CHARS).collect::<String>() + "\u{2026}";
+    }
+    label
+}
+
+/// [`hint_label`] of the zero-based `row`, when it has a problem.
+pub(crate) fn line_message(registry: &Registry, path: &Path, row: usize) -> Option<String> {
+    let mut found = registry.diagnostics(path);
+    found.retain(|d| d.line.saturating_sub(1) as usize == row);
+    found.iter().min_by_key(|d| d.severity).map(hint_label)
+}
+
+/// [`hint_label`] of each line, after its end.
 struct ProblemHints {
     lsp: WeakEntity<LspModel>,
     path: PathBuf,
@@ -276,212 +311,116 @@ impl InlayHintProvider for ProblemHints {
         let hints = worst
             .into_iter()
             .filter(|(row, _)| *row < text.lines_len())
-            .map(|(row, item)| {
-                let mut label: String = item.message.lines().next().unwrap_or("").to_owned();
-                if let Some(source) = &item.source {
-                    label = format!("{label}  {source}");
-                }
-                if label.chars().count() > HINT_CHARS {
-                    label = label.chars().take(HINT_CHARS).collect::<String>() + "\u{2026}";
-                }
-                InlayHint {
-                    position: text.offset_to_position(text.line_end_offset(row)),
-                    label: InlayHintLabel::String(label),
-                    kind: None,
-                    text_edits: None,
-                    tooltip: None,
-                    padding_left: Some(true),
-                    padding_right: None,
-                    data: None,
-                }
+            .map(|(row, item)| InlayHint {
+                position: text.offset_to_position(text.line_end_offset(row)),
+                label: InlayHintLabel::String(hint_label(&item)),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: Some(true),
+                padding_right: None,
+                data: None,
             })
             .collect();
         Task::ready(Ok(hints))
     }
 }
 
-/// The hover popover (US4): the diagnostics at the offset, in full, then
-/// the server's answer as markdown; nothing when both are empty.
+/// Tells the shell that the mouse rests on a place, or that the user asked
+/// for its hover (US4). The card is Coris's own (`075` R9), so the component
+/// gets no answer.
 struct HoverDocs {
-    lsp: WeakEntity<LspModel>,
-    path: PathBuf,
+    shell: WeakEntity<Shell>,
+    doc: DocId,
+}
+
+/// The problems at `offset`, as the registry lists them.
+pub(crate) fn problems_at(registry: &Registry, path: &Path, offset: usize) -> Vec<Diagnostic> {
+    let mut found = registry.diagnostics(path);
+    found.retain(|d| d.range.start <= offset && offset <= d.range.end);
+    found
+}
+
+/// A server's hover text, each part as Markdown; code without a language is
+/// taken for `language`.
+pub(crate) fn hover_markdown(blocks: Vec<HoverBlock>, language: &str) -> Vec<String> {
+    let parts = blocks.into_iter().map(|block| match block {
+        HoverBlock::Markdown(text) => text,
+        HoverBlock::Code {
+            language: lang,
+            text,
+        } => {
+            let lang = if lang.is_empty() { language } else { &lang };
+            format!("```{lang}\n{}\n```", text.trim_end())
+        }
+    });
+    parts.collect()
 }
 
 impl HoverProvider for HoverDocs {
     fn hover(
         &self,
-        text: &Rope,
+        _: &Rope,
         offset: usize,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Task<gpui_kit::Result<Option<Hover>>> {
-        let Some(lsp) = self.lsp.upgrade() else {
-            return Task::ready(Ok(None));
-        };
-        let registry = &lsp.read(cx).registry;
-        let problems: Vec<String> = registry
-            .diagnostics(&self.path)
-            .into_iter()
-            .filter(|d| d.range.start <= offset && offset <= d.range.end)
-            .map(|d| match d.source {
-                Some(source) => format!("{} ({source})", d.message),
-                None => d.message,
-            })
-            .collect();
-        let request = registry.hover(&self.path, offset);
-        let language = self
-            .path
-            .extension()
-            .map(|e| e.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let text = text.clone();
-        cx.background_spawn(async move {
-            let info = match request {
-                Some(request) => request.await.ok().flatten(),
-                None => None,
-            };
-            let mut parts = problems;
-            let mut range = None;
-            if let Some(info) = info {
-                range = info.range.map(|r| {
-                    lsp_types::Range::new(
-                        text.offset_to_position(r.start),
-                        text.offset_to_position(r.end),
-                    )
-                });
-                parts.extend(info.blocks.into_iter().map(|block| match block {
-                    HoverBlock::Markdown(text) => text,
-                    HoverBlock::Code {
-                        language: lang,
-                        text,
-                    } => {
-                        let lang = if lang.is_empty() { &language } else { &lang };
-                        format!("```{lang}\n{}\n```", text.trim_end())
+        let (shell, id) = (self.shell.clone(), self.doc);
+        // The component calls this while it updates the editor's state.
+        window.defer(cx, move |window, cx| {
+            shell
+                .update(cx, |shell, cx| {
+                    // Past the end of a line the component names its last
+                    // place; asked by key, the place is the cursor.
+                    let doc = shell.editors.read(cx).doc(id);
+                    let asked = doc.is_some_and(|d| d.state.read(cx).cursor() == offset);
+                    if asked || shell.on_text(id, offset, window.mouse_position(), cx) {
+                        shell.show_hover_card(id, offset, window, cx);
                     }
-                }));
-            }
-            if parts.is_empty() {
-                return Ok(None);
-            }
-            Ok(Some(Hover {
-                contents: HoverContents::Markup(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: parts.join("\n\n---\n\n"),
-                }),
-                range,
-            }))
-        })
+                })
+                .ok();
+        });
+        Task::ready(Ok(None))
     }
 }
 
 /// How long after the last edit the symbols are asked again (US6 s3).
 const SYMBOLS_DELAY: Duration = Duration::from_millis(500);
 
-/// The most items the menu gets after filtering.
-const COMPLETION_ITEMS: usize = 200;
-
-/// The completion menu (US8): one request per word start, narrowed here as
-/// the word grows, again only when the start moves or the list was
-/// incomplete (R2). Items go in as plain text over their range.
-struct Completions {
+/// Tells the shell when a character that opens the completion list was typed
+/// (`075` R13). The list is Coris's own, so the component gets no items.
+struct Typed {
     lsp: WeakEntity<LspModel>,
+    shell: WeakEntity<Shell>,
+    doc: DocId,
     path: PathBuf,
-    cache: Rc<std::cell::RefCell<Option<(usize, CompletionList)>>>,
+    typed: Rc<std::cell::Cell<bool>>,
 }
 
-/// `list` narrowed to `query`, as the component's items: each replaces its
-/// range (or the word) up to `offset`.
-fn menu_items(
-    list: &CompletionList,
-    query: &str,
-    start: usize,
-    offset: usize,
-    text: &Rope,
-) -> Vec<lsp_types::CompletionItem> {
-    filter(&list.items, query)
-        .into_iter()
-        .take(COMPLETION_ITEMS)
-        .enumerate()
-        .map(|(ix, item)| {
-            let from = item.replace.as_ref().map_or(start, |r| r.start.min(start));
-            let range = lsp_types::Range::new(
-                text.offset_to_position(from),
-                text.offset_to_position(offset),
-            );
-            lsp_types::CompletionItem {
-                label: item.label.clone(),
-                detail: item.detail.clone(),
-                documentation: item.documentation.clone().map(|value| {
-                    lsp_types::Documentation::MarkupContent(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value,
-                    })
-                }),
-                text_edit: Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit {
-                    range,
-                    new_text: item.insert.clone(),
-                })),
-                sort_text: Some(format!("{ix:04}")),
-                filter_text: item.filter_text.clone(),
-                ..Default::default()
-            }
-        })
-        .collect()
-}
-
-impl CompletionProvider for Completions {
+impl CompletionProvider for Typed {
     fn completions(
         &self,
-        text: &Rope,
-        offset: usize,
+        _: &Rope,
+        _: usize,
         _: lsp_types::CompletionContext,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Task<gpui_kit::Result<lsp_types::CompletionResponse>> {
-        let empty = || Task::ready(Ok(lsp_types::CompletionResponse::Array(Vec::new())));
-        let Some(lsp) = self.lsp.upgrade() else {
-            return empty();
-        };
-        let value = text.to_string();
-        let start = word_at(&value, offset).start.min(offset);
-        let query = value[start..offset].to_owned();
-        if let Some((at, list)) = self.cache.borrow().as_ref()
-            && *at == start
-            && !list.incomplete
-        {
-            let items = menu_items(list, &query, start, offset, text);
-            return Task::ready(Ok(lsp_types::CompletionResponse::Array(items)));
-        }
-        // The edit that asked has not reached the servers yet.
-        let path = self.path.clone();
-        lsp.update(cx, |lsp, _| {
-            if lsp.open.contains(&path) {
-                lsp.registry.sync(&path, &value);
-            }
+        let (shell, id) = (self.shell.clone(), self.doc);
+        // The component calls this while it updates the editor's state.
+        window.defer(cx, move |window, cx| {
+            shell
+                .update(cx, |shell, cx| shell.complete(id, window, cx))
+                .ok();
         });
-        let registry = &lsp.read(cx).registry;
-        let trigger = value[..start]
-            .chars()
-            .next_back()
-            .map(String::from)
-            .filter(|c| query.is_empty() && registry.completion_triggers(&path).contains(c));
-        let Some(request) = registry.completion(&path, offset, trigger.as_deref()) else {
-            return empty();
-        };
-        let (cache, text) = (self.cache.clone(), text.clone());
-        cx.spawn(async move |_| {
-            let list = request.await.unwrap_or_default();
-            let items = menu_items(&list, &query, start, offset, &text);
-            *cache.borrow_mut() = Some((start, list));
-            Ok(lsp_types::CompletionResponse::Array(items))
-        })
+        Task::ready(Ok(lsp_types::CompletionResponse::Array(Vec::new())))
     }
 
     fn is_completion_trigger(&self, _: usize, new_text: &str, cx: &mut App) -> bool {
         let Some(lsp) = self.lsp.upgrade() else {
             return false;
         };
-        new_text
+        let opens = new_text
             .chars()
             .last()
             .is_some_and(|c| c.is_alphanumeric() || c == '_')
@@ -490,7 +429,16 @@ impl CompletionProvider for Completions {
                 .registry
                 .completion_triggers(&self.path)
                 .iter()
-                .any(|t| t == new_text)
+                .any(|t| t == new_text);
+        self.typed.set(opens);
+        let triggers = lsp.read(cx).registry.signature_triggers(&self.path);
+        if triggers.iter().any(|t| new_text.ends_with(t)) {
+            let (shell, id) = (self.shell.clone(), self.doc);
+            cx.defer(move |cx| {
+                shell.update(cx, |shell, cx| shell.hint_later(id, cx)).ok();
+            });
+        }
+        opens
     }
 }
 
@@ -508,7 +456,7 @@ fn asked_at(kind: AskedKind, path: &Path, text: &str, offset: usize) -> Asked {
     }
 }
 
-fn word_at(text: &str, offset: usize) -> std::ops::Range<usize> {
+pub(crate) fn word_at(text: &str, offset: usize) -> std::ops::Range<usize> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let offset = offset.min(text.len());
     let start = text[..offset]
@@ -608,6 +556,12 @@ fn pump(model: &Entity<LspModel>, mut events: UnboundedReceiver<LspEvent>, cx: &
             let alive = model.update(cx, |model, cx| {
                 let mut redraw = false;
                 for event in batch {
+                    if let LspEvent::ApplyEdit { change, reply, .. } = event {
+                        if let Some(edits) = &model.edits {
+                            edits.unbounded_send((change, reply)).ok();
+                        }
+                        continue;
+                    }
                     redraw |= model.registry.handle(event);
                 }
                 if redraw {
@@ -1162,25 +1116,35 @@ impl Shell {
         self.lsp_ask_offers(&opened, cx);
         let model = self.lsp.downgrade();
         let docs: Vec<_> = (self.editors.read(cx).docs().iter())
-            .map(|d| (d.path.clone(), d.state.clone()))
+            .map(|d| (d.id, d.path.clone(), d.state.clone()))
             .collect();
         let shell = cx.entity().downgrade();
-        for (path, state) in docs {
+        for (id, path, state) in docs {
             let model = model.clone();
             let shell = shell.clone();
+            let typed = self.completing.typed.clone();
+            if state.read(cx).lsp().hover_provider.is_none() {
+                // Its own popover of a problem: the card stands for it.
+                cx.observe(&state, |_, state, cx| {
+                    state.update(cx, |state, cx| state.clear_diagnostic_popover(cx))
+                })
+                .detach();
+            }
             state.update(cx, |state, _| {
                 let lsp = state.lsp_mut();
                 if lsp.hover_provider.is_some() {
                     return;
                 }
                 lsp.hover_provider = Some(Rc::new(HoverDocs {
-                    lsp: model.clone(),
-                    path: path.clone(),
+                    shell: shell.clone(),
+                    doc: id,
                 }));
-                lsp.completion_provider = Some(Rc::new(Completions {
+                lsp.completion_provider = Some(Rc::new(Typed {
                     lsp: model.clone(),
+                    shell: shell.clone(),
+                    doc: id,
                     path: path.clone(),
-                    cache: Rc::default(),
+                    typed: typed.clone(),
                 }));
                 let last = LastAnswer::default();
                 lsp.definition_provider = Some(Rc::new(Definitions {
@@ -1229,6 +1193,7 @@ impl Shell {
             self.lsp_fetch_symbols(path.clone(), SYMBOLS_DELAY, cx);
             self.lsp_push_diagnostics(&path, cx);
         }
+        self.follow_bulb(cx);
     }
 
     /// The servers reported: the tabs of each path whose diagnostics
@@ -1257,6 +1222,7 @@ impl Shell {
         for path in unasked {
             self.lsp_fetch_symbols(path, Duration::ZERO, cx);
         }
+        self.follow_bulb(cx);
         cx.notify();
     }
 
@@ -1726,20 +1692,12 @@ pub(crate) mod tests {
         });
     }
 
-    /// The hover popover's markdown for `id` at the cursor, once settled.
+    /// What the hover card for `id` at the cursor says besides problems, once
+    /// settled.
     fn hover_at(cx: &mut TestAppContext, o: &Opened, id: DocId, at: Position) -> Option<String> {
-        let state = cx.update(|cx| {
-            o.shell
-                .read(cx)
-                .editors
-                .read(cx)
-                .doc(id)
-                .unwrap()
-                .state
-                .clone()
-        });
         cx.update_window(o.window.into(), |_, window, cx| {
-            state.update(cx, |s, cx| {
+            let doc = o.shell.read(cx).editors.read(cx).doc(id).unwrap();
+            doc.state.clone().update(cx, |s, cx| {
                 s.set_cursor_position(at, window, cx);
                 s.show_hover(window, cx);
             })
@@ -1750,15 +1708,7 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(10));
             cx.run_until_parked();
         }
-        cx.update(|cx| {
-            state
-                .read(cx)
-                .hover_popover()
-                .map(|p| match &p.hover.contents {
-                    lsp_types::HoverContents::Markup(m) => m.value.clone(),
-                    other => format!("{other:?}"),
-                })
-        })
+        present(cx, o.window, "hover-docs").then(|| label(cx, o.window, "hover-docs"))
     }
 
     #[gpui_kit::test]
@@ -1774,14 +1724,57 @@ pub(crate) mod tests {
         let id = open(cx, &o, "c.txt");
         wait(cx, "underlines", |cx| underlines(cx, &o, id).len() == 1);
 
-        let shown = hover_at(cx, &o, id, Position::new(0, 2)).expect("a popover");
+        // At the problem, its message first.
+        let answer = "```txt\nfn hello()\n```\n\n---\n\nSays hi.";
+        assert_eq!(hover_at(cx, &o, id, Position::new(0, 2)).unwrap(), answer);
         assert_eq!(
-            shown,
-            "bad hello (fake)\n\n---\n\n```txt\nfn hello()\n```\n\n---\n\nSays hi."
+            label(cx, o.window, "problem-card-0"),
+            "bad hello \u{b7} fake"
         );
         // Away from the problem, the answer alone.
-        let shown = hover_at(cx, &o, id, Position::new(1, 2)).expect("a popover");
-        assert!(shown.starts_with("```txt"), "{shown}");
+        assert_eq!(hover_at(cx, &o, id, Position::new(1, 2)).unwrap(), answer);
+        assert!(!present(cx, o.window, "problem-card-0"));
+    }
+
+    /// `075`: what opens over the text is as large as the text.
+    #[gpui_kit::test]
+    fn the_hover_follows_editor_font_size_and_the_mouse(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let script =
+            Script::default().reply("textDocument/hover", json!({ "contents": "Says hi." }));
+        let o = open_lsp(cx, settings_on(), true, &script);
+        write(&o.proj(), "c.txt", &"hello world\n".repeat(30));
+        let id = open(cx, &o, "c.txt");
+        received(cx, &script, "textDocument/didOpen", 1);
+        let size = |cx: &mut TestAppContext| {
+            assert!(hover_at(cx, &o, id, Position::new(20, 2)).is_some());
+            let docs = with(cx, o.window, |w, _| w.find("hover-docs").bounds());
+            let word = act(cx, &o, |s, _, cx| {
+                let state = &s.editors.read(cx).doc(id).unwrap().state;
+                crate::code_actions::place_of(state, 20 * 12 + 2, cx).unwrap()
+            });
+            assert!(docs.bottom() <= word.top(), "above the line");
+            (docs.size, word.center())
+        };
+        let (small, _) = size(cx);
+        act(cx, &o, |s, _, cx| {
+            let scope = coris_settings::Scope::User;
+            s.settings
+                .write(scope, "editor.font_size", 20.into())
+                .unwrap();
+            s.apply_settings_change(cx);
+            s.drop_notes(cx);
+        });
+        let (large, word) = size(cx);
+        assert!(large.height > small.height && large.width > small.width);
+
+        // Off the word it goes.
+        let away = gpui_kit::point(word.x + gpui_kit::px(300.), word.y);
+        let mut mouse = gpui_kit::VisualTestContext::from_window(o.window.into(), cx);
+        mouse.simulate_mouse_move(away, None, gpui_kit::Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "hover-card"));
     }
 
     #[gpui_kit::test]
@@ -1791,12 +1784,13 @@ pub(crate) mod tests {
         let id = open(cx, &o, "a.txt");
         received(cx, &script, "textDocument/didOpen", 1);
         assert_eq!(hover_at(cx, &o, id, Position::new(0, 1)), None);
+        assert!(!present(cx, o.window, "hover-card"));
         assert_eq!(received(cx, &script, "textDocument/hover", 1).len(), 1);
     }
 
     /// The servers of `o` run `script` from now on (before any starts),
     /// for scripts that name the folder's paths.
-    fn relaunch(cx: &mut TestAppContext, o: &Opened, script: &Script) {
+    pub(crate) fn relaunch(cx: &mut TestAppContext, o: &Opened, script: &Script) {
         let given = script.clone();
         act(cx, o, move |shell, _, cx| {
             shell.set_lsp_launcher(Launcher::Fake(Arc::new(move |_| given.clone())), cx)
@@ -2250,98 +2244,6 @@ pub(crate) mod tests {
             doc.state.read(cx).value().to_string()
         });
         assert_eq!(text, "pub fn hello\n");
-    }
-
-    fn completion_item(label: &str, sort: &str) -> Value {
-        json!({ "label": label, "kind": 2, "detail": format!("fn {label}()"),
-                "documentation": { "kind": "markdown", "value": "**doc**" },
-                "sortText": sort })
-    }
-
-    fn menu(
-        cx: &mut TestAppContext,
-        state: &Entity<gpui_kit::component::input::EditorState>,
-    ) -> Option<Vec<String>> {
-        cx.update(|cx| {
-            let menu = state.read(cx).completion_menu_state();
-            menu.open
-                .then(|| menu.items.iter().map(|i| i.label.clone()).collect())
-        })
-    }
-
-    fn type_in(cx: &mut TestAppContext, o: &Opened, text: &str) {
-        cx.simulate_input(o.window.into(), text);
-        for _ in 0..20 {
-            std::thread::sleep(Duration::from_millis(10));
-            cx.run_until_parked();
-        }
-    }
-
-    #[gpui_kit::test]
-    fn completion_opens_on_a_trigger_narrows_locally_and_inserts_plain_text(
-        cx: &mut TestAppContext,
-    ) {
-        let script = Script::default().reply(
-            "textDocument/completion",
-            json!({ "isIncomplete": false, "items": [
-                completion_item("refund", "1"),
-                completion_item("reference", "0"),
-                completion_item("total", "2"),
-            ] }),
-        );
-        let o = open_lsp(cx, settings_on(), true, &script);
-        write(&o.proj(), "c.txt", "order\n");
-        let id = open(cx, &o, "c.txt");
-        received(cx, &script, "textDocument/didOpen", 1);
-        let state = cx.update(|cx| {
-            o.shell
-                .read(cx)
-                .editors
-                .read(cx)
-                .doc(id)
-                .unwrap()
-                .state
-                .clone()
-        });
-        with(cx, o.window, |window, cx| {
-            state.update(cx, |s, cx| {
-                s.set_cursor_position(Position::new(0, 5), window, cx);
-                s.focus(window, cx);
-            })
-        });
-
-        type_in(cx, &o, ".");
-        assert_eq!(menu(cx, &state).unwrap(), ["reference", "refund", "total"]);
-        let context = &received(cx, &script, "textDocument/completion", 1)[0]["params"]["context"];
-        assert_eq!(context["triggerKind"], 2);
-        assert_eq!(context["triggerCharacter"], ".");
-
-        // Narrowed here: no new request.
-        type_in(cx, &o, "refu");
-        assert_eq!(menu(cx, &state).unwrap(), ["refund"]);
-        assert_eq!(script.recorder.with("textDocument/completion").len(), 1);
-
-        cx.simulate_keystrokes(o.window.into(), "enter");
-        cx.run_until_parked();
-        let text = |cx: &mut TestAppContext| cx.update(|cx| state.read(cx).value().to_string());
-        assert_eq!(text(cx), "order.refund\n");
-        assert!(menu(cx, &state).is_none());
-        // One undo takes the item back to what was typed.
-        cx.update_window(o.window.into(), |_, window, cx| {
-            window.dispatch_action(Box::new(gpui_kit::base::input::Undo), cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(text(cx), "order.refu\n");
-
-        // Esc closes an open menu.
-        type_in(cx, &o, "n");
-        assert!(menu(cx, &state).is_some());
-        cx.simulate_keystrokes(o.window.into(), "escape");
-        assert!(menu(cx, &state).is_none());
-        // With no menu, Enter is a new line again.
-        cx.simulate_keystrokes(o.window.into(), "enter");
-        assert_eq!(text(cx), "order.refun\n\n");
     }
 
     #[gpui_kit::test]

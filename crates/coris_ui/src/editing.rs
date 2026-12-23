@@ -316,26 +316,20 @@ impl Shell {
         }
     }
 
-    /// File › Save All, with one message for what was not saved.
+    /// File › Save All, with one message for what was not saved at once.
     pub(crate) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let result = self.editors.update(cx, |e, cx| e.save_all(window, cx));
-        let mut message = result.failed;
-        if !result.skipped.is_empty() {
-            let names = result.skipped.join(", ");
-            message.insert(
-                0,
-                format!("Not saved, changed or deleted on disk: {names}."),
-            );
-        }
-        if !message.is_empty() {
-            let toast = crate::toast::Toast::note(message.join(" "));
-            crate::toast::show(toast, window, cx);
-        }
+        let files = self.editors.read(cx).modified_files();
+        let at_once = self.format_first(files, true, window, cx);
+        let result = self
+            .editors
+            .update(cx, |e, cx| e.save_all(at_once, window, cx));
+        self.tell_not_saved(result, window, cx);
     }
 
     /// File › Revert File: the text on disk; Undo brings the edits back.
     pub(crate) fn revert_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_doc() {
+            self.write_waiting(Some(&[id]), cx);
             self.editors.update(cx, |e, cx| e.reload(id, window, cx));
         }
     }
@@ -359,6 +353,7 @@ impl Shell {
 
     /// The tab `id` becomes the file `to` (`068` R11).
     fn save_as(&mut self, id: DocId, to: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_waiting(Some(&[id]), cx);
         let Some(from) = self.editors.read(cx).doc(id).map(|d| d.path.clone()) else {
             return;
         };
@@ -441,6 +436,7 @@ impl Shell {
 
     /// Closes a tab without asking.
     pub(crate) fn close_doc(&mut self, id: DocId, cx: &mut Context<Self>) {
+        self.write_waiting(Some(&[id]), cx);
         let was_active = self.center == CenterTab::File(id);
         // The tab beside it takes its place when the last one is gone too.
         let neighbour = {
@@ -547,6 +543,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Saved already, but for the format (`075` R11).
+        self.write_waiting(Some(&ids), cx);
         // A file still open in a tab that stays is not asked about; its
         // tabs that close are asked about once.
         let (next, twins) = {
@@ -616,6 +614,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.write_waiting(None, cx);
         let ids = self.editors.read(cx).modified_ids();
         if !ids.is_empty() && self.editor_settings().confirm_close_unsaved {
             window.activate_window();
@@ -644,6 +643,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.write_waiting(None, cx);
         let ids = self.editors.read(cx).modified_ids();
         self.resolve_unsaved(
             ids,
@@ -737,6 +737,7 @@ impl Shell {
     /// window may close now; otherwise the questions are asked and the
     /// window closes by itself once they are answered.
     pub(crate) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.write_waiting(None, cx);
         let unsaved = !self.editors.read(cx).modified_ids().is_empty()
             && self.editor_settings().confirm_close_unsaved;
         if !unsaved && self.running(cx).is_empty() && !self.workspace.is_unsaved() {

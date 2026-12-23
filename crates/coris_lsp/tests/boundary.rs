@@ -5,12 +5,16 @@
 use std::path::Path;
 
 /// Modules exported as `pub mod` (and the fake server's binary).
-const PUBLIC: [&str; 8] = [
+const PUBLIC: [&str; 12] = [
+    "actions.rs",
+    "change.rs",
     "completion.rs",
     "defs.rs",
     "diagnostics.rs",
     "install.rs",
     "plan.rs",
+    "signature.rs",
+    "snippet.rs",
     "symbols.rs",
     "testing.rs",
     "bin/coris-fake-lsp.rs",

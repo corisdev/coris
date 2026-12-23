@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use coris_lsp::actions::Group;
 use coris_project::edit::{self, Edit, Sel, comment_forms};
 use coris_workspace::command::FileTarget;
 use coris_workspace::palette::Mode;
@@ -14,9 +15,12 @@ use gpui_kit::{
     Window,
 };
 
+use crate::code_actions::{QuickFix, Refactor};
 use crate::editor::{DocId, Notice};
 use crate::editor_menu::EXPLAIN;
 use crate::menus::*;
+use crate::parameter_hints::ParameterHints;
+use crate::rename_symbol::RenameSymbol;
 use crate::{CenterTab, Shell, editing, terminal_view};
 
 gpui_kit::actions!(agent, [AddFileToChat, AddSelectionToChat, ExplainSelection]);
@@ -76,6 +80,15 @@ pub fn init(cx: &mut App) {
             ShrinkSelection,
             text,
         ),
+        // Over the component's own menu (`075` R8).
+        KeyBinding::new(key("ctrl-.", "cmd-."), QuickFix, text),
+        KeyBinding::new("f2", RenameSymbol, text),
+        KeyBinding::new("alt-shift-f", FormatDocument, text),
+        KeyBinding::new(
+            key("ctrl-shift-space", "cmd-shift-space"),
+            ParameterHints,
+            text,
+        ),
         KeyBinding::new("ctrl-g", GoToLine, text),
         KeyBinding::new("alt-f3", NextChange, text),
         KeyBinding::new("shift-alt-f3", PreviousChange, text),
@@ -99,7 +112,7 @@ pub(crate) struct Front {
     /// The text is shown.
     pub(crate) text: bool,
     /// The text is shown and can be changed.
-    editable: bool,
+    pub(crate) editable: bool,
     line_comment: bool,
     block_comment: bool,
     revert: bool,
@@ -239,6 +252,36 @@ impl Shell {
             .on_action(cx.listener(|this, _: &DuplicateSelection, window, cx| {
                 this.edit(window, cx, edit::duplicate)
             }))
+        })
+        .when(self.can_fix(cx), |el| {
+            el.on_action(
+                cx.listener(|this, _: &QuickFix, window, cx| this.quick_fix(None, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Refactor, window, cx| {
+                this.quick_fix(Some(Group::Refactor), window, cx)
+            }))
+        })
+        .when(self.can_rename(cx), |el| {
+            el.on_action(
+                cx.listener(|this, _: &RenameSymbol, window, cx| this.rename_symbol(window, cx)),
+            )
+        })
+        .when(self.can_hint(cx), |el| {
+            el.on_action(
+                cx.listener(|this, _: &ParameterHints, window, cx| {
+                    this.parameter_hints(window, cx)
+                }),
+            )
+        })
+        .when(self.can_format(false, cx), |el| {
+            el.on_action(
+                cx.listener(|this, _: &FormatDocument, window, cx| this.format(false, window, cx)),
+            )
+        })
+        .when(self.can_format(true, cx), |el| {
+            el.on_action(
+                cx.listener(|this, _: &FormatSelection, window, cx| this.format(true, window, cx)),
+            )
         })
         .when(front.line_comment, |el| {
             el.on_action(cx.listener(|this, _: &ToggleLineComment, window, cx| {

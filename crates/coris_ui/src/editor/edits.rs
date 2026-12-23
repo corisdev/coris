@@ -7,7 +7,7 @@ use coris_project::doc::SavedMark;
 use coris_project::edit::{self, Edit, Sel};
 use coris_project::replace::moved;
 use gpui_kit::component::input::EditorState;
-use gpui_kit::{App, Context, Window};
+use gpui_kit::{App, Context, Window, point};
 
 use super::{DocId, Editors};
 use crate::syntax::strings_and_comments;
@@ -26,6 +26,18 @@ pub(super) struct EditStep {
     caret: usize,
     selections_before: Vec<Sel>,
     selections_after: Vec<Sel>,
+}
+
+/// The text from the first of `edits` to the last, once they are made.
+fn joined(text: &str, edits: &[(Range<usize>, String)]) -> String {
+    let mut new = String::new();
+    let mut at = edits.first().map_or(0, |(range, _)| range.start);
+    for (range, part) in edits {
+        new.push_str(&text[at..range.start]);
+        new.push_str(part);
+        at = range.end;
+    }
+    new
 }
 
 /// The search of Add Next Occurrence, while the selections are those it set
@@ -143,12 +155,6 @@ impl Editors {
         };
         let scroll = state.read(cx).scroll_offset();
         let command = |text: &str, sels: &[Sel]| {
-            let (mut new, mut at) = (String::new(), span.start);
-            for (range, part) in edits {
-                new.push_str(&text[at..range.start]);
-                new.push_str(part);
-                at = range.end;
-            }
             let to = |offset| moved(offset, edits);
             let sels = sels.iter();
             let selections = sels
@@ -156,12 +162,54 @@ impl Editors {
                 .collect();
             Some(Edit {
                 span: span.clone(),
-                text: new,
+                text: joined(text, edits),
                 selections,
             })
         };
         self.apply_edit(id, command, window, cx);
         state.update(cx, |state, cx| state.set_scroll_offset(scroll, cx));
+    }
+
+    /// Makes `edits`, which are in text order, as one undo step, and selects
+    /// `selections` of the new text. The lines at the `main` one stay where
+    /// they are on screen, whatever is added above them.
+    pub(crate) fn insert_item(
+        &mut self,
+        id: DocId,
+        edits: &[(Range<usize>, String)],
+        main: usize,
+        selections: Vec<Sel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(first), Some(last)) = (edits.first(), edits.last()) else {
+            return;
+        };
+        let span = first.0.start..last.0.end;
+        let Some(state) = self.doc(id).map(|d| d.state.clone()) else {
+            return;
+        };
+        let before = state.read(cx);
+        let (scroll, line) = (before.scroll_offset(), before.line_height());
+        let mut above = 0.;
+        let command = |text: &str, _: &[Sel]| {
+            let lines = |text: &str| text.matches('\n').count() as f32;
+            for (range, part) in &edits[..main] {
+                above += lines(part) - lines(&text[range.clone()]);
+            }
+            Some(Edit {
+                text: joined(text, edits),
+                span,
+                selections,
+            })
+        };
+        self.apply_edit(id, command, window, cx);
+        if let Some(line) = line.filter(|_| above != 0.) {
+            state.update(cx, |state, cx| {
+                let now = state.scroll_offset();
+                state.set_scroll_offset(point(now.x, scroll.y - line * above), cx)
+            });
+        }
     }
 
     /// After a change: when it was the Undo or the Redo of a command, its

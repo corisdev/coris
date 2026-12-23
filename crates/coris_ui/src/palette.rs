@@ -155,6 +155,10 @@ fn text_selected(shell: &Shell, cx: &App) -> Result<(), &'static str> {
         .ok_or("nothing is selected")
 }
 
+fn server_can(can: bool) -> Result<(), &'static str> {
+    can.then_some(()).ok_or("no language server offers it here")
+}
+
 const COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         id: "session.next_waiting",
@@ -311,6 +315,40 @@ const COMMANDS: &[PaletteCommand] = &[
         run: |shell, window, cx| {
             shell.lsp_go_to(AskedKind::Implementations, Show::List, window, cx)
         },
+    },
+    PaletteCommand {
+        id: "code.quick_fix",
+        category: "Code",
+        name: "Quick Fix",
+        action: Some(|| Box::new(crate::code_actions::QuickFix)),
+        available: |shell, cx| server_can(shell.can_fix(cx)),
+        run: |shell, window, cx| shell.quick_fix(None, window, cx),
+    },
+    PaletteCommand {
+        id: "code.refactor",
+        category: "Code",
+        name: "Refactor",
+        action: Some(|| Box::new(crate::code_actions::Refactor)),
+        available: |shell, cx| server_can(shell.can_fix(cx)),
+        run: |shell, window, cx| {
+            shell.quick_fix(Some(coris_lsp::actions::Group::Refactor), window, cx)
+        },
+    },
+    PaletteCommand {
+        id: "code.rename",
+        category: "Code",
+        name: "Rename Symbol",
+        action: Some(|| Box::new(crate::rename_symbol::RenameSymbol)),
+        available: |shell, cx| server_can(shell.can_rename(cx)),
+        run: |shell, window, cx| shell.rename_symbol(window, cx),
+    },
+    PaletteCommand {
+        id: "code.parameter_hints",
+        category: "Code",
+        name: "Parameter Hints",
+        action: Some(|| Box::new(crate::parameter_hints::ParameterHints)),
+        available: |shell, cx| server_can(shell.can_hint(cx)),
+        run: |shell, window, cx| shell.parameter_hints(window, cx),
     },
     PaletteCommand {
         id: "chat.add_file",

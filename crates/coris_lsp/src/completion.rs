@@ -5,6 +5,9 @@ use std::ops::Range;
 
 use coris_workspace::palette::score_text;
 
+use crate::change::Raw;
+use crate::document::Edit;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionItem {
     pub label: String,
@@ -16,10 +19,26 @@ pub struct CompletionItem {
     /// What the item replaces, in UTF-8 bytes; `None` for the word before
     /// the cursor.
     pub replace: Option<Range<usize>>,
-    /// Plain text to insert.
+    /// The text to insert; a snippet's source when `snippet` is set
+    /// ([`crate::snippet::parse`]).
     pub insert: String,
+    pub snippet: bool,
+    /// The import it brings, or where it is from.
+    pub from: Option<String>,
     pub sort_text: Option<String>,
     pub filter_text: Option<String>,
+    /// What the server sent, to resolve it.
+    pub raw: Raw,
+}
+
+/// What the server says of an item once it is asked for it alone (`075`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resolved {
+    /// Markdown.
+    pub docs: Option<String>,
+    pub detail: Option<String>,
+    /// Edits elsewhere in the file, as an import; in text order.
+    pub extra: Vec<Edit>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,6 +46,8 @@ pub struct CompletionList {
     pub items: Vec<CompletionItem>,
     /// The server will give a different list for a longer word.
     pub incomplete: bool,
+    /// Who sent it, for messages.
+    pub server: String,
 }
 
 impl CompletionItem {
@@ -39,68 +60,17 @@ impl CompletionItem {
     }
 }
 
-/// The items matching `query` (the word typed so far), best first; ties
-/// keep the server's order (`sort_text`). An empty query keeps every item
-/// in the server's order.
-pub fn filter<'a>(items: &'a [CompletionItem], query: &str) -> Vec<&'a CompletionItem> {
-    let mut scored: Vec<(i32, &CompletionItem)> = items
-        .iter()
-        .filter_map(|item| Some((score_text(query, item.filter_key())?, item)))
+/// Where in `items` those matching `query` (the word typed so far) are, best
+/// first; ties keep the server's order (`sort_text`). An empty query keeps
+/// every item in the server's order.
+pub fn filter(items: &[CompletionItem], query: &str) -> Vec<usize> {
+    let scored = items.iter().enumerate();
+    let mut scored: Vec<(i32, usize)> = scored
+        .filter_map(|(ix, item)| Some((score_text(query, item.filter_key())?, ix)))
         .collect();
-    scored.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then_with(|| a.sort_key().cmp(b.sort_key())));
-    scored.into_iter().map(|(_, item)| item).collect()
-}
-
-/// Removes snippet syntax from text a server sent as a snippet anyway:
-/// `${1:name}` → `name`, `$1` and `$0` → nothing, `\$` → `$`.
-pub(crate) fn strip_snippet(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-            }
-            '$' => match chars.peek() {
-                Some('{') => {
-                    chars.next();
-                    while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
-                        chars.next();
-                    }
-                    if chars.peek() == Some(&':') {
-                        chars.next();
-                    }
-                    // Copy the placeholder's text up to its closing brace.
-                    let mut depth = 1;
-                    for c in chars.by_ref() {
-                        match c {
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        if depth > 0 {
-                            out.push(c);
-                        }
-                    }
-                }
-                Some(d) if d.is_ascii_digit() => {
-                    while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
-                        chars.next();
-                    }
-                }
-                _ => out.push('$'),
-            },
-            c => out.push(c),
-        }
-    }
-    out
+    let key = |ix: usize| items[ix].sort_key();
+    scored.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then_with(|| key(*a).cmp(key(*b))));
+    scored.into_iter().map(|(_, ix)| ix).collect()
 }
 
 #[cfg(test)]
@@ -115,8 +85,11 @@ mod tests {
             documentation: None,
             replace: None,
             insert: label.into(),
+            snippet: false,
+            from: None,
             sort_text: Some(sort.into()),
             filter_text: None,
+            raw: Raw::default(),
         }
     }
 
@@ -130,13 +103,13 @@ mod tests {
         ];
         let names: Vec<_> = filter(&items, "ref")
             .iter()
-            .map(|i| i.label.as_str())
+            .map(|i| items[*i].label.as_str())
             .collect();
         assert_eq!(names.len(), 3);
         assert!(!names.contains(&"total"));
         let all: Vec<_> = filter(&items, "")
             .iter()
-            .map(|i| i.label.as_str())
+            .map(|i| items[*i].label.as_str())
             .collect();
         assert_eq!(all, ["total", "reference", "refund", "ref_id"]);
         assert!(filter(&items, "zzz").is_empty());
@@ -152,16 +125,5 @@ mod tests {
         assert_eq!(found.len(), 1000);
         // SC-011: under 16 ms (generous in debug builds on CI).
         assert!(start.elapsed().as_millis() < 160, "{:?}", start.elapsed());
-    }
-
-    #[test]
-    fn snippets_become_plain_text() {
-        assert_eq!(
-            strip_snippet("refund(${1:order}, ${2:amount})$0"),
-            "refund(order, amount)"
-        );
-        assert_eq!(strip_snippet("vec![$1]"), "vec![]");
-        assert_eq!(strip_snippet("cost \\$5"), "cost $5");
-        assert_eq!(strip_snippet("a$"), "a$");
     }
 }

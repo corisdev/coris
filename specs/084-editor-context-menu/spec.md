@@ -26,7 +26,7 @@ This feature gives the menu VS Code's groups and order, adds going to type defin
 |---|---|
 | Go to Source Definition, Format Document With…, Dictation | Not planned (user's decision; Dictation also `048`) |
 | Inline Chat | A spec of its own |
-| Quick Fix…, Rename Symbol, Format Document, Format Selection, Refactor… | `075`; their places are fixed here |
+| Quick Fix…, Rename Symbol, Format Document, Format Selection, Refactor… | Built by `075`; their places are fixed here |
 | Run Test at Cursor, Run Tests in File | `077`; their places are fixed here |
 | Peek ›, Show Call Hierarchy | `078`; their places are fixed here |
 | Peek at type definitions and implementations | A later spec, after `078` |

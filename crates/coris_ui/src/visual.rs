@@ -46,6 +46,13 @@
 //! cargo build -p coris_lsp --features test-support --bin coris-fake-lsp
 //! ```
 //!
+//! `code-edits=<bulb|menu|hover|docs|note|rename|refused|renamed|waiting|completion|places|hints>:<file>`
+//! is `lsp` with a server that can change code, in a state of
+//! `CodeEdits.dc.html` (`075`): an error on line 2, a name to change at
+//! column 12 of line 3; the last three type at the end of line 4,
+//! and `docs` is the hover of a name on line 11. `renamed`
+//! writes the file: give it a copy.
+//!
 //! `references=<word>` lists where the word stands in the folder in the
 //! References tab and opens the first; without a word, the tab after Clear.
 //!
@@ -70,7 +77,7 @@ use crate::{
 /// User settings for the `lsp` views: `folder` on, the built-in servers
 /// off and `coris-fake-lsp` declared for `.rs` and `.toml`, publishing an
 /// error and a warning for the file named `file`.
-fn lsp_settings(folder: &Path, file: &str, user_dir: &Path, settings: &Path) {
+fn lsp_settings(folder: &Path, view: &str, query: &str, user_dir: &Path, settings: &Path) {
     let program = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("coris-fake-lsp")))
@@ -80,11 +87,12 @@ fn lsp_settings(folder: &Path, file: &str, user_dir: &Path, settings: &Path) {
         serde_json::json!({ "start": { "line": line, "character": from },
                             "end": { "line": line, "character": to } })
     };
+    let (state, file) = query.split_once(':').unwrap_or(("", query));
     let name = Path::new(file)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let script = serde_json::json!({
+    let mut script = serde_json::json!({
         "diagnostics": { name: [
             { "range": at(1, 4, 12), "severity": 1, "source": "rustc", "code": "E0308",
               "message": "mismatched types: expected `u32`, found `&str`" },
@@ -92,6 +100,76 @@ fn lsp_settings(folder: &Path, file: &str, user_dir: &Path, settings: &Path) {
               "message": "unused variable: `refund`" }
         ] }
     });
+    if view == "code-edits" {
+        let uri = |path: &str| {
+            let root = folder.canonicalize().expect("the folder exists");
+            format!("file://{}", root.join(path).display())
+        };
+        let edit = |line, from, to, text: &str| serde_json::json!({ "range": at(line, from, to), "newText": text });
+        let fix = |title: &str, kind: &str| {
+            serde_json::json!({ "title": title, "kind": kind,
+                                "edit": { "changes": { uri(file): [edit(0, 0, 0, "\n")] } } })
+        };
+        let mut inline = fix("Inline `order`", "refactor.inline");
+        inline["disabled"] =
+            serde_json::json!({ "reason": "`order` is used in more than one place" });
+        let mut renamed =
+            serde_json::json!({ "changes": { uri(file): [edit(2, 10, 22, "pay_back")] } });
+        if state == "refused" {
+            renamed = serde_json::json!({ "error": {
+                "code": -32602, "message": "\u{201c}refund order\u{201d} is not a valid name" } });
+        }
+        script["capabilities"] = serde_json::json!({
+            "textDocumentSync": 2, "hoverProvider": true,
+            "codeActionProvider": true, "renameProvider": true,
+            "documentFormattingProvider": true,
+            "completionProvider": { "triggerCharacters": ["."] },
+            "signatureHelpProvider": { "triggerCharacters": ["(", ","] }
+        });
+        let item = |label: &str, sort: &str, detail: &str, from: &str| {
+            serde_json::json!({ "label": label, "kind": 3, "sortText": sort,
+                "detail": detail, "labelDetails": { "description": from },
+                "documentation": "Creates a refund for an order in the ledger.",
+                "insertText": format!("{label}(${{1:amount}}, ${{2:reason}})"),
+                "insertTextFormat": 2 })
+        };
+        let mut imported = item(
+            "create_refund",
+            "0",
+            "fn(u32, Reason) -> Refund",
+            "crate::ledger",
+        );
+        imported["additionalTextEdits"] =
+            serde_json::json!([edit(0, 0, 0, "use crate::ledger::create_refund;\n")]);
+        script["replies"] = serde_json::json!({
+            "textDocument/codeAction": [
+                fix("Import `crate::payments::RefundError`", "quickfix"),
+                fix("Create enum `RefundError`", "quickfix"),
+                fix("Extract into function", "refactor.extract"),
+                inline,
+                fix("Add `#[allow(unused)]`", "source"),
+            ],
+            "textDocument/rename": renamed,
+            "textDocument/hover": { "contents": { "kind": "markdown", "value":
+                "```rust\nfn refund_order(req: Req) -> Result<Refund, RefundError>\n```\n\nRefunds an order with `req`, in *cents*." } },
+            "textDocument/completion": [
+                imported,
+                item("create_report", "1", "fn(u32, Reason) -> Report", ""),
+                item("create_order", "2", "fn(u32, Reason) -> Order", ""),
+            ],
+            "textDocument/signatureHelp": { "signatures": [{
+                "label": "create_refund(amount: u32, reason: Reason) -> Refund",
+                "parameters": [
+                    { "label": "amount: u32", "documentation": "In cents, at most the order's total." },
+                    { "label": "reason: Reason" },
+                ],
+                "activeParameter": 0
+            }] }
+        });
+        if state == "waiting" {
+            script["hang"] = serde_json::json!(["textDocument/rename"]);
+        }
+    }
     let script_file = user_dir.join("lsp-script.json");
     std::fs::write(&script_file, script.to_string()).expect("the shot's server script");
     let root = folder.canonicalize().expect("the folder exists");
@@ -106,6 +184,96 @@ fn lsp_settings(folder: &Path, file: &str, user_dir: &Path, settings: &Path) {
         }
     } });
     std::fs::write(settings, value.to_string()).expect("the shot's settings");
+}
+
+/// The states of `CodeEdits.dc.html` (`075`), at the error of the file.
+fn code_edits(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    state: &str,
+) {
+    type Act<'a> = &'a dyn Fn(&mut Shell, &mut gpui_kit::Window, &mut gpui_kit::Context<Shell>);
+    let act = |cx: &mut VisualTestAppContext, act: Act| {
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| act(shell, window, cx))
+        })
+        .expect("the window is open");
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .expect("the window is open");
+        }
+    };
+    let text = |shell: &Shell, cx: &gpui_kit::App| {
+        let id = shell.active_doc().expect("the file opened");
+        let doc = shell.editors.read(cx).doc(id).expect("it is open");
+        (id, doc.state.clone())
+    };
+    let rename = matches!(state, "rename" | "refused" | "renamed" | "waiting");
+    act(cx, &|shell, window, cx| {
+        let (_, state) = text(shell, cx);
+        let (line, column) = if rename { (2, 12) } else { (1, 5) };
+        state.update(cx, |state, cx| {
+            state.set_cursor_position(
+                gpui_kit::component::input::Position::new(line, column),
+                window,
+                cx,
+            );
+            state.focus(window, cx);
+        });
+    });
+    match state {
+        "menu" => act(cx, &|shell, window, cx| shell.quick_fix(None, window, cx)),
+        "hover" => act(cx, &|shell, window, cx| {
+            let (id, state) = text(shell, cx);
+            let at = state.read(cx).cursor();
+            shell.show_hover_card(id, at, window, cx);
+        }),
+        "docs" => act(cx, &|shell, window, cx| {
+            let (id, state) = text(shell, cx);
+            use gpui_kit::component::input::RopeExt as _;
+            let at = state.read(cx).text().line_start_offset(10) + 4;
+            shell.show_hover_card(id, at, window, cx);
+        }),
+        "note" => act(cx, &|shell, _, cx| {
+            shell.note_at_cursor("No quick fixes here", cx)
+        }),
+        "completion" | "places" | "hints" => {
+            act(cx, &|shell, window, cx| {
+                let (_, state) = text(shell, cx);
+                let end = gpui_kit::component::input::Position::new(3, 200);
+                state.update(cx, |state, cx| state.set_cursor_position(end, window, cx));
+            });
+            let typed = if state == "hints" {
+                " create_refund("
+            } else {
+                " create"
+            };
+            cx.simulate_input(window, typed);
+            act(cx, &|_, _, cx| cx.notify());
+            if state == "places" {
+                cx.simulate_keystrokes(window, "enter");
+                act(cx, &|_, _, cx| cx.notify());
+            }
+        }
+        _ if rename => {
+            act(cx, &|shell, window, cx| shell.rename_symbol(window, cx));
+            if state != "rename" {
+                let name = if state == "refused" {
+                    "refund order"
+                } else {
+                    "pay_back"
+                };
+                cx.simulate_input(window, name);
+                cx.simulate_keystrokes(window, "enter");
+                act(cx, &|_, _, cx| cx.notify());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Copies of typescript and taplo in `data`, as Coris installs them.
@@ -269,8 +437,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             ),
         )
         .expect("the shot's settings");
-    } else if matches!(view, "lsp" | "lsp-panel" | "lsp-settings") {
-        lsp_settings(folder, query, &user_dir, &settings);
+    } else if matches!(view, "lsp" | "lsp-panel" | "lsp-settings" | "code-edits") {
+        lsp_settings(folder, view, query, &user_dir, &settings);
     } else if matches!(view, "lsp-offer" | "lsp-installed") {
         let root = folder.canonicalize().expect("the folder exists");
         let value = serde_json::json!({ "lsp": {
@@ -741,12 +909,10 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
     }
-    if matches!(view, "lsp" | "lsp-panel" | "lsp-settings") {
+    if matches!(view, "lsp" | "lsp-panel" | "lsp-settings" | "code-edits") {
+        let (state, file) = query.split_once(':').unwrap_or(("", query));
         // The registry finds a file's folder by its real path.
-        let path = folder
-            .canonicalize()
-            .expect("the folder exists")
-            .join(query);
+        let path = folder.canonicalize().expect("the folder exists").join(file);
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 let root = shell.workspace.projects.first().map(|p| p.root.clone());
@@ -768,6 +934,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             std::thread::sleep(std::time::Duration::from_millis(100));
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+        if view == "code-edits" {
+            code_edits(&mut cx, window.into(), &shell, state);
         }
         if view == "lsp-panel" {
             cx.update_window(window.into(), |_, window, cx| {

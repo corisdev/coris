@@ -30,6 +30,10 @@ path = "src/bin/coris-fake-lsp.rs"
 required-features = ["test-support"]
 
 [[test]]
+name = "changes"
+required-features = ["test-support"]
+
+[[test]]
 name = "install"
 
 [[test]]

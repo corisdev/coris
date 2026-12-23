@@ -45,12 +45,12 @@ const TITLE_CHARS: usize = 40;
 
 /// A file of the last replacement, for its Undo.
 #[derive(Clone, Debug)]
-struct UndoFile {
-    root: PathBuf,
-    rel: PathBuf,
-    text: UndoText,
+pub(crate) struct UndoFile {
+    pub(crate) root: PathBuf,
+    pub(crate) rel: PathBuf,
+    pub(crate) text: UndoText,
     /// It was replaced in a tab with unsaved edits, not on disk.
-    tab: bool,
+    pub(crate) tab: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -141,8 +141,27 @@ pub struct Replacing {
     /// The last change and its number, which its message's Undo names.
     last: Option<(u64, Vec<UndoFile>)>,
     changes: u64,
+    /// A change of a language server is being made (`075`).
+    pub(crate) changing: bool,
     /// The title and the files of the last one that failed.
     failed: (String, Vec<FileError>),
+}
+
+impl Replacing {
+    /// Whether another change may begin, or why not.
+    pub(crate) fn free(&self) -> Result<(), &'static str> {
+        if self.running.is_some() || self.changing {
+            Err("files are being changed")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `files` can be put back from now on, in place of what could before.
+    pub(crate) fn keep(&mut self, files: Vec<UndoFile>) {
+        self.changes += 1;
+        self.last = Some((self.changes, files));
+    }
 }
 
 /// What a replacement or an Undo did, for its message.
@@ -166,11 +185,11 @@ struct Report {
 }
 
 /// "1 match", "1,200 matches".
-fn count(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", group(n), if n == 1 { one } else { many })
 }
 
-fn files(n: usize) -> String {
+pub(crate) fn files(n: usize) -> String {
     count(n, "file", "files")
 }
 
@@ -179,7 +198,7 @@ fn matches(n: usize) -> String {
 }
 
 /// "a, b and c", "a, b, c and 4 more".
-fn some(names: Vec<String>) -> String {
+pub(crate) fn some(names: Vec<String>) -> String {
     let more = names.len().saturating_sub(NAMED);
     let mut names = names;
     names.truncate(NAMED);
@@ -193,7 +212,7 @@ fn some(names: Vec<String>) -> String {
     }
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -437,10 +456,9 @@ impl Shell {
 
     /// Whether "Undo Last Change in Files" can act, or why not.
     pub(crate) fn can_undo_files(&self) -> Result<(), &'static str> {
-        if self.replacing.running.is_some() {
-            Err("files are being changed")
-        } else if self.replacing.last.is_none() {
-            Err("nothing was replaced in files")
+        self.replacing.free()?;
+        if self.replacing.last.is_none() {
+            Err("nothing was changed in files")
         } else {
             Ok(())
         }
@@ -479,7 +497,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.replacing.running.is_some() || changes.is_empty() {
+        if self.replacing.free().is_err() || changes.is_empty() {
             return;
         }
         let mut roots: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -617,6 +635,11 @@ impl Shell {
             return;
         }
         while self.change_next_open(window, cx) {}
+        self.look_at_disk(window, cx);
+    }
+
+    /// Reads again what changed on disk under tabs without unsaved edits.
+    pub(crate) fn look_at_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |editors, cx| {
             let clean: Vec<DocId> = editors
                 .docs()
@@ -693,8 +716,7 @@ impl Shell {
         }));
         let undoable = !change.is_empty();
         if undoable {
-            self.replacing.changes += 1;
-            self.replacing.last = Some((self.replacing.changes, change));
+            self.replacing.keep(change);
         }
         self.replacing.failed = report.not_named().unwrap_or_default();
         let link = Some(self.replacing.failed.0.clone()).filter(|title| !title.is_empty());
@@ -717,26 +739,38 @@ impl Shell {
             if let Some(detail) = detail {
                 message = message.detail(detail).wrap();
             }
-            if undoable {
-                let shell = cx.entity().downgrade();
-                let change = self.replacing.changes;
-                message = message.action(
-                    "Undo",
-                    Rc::new(move |window, cx| {
-                        shell
-                            .update(cx, |this, cx| {
-                                // Not a later change than the message is of.
-                                if this.replacing.last.as_ref().is_some_and(|l| l.0 == change) {
-                                    this.undo_files_change(window, cx);
-                                }
-                            })
-                            .ok();
-                    }),
-                );
-            }
-            toast::show(message.key(TOAST_KEY), window, cx);
+            self.show_files_change(message, undoable, window, cx);
         }
         cx.notify();
+    }
+
+    /// Shows what the last change in files did, with Undo when it can be
+    /// taken back.
+    pub(crate) fn show_files_change(
+        &self,
+        mut message: Toast,
+        undoable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if undoable {
+            let shell = cx.entity().downgrade();
+            let change = self.replacing.changes;
+            message = message.action(
+                "Undo",
+                Rc::new(move |window, cx| {
+                    shell
+                        .update(cx, |this, cx| {
+                            // Not a later change than the message is of.
+                            if this.replacing.last.as_ref().is_some_and(|l| l.0 == change) {
+                                this.undo_files_change(window, cx);
+                            }
+                        })
+                        .ok();
+                }),
+            );
+        }
+        toast::show(message.key(TOAST_KEY), window, cx);
     }
 
     /// The link under the summary: every file that was left alone, and why.

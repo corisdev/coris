@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 /// The largest message read; a bigger header is a broken stream.
 const MAX_MESSAGE: usize = 256 << 20;
 
+const CONTENT_MODIFIED: i64 = -32801;
+
 /// One message from the other side.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Incoming {
@@ -14,6 +16,11 @@ pub(crate) enum Incoming {
     Response {
         id: i64,
         result: Result<Value, String>,
+    },
+    /// The server dropped our request, as what it reads changed meanwhile
+    /// (`ContentModified`).
+    Outdated {
+        id: i64,
     },
     /// A request we must answer.
     Request {
@@ -100,7 +107,11 @@ pub(crate) fn classify(mut message: Value) -> Option<Incoming> {
         (None, Some(method)) => Some(Incoming::Notification { method, params }),
         (Some(id), None) => {
             let id = id.as_i64()?;
-            let result = match object.remove("error") {
+            let error = object.remove("error");
+            if (error.as_ref()).is_some_and(|e| e["code"] == CONTENT_MODIFIED) {
+                return Some(Incoming::Outdated { id });
+            }
+            let result = match error {
                 Some(error) => Err(error
                     .get("message")
                     .and_then(Value::as_str)

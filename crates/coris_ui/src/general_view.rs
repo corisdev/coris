@@ -691,6 +691,14 @@ impl Shell {
                     ),
                 ),
                 self.switch_row(
+                    "format",
+                    "Format on save",
+                    "By the language server; not when auto save writes the file",
+                    "editor.format_on_save",
+                    s.editor.format_on_save,
+                    cx,
+                ),
+                self.switch_row(
                     "ignore",
                     "Hide ignored files",
                     "Entries matched by .gitignore are left out of Files and Search",
@@ -2000,6 +2008,9 @@ pub(crate) mod tests {
         assert!(read(&user_file(&o)).contains("\"suggest_next\": false"));
         scroll_page(cx, &o, 2000.);
         // Word wrap starts off.
+        assert_eq!(label(cx, o.window, "general-switch-format"), "Off");
+        click(cx, o.window, "general-switch-format");
+        assert_eq!(label(cx, o.window, "general-switch-format"), "On");
         assert_eq!(label(cx, o.window, "general-switch-wrap"), "Off");
         click(cx, o.window, "general-switch-wrap");
         assert_eq!(label(cx, o.window, "general-switch-wrap"), "On");
@@ -2620,6 +2631,8 @@ pub(crate) mod tests {
                 "{row}"
             );
         }
+        // The rows are below the fold: the page scrolls to them and back.
+        scroll_page(cx, &o, -260.);
         click(cx, o.window, "general-failed-chip");
         assert!(present(cx, o.window, "general-failed-menu"));
         click(cx, o.window, "general-failed-always");
@@ -2627,8 +2640,6 @@ pub(crate) mod tests {
         assert!(read(&user_file(&o)).contains("\"failed\": \"always\""));
         assert_eq!(label(cx, o.window, "general-failed-chip"), "Always");
         assert_eq!(label(cx, o.window, "general-switch-sound"), "Off");
-        // The switch is below the fold: the page scrolls to it and back.
-        scroll_page(cx, &o, -200.);
         click(cx, o.window, "general-switch-sound");
         assert!(read(&user_file(&o)).contains("\"sound\": true"));
         for gone in ["usage", "crash", "auto"] {
@@ -2637,7 +2648,7 @@ pub(crate) mod tests {
                 "{gone}"
             );
         }
-        scroll_page(cx, &o, 200.);
+        scroll_page(cx, &o, 260.);
         click(cx, o.window, "general-scope-folder-0");
         assert!(present(cx, o.window, "general-lock-notifications"));
         assert!(present(cx, o.window, "general-lock-updates"));

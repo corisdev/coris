@@ -1,18 +1,21 @@
 //! The PROBLEMS panel under the editor (`019` User Story 3): every problem
 //! of the active file's folder, errors first.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use coris_lsp::Registry;
 use coris_lsp::diagnostics::{Diagnostic, Severity};
 use gpui_kit::component::input::Position;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    div,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, div,
 };
 
 use crate::Shell;
+use crate::code_actions::any_fix;
 use crate::tasks_panel::folder_name;
 use crate::theme::{self, color, size};
 use crate::widgets::chip;
@@ -22,7 +25,14 @@ pub(crate) struct Problems {
     pub(crate) focus: gpui_kit::FocusHandle,
     /// The highlighted row, for Up, Down and Enter.
     pub(crate) pick: usize,
+    /// The row under the mouse.
+    hovered: Option<usize>,
+    /// Whether the rows asked about have a fix; `None` until a server says.
+    fixes: BTreeMap<FixKey, Option<bool>>,
 }
+
+/// A problem in an open file: its place, and the file's diagnostics it is of.
+type FixKey = (PathBuf, u64, usize, usize);
 
 impl Shell {
     /// The status bar counts open or close the panel (US3.1).
@@ -32,6 +42,8 @@ impl Shell {
             None => Some(Problems {
                 focus: cx.focus_handle(),
                 pick: 0,
+                hovered: None,
+                fixes: BTreeMap::new(),
             }),
         };
         cx.notify();
@@ -42,9 +54,10 @@ impl Shell {
         if self.problems.is_none() {
             self.toggle_problems(cx);
         }
+        self.ask_selected_fix(cx);
     }
 
-    fn problem_rows(&self, cx: &gpui_kit::App) -> Vec<(PathBuf, Diagnostic)> {
+    fn problem_rows(&self, cx: &App) -> Vec<(PathBuf, Diagnostic)> {
         self.problems_folder(cx)
             .map(|f| self.lsp.read(cx).registry.problems(&f))
             .unwrap_or_default()
@@ -76,6 +89,61 @@ impl Shell {
             state.focus(window, cx);
         });
         self.record_place(cx);
+    }
+
+    /// Whether row `ix` shows "Quick Fix…": always for a file that is not
+    /// open, whose server cannot be asked, else once one has a fix (`075`
+    /// US1.5).
+    fn has_fix(&self, path: &Path, problem: &Diagnostic, cx: &App) -> bool {
+        let registry = &self.lsp.read(cx).registry;
+        if self.editors.read(cx).find(path).is_none() {
+            return registry.offers(path).code_action;
+        }
+        let key = fix_key(registry, path, problem);
+        let fixes = self.problems.as_ref().map(|p| &p.fixes);
+        fixes.and_then(|f| f.get(&key)) == Some(&Some(true))
+    }
+
+    /// The selected row shows its way to a fix without a key or the mouse.
+    pub(crate) fn ask_selected_fix(&mut self, cx: &mut Context<Self>) {
+        if let Some(pick) = self.problems.as_ref().map(|p| p.pick) {
+            self.ask_row_fix(pick, cx);
+        }
+    }
+
+    /// Asks once for the fixes of the row under the mouse or selected.
+    fn ask_row_fix(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some((path, problem)) = self.problem_rows(cx).into_iter().nth(ix) else {
+            return;
+        };
+        let registry = &self.lsp.read(cx).registry;
+        let key = fix_key(registry, &path, &problem);
+        let editors = self.editors.read(cx);
+        let editable =
+            (editors.find(&path).and_then(|id| editors.doc(id))).is_some_and(|doc| !doc.read_only);
+        let Some(panel) = self.problems.as_mut().filter(|_| editable) else {
+            return;
+        };
+        if panel.fixes.contains_key(&key) {
+            return;
+        }
+        // Those of an earlier report are of no use.
+        panel.fixes.retain(|k, _| k.0 != key.0 || k.1 == key.1);
+        panel.fixes.insert(key.clone(), None);
+        let asked = registry.code_actions(&path, problem.range, true);
+        cx.spawn(async move |this, cx| {
+            let fix = any_fix(asked).await;
+            this.update(cx, |this, cx| {
+                if let Some(panel) = &mut this.problems
+                    && let Some(known) = panel.fixes.get_mut(&key)
+                {
+                    *known = Some(fix);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// "Send to agent" (US3.6): a mention of the line, then the message and
@@ -158,9 +226,17 @@ impl Shell {
             }
             _ => return,
         }
+        let pick = panel.pick;
+        self.ask_row_fix(pick, cx);
         cx.stop_propagation();
         cx.notify();
     }
+}
+
+fn fix_key(registry: &Registry, path: &Path, problem: &Diagnostic) -> FixKey {
+    let generation = registry.diagnostics_generation(path);
+    let range = &problem.range;
+    (path.to_path_buf(), generation, range.start, range.end)
 }
 
 /// The panel, under the center column, while open.
@@ -239,7 +315,10 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
         }
         _ => {
             for (ix, (path, d)) in rows.into_iter().enumerate() {
-                body = body.child(row(ix, ix == panel.pick, path, d, active.as_deref(), cx));
+                let near = ix == panel.pick || Some(ix) == panel.hovered;
+                let fix = near && shell.has_fix(&path, &d, cx);
+                let picked = ix == panel.pick;
+                body = body.child(row(ix, (picked, fix), path, d, active.as_deref(), cx));
             }
         }
     }
@@ -277,10 +356,11 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
 }
 
 /// One problem: mark, message, "<file> <line>:<column> · <source>" (the
-/// file left out for the active one) and "Send to agent".
+/// file left out for the active one), "Quick Fix…" when `fix` says so, and
+/// "Send to agent".
 fn row(
     ix: usize,
-    picked: bool,
+    (picked, fix): (bool, bool),
     path: PathBuf,
     d: Diagnostic,
     active: Option<&Path>,
@@ -315,6 +395,19 @@ fn row(
         .whitespace_nowrap()
         .when(picked, |r| r.bg(color(theme::SELECTED)))
         .cursor_pointer()
+        .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+            if let Some(panel) = this.problems.as_mut() {
+                if *over {
+                    panel.hovered = Some(ix);
+                } else {
+                    panel.hovered.take_if(|h| *h == ix);
+                }
+                cx.notify();
+            }
+            if *over {
+                this.ask_row_fix(ix, cx);
+            }
+        }))
         .on_click(cx.listener(move |this, _, window, cx| {
             if let Some(panel) = this.problems.as_mut() {
                 panel.pick = ix;
@@ -343,6 +436,23 @@ fn row(
                 .test_support(),
         )
         .child(div().flex_1())
+        .when(fix, |r| {
+            let path = path.clone();
+            r.child(
+                chip()
+                    .id(format!("problem-fix-{ix}"))
+                    .role(Role::Button)
+                    .aria_label("Quick Fix\u{2026}")
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color(theme::SELECTED)))
+                    .child("Quick Fix\u{2026}")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.fix_problem(path.clone(), line, column, window, cx)
+                    }))
+                    .test_support(),
+            )
+        })
         .child(
             chip()
                 .id(format!("problem-send-{ix}"))

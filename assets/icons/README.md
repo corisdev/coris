@@ -13,7 +13,8 @@ that `gpui-kit`'s dialog, button and input ask for are answered with codicons by
   `worktree` fetched 2026-12-16; `expand-all` fetched 2026-12-21; the icons that replaced Lucide
   (`063`) fetched 2026-12-22; `repo-forked` (`064`) fetched 2026-12-22;
   `output` (`083`, `073`), `pass` and `circle-slash` (`073`) fetched 2026-12-23;
-  `references` (`019`) taken from the design's `References.dc.html`, 2026-12-23.
+  `references` (`019`) taken from the design's `References.dc.html`, 2026-12-23;
+  `lightbulb` (`075`) taken from the design's `CodeEdits.dc.html`, 2026-12-23.
 - License: CC BY 4.0, in `codicons/LICENSE`.
 - Only the icons named in the `codicons!` table of `crates/coris_ui/src/icons/mod.rs` are kept. To add
   one, copy its SVG from the source into this folder and add a variant to that table. The SVGs draw

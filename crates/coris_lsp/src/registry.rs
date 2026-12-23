@@ -8,24 +8,27 @@ use std::future::Future;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use lsp_types::{
-    CompletionResponse, DocumentSymbolResponse, GotoDefinitionResponse,
-    ImplementationProviderCapability, OneOf, ServerCapabilities, TypeDefinitionProviderCapability,
-    WorkspaceSymbolResponse,
+    CodeActionProviderCapability, CompletionResponse, DocumentSymbolResponse,
+    GotoDefinitionResponse, ImplementationProviderCapability, OneOf, ServerCapabilities,
+    TypeDefinitionProviderCapability, WorkspaceSymbolResponse,
 };
 use serde_json::{Value, json};
 
-use crate::completion::CompletionList;
+use crate::actions::{Action, Group, Picked};
+use crate::change::{ApplyReply, Change, ChangeError, Raw, Refused, Snapshot};
+use crate::completion::{CompletionItem, CompletionList, Resolved};
 use crate::convert::{self, path_to_uri};
 use crate::defs::{Package, Program, ServerDef, servers_for};
 use crate::diagnostics::{Diagnostic, Store};
-use crate::document::{Document, Edit, diff};
+use crate::document::{Document, Edit, diff, reduce};
 use crate::install;
 use crate::plan::FolderPlan;
-use crate::server::{Request, Server, Transport, read_small, spawn_process};
+use crate::server::{Request, Server, Transport, no_answer, read_small, spawn_process};
+use crate::signature::Signatures;
 use crate::symbols::{Symbol, WorkspaceSymbol};
 use crate::{ServerKey, ServerState};
 
@@ -35,13 +38,18 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A second crash within this time leaves a server failed (US1 s8).
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
-/// What the servers of a file answer (`084`).
+/// What the servers of a file answer (`084`, `075`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Offers {
     pub definition: bool,
     pub type_definition: bool,
     pub implementation: bool,
     pub references: bool,
+    pub code_action: bool,
+    pub rename: bool,
+    pub format: bool,
+    pub format_selection: bool,
+    pub signature: bool,
 }
 
 /// A file and a place in it (data-model.md `Location`).
@@ -93,6 +101,13 @@ pub enum LspEvent {
         /// Coris stopped it.
         expected: bool,
     },
+    /// A server asks for a change, while a command the user picked runs on
+    /// it; the window makes it and answers (`075` R4).
+    ApplyEdit {
+        server: ServerKey,
+        change: Result<Change, Refused>,
+        reply: ApplyReply,
+    },
     /// A start finished (program found and spawned, or not).
     Started(Started),
 }
@@ -142,12 +157,12 @@ struct Folder {
     slots: BTreeMap<String, Slot>,
 }
 
-struct OpenDoc {
+pub(crate) struct OpenDoc {
     doc: Arc<Mutex<Document>>,
     views: usize,
 }
 
-type Docs = Arc<Mutex<BTreeMap<PathBuf, OpenDoc>>>;
+pub(crate) type Docs = Arc<Mutex<BTreeMap<PathBuf, OpenDoc>>>;
 
 pub struct Registry {
     env: Vec<(OsString, OsString)>,
@@ -494,6 +509,8 @@ impl Registry {
     pub fn handle(&mut self, event: LspEvent) -> bool {
         match event {
             LspEvent::Started(started) => self.started(started),
+            // Changes are the window's to make; dropped, it is refused.
+            LspEvent::ApplyEdit { .. } => false,
             LspEvent::State {
                 server,
                 generation,
@@ -823,6 +840,11 @@ impl Registry {
             offers.type_definition |= offers_type_definition(&caps);
             offers.implementation |= offers_implementation(&caps);
             offers.references |= offers_references(&caps);
+            offers.code_action |= offers_code_action(&caps);
+            offers.rename |= offers_rename(&caps);
+            offers.format |= offers_format(&caps);
+            offers.format_selection |= offers_format_selection(&caps);
+            offers.signature |= caps.signature_help_provider.is_some();
         }
         offers
     }
@@ -833,6 +855,16 @@ impl Registry {
             .iter()
             .filter_map(|s| s.server.as_ref()?.capabilities())
             .filter_map(|c| c.completion_provider?.trigger_characters)
+            .flatten()
+            .collect()
+    }
+
+    /// The characters that open parameter hints for `path`.
+    pub fn signature_triggers(&self, path: &Path) -> Vec<String> {
+        self.serving(path)
+            .iter()
+            .filter_map(|s| s.server.as_ref()?.capabilities())
+            .filter_map(|c| c.signature_help_provider?.trigger_characters)
             .flatten()
             .collect()
     }
@@ -872,6 +904,27 @@ impl Registry {
             let hover: lsp_types::Hover =
                 serde_json::from_value(value).map_err(|e| e.to_string())?;
             Ok(convert::hover(hover, &doc))
+        })
+    }
+
+    /// What the call around `offset` takes; `Ok(None)`: there is none.
+    pub fn signatures(
+        &self,
+        path: &Path,
+        offset: usize,
+    ) -> Option<impl Future<Output = Result<Option<Signatures>, String>> + Send + 'static + use<>>
+    {
+        let (server, doc) = self.pick(path, |c| c.signature_help_provider.is_some())?;
+        let (_, position) = Self::position(&doc, offset);
+        let request = server.request(
+            "textDocument/signatureHelp",
+            json!({ "textDocument": { "uri": path_to_uri(path) }, "position": position }),
+            Some(self.timeout),
+        );
+        Some(async move {
+            let help: Option<lsp_types::SignatureHelp> =
+                serde_json::from_value(request.await?).map_err(|e| e.to_string())?;
+            Ok(help.and_then(convert::signatures))
         })
     }
 
@@ -986,6 +1039,7 @@ impl Registry {
             Some(t) => json!({ "triggerKind": 2, "triggerCharacter": t }),
             None => json!({ "triggerKind": 1 }),
         };
+        let name = server.name();
         let request = server.request(
             "textDocument/completion",
             json!({ "textDocument": { "uri": path_to_uri(path) },
@@ -1000,7 +1054,327 @@ impl Registry {
             }
             let response: CompletionResponse =
                 serde_json::from_value(value).map_err(|e| e.to_string())?;
-            Ok(convert::completions(response, &doc))
+            Ok(CompletionList {
+                server: name,
+                ..convert::completions(response, &doc)
+            })
+        })
+    }
+
+    /// What the server has on `item`, which it may leave out of the list: its
+    /// docs, and its import (`075` FR-013).
+    pub fn resolve_completion(
+        &self,
+        path: &Path,
+        item: &CompletionItem,
+    ) -> Option<impl Future<Output = Result<Resolved, String>> + Send + 'static + use<>> {
+        let (server, doc) = self.pick(path, |c| c.completion_provider.is_some())?;
+        let resolves = server.capabilities()?.completion_provider?.resolve_provider;
+        let doc = doc.lock().expect("document lock").clone();
+        let item = item.raw.0.clone();
+        let request = (resolves == Some(true))
+            .then(|| server.request("completionItem/resolve", item.clone(), None));
+        Some(async move {
+            let item = match request {
+                Some(request) => request.await?,
+                None => item,
+            };
+            let item = serde_json::from_value(item).map_err(|e| e.to_string())?;
+            Ok(convert::resolved(item, &doc))
+        })
+    }
+
+    /// One request for each ready server that offers code actions, in serving
+    /// order; [`merge`](crate::actions::merge) joins the answers.
+    ///
+    /// `only_fixes` asks for the quick fixes of the problems at `range`, or
+    /// of the nearest one on its line, from the servers that reported them.
+    /// Without it, a cursor beside a problem gets that problem's fixes as
+    /// well (`075` R7).
+    pub fn code_actions(
+        &self,
+        path: &Path,
+        range: Range<usize>,
+        only_fixes: bool,
+    ) -> Vec<(
+        ServerKey,
+        impl Future<Output = Result<Vec<Action>, String>> + Send + 'static + use<>,
+    )> {
+        let (Some(doc), Some(folder)) = (self.doc(path), self.folder_of(path)) else {
+            return Vec::new();
+        };
+        let asked = Arc::new(snapshot(&self.docs));
+        let problems = self.store.for_path(path);
+        let text = doc.lock().expect("document lock").clone();
+        let mut out = Vec::new();
+        for slot in self.serving(path) {
+            let key = key(folder, &slot.def.name);
+            let Some(server) = slot.server.as_ref() else {
+                continue;
+            };
+            if !server
+                .capabilities()
+                .is_some_and(|c| offers_code_action(&c))
+            {
+                continue;
+            }
+            let theirs: Vec<&Diagnostic> = problems.iter().filter(|d| d.server == key).collect();
+            let touches = |d: &&&Diagnostic, r: &Range<usize>| {
+                d.range.start <= r.end && r.start <= d.range.end
+            };
+            let line = text.line_column(range.start).0;
+            let beside = theirs
+                .iter()
+                .filter(|_| range.is_empty() && !theirs.iter().any(|d| touches(&d, &range)))
+                .filter(|d| (d.line..=text.line_column(d.range.end).0).contains(&line))
+                .min_by_key(|d| {
+                    let to = |x: usize| x.abs_diff(range.start);
+                    to(d.range.start).min(to(d.range.end))
+                })
+                .map(|d| d.range.clone());
+            let at_problem = theirs.iter().any(|d| touches(&d, &range));
+            let ask = |range: Range<usize>, fixes: bool| {
+                let known: Vec<&Value> = theirs
+                    .iter()
+                    .filter(|d| touches(d, &range))
+                    .map(|d| &d.raw.0)
+                    .collect();
+                let mut context = json!({ "diagnostics": known, "triggerKind": 1 });
+                if fixes {
+                    context["only"] = json!(["quickfix"]);
+                }
+                if only_fixes {
+                    context["triggerKind"] = json!(2);
+                }
+                server.request(
+                    "textDocument/codeAction",
+                    json!({
+                        "textDocument": { "uri": path_to_uri(path) },
+                        "range": { "start": text.position(range.start),
+                                   "end": text.position(range.end) },
+                        "context": context
+                    }),
+                    Some(self.timeout),
+                )
+            };
+            let mut requests = Vec::new();
+            if !only_fixes || at_problem {
+                requests.push(ask(range.clone(), only_fixes));
+            }
+            requests.extend(beside.map(|range| ask(range, true)));
+            if requests.is_empty() {
+                continue;
+            }
+            let (server, asked, doc) = (key.clone(), asked.clone(), doc.clone());
+            let version = text.version();
+            out.push((key, async move {
+                let answers = futures::future::join_all(requests).await;
+                if doc.lock().expect("document lock").version() != version {
+                    return Ok(Vec::new());
+                }
+                let mut found: Vec<Action> = Vec::new();
+                let mut failed = None;
+                for answer in answers {
+                    match answer {
+                        Ok(value) => {
+                            for action in convert::code_actions(value, &server, &asked) {
+                                let twice = |a: &Action| {
+                                    (&a.title, a.group) == (&action.title, action.group)
+                                };
+                                // Asked twice, a fix may come twice.
+                                if !(found.iter().any(twice) && action.group == Group::QuickFix) {
+                                    found.push(action);
+                                }
+                            }
+                        }
+                        Err(e) => failed = Some(e),
+                    }
+                }
+                match failed {
+                    Some(e) if found.is_empty() => Err(e),
+                    _ => Ok(found),
+                }
+            }));
+        }
+        out
+    }
+
+    fn server(&self, key: &ServerKey) -> Option<(&Server, ServerCapabilities)> {
+        let server = self.slot(key)?.server.as_ref()?;
+        Some((server, server.capabilities()?))
+    }
+
+    /// What `action` does, asked from its server when it did not say yet.
+    pub fn pick_action(
+        &self,
+        action: &Action,
+    ) -> Option<impl Future<Output = Result<Picked, ChangeError>> + Send + 'static + use<>> {
+        let (server, caps) = self.server(&action.server)?;
+        let raw = action.raw.0.clone();
+        // A bare command has its name where an action has an object.
+        let bare = raw.get("command").is_some_and(Value::is_string);
+        let resolves = matches!(
+            &caps.code_action_provider,
+            Some(CodeActionProviderCapability::Options(o)) if o.resolve_provider == Some(true)
+        );
+        let resolve = (!bare && raw.get("edit").is_none_or(Value::is_null) && resolves)
+            .then(|| server.request("codeAction/resolve", raw.clone(), Some(self.timeout)));
+        let runs = caps.execute_command_provider.map(|p| p.commands);
+        let (docs, asked) = (self.docs.clone(), action.asked.clone());
+        Some(async move {
+            let full = match resolve {
+                Some(request) => request.await.map_err(ChangeError::Server)?,
+                None => raw,
+            };
+            let edit = full.get("edit").filter(|e| !e.is_null()).cloned();
+            let command = match bare {
+                true => Some(full.clone()),
+                false => full.get("command").filter(|c| !c.is_null()).cloned(),
+            };
+            let change = edit
+                .map(|edit| convert::workspace_edit(edit, &asked, &docs))
+                .transpose()
+                .map_err(ChangeError::Refused)?;
+            let known = command.filter(|c| {
+                let name = c.get("command").and_then(Value::as_str).unwrap_or("");
+                runs.iter().flatten().any(|r| r == name)
+            });
+            if change.is_none() && known.is_none() {
+                return Err(ChangeError::Refused(Refused::Foreign));
+            }
+            Ok(Picked {
+                change,
+                command: known.map(Raw),
+            })
+        })
+    }
+
+    /// Runs the command of an entry. Only until this ends may its server
+    /// ask for changes, as [`LspEvent::ApplyEdit`].
+    pub fn run_command(
+        &self,
+        server: &ServerKey,
+        command: &Raw,
+    ) -> Option<impl Future<Output = Result<(), String>> + Send + 'static + use<>> {
+        let (server, _) = self.server(server)?;
+        let mut params = json!({ "command": command.0["command"] });
+        if let Some(arguments) = command.0.get("arguments") {
+            params["arguments"] = arguments.clone();
+        }
+        let docs = self.docs.clone();
+        let request = server.run_command(params, snapshot(&docs), docs, self.timeout);
+        Some(async move { request.await.map(|_| ()) })
+    }
+
+    /// The name at `offset` and where it is; `None` when it cannot be
+    /// renamed.
+    #[allow(clippy::type_complexity)]
+    pub fn prepare_rename(
+        &self,
+        path: &Path,
+        offset: usize,
+    ) -> Option<
+        impl Future<Output = Result<Option<(Range<usize>, String)>, String>> + Send + 'static + use<>,
+    > {
+        let (server, doc) = self.pick(path, offers_rename)?;
+        let (version, position) = Self::position(&doc, offset);
+        let prepares = matches!(
+            server.capabilities()?.rename_provider,
+            Some(OneOf::Right(o)) if o.prepare_provider == Some(true)
+        );
+        let name = server.name();
+        let request = prepares.then(|| {
+            server.request(
+                "textDocument/prepareRename",
+                json!({ "textDocument": { "uri": path_to_uri(path) }, "position": position }),
+                Some(self.timeout),
+            )
+        });
+        Some(async move {
+            let answer = match request {
+                Some(request) => match request.await {
+                    Ok(value) => Some(value),
+                    Err(e) if e == no_answer(&name) => return Err(e),
+                    // A refusal: nothing here has a name to change.
+                    Err(_) => return Ok(None),
+                },
+                None => None,
+            };
+            let doc = doc.lock().expect("document lock").clone();
+            if doc.version() != version {
+                return Ok(None);
+            }
+            Ok(convert::renamed(answer, &doc, offset))
+        })
+    }
+
+    pub fn rename(
+        &self,
+        path: &Path,
+        offset: usize,
+        name: &str,
+    ) -> Option<impl Future<Output = Result<Change, ChangeError>> + Send + 'static + use<>> {
+        let (server, doc) = self.pick(path, offers_rename)?;
+        let (_, position) = Self::position(&doc, offset);
+        let docs = self.docs.clone();
+        let asked = snapshot(&docs);
+        let request = server.request(
+            "textDocument/rename",
+            json!({ "textDocument": { "uri": path_to_uri(path) },
+                    "position": position, "newName": name }),
+            Some(self.timeout),
+        );
+        Some(async move {
+            let value = request.await.map_err(ChangeError::Server)?;
+            if value.is_null() {
+                return Ok(Change::default());
+            }
+            convert::workspace_edit(value, &asked, &docs).map_err(ChangeError::Refused)
+        })
+    }
+
+    /// The edits that format the file, or `range` of it, with this many
+    /// spaces, or tabs. Cut down to what differs.
+    pub fn format(
+        &self,
+        path: &Path,
+        range: Option<Range<usize>>,
+        (size, tabs): (usize, bool),
+        timeout: Option<Duration>,
+    ) -> Option<impl Future<Output = Result<Vec<Edit>, ChangeError>> + Send + 'static + use<>> {
+        let has = match range {
+            Some(_) => offers_format_selection,
+            None => offers_format,
+        };
+        let (server, doc) = self.pick(path, has)?;
+        let text = doc.lock().expect("document lock").clone();
+        let mut params = json!({
+            "textDocument": { "uri": path_to_uri(path) },
+            "options": { "tabSize": size, "insertSpaces": !tabs }
+        });
+        let method = match range {
+            Some(range) => {
+                params["range"] = json!({ "start": text.position(range.start),
+                                          "end": text.position(range.end) });
+                "textDocument/rangeFormatting"
+            }
+            None => "textDocument/formatting",
+        };
+        let request = server.request(method, params, Some(timeout.unwrap_or(self.timeout)));
+        let path = path.to_path_buf();
+        Some(async move {
+            let value = request.await.map_err(ChangeError::Server)?;
+            if doc.lock().expect("document lock").version() != text.version() {
+                return Err(ChangeError::Refused(Refused::Stale(path)));
+            }
+            if value.is_null() {
+                return Ok(Vec::new());
+            }
+            let edits = serde_json::from_value(value)
+                .ok()
+                .and_then(|edits| convert::text_edits(edits, &text))
+                .ok_or(ChangeError::Refused(Refused::Invalid))?;
+            Ok(reduce(text.text(), edits))
         })
     }
 
@@ -1080,6 +1454,31 @@ fn offers_references(caps: &ServerCapabilities) -> bool {
     !matches!(caps.references_provider, None | Some(OneOf::Left(false)))
 }
 
+fn offers_code_action(caps: &ServerCapabilities) -> bool {
+    !matches!(
+        caps.code_action_provider,
+        None | Some(CodeActionProviderCapability::Simple(false))
+    )
+}
+
+fn offers_rename(caps: &ServerCapabilities) -> bool {
+    !matches!(caps.rename_provider, None | Some(OneOf::Left(false)))
+}
+
+fn offers_format(caps: &ServerCapabilities) -> bool {
+    !matches!(
+        caps.document_formatting_provider,
+        None | Some(OneOf::Left(false))
+    )
+}
+
+fn offers_format_selection(caps: &ServerCapabilities) -> bool {
+    !matches!(
+        caps.document_range_formatting_provider,
+        None | Some(OneOf::Left(false))
+    )
+}
+
 fn offers_type_definition(caps: &ServerCapabilities) -> bool {
     !matches!(
         caps.type_definition_provider,
@@ -1101,12 +1500,28 @@ fn key(folder: &Path, server: &str) -> ServerKey {
     }
 }
 
+/// The open documents as they are now.
+pub(crate) fn snapshot(docs: &Docs) -> Snapshot {
+    let docs = docs.lock().expect("docs lock");
+    Snapshot {
+        versions: docs
+            .iter()
+            .map(|(p, o)| (p.clone(), o.doc.lock().expect("document lock").version()))
+            .collect(),
+        at: SystemTime::now(),
+    }
+}
+
+/// A copy of the open document `path`.
+pub(crate) fn open_doc(docs: &Docs, path: &Path) -> Option<Document> {
+    let docs = docs.lock().expect("docs lock");
+    let open = docs.get(path)?;
+    Some(open.doc.lock().expect("document lock").clone())
+}
+
 /// The open document's text, else the file's.
 fn doc_for(docs: &Docs, path: &Path) -> Option<Document> {
-    if let Some(open) = docs.lock().expect("docs lock").get(path) {
-        return Some(open.doc.lock().expect("document lock").clone());
-    }
-    read_small(path).map(Document::new)
+    open_doc(docs, path).or_else(|| read_small(path).map(Document::new))
 }
 
 /// Why a server did not start.

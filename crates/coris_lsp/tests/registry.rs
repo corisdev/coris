@@ -933,6 +933,7 @@ fn offers_reads_what_the_server_announced() {
         type_definition: true,
         implementation: true,
         references: true,
+        ..Default::default()
     };
     assert_eq!(offers(None), all);
     let part = json!({ "definitionProvider": true, "typeDefinitionProvider": false,

@@ -17,12 +17,18 @@
 //!   installed, once per machine (`053`).
 //! - [`installer`]: one installer per process, which installs a package
 //!   only when the user presses Install and tells every window (`053`).
+//! - [`change`], [`actions`]: what a server wants to change, and the entries
+//!   of the Quick Fix menu (`075`).
+//! - [`snippet`], [`signature`]: the placeholders of a completion, and what
+//!   a call takes (`075`).
 //! - [`diagnostics`], [`symbols`], [`completion`]: pure helpers the views
 //!   use (shifting ranges through edits, problem rows, symbol chains, local
 //!   completion filtering).
 //!
 //! No `lsp_types` value appears in this crate's public API (constitution V).
 
+pub mod actions;
+pub mod change;
 pub mod completion;
 mod convert;
 pub mod defs;
@@ -35,6 +41,8 @@ pub mod plan;
 mod registry;
 mod rpc;
 mod server;
+pub mod signature;
+pub mod snippet;
 pub mod symbols;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

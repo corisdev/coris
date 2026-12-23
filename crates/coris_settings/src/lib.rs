@@ -356,6 +356,9 @@ pub enum AutoSave {
 #[serde(default)]
 pub struct EditorSettings {
     pub auto_save: AutoSave,
+    /// The language server formats a file the user saves; not one auto save
+    /// writes (`075` FR-011).
+    pub format_on_save: bool,
     /// Ask before closing a tab with unsaved changes.
     pub confirm_close_unsaved: bool,
     /// Wrap long lines at the edge of the editor (View › Word Wrap, Alt Z).
@@ -372,6 +375,7 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             auto_save: AutoSave::Off,
+            format_on_save: false,
             confirm_close_unsaved: true,
             word_wrap: false,
             render_whitespace: false,
