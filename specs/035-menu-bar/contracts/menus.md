@@ -124,7 +124,9 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Go to Symbol in Editor… | `palette::GoToSymbolInEditor` | yes | a file tab is active |
 | --- | | | |
 | Go to Definition | `menu::GoToDefinition` | — | |
-| Go to References | `menu::GoToReferences` | — | |
+| Go to Type Definition | `menu::GoToTypeDefinition` | yes (`084`) | a file tab is active |
+| Go to Implementations | `menu::GoToImplementations` | yes (`084`) | a file tab is active |
+| Find All References | `menu::GoToReferences` | yes (`019`; named by `084`) | a file tab is active |
 | Go to Line… | `menu::GoToLine` | yes (`068`) | a file tab with text is active |
 | Go to Bracket | `menu::GoToBracket` | yes (`068`) | a file tab shows its text |
 | --- | | | |

@@ -175,7 +175,7 @@ fn references(
     };
     cx.update_window(window, |_, window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.lsp_show_locations(asked, found, false, window, cx);
+            shell.lsp_show_locations(asked, found, crate::lsp::Show::List, window, cx);
             shell.references.update(cx, |r, cx| match clear {
                 true => r.clear(cx),
                 false => r.step(true, cx),
@@ -627,6 +627,27 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                     gpui_kit::point(gpui_kit::px(420.), gpui_kit::px(80.)),
                     cx,
                 );
+            })
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
+    // `editormenu=<path>` opens a file with the context menu of its text.
+    if view == "editormenu" {
+        let path = folder.join(query);
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_file(path, window, cx);
+            })
+        })
+        .expect("the window is open");
+        // The keys shown are those of the text once it is drawn.
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let id = shell.active_doc().expect("the file opened");
+                let at = gpui_kit::point(gpui_kit::px(420.), gpui_kit::px(180.));
+                shell.open_editor_menu(id, at, window, cx);
             })
         })
         .expect("the window is open");

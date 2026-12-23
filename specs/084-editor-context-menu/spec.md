@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-23
 
-**Status**: Draft
+**Status**: Implemented; the walk by hand in the packaged app and a run on Linux are still to do (quickstart)
 
 **Input**: User description: "A spec for the editor's right-click menu; change the corresponding texts to match VS Code, so they are the same everywhere. Source Definition, Format With… and Dictation are left out."
 

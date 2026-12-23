@@ -30,7 +30,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris` | Binary. Starts the app; answers `--version` and runs the update helper (`--update-helper`, `045`) before any UI code. | yes |
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
-| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
+| `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`) and the items of the editor's context menu (`editor_menu`, `084`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
@@ -191,6 +191,14 @@ same commands everywhere.
   so GPUI's action availability decides both the menu and the palette.
 - `MenuState` (checks, recents, folders) is computed at each render of the
   shell; `set_menus` is called only when it changed.
+
+The context menu of a file's text (`084`) is not part of that table:
+`coris_workspace::editor_menu` turns a few facts (what the server offers, a
+selection, read-only, in a repository) into groups of items, and
+`coris_ui::editor_menu` gathers them from memory, so nothing is asked to open
+it, and shows the component's `PopupMenu` in place of the system menu, which
+cannot show keys. A window test keeps each command's name the same in this
+menu, the menu bar, the palette and the Keymap page.
 
 ### Editor commands
 
@@ -364,7 +372,9 @@ stopped for the run.
   swallows.
 - **Views.** The status bar item and its panel at the top of the window, the PROBLEMS panel, the path
   bar's symbols, the References tab (its list is
-  `coris_project::references`), the palette's `@` and Settings › Language
+  `coris_project::references`; definitions, type definitions, implementations
+  or references), the "Go to" items of the editor's menu
+  (`Registry::offers` says what the ready server offers), the palette's `@` and Settings › Language
   servers render the registry's state and forward actions.
 
 ### Source control

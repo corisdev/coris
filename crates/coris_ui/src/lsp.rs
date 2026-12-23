@@ -39,6 +39,17 @@ const LSP_COMMANDS: [(&str, &str); 3] = [
 ];
 const LSP_COMMAND_SEP: char = '\u{1f}';
 
+/// What to do with the places a server answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Show {
+    /// Open the only one, list several.
+    Go,
+    /// List them, also a single one.
+    List,
+    /// List them; asked from the References tab, which keeps the keys.
+    Again,
+}
+
 /// The window's language servers.
 pub(crate) struct LspModel {
     pub(crate) registry: Registry,
@@ -904,11 +915,12 @@ impl Shell {
         }
     }
 
-    /// F12 (`references` false) and Shift F12 at the cursor of the
-    /// active file (US5 s1, s3, s4, s7).
+    /// F12, Shift F12 and the like, at the cursor of the active file
+    /// (US5 s1, s3, s4, s7, `084` US3).
     pub(crate) fn lsp_go_to(
         &mut self,
-        references: bool,
+        kind: AskedKind,
+        show: Show,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -922,23 +934,18 @@ impl Shell {
             return;
         };
         let state = state.read(cx);
-        let kind = if references {
-            AskedKind::References
-        } else {
-            AskedKind::Definitions
-        };
         let (text, offset) = (state.value(), state.cursor());
         let asked = asked_at(kind, &path, &text, offset);
-        self.lsp_ask(asked, offset, false, window, cx);
+        self.lsp_ask(asked, offset, show, window, cx);
     }
 
     /// Asks the servers of the file `asked` names at `offset` of its text,
-    /// and shows the answer. `again`: from the References tab.
+    /// and shows the answer.
     pub(crate) fn lsp_ask(
         &mut self,
         asked: Asked,
         offset: usize,
-        again: bool,
+        show: Show,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -950,43 +957,54 @@ impl Shell {
             AskedKind::Definitions => registry
                 .definition(&asked.path, offset)
                 .map(FutureExt::boxed),
+            AskedKind::TypeDefinitions => registry
+                .type_definition(&asked.path, offset)
+                .map(FutureExt::boxed),
+            AskedKind::Implementations => registry
+                .implementation(&asked.path, offset)
+                .map(FutureExt::boxed),
         };
         let Some(request) = request else {
-            self.lsp_show_locations(asked, Vec::new(), again, window, cx);
+            if registry.has_server(&asked.path) {
+                let text = "The language server does not offer this";
+                crate::toast::show(crate::toast::Toast::note(text), window, cx);
+            } else {
+                self.lsp_show_locations(asked, Vec::new(), show, window, cx);
+            }
             return;
         };
         let asking = cx.spawn_in(window, async move |this, cx| {
             let found = request.await.unwrap_or_default();
             this.update_in(cx, |this, window, cx| {
-                this.lsp_show_locations(asked, found, again, window, cx)
+                this.lsp_show_locations(asked, found, show, window, cx)
             })
             .ok();
         });
         self.references.update(cx, |r, _| r.asking = Some(asking));
     }
 
-    /// One definition opens; several, or references, list in the References
-    /// tab; none says so (US5 s1, s3, s4, s7).
+    /// Opens the only place or lists them in the References tab, as `show`
+    /// says; none says so (US5 s1, s3, s4, s7).
     pub(crate) fn lsp_show_locations(
         &mut self,
         asked: Asked,
         found: Vec<Location>,
-        again: bool,
+        show: Show,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let references = asked.kind == AskedKind::References;
         if found.is_empty() {
-            let what = if references {
-                "references found for"
-            } else {
-                "definition found for"
+            let what = match asked.kind {
+                AskedKind::References => "references",
+                AskedKind::Definitions => "definition",
+                AskedKind::TypeDefinitions => "type definition",
+                AskedKind::Implementations => "implementations",
             };
-            let text = format!("No {what} {}", asked.name);
+            let text = format!("No {what} found for {}", asked.name);
             crate::toast::show(crate::toast::Toast::note(text), window, cx);
             return;
         }
-        if !references && !again && found.len() == 1 {
+        if show == Show::Go && found.len() == 1 {
             self.open_location(&asked.path, &found[0], window, cx);
             return;
         }
@@ -1037,7 +1055,7 @@ impl Shell {
             r.show(asked, places, cx);
             r.focus.clone()
         });
-        if again || waiting {
+        if show == Show::Again || waiting {
             window.focus(&focus, cx);
         }
     }
@@ -1180,7 +1198,7 @@ impl Shell {
                     // open it once that update is over.
                     window.defer(cx, move |window, cx| {
                         let _ = shell.update(cx, |shell, cx| {
-                            shell.lsp_show_locations(asked, found, false, window, cx)
+                            shell.lsp_show_locations(asked, found, Show::Go, window, cx)
                         });
                     });
                     true
@@ -1825,7 +1843,15 @@ pub(crate) mod tests {
     }
 
     fn go(cx: &mut TestAppContext, o: &Opened, references: bool) {
-        act(cx, o, |s, w, cx| s.lsp_go_to(references, w, cx));
+        let (kind, show) = match references {
+            true => (AskedKind::References, Show::List),
+            false => (AskedKind::Definitions, Show::Go),
+        };
+        ask(cx, o, kind, show);
+    }
+
+    fn ask(cx: &mut TestAppContext, o: &Opened, kind: AskedKind, show: Show) {
+        act(cx, o, |s, w, cx| s.lsp_go_to(kind, show, w, cx));
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(10));
             cx.run_until_parked();
@@ -2002,6 +2028,96 @@ pub(crate) mod tests {
         assert_eq!(label(cx, o.window, "match-counter"), "Match 1 of 1");
         keys(cx, &o, "f4");
         assert_eq!(here(cx, &o), ("c.txt".into(), Position::new(0, 0)));
+    }
+
+    /// `084` US3: one place opens unless the list was asked for, several are
+    /// listed, and the list is asked again and stepped through.
+    #[gpui_kit::test]
+    fn type_definitions_and_implementations_open_or_list(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        write(&o.proj(), "c.txt", "say hello\nhello\n");
+        let (b, c) = (o.proj().join("b.txt"), o.proj().join("c.txt"));
+        let script = Script::default()
+            .reply("textDocument/typeDefinition", json!([place(&b, 0, 1, 4)]))
+            .reply(
+                "textDocument/implementation",
+                json!([place(&c, 0, 4, 9), place(&c, 1, 0, 5)]),
+            );
+        relaunch(cx, &o, &script);
+        open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
+        ask(cx, &o, AskedKind::TypeDefinitions, Show::Go);
+        assert_eq!(here(cx, &o), ("b.txt".into(), Position::new(0, 1)));
+        act(cx, &o, |s, w, cx| s.go_back(w, cx));
+        assert_eq!(here(cx, &o).0, "a.txt");
+
+        ask(cx, &o, AskedKind::Implementations, Show::Go);
+        assert_eq!(here(cx, &o).0, "a.txt", "several: nothing moves");
+        assert_eq!(
+            label(cx, o.window, "references-tree"),
+            "Implementations of hello"
+        );
+        keys(cx, &o, "f4");
+        assert_eq!(here(cx, &o), ("c.txt".into(), Position::new(0, 4)));
+        assert_eq!(
+            label(cx, o.window, "match-counter"),
+            "Implementation 1 of 2"
+        );
+        let asked = cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            asked_at(
+                AskedKind::Implementations,
+                &shell.workspace.projects[0].root.join("a.txt"),
+                "hello\n",
+                2,
+            )
+        });
+        act(cx, &o, |s, w, cx| s.lsp_ask(asked, 2, Show::Again, w, cx));
+        received(cx, &script, "textDocument/implementation", 2);
+        wait(cx, "the list again", |cx| list_focused(cx, &o));
+    }
+
+    #[gpui_kit::test]
+    fn find_all_lists_a_single_implementation(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let b = o.proj().join("b.txt");
+        let script =
+            Script::default().reply("textDocument/implementation", json!([place(&b, 0, 1, 4)]));
+        relaunch(cx, &o, &script);
+        open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
+        ask(cx, &o, AskedKind::Implementations, Show::List);
+        assert_eq!(here(cx, &o).0, "a.txt");
+        assert_eq!(right(cx, &o), RightTab::References);
+        assert_eq!(
+            label(cx, o.window, "references-summary"),
+            "1 result in 1 file for hello"
+        );
+        ask(cx, &o, AskedKind::Implementations, Show::Go);
+        assert_eq!(here(cx, &o), ("b.txt".into(), Position::new(0, 1)));
+    }
+
+    /// `084` US3.6, US3.7, FR-017.
+    #[gpui_kit::test]
+    fn nothing_offered_nothing_found_and_no_server_say_so(cx: &mut TestAppContext) {
+        let toast = |cx: &mut TestAppContext, o: &Opened| {
+            with(cx, o.window, |w, cx| crate::toast::texts(w, cx))
+        };
+        let part = Script {
+            capabilities: Some(json!({ "textDocumentSync": 2, "implementationProvider": true })),
+            ..Script::default()
+        };
+        let o = open_lsp(cx, settings_on(), true, &part);
+        open_at(cx, &o, &part, "a.txt", Position::new(0, 2));
+        ask(cx, &o, AskedKind::TypeDefinitions, Show::Go);
+        let not_offered = "The language server does not offer this";
+        assert_eq!(toast(cx, &o), [not_offered]);
+        ask(cx, &o, AskedKind::Implementations, Show::Go);
+        assert!(toast(cx, &o).contains(&"No implementations found for hello".to_owned()));
+
+        let off = Script::default();
+        let o = open_lsp(cx, json!({}), true, &off);
+        open(cx, &o, "a.txt");
+        ask(cx, &o, AskedKind::Implementations, Show::List);
+        assert!(off.recorder.with("initialize").is_empty(), "nothing starts");
     }
 
     /// US5 s10: rows are dismissed with the button and with Delete.

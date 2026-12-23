@@ -48,8 +48,8 @@ impl Recorder {
 #[serde(default)]
 pub struct Script {
     /// The `capabilities` it announces; the default offers incremental
-    /// sync, hover, definition, references, completion on ".", document
-    /// and workspace symbols.
+    /// sync, hover, definition, type definition, implementation,
+    /// references, completion on ".", document and workspace symbols.
     pub capabilities: Option<Value>,
     /// The result of each request method (default `null`).
     pub replies: BTreeMap<String, Value>,
@@ -80,6 +80,8 @@ impl Script {
             "textDocumentSync": { "openClose": true, "change": 2, "save": true },
             "hoverProvider": true,
             "definitionProvider": true,
+            "typeDefinitionProvider": true,
+            "implementationProvider": true,
             "referencesProvider": true,
             "completionProvider": { "triggerCharacters": ["."] },
             "documentSymbolProvider": true,

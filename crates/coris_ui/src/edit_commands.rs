@@ -15,8 +15,11 @@ use gpui_kit::{
 };
 
 use crate::editor::{DocId, Notice};
+use crate::editor_menu::EXPLAIN;
 use crate::menus::*;
 use crate::{CenterTab, Shell, editing, terminal_view};
+
+gpui_kit::actions!(agent, [AddFileToChat, AddSelectionToChat, ExplainSelection]);
 
 /// The key context around a file's text.
 pub const FILE_EDITOR: &str = "FileEditor";
@@ -56,6 +59,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(key("shift-alt-up", "cmd-alt-up"), AddCursorAbove, text),
         KeyBinding::new(key("shift-alt-down", "cmd-alt-down"), AddCursorBelow, text),
         KeyBinding::new(key("ctrl-d", "cmd-d"), AddNextOccurrence, text),
+        // Of two keys the menus show the last (`084` R7).
+        KeyBinding::new(key("ctrl-f2", "cmd-f2"), SelectAllOccurrences, text),
         KeyBinding::new(
             key("ctrl-shift-l", "cmd-shift-l"),
             SelectAllOccurrences,
@@ -198,6 +203,17 @@ impl Shell {
             }))
             .on_action(cx.listener(|this, _: &ShrinkSelection, window, cx| {
                 this.in_editor(window, cx, |e, id, _, cx| e.shrink_selection(id, cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &AddFileToChat, window, cx| {
+                    this.add_file_to_chat(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &AddSelectionToChat, window, cx| {
+                this.add_selection_to_chat(" ", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExplainSelection, window, cx| {
+                this.add_selection_to_chat(EXPLAIN, window, cx)
             }))
             .on_action(cx.listener(|this, _: &GoToBracket, window, cx| {
                 this.nav_sync(cx);

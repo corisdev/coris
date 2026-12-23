@@ -34,7 +34,7 @@
 
 ### User Story 3 - Editor (Priority: P1)
 
-- "Copy Remote URL + Line", in a file tab's menu and the editor's context menu, copies the file's page on its remote at HEAD with the selected lines (or the cursor's line): GitHub `blob/<sha>/<path>#L3-L7`, GitLab `-/blob/…#L3-7`, Bitbucket `src/…#lines-3:7`, Gitea and Codeberg `src/commit/…#L3-L7`. A toast says it was copied, or why not (no repository, no remote, no commit, a remote that is not a web address).
+- "Copy Remote URL + Line", in a file tab's menu and the editor's context menu (whose items `084` decides), copies the file's page on its remote at HEAD with the selected lines (or the cursor's line): GitHub `blob/<sha>/<path>#L3-L7`, GitLab `-/blob/…#L3-7`, Bitbucket `src/…#lines-3:7`, Gitea and Codeberg `src/commit/…#L3-L7`. A toast says it was copied, or why not (no repository, no remote, no commit, a remote that is not a web address).
 - The inline blame card opens only when the pointer rests (300 ms) on the blame text itself, after it was off that text since the last click and since the caret came to the line; the rest of the line and the space past the text open nothing (`018` US8.3).
 
 ## Deviations from the design

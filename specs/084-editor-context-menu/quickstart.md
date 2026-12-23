@@ -40,3 +40,11 @@ What the window tests cover:
 6. Make the window low: the menu stays inside it and scrolls.
 7. Settings › Keymap: names in title case; search "find all ref".
 8. Look at the menu beside a tab's context menu, in a dark and a light theme.
+
+### Checked on 2026-12-23
+
+- 2 (items and order), 3 (without F4): rust-analyzer 0.3.3162 on a small crate, driven through the
+  window in a test that was not kept. Definition, type, two implementations and references were right.
+- 8: screenshots in Dark Modern and Solarized. Every theme of `016` is dark, so none is light.
+- 4 to 7, and F4: by the window tests only.
+- Not checked: the packaged app by hand, and Linux.

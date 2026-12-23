@@ -10,6 +10,7 @@
 //! is run.
 
 pub mod command;
+pub mod editor_menu;
 mod file;
 pub mod groups;
 pub mod local_history;

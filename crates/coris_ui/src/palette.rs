@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use coris_agent::SessionId;
 use coris_agent::mcp::{AddKind, ServerEntry};
+use coris_project::references::AskedKind;
 use coris_workspace::WorkspaceKey;
 use coris_workspace::nav::Place;
 use coris_workspace::palette::{
@@ -34,6 +35,7 @@ use gpui_kit::{
 
 use crate::git_panel::unique_names;
 use crate::icons::{Codicon, codicon};
+use crate::lsp::Show;
 use crate::mcp_view::McpPlace;
 use crate::theme::{self, color, size};
 use crate::theme_picker::CodeStyle;
@@ -135,6 +137,22 @@ fn in_terminal_split(shell: &Shell, _: &App) -> Result<(), &'static str> {
         Some(_) => Ok(()),
         None => Err("the terminal is not split"),
     }
+}
+
+fn file_in_front(shell: &Shell, _: &App) -> Result<(), &'static str> {
+    shell.active_doc().map(|_| ()).ok_or("no file is in front")
+}
+
+fn text_in_front(shell: &Shell, cx: &App) -> Result<(), &'static str> {
+    (shell.front(cx).text)
+        .then_some(())
+        .ok_or("no text is in front")
+}
+
+fn text_selected(shell: &Shell, cx: &App) -> Result<(), &'static str> {
+    (shell.has_text_selection(cx))
+        .then_some(())
+        .ok_or("nothing is selected")
 }
 
 const COMMANDS: &[PaletteCommand] = &[
@@ -275,6 +293,42 @@ const COMMANDS: &[PaletteCommand] = &[
         action: None,
         available: always,
         run: |shell, window, cx| shell.open_add_mcp(window, cx),
+    },
+    PaletteCommand {
+        id: "go.all_implementations",
+        category: "Go",
+        name: "Find All Implementations",
+        action: Some(|| Box::new(crate::menus::FindAllImplementations)),
+        available: file_in_front,
+        run: |shell, window, cx| {
+            shell.lsp_go_to(AskedKind::Implementations, Show::List, window, cx)
+        },
+    },
+    PaletteCommand {
+        id: "chat.add_file",
+        category: "Chat",
+        name: "Add File to Chat",
+        action: Some(|| Box::new(crate::edit_commands::AddFileToChat)),
+        available: text_in_front,
+        run: |shell, window, cx| shell.add_file_to_chat(window, cx),
+    },
+    PaletteCommand {
+        id: "chat.add_selection",
+        category: "Chat",
+        name: "Add Selection to Chat",
+        action: Some(|| Box::new(crate::edit_commands::AddSelectionToChat)),
+        available: text_selected,
+        run: |shell, window, cx| shell.add_selection_to_chat(" ", window, cx),
+    },
+    PaletteCommand {
+        id: "chat.explain",
+        category: "Chat",
+        name: "Explain",
+        action: Some(|| Box::new(crate::edit_commands::ExplainSelection)),
+        available: text_selected,
+        run: |shell, window, cx| {
+            shell.add_selection_to_chat(crate::editor_menu::EXPLAIN, window, cx)
+        },
     },
     PaletteCommand {
         id: INSTALL_COMMAND,
@@ -2140,7 +2194,7 @@ pub(crate) fn binding_of_action(
 }
 
 /// `binding`'s keys as `cmd-shift-p`, the form `binding_label` reads.
-fn keystrokes_text(binding: &KeyBinding) -> String {
+pub(crate) fn keystrokes_text(binding: &KeyBinding) -> String {
     binding
         .keystrokes()
         .iter()
@@ -3666,7 +3720,7 @@ pub(crate) mod tests {
 
     /// Every command's row, in table order: "Category: Name", then the
     /// language server commands of the folder (`019`).
-    fn command_rows() -> Vec<String> {
+    pub(crate) fn command_rows() -> Vec<String> {
         COMMANDS
             .iter()
             .filter(|c| c.id != INSTALL_COMMAND && c.id != UNINSTALL_COMMAND)
@@ -3697,6 +3751,24 @@ pub(crate) mod tests {
         let found = rows(cx, o);
         press(cx, o, "escape");
         found
+    }
+
+    /// `084` US2.1, US2.2.
+    #[gpui_kit::test]
+    fn renamed_commands_are_found_by_both_names(cx: &mut TestAppContext) {
+        let o = open(cx);
+        for (query, title) in [
+            ("find all references", "Go: Find All References"),
+            ("go to references", "Go: Find All References"),
+            (
+                "change all occurrences",
+                "Selection: Select All Occurrences",
+            ),
+            ("toggle file blame", "View: File Blame"),
+        ] {
+            let found = command_rows_for(cx, &o, query);
+            assert_eq!(found.first().map(String::as_str), Some(title), "{query}");
+        }
     }
 
     #[gpui_kit::test]

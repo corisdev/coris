@@ -107,7 +107,7 @@ US1 and US2 can ship without the rest: an item whose command does not exist yet 
 
 | Risk | Handling |
 |---|---|
-| `PopupMenu` looks different from the app's own menus (row height, colors) | Compare a screenshot with the tab menu; set width and sizes through what the component offers. If it cannot come close, draw the rows as `tab_menu.rs` does, and add arrow keys. |
+| `PopupMenu` looks different from the app's own menus (row height, colors) | It did: black, with 23 px rows. The rows are drawn with `PopupMenuItem::element`, and `apply_theme` gives the component's popups the theme's colors, which the completion list and hover popups then use too. Plan: compare a screenshot with the tab menu; set width and sizes through what the component offers. If it cannot come close, draw the rows as `tab_menu.rs` does, and add arrow keys. |
 | A command acts before the focus is back in the text, so Cut or Change All Occurrences does nothing | The menu's action context is the editor's focus handle; window tests pick Cut and Change All Occurrences with the mouse and with Enter. |
 | With two keys for a command, the menus show the new one | The new keys are bound before those of today, since the last one wins; a test reads the key shown. |
 | A server announces a feature as `false` | `offers` reads the value, not only that it is there; tested with the fake server. |

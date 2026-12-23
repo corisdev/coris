@@ -93,27 +93,40 @@ impl Shell {
             None => format!(" {}", problem.message),
         };
         let lines = problem.line..=problem.line;
+        self.mention_in_chat(path, Some(lines), &tail, window, cx);
+    }
+
+    /// Puts a mention of `lines` of `path`, or of the whole file, and then
+    /// `tail` at the end of the composer of the session in the Chat tab, or
+    /// of the New session draft. Nothing is sent (FR-029, `084` FR-018).
+    pub(crate) fn mention_in_chat(
+        &mut self,
+        path: PathBuf,
+        lines: Option<std::ops::RangeInclusive<u32>>,
+        tail: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(id) = self.agents.read(cx).selected_id().cloned() {
             self.select_session(&id, window, cx);
-            self.append_range_mention(&id, path, lines, &tail, window, cx);
+            self.append_file_mention(&id, path, lines, tail, window, cx);
             return;
         }
-        let folder = self
-            .lsp
-            .read(cx)
-            .registry
-            .folder_of(&path)
-            .map(Path::to_path_buf);
+        // The draft has no mentions: the text names the file by its path in
+        // the folder, where the agent can find it.
+        let label = crate::mention_menu::file_label(&path, lines.as_ref());
+        let folder = (self.workspace.projects.iter().map(|p| &p.root))
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count())
+            .cloned();
+        let shown = (folder.as_ref())
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(&path);
+        let label = shown.with_file_name(label).display().to_string();
         self.open_draft(folder, window, cx);
         let Some(task) = self.draft.as_ref().map(|d| d.read(cx).task.clone()) else {
             return;
         };
-        let label = coris_agent::EditorCopy {
-            path,
-            lines,
-            text: String::new(),
-        }
-        .label();
         task.update(cx, |task, cx| {
             let draft = task.value();
             let end = draft.len();

@@ -326,7 +326,7 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 - **FR-010**: The status bar MUST show error and warning counts for the folder of the active file while its servers are on (`067`); pressing them MUST toggle the PROBLEMS panel.
 - **FR-011**: The PROBLEMS panel MUST list the folder's diagnostics, including those for files that are not open, sorted by severity then file and position, and MUST open a file at a problem on click or Enter.
 - **FR-012**: Resting the mouse 150 ms on a symbol, or the "Show hover" shortcut, MUST show the server's hover answer with highlighted code and the diagnostics at that position; nothing MUST show when there is no answer.
-- **FR-013**: F12 and Cmd/Ctrl click MUST go to a definition (listed in the References tab when there are several), Shift F12 MUST list references in the References tab (scenarios 4 and 8 to 12), and every such jump MUST be recorded in the window's existing history of places so Go Back and Go Forward return through it.
+- **FR-013**: F12 and Cmd/Ctrl click MUST go to a definition (listed in the References tab when there are several), Shift F12 MUST list references in the References tab (scenarios 4 and 8 to 12), Go to Type Definition, Go to Implementations and Find All Implementations work the same way (`084`), and every such jump MUST be recorded in the window's existing history of places so Go Back and Go Forward return through it.
 - **FR-014**: Files outside the workspace folders reached by navigation MUST open read only and MUST NOT have their settings read or any server started for them beyond the one that answered.
 - **FR-015**: With servers on, the path bar MUST end with the chain of symbols that enclose the cursor; each part MUST move the cursor to that symbol when clicked.
 - **FR-016**: Answers that arrive after their text has changed MUST be dropped; requests the user waits for MUST time out after 10 seconds with a message; the editor MUST stay responsive while a server is slow or busy.
@@ -342,7 +342,7 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 - **FR-026**: A folder that is not trusted MUST run no language server, whatever any settings layer says; turning its servers on MUST go through the warning dialog, whose confirmation marks the folder trusted in the existing trusted folder records (never in a settings file); losing trust MUST stop its servers within 2 seconds.
 - **FR-027**: Settings › Language servers MUST list every workspace folder with its servers and switch, list the servers of each folder that is on with Restart and a lasting Turn off / Turn on (kept in the user's settings under the folder), and preview the JSON entry it writes.
 - **FR-028**: The palette's SYMBOLS group, its `@` mode and "Go to Symbol in Workspace…" MUST be filled from running servers only, MUST never start one, and MUST drop answers for an older query.
-- **FR-029**: "Send to agent" on a problem MUST put a mention of the file and line, the message and its source into the composer of the session shown in the Chat tab (or the New session composer), and MUST NOT send it.
+- **FR-029**: "Send to agent" on a problem MUST put a mention of the file and line, the message and its source into the composer of the session shown in the Chat tab (or the New session composer, where the file is named by its path from the workspace folder; `084`), and MUST NOT send it.
 
 ### Key Entities
 

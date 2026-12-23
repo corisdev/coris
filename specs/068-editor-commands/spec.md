@@ -199,7 +199,7 @@ A developer checks where a block ends, selects it step by step, and sees tabs an
 | Copy Line Up, Down | Ctrl Shift Alt ↑, ↓ | ⇧ ⌥ ↑, ↓ |
 | Add Cursor Above, Below | Shift Alt ↑, ↓ (as today) | ⌥ ⌘ ↑, ↓ (as today) |
 | Add Next Occurrence | Ctrl D | ⌘ D |
-| Select All Occurrences | Ctrl Shift L | ⇧ ⌘ L |
+| Select All Occurrences ("Change All Occurrences" in the editor's context menu, `084`) | Ctrl Shift L, Ctrl F2 (`084`) | ⇧ ⌘ L, ⌘ F2 (`084`) |
 | Expand, Shrink Selection | Alt Shift →, ← | ⌃ ⇧ ⌘ →, ← |
 | Go to Line… | Ctrl G | ⌃ G |
 | Next Change, Previous Change | Alt F3, Shift Alt F3 | ⌥ F3, ⇧ ⌥ F3 |

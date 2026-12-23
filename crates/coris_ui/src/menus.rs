@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use coris_project::references::AskedKind;
 use coris_workspace::menu::{self, Contents, Item, Platform, Source};
 use coris_workspace::{StateStore, WorkspaceKey};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,6 +18,7 @@ use gpui_kit::{
     SystemMenuType, Window, actions,
 };
 
+use crate::lsp::Show;
 use crate::settings_view::SettingsSection;
 use crate::windows::AppState;
 use crate::{RightTab, Shell};
@@ -50,16 +52,19 @@ actions!(
         ExpandSelection,
         ExportMarkdown,
         Fetch,
+        FindAllImplementations,
         FollowAgent,
         FormatDocument,
         FormatSelection,
         GitSettings,
         GoToBracket,
         GoToDefinition,
+        GoToImplementations,
         GoToLine,
         GoToReferences,
         GoToSession,
         GoToSymbolInWorkspace,
+        GoToTypeDefinition,
         InstallCommand,
         KeyboardShortcuts,
         KillTerminal,
@@ -193,6 +198,13 @@ pub(crate) const SIDE_CHAT_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-shift-;"
 };
 
+/// Go to Implementations, as in VS Code.
+const IMPLEMENTATIONS_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-f12"
+} else {
+    "ctrl-f12"
+};
+
 const DOCUMENTATION_URL: &str = "https://github.com/corisdev/coris#readme";
 const ISSUE_URL: &str = "https://github.com/corisdev/coris/issues/new";
 const RECENT_IN_MENU: usize = 10;
@@ -207,6 +219,17 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("f8", NextProblem, Some(crate::editing::CONTEXT)),
         KeyBinding::new("shift-f8", PreviousProblem, Some(crate::editing::CONTEXT)),
         KeyBinding::new("f12", GoToDefinition, Some(crate::editing::CONTEXT)),
+        KeyBinding::new(
+            IMPLEMENTATIONS_KEY,
+            GoToImplementations,
+            Some(crate::editing::CONTEXT),
+        ),
+        // Of two keys the menus show the last (`084` R7).
+        KeyBinding::new(
+            "shift-alt-f12",
+            GoToReferences,
+            Some(crate::editing::CONTEXT),
+        ),
         KeyBinding::new("shift-f12", GoToReferences, Some(crate::editing::CONTEXT)),
         KeyBinding::new(WORKSPACE_SYMBOL_KEY, GoToSymbolInWorkspace, None),
         KeyBinding::new(
@@ -585,10 +608,21 @@ impl Shell {
             })
             .when(self.active_doc().is_some(), |el| {
                 el.on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
-                    this.lsp_go_to(false, window, cx)
+                    this.lsp_go_to(AskedKind::Definitions, Show::Go, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GoToTypeDefinition, window, cx| {
+                    this.lsp_go_to(AskedKind::TypeDefinitions, Show::Go, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GoToImplementations, window, cx| {
+                    this.lsp_go_to(AskedKind::Implementations, Show::Go, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GoToReferences, window, cx| {
+                    this.lsp_go_to(AskedKind::References, Show::List, window, cx)
                 }))
                 .on_action(cx.listener(
-                    |this, _: &GoToReferences, window, cx| this.lsp_go_to(true, window, cx),
+                    |this, _: &FindAllImplementations, window, cx| {
+                        this.lsp_go_to(AskedKind::Implementations, Show::List, window, cx)
+                    },
                 ))
             })
             .when(has_workspace, |el| {

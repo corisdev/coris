@@ -364,7 +364,9 @@ const GO: Menu = Menu {
         ),
         SEP,
         act("Go to Definition", "menu::GoToDefinition", LSP),
-        act("Go to References", "menu::GoToReferences", LSP),
+        act("Go to Type Definition", "menu::GoToTypeDefinition", LSP),
+        act("Go to Implementations", "menu::GoToImplementations", LSP),
+        act("Find All References", "menu::GoToReferences", LSP),
         act("Go to Line\u{2026}", "menu::GoToLine", EDITOR_COMMANDS),
         act("Go to Bracket", "menu::GoToBracket", EDITOR_COMMANDS),
         SEP,
@@ -642,8 +644,21 @@ pub fn palette_entries() -> Vec<PaletteEntry> {
         entry.aliases.retain(|a| *a != session);
         entry.aliases.push(file);
     }
+    for (action, name) in OTHER_NAMES {
+        if let Some(entry) = entries.iter_mut().find(|e| e.action == *action) {
+            entry.aliases.push((*name).to_owned());
+        }
+    }
     entries
 }
+
+/// Names of a command that no menu of the bar shows but the palette finds
+/// it by (`084` FR-012): the context menu's, or one it had before.
+const OTHER_NAMES: &[(&str, &str)] = &[
+    ("menu::GoToReferences", "Go to References"),
+    ("menu::SelectAllOccurrences", "Change All Occurrences"),
+    ("editor::ToggleFileBlame", "Toggle File Blame"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -705,7 +720,7 @@ mod tests {
             ),
             (
                 "Go",
-                "Back|Forward|Last Edit Location|---|Go to File…|Go to Session…|Go to Symbol in Workspace…|Go to Symbol in Editor…|---|Go to Definition|Go to References|Go to Line…|Go to Bracket|---|Next Problem|Previous Problem|Next Change|Previous Change|---|Switch Editor ›|Switch Group ›",
+                "Back|Forward|Last Edit Location|---|Go to File…|Go to Session…|Go to Symbol in Workspace…|Go to Symbol in Editor…|---|Go to Definition|Go to Type Definition|Go to Implementations|Find All References|Go to Line…|Go to Bracket|---|Next Problem|Previous Problem|Next Change|Previous Change|---|Switch Editor ›|Switch Group ›",
             ),
             (
                 "Session",
@@ -864,6 +879,18 @@ mod tests {
             palette_title("File", "Save Workspace As\u{2026}"),
             "File: Save Workspace As"
         );
+    }
+
+    #[test]
+    fn the_palette_finds_a_command_by_its_other_names() {
+        let entries = palette_entries();
+        for (action, name) in OTHER_NAMES {
+            let entry = entries.iter().find(|e| e.action == *action).unwrap();
+            assert!(entry.aliases.iter().any(|a| a == name), "{name}");
+            assert!(!entry.title.ends_with(&format!(": {name}")), "{name}");
+        }
+        let find = entries.iter().find(|e| e.action == "menu::GoToReferences");
+        assert_eq!(find.unwrap().title, "Go: Find All References");
     }
 
     #[test]

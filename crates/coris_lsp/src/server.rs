@@ -351,6 +351,8 @@ impl Server {
                     "publishDiagnostics": { "relatedInformation": false, "versionSupport": true },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "definition": { "linkSupport": true },
+                    "typeDefinition": { "linkSupport": true },
+                    "implementation": { "linkSupport": true },
                     "references": {},
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "completion": {

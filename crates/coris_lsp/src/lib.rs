@@ -44,7 +44,7 @@ use std::time::Instant;
 
 pub use document::Edit;
 pub use registry::{
-    HoverBlock, HoverInfo, Launcher, Location, LspEvent, REQUEST_TIMEOUT, Registry, Started,
+    HoverBlock, HoverInfo, Launcher, Location, LspEvent, Offers, REQUEST_TIMEOUT, Registry, Started,
 };
 
 /// Identifies one language server of one workspace folder.

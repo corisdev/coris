@@ -94,6 +94,24 @@ fn heading_id(kind: MentionKind) -> &'static str {
     }
 }
 
+/// A file's name, with its lines when only those are meant.
+pub(crate) fn file_label(
+    path: &std::path::Path,
+    lines: Option<&std::ops::RangeInclusive<u32>>,
+) -> String {
+    match lines {
+        Some(lines) => coris_agent::EditorCopy {
+            path: path.to_path_buf(),
+            lines: lines.clone(),
+            text: String::new(),
+        }
+        .label(),
+        None => path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+    }
+}
+
 /// The rows an "@" query lists, kind by kind, only for the kinds on offer.
 pub fn rows(kinds: &[MentionKind], sources: &Sources, query: &str) -> Vec<MentionRow> {
     let q = query.to_lowercase();
@@ -406,27 +424,27 @@ impl Shell {
         true
     }
 
-    /// A file-range chip for `lines` of `path` and then `tail`, at the end
-    /// of session `id`'s composer, which takes the focus (`019` US3.6).
-    pub(crate) fn append_range_mention(
+    /// A chip for `lines` of `path`, or the whole file, and then `tail`, at
+    /// the end of session `id`'s composer, which takes the focus (`019`
+    /// US3.6, `084` US4).
+    pub(crate) fn append_file_mention(
         &mut self,
         id: &SessionId,
         path: PathBuf,
-        lines: std::ops::RangeInclusive<u32>,
+        lines: Option<std::ops::RangeInclusive<u32>>,
         tail: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let label = coris_agent::EditorCopy {
-            path: path.clone(),
-            lines: lines.clone(),
-            text: String::new(),
-        }
-        .label();
+        let label = file_label(&path, lines.as_ref());
+        let (kind, target) = match lines {
+            Some(lines) => (MentionKind::FileRange, MentionTarget::Range { path, lines }),
+            None => (MentionKind::File, MentionTarget::Path(path)),
+        };
         let mention = Mention {
-            kind: MentionKind::FileRange,
+            kind,
             label: label.clone(),
-            target: MentionTarget::Range { path, lines },
+            target,
         };
         let token = self.agents.update(cx, |a, _| {
             let s = a.session_mut(id)?;

@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use lsp_types::{
-    CompletionResponse, DocumentSymbolResponse, GotoDefinitionResponse, OneOf, ServerCapabilities,
+    CompletionResponse, DocumentSymbolResponse, GotoDefinitionResponse,
+    ImplementationProviderCapability, OneOf, ServerCapabilities, TypeDefinitionProviderCapability,
     WorkspaceSymbolResponse,
 };
 use serde_json::{Value, json};
@@ -33,6 +34,15 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A second crash within this time leaves a server failed (US1 s8).
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
+
+/// What the servers of a file answer (`084`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Offers {
+    pub definition: bool,
+    pub type_definition: bool,
+    pub implementation: bool,
+    pub references: bool,
+}
 
 /// A file and a place in it (data-model.md `Location`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -802,6 +812,21 @@ impl Registry {
         })
     }
 
+    /// What the ready servers of `path` answer. Asks nobody.
+    pub fn offers(&self, path: &Path) -> Offers {
+        let mut offers = Offers::default();
+        for slot in self.serving(path) {
+            let Some(caps) = slot.server.as_ref().and_then(|s| s.capabilities()) else {
+                continue;
+            };
+            offers.definition |= offers_definition(&caps);
+            offers.type_definition |= offers_type_definition(&caps);
+            offers.implementation |= offers_implementation(&caps);
+            offers.references |= offers_references(&caps);
+        }
+        offers
+    }
+
     /// The characters that open completion for `path`.
     pub fn completion_triggers(&self, path: &Path) -> Vec<String> {
         self.serving(path)
@@ -900,7 +925,35 @@ impl Registry {
             "textDocument/definition",
             path,
             offset,
-            |c| c.definition_provider.is_some(),
+            offers_definition,
+            Value::Null,
+        )
+    }
+
+    pub fn type_definition(
+        &self,
+        path: &Path,
+        offset: usize,
+    ) -> Option<impl Future<Output = Result<Vec<Location>, String>> + Send + 'static + use<>> {
+        self.locations_request(
+            "textDocument/typeDefinition",
+            path,
+            offset,
+            offers_type_definition,
+            Value::Null,
+        )
+    }
+
+    pub fn implementation(
+        &self,
+        path: &Path,
+        offset: usize,
+    ) -> Option<impl Future<Output = Result<Vec<Location>, String>> + Send + 'static + use<>> {
+        self.locations_request(
+            "textDocument/implementation",
+            path,
+            offset,
+            offers_implementation,
             Value::Null,
         )
     }
@@ -914,7 +967,7 @@ impl Registry {
             "textDocument/references",
             path,
             offset,
-            |c| c.references_provider.is_some(),
+            offers_references,
             json!({ "context": { "includeDeclaration": true } }),
         )
     }
@@ -1015,6 +1068,30 @@ impl Registry {
             out
         }
     }
+}
+
+// A server may announce a feature as `false`.
+
+fn offers_definition(caps: &ServerCapabilities) -> bool {
+    !matches!(caps.definition_provider, None | Some(OneOf::Left(false)))
+}
+
+fn offers_references(caps: &ServerCapabilities) -> bool {
+    !matches!(caps.references_provider, None | Some(OneOf::Left(false)))
+}
+
+fn offers_type_definition(caps: &ServerCapabilities) -> bool {
+    !matches!(
+        caps.type_definition_provider,
+        None | Some(TypeDefinitionProviderCapability::Simple(false))
+    )
+}
+
+fn offers_implementation(caps: &ServerCapabilities) -> bool {
+    !matches!(
+        caps.implementation_provider,
+        None | Some(ImplementationProviderCapability::Simple(false))
+    )
 }
 
 fn key(folder: &Path, server: &str) -> ServerKey {

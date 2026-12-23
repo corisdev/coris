@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use coris_project::references::{Asked, AskedKind, Place, ReferenceList, Row, nearest_word};
+use coris_project::references::{Asked, Place, ReferenceList, Row, nearest_word};
 use coris_project::search::Query;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -100,10 +100,7 @@ impl ReferencesPanel {
     /// "Reference K of N" while the editor shows the open one's file.
     pub fn counter(&self, path: &std::path::Path) -> Option<(&'static str, usize, usize)> {
         let (place, at) = self.list.opened()?;
-        let word = match self.history.first()?.kind {
-            AskedKind::References => "Reference",
-            AskedKind::Definitions => "Definition",
-        };
+        let word = self.history.first()?.kind.one();
         (place.root.join(&place.rel) == path).then_some((word, at, self.list.len()))
     }
 
@@ -306,10 +303,7 @@ impl ReferencesPanel {
         let mono = cx.global::<Fonts>().mono.clone();
         let asked = self.history.first();
         let name = asked.map(|a| a.name.clone()).unwrap_or_default();
-        let kind = match asked.map(|a| a.kind) {
-            Some(AskedKind::Definitions) => "Definitions of",
-            _ => "References to",
-        };
+        let kind = asked.map_or("", |a| a.kind.heading());
         let (count, files) = (self.list.len(), self.list.files().len());
         let count = format!(
             "{} {} in {} {} for ",
@@ -414,10 +408,7 @@ impl ReferencesPanel {
                     .child("No results. Run an earlier search again:"),
             )
             .children(self.history.iter().enumerate().map(|(n, asked)| {
-                let what = match asked.kind {
-                    AskedKind::References => "references to",
-                    AskedKind::Definitions => "definitions of",
-                };
+                let what = asked.kind.heading().to_lowercase();
                 let tip = SharedString::from(format!("Find {what} {}", asked.name));
                 let file = asked
                     .path
@@ -579,7 +570,7 @@ impl Shell {
             let offset = offset_of(&text, asked.line, asked.column);
             nearest_word(&text, offset, &asked.name).unwrap_or(offset)
         };
-        self.lsp_ask(asked, offset, true, window, cx);
+        self.lsp_ask(asked, offset, crate::lsp::Show::Again, window, cx);
     }
 
     /// Whether F4 goes through the references: they were used last, or the

@@ -30,6 +30,7 @@ mod diff_view;
 mod edit_commands;
 mod editing;
 mod editor;
+mod editor_menu;
 mod files;
 mod find_bar;
 mod folder_dialog;
@@ -340,6 +341,11 @@ fn apply_theme(appearance: coris_settings::AppearanceSettings, cx: &mut App) {
         t.foreground = color(theme::FOREGROUND_BRIGHT).into();
         t.muted_foreground = color(theme::SUBTLE).into();
         t.border = color(theme::BORDER_STRONG).into();
+        // The component's menus and the editor's popups.
+        t.popover = color(theme::ELEVATED).into();
+        t.popover_foreground = color(theme::FOREGROUND).into();
+        t.accent = color(theme::SELECTED).into();
+        t.accent_foreground = color(theme::FOREGROUND_BRIGHT).into();
         t.caret = color(theme::PRIMARY).into();
         // Selected text stands out on the background and on a message's
         // `SELECTED` bubble (`057` FR-005).
@@ -535,6 +541,8 @@ pub struct Shell {
     pub(crate) last_edit: Option<edit_commands::LastEdit>,
     /// The file tab whose right-click menu is open, and where.
     tab_menu: Option<(CenterTab, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// The context menu of a file's text, while open (`084`).
+    editor_menu: Option<editor_menu::OpenMenu>,
     /// The line comment being written, and the drag over line numbers
     /// (`030` US2).
     comment_field: Option<diff_comments::CommentField>,
@@ -835,6 +843,7 @@ impl Shell {
             done_open: false,
             draft: None,
             tab_menu: None,
+            editor_menu: None,
             comment_field: None,
             comment_drag: None,
             follow_doc: None,
@@ -1565,6 +1574,7 @@ impl Render for Shell {
                 let has_path = self.tab_path(tab, cx).is_some();
                 tab_menu::render(tab, at, pinned, has_path, cx)
             }))
+            .children(self.render_editor_menu())
             .children(self.session_menu.clone().and_then(|(id, at)| {
                 let info = self.agents.read(cx).session(&id)?.info.clone();
                 Some(sessions::row_menu(&info, at, cx))

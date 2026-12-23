@@ -155,6 +155,7 @@ Filled in from the code, the window tests and the `keymap` shot.
 | When column | phrases such as "session running" | a phrase per key context ("composer focused", "terminal focused", …), empty for the window-wide context | When comes from the real binding's context (contracts/ui.md) |
 | Skipped entries | not drawn | one `muted` line per entry under the toolbar, "Skipped entry N: <reason>" | US3.6; the design waits on it (Waiting for design) |
 | Key caps on macOS | Ctrl, Alt | ⌘ ⌥ ⌃ ⇧, in GPUI's modifier order | FR-005 |
+| Command names | sentence case | title case, with the names of the menu bar and the palette | one name for each command (`084`) |
 | Group headings | letter-spacing 0.06em | none | GPUI has no letter-spacing (as in `008`) |
 | Status bar | "Saved to ~/.config/boron/keymap.toml" | "Saved to ~/.config/coris/keymap.json" | the old name in the design; the JSON file of Q1 |
 | Toolbar, file button and status line | `keymap.toml` | `keymap.json` | settings files are JSON (`007` clarification); one parser and one error report |

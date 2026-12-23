@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use coris_lsp::plan::plan;
 use coris_lsp::testing::Script;
-use coris_lsp::{Edit, Launcher, LspEvent, Registry, ServerKey, ServerState};
+use coris_lsp::{Edit, Launcher, LspEvent, Offers, Registry, ServerKey, ServerState};
 use coris_settings::{LspFolderSettings, LspServerSettings, LspSettings};
 use futures::channel::mpsc::UnboundedReceiver;
 use serde_json::json;
@@ -866,4 +866,84 @@ fn a_folder_that_is_on_starts_the_servers_of_its_languages_without_a_file() {
         g.registry.handle(event);
     }
     assert_eq!(g.state(), ServerState::Off);
+}
+
+/// `084` R4: the same three forms of answer as for a definition.
+#[test]
+fn type_definitions_and_implementations_answer_like_definitions() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let a = format!("file://{}", folder.path().join("a.txt").display());
+    let range = |line: u32| {
+        json!({ "start": { "line": line, "character": 0 },
+                "end": { "line": line, "character": 3 } })
+    };
+    let script = Script::default()
+        .reply(
+            "textDocument/typeDefinition",
+            json!([{ "targetUri": a, "targetRange": range(1),
+                     "targetSelectionRange": range(1) }]),
+        )
+        .reply(
+            "textDocument/implementation",
+            json!([{ "uri": a, "range": range(1) }, { "uri": a, "range": range(2) }]),
+        );
+    let mut f = fixture_at(folder, script, true, true);
+    let path = f.file("a.txt");
+    f.registry.open(&path, "one\ntwo\ntre\n");
+    assert_eq!(f.registry.offers(&path), Offers::default(), "not ready yet");
+    f.running();
+
+    let types = f.registry.type_definition(&path, 1).unwrap();
+    let types = futures::executor::block_on(types).unwrap();
+    assert_eq!(types.iter().map(|l| l.line).collect::<Vec<_>>(), [2]);
+    let found = f.registry.implementation(&path, 1).unwrap();
+    let found = futures::executor::block_on(found).unwrap();
+    assert_eq!(found.iter().map(|l| l.line).collect::<Vec<_>>(), [2, 3]);
+
+    // The text changed while the server was asked: the answer is dropped.
+    let late = f.registry.implementation(&path, 1).unwrap();
+    f.registry.sync(&path, "one\ntwo\ntree\n");
+    assert_eq!(futures::executor::block_on(late).unwrap(), []);
+}
+
+#[test]
+fn offers_reads_what_the_server_announced() {
+    let offers = |capabilities| {
+        let mut f = fixture(
+            Script {
+                capabilities,
+                ..Script::default()
+            },
+            true,
+            true,
+        );
+        let path = f.file("a.txt");
+        f.registry.open(&path, "one");
+        f.running();
+        let offers = f.registry.offers(&path);
+        assert_eq!(f.registry.offers(&f.file("a.rs")), Offers::default());
+        assert_eq!(
+            f.registry.implementation(&path, 0).is_some(),
+            offers.implementation
+        );
+        offers
+    };
+    let all = Offers {
+        definition: true,
+        type_definition: true,
+        implementation: true,
+        references: true,
+    };
+    assert_eq!(offers(None), all);
+    let part = json!({ "definitionProvider": true, "typeDefinitionProvider": false,
+                       "implementationProvider": {}, "referencesProvider": false });
+    assert_eq!(
+        offers(Some(part)),
+        Offers {
+            type_definition: false,
+            references: false,
+            ..all
+        }
+    );
+    assert_eq!(offers(Some(json!({}))), Offers::default());
 }

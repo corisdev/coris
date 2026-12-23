@@ -19,6 +19,10 @@ held by the shell, at the pointer, and returns the empty `NativeMenu`, which sho
 - `PopupMenu::action_context` takes the editor's focus handle: the focus goes back there and the
   action is dispatched from there, as if its key was pressed.
 
+**Found while building**: the component's own rows look different and find keys by the first context
+only, so each row is an element with its label and key. The key is looked up in the text's own
+contexts, or Cut, Copy, Paste and Select All, which the editor binds, would show none.
+
 **Alternatives considered**:
 - Keep `NativeMenu` and drop the keys from the spec: loses what makes a menu teach its keys.
 - Draw the rows as `tab_menu.rs`: no arrow keys, no submenus; the fallback if the look is wrong.

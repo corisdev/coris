@@ -10,6 +10,30 @@ use std::path::PathBuf;
 pub enum AskedKind {
     References,
     Definitions,
+    TypeDefinitions,
+    Implementations,
+}
+
+impl AskedKind {
+    /// One place of the list, as a sentence begins: "Reference".
+    pub fn one(self) -> &'static str {
+        match self {
+            Self::References => "Reference",
+            Self::Definitions => "Definition",
+            Self::TypeDefinitions => "Type definition",
+            Self::Implementations => "Implementation",
+        }
+    }
+
+    /// The words before the symbol's name: "References to".
+    pub fn heading(self) -> &'static str {
+        match self {
+            Self::References => "References to",
+            Self::Definitions => "Definitions of",
+            Self::TypeDefinitions => "Type definitions of",
+            Self::Implementations => "Implementations of",
+        }
+    }
 }
 
 /// A question that gave a list, to ask it again.
@@ -273,6 +297,22 @@ pub fn nearest_word(text: &str, offset: usize, name: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_kind_has_its_words() {
+        use AskedKind::*;
+        let words = [References, Definitions, TypeDefinitions, Implementations]
+            .map(|kind| (kind.heading(), kind.one()));
+        assert_eq!(
+            words,
+            [
+                ("References to", "Reference"),
+                ("Definitions of", "Definition"),
+                ("Type definitions of", "Type definition"),
+                ("Implementations of", "Implementation"),
+            ]
+        );
+    }
 
     fn place(rel: &str, line: u32) -> Place {
         Place {

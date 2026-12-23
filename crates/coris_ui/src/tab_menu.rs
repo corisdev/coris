@@ -39,9 +39,6 @@ pub(crate) enum Item {
     MoveToOtherGroup,
 }
 
-/// The label of Copy Remote URL, in the tab menu and the editor's menu.
-pub(crate) const COPY_REMOTE_URL: &str = "Copy Remote URL + Line";
-
 /// The items in the design's order, by group.
 const ITEMS: [&[Item]; 4] = [
     &[
@@ -78,7 +75,7 @@ impl Item {
             Item::CloseAll => "Close All",
             Item::CopyPath => "Copy Path",
             Item::CopyRelativePath => "Copy Relative Path",
-            Item::CopyRemoteUrl => COPY_REMOTE_URL,
+            Item::CopyRemoteUrl => "Copy Remote URL + Line",
             Item::Reveal => "Reveal in Explorer",
             Item::SplitRight => "Split Right",
             Item::SplitLeft => "Split Left",

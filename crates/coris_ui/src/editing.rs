@@ -452,6 +452,7 @@ impl Shell {
             .map(|d| CenterTab::File(d.id))
         };
         self.editors.update(cx, |editors, cx| editors.close(id, cx));
+        self.editor_menu.take_if(|menu| menu.doc == id);
         if was_active {
             let back = match self.previous {
                 CenterTab::File(other)

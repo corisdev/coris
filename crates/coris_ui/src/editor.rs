@@ -2079,13 +2079,14 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 .on_key_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
                 // The user's own scroll, click or key pauses following.
-                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
+                .capture_any_mouse_down(
+                    cx.listener(move |this, _, _, cx| this.follow_input(id, cx)),
+                )
                 .on_scroll(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
                 .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     this.follow_input(id, cx);
-                    this.editors.update(cx, |e, cx| {
-                        e.surround(id, &event.keystroke, window, cx)
-                    });
+                    this.editors
+                        .update(cx, |e, cx| e.surround(id, &event.keystroke, window, cx));
                 }))
                 .capture_action(cx.listener(move |this, _: &Cut, window, cx| {
                     this.editors.update(cx, |e, cx| e.cut(id, window, cx))
@@ -2170,18 +2171,15 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                         Editor::new(&view.state)
                                             .bordered(false)
                                             .context_menu({
-                                                let state = view.state.clone();
-                                                move |menu, _, cx| {
-                                                    let can =
-                                                        state.read(cx).context_menu_capabilities();
-                                                    gpui_kit::component::input::default_context_menu(
-                                                        menu, can,
-                                                    )
-                                                    .separator()
-                                                    .menu(
-                                                        crate::tab_menu::COPY_REMOTE_URL,
-                                                        Box::new(crate::editing::CopyRemoteUrl),
-                                                    )
+                                                // An empty system menu shows
+                                                // nothing: ours opens instead.
+                                                let shell = cx.entity().downgrade();
+                                                move |menu, window, cx| {
+                                                    let at = window.mouse_position();
+                                                    let _ = shell.update(cx, |shell, cx| {
+                                                        shell.open_editor_menu(id, at, window, cx)
+                                                    });
+                                                    menu
                                                 }
                                             })
                                             .readonly(view.read_only)
