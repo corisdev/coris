@@ -1,10 +1,10 @@
 # Keeping specs in step with the design
 
-The interface is designed in a separate repository, `corisdev/coris-design`, expected as a sibling
+The interface is designed in a separate repository, `shoaldev/coris-design`, expected as a sibling
 checkout at `../coris-design`. Specs that implement a screen record which design commit they were
 written against, in a **Design reference** block near the top of `spec.md`:
 
-    **Design reference**: `corisdev/coris-design` @ `0a29a70`
+    **Design reference**: `shoaldev/coris-design` @ `0a29a70`
     **Screens**: `screens/Main.dc.html`, `screens/Tokens.dc.html`
 
 ## When the design changes

@@ -1,7 +1,7 @@
 <h1 align="center">Coris</h1>
 
 <p align="center">
-  <a href="https://github.com/corisdev/coris/actions/workflows/release.yml"><img src="https://github.com/corisdev/coris/actions/workflows/release.yml/badge.svg" alt="Release"></a>
+  <a href="https://github.com/shoaldev/coris/actions/workflows/release.yml"><img src="https://github.com/shoaldev/coris/actions/workflows/release.yml/badge.svg" alt="Release"></a>
   <img src="https://img.shields.io/badge/rust-1.100.1-orange?logo=rust" alt="Rust 1.100.1">
   <img src="https://img.shields.io/badge/os-macOS%20%7C%20Linux-blue" alt="macOS and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License: Apache-2.0"></a>
@@ -20,7 +20,7 @@ Built on [GPUI](https://github.com/zed-industries/gpui) through
 
 **Status:** early alpha. Coris works with Claude Code and Codex on macOS and
 Linux; expect bugs and changes between versions. Builds are on the
-[Releases](https://github.com/corisdev/coris/releases) page (see
+[Releases](https://github.com/shoaldev/coris/releases) page (see
 [Install](#install)), changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
@@ -77,18 +77,18 @@ Specified next, not in the app yet; details and order may change:
 
 ## Install
 
-**[Download Coris](https://github.com/corisdev/coris/releases)**
+**[Download Coris](https://github.com/shoaldev/coris/releases)**
 
 One command installs or updates Coris on Linux x86_64 and macOS:
 
 ```sh
-curl -fsSL https://corisdev.github.io/coris/install.sh | sh
+curl -fsSL https://shoaldev.github.io/coris/install.sh | sh
 ```
 
 Until 0.1.0 is out only pre-releases exist, so choose the Preview channel:
 
 ```sh
-curl -fsSL https://corisdev.github.io/coris/install.sh | CORIS_CHANNEL=preview sh
+curl -fsSL https://shoaldev.github.io/coris/install.sh | CORIS_CHANNEL=preview sh
 ```
 
 The script downloads the newest release from GitHub, checks it against the

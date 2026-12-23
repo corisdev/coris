@@ -91,7 +91,7 @@ release.
 After publishing, the release workflow starts `.github/workflows/pages.yml`
 on `main`, which deploys the site (`site/`) and the install script
 (`assets/site/install.sh`) to GitHub Pages, so
-`https://corisdev.github.io/coris/install.sh` and the docs only change with a
+`https://shoaldev.github.io/coris/install.sh` and the docs only change with a
 release. It can be run by hand (Actions › Pages › Run
 workflow). Pages must use the source "GitHub Actions" (Settings › Pages).
 

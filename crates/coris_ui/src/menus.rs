@@ -206,8 +206,8 @@ const IMPLEMENTATIONS_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-f12"
 };
 
-const DOCUMENTATION_URL: &str = "https://github.com/corisdev/coris#readme";
-const ISSUE_URL: &str = "https://github.com/corisdev/coris/issues/new";
+const DOCUMENTATION_URL: &str = "https://github.com/shoaldev/coris#readme";
+const ISSUE_URL: &str = "https://github.com/shoaldev/coris/issues/new";
 const RECENT_IN_MENU: usize = 10;
 
 pub(crate) fn init(cx: &mut App) {
@@ -249,7 +249,7 @@ pub(crate) fn init(cx: &mut App) {
 
 fn release_notes_url() -> String {
     format!(
-        "https://github.com/corisdev/coris/releases/tag/v{}",
+        "https://github.com/shoaldev/coris/releases/tag/v{}",
         env!("CARGO_PKG_VERSION")
     )
 }

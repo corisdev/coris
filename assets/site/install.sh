@@ -2,7 +2,7 @@
 # Installs the newest Coris release on Linux x86_64 or macOS
 # (specs/056-install-script/contracts/install-script.md):
 #
-#   curl -fsSL https://corisdev.github.io/coris/install.sh | sh
+#   curl -fsSL https://shoaldev.github.io/coris/install.sh | sh
 #
 # Linux: ~/.local/coris.app, the link ~/.local/bin/coris and a launcher entry
 # in ~/.local/share/applications; no root, nothing outside your home.
@@ -15,7 +15,7 @@
 # SHA256SUMS.txt must be beside it.
 set -eu
 
-repo=corisdev/coris
+repo=shoaldev/coris
 
 fail() {
   printf 'coris install: %s\n' "$1" >&2

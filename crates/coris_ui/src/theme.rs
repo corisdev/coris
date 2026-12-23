@@ -3,7 +3,7 @@
 //! Each constant names the VS Code theme key it comes from, so the palette
 //! can be traced back to `themes/OneDark-Pro.json` in Binaryify/OneDark-Pro.
 //! The values follow the token table in the design repository's README
-//! (`corisdev/coris-design`), which wins where the two differ.
+//! (`shoaldev/coris-design`), which wins where the two differ.
 //! They are the default theme's; [`color`] gives the same token in the theme
 //! in use (`themes`).
 //!

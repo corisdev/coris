@@ -7,14 +7,14 @@ One command installs or updates Coris on Linux x86_64 and macOS. Only pre-releas
 so choose the Preview channel:
 
 ```sh
-curl -fsSL https://corisdev.github.io/coris/install.sh | CORIS_CHANNEL=preview sh
+curl -fsSL https://shoaldev.github.io/coris/install.sh | CORIS_CHANNEL=preview sh
 ```
 
 The script downloads the newest release from GitHub, checks it against the release's
 `SHA256SUMS.txt`, and changes nothing if it does not match. It needs `curl` or `wget`, asks for no
 password and edits no shell file. If `~/.local/bin` is not on your `PATH`, it prints the line to add.
 
-You can [read the script](https://github.com/corisdev/coris/blob/main/assets/site/install.sh) first.
+You can [read the script](https://github.com/shoaldev/coris/blob/main/assets/site/install.sh) first.
 
 ## Linux
 
@@ -48,7 +48,7 @@ rm -rf /Applications/Coris.app ~/.local/bin/coris
 ### If you download the zip yourself
 
 You can also take `coris-<version>-macos-<arch>.zip` from the
-[Releases](https://github.com/corisdev/coris/releases) page (`aarch64` for Apple silicon, `x86_64` for
+[Releases](https://github.com/shoaldev/coris/releases) page (`aarch64` for Apple silicon, `x86_64` for
 Intel) and move `Coris.app` to `/Applications`.
 
 <Callout type="warn" title="The app is not notarized">
@@ -86,7 +86,7 @@ sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
 ```
 
 ```sh
-git clone https://github.com/corisdev/coris
+git clone https://github.com/shoaldev/coris
 ```
 
 ```sh

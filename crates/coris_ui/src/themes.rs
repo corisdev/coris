@@ -9,7 +9,7 @@
 //! MIT, `assets/themes/LICENSE`), under the VS Code keys `theme.rs` names;
 //! those with an alpha are mixed into what they lie on. [`palette`] derives
 //! what a theme leaves out by the rules of the design (README of
-//! `corisdev/coris-design`, Tokens › Other themes). It does the same for a
+//! `shoaldev/coris-design`, Tokens › Other themes). It does the same for a
 //! value that would not work here: a border or a selected row of the colour
 //! around it, or text too faint to read.
 

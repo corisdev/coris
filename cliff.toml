@@ -23,7 +23,7 @@ body = """
 - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
 {% if commit.breaking %}[**breaking**] {% endif %}\
 {{ commit.message | split(pat="\n") | first | upper_first | trim }} \
-([`{{ commit.id | truncate(length=7, end="") }}`](https://github.com/corisdev/coris/commit/{{ commit.id }}))\
+([`{{ commit.id | truncate(length=7, end="") }}`](https://github.com/shoaldev/coris/commit/{{ commit.id }}))\
 {% endfor %}
 {% endfor %}
 """

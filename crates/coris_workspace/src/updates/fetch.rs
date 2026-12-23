@@ -12,12 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{InstallKind, Offer};
 
 /// The release list the check reads (`014` R8).
-pub const RELEASES_URL: &str = "https://api.github.com/repos/corisdev/coris/releases?per_page=30";
-
-/// The same list once the organization is renamed: GitHub answers 404 to API
-/// requests that use an organization's old name.
-const RENAMED_RELEASES_URL: &str =
-    "https://api.github.com/repos/shoaldev/coris/releases?per_page=30";
+pub const RELEASES_URL: &str = "https://api.github.com/repos/shoaldev/coris/releases?per_page=30";
 
 /// No release file above this size is fetched (spec Edge Cases).
 pub const MAX_ASSET_BYTES: u64 = 1 << 30;
@@ -29,16 +24,7 @@ pub struct FetchError(pub String);
 
 /// `curl` for the release list.
 pub fn release_list() -> Result<String, String> {
-    json_or_renamed(RELEASES_URL, RENAMED_RELEASES_URL)
-}
-
-/// The document at `url`, or at `renamed` when `url` answers 404. Any other
-/// failure (offline, rate limit) is returned as it is.
-fn json_or_renamed(url: &str, renamed: &str) -> Result<String, String> {
-    match github_json(url) {
-        Err(e) if e.contains("error: 404") => github_json(renamed),
-        result => result,
-    }
+    github_json(RELEASES_URL)
 }
 
 /// `curl` for one GitHub API document (the release list here, a language
@@ -278,57 +264,6 @@ mod tests {
             name: name.into(),
             url: url(&path),
             size: body.len() as u64,
-        }
-    }
-
-    /// Answers one request per entry of `replies` (status line, body), then
-    /// returns the paths that were asked for.
-    fn serve(
-        replies: Vec<(&'static str, &'static str)>,
-    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        use std::io::{BufRead, BufReader, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let served = std::thread::spawn(move || {
-            let mut paths = Vec::new();
-            for (status, body) in replies {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let request = lines.next().unwrap().unwrap();
-                paths.push(request.split(' ').nth(1).unwrap().to_owned());
-                while !lines.next().unwrap().unwrap().is_empty() {}
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-            }
-            paths
-        });
-        (base, served)
-    }
-
-    #[test]
-    fn a_renamed_organization_still_gives_the_release_list() {
-        let (base, served) = serve(vec![("404 Not Found", "{}"), ("200 OK", "[]")]);
-        let list = json_or_renamed(&format!("{base}/old"), &format!("{base}/new"));
-        assert_eq!(list.as_deref(), Ok("[]"));
-        assert_eq!(served.join().unwrap(), ["/old", "/new"]);
-    }
-
-    #[test]
-    fn only_a_404_asks_for_the_renamed_list() {
-        for reply in [("200 OK", "[]"), ("403 Forbidden", "{}")] {
-            let (base, served) = serve(vec![reply]);
-            // The server is gone after one reply, so a second request would
-            // fail with a connection error.
-            let list = json_or_renamed(&format!("{base}/old"), &format!("{base}/new"));
-            assert_eq!(served.join().unwrap(), ["/old"]);
-            match list {
-                Ok(body) => assert_eq!(body, "[]"),
-                Err(e) => assert!(e.ends_with("error: 403"), "{e}"),
-            }
         }
     }
 
