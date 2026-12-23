@@ -20,7 +20,7 @@ const files: { name: string; depth: number; dir?: boolean; state?: 'M' | 'A' | '
   { name: 'infra', depth: 0, dir: true },
 ];
 
-/** The main window, after `Main.dc.html` in coris-design, with its sample data. */
+/** The main window, after `Main.dc.html` in shoal-design, with its sample data. */
 export function AppWindow() {
   const [selected, setSelected] = useState<Id>('refund');
   const [decision, setDecision] = useState<Decision>();

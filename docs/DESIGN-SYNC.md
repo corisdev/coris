@@ -1,23 +1,28 @@
 # Keeping specs in step with the design
 
-The interface is designed in a separate repository, `shoaldev/coris-design`, expected as a sibling
-checkout at `../coris-design`. Specs that implement a screen record which design commit they were
+The interface is designed in a separate repository, `shoaldev/shoal-design`, expected as a sibling
+checkout at `../shoal-design`. It holds the design of every Shoal app; Coris is its `coris/` folder. Specs that implement a screen record which design commit they were
 written against, in a **Design reference** block near the top of `spec.md`:
 
-    **Design reference**: `shoaldev/coris-design` @ `0a29a70`
-    **Screens**: `screens/Main.dc.html`, `screens/Tokens.dc.html`
+    **Design reference**: `shoaldev/shoal-design` @ `<commit>`
+    **Screens**: `coris/screens/Main.dc.html`, `coris/screens/Tokens.dc.html`
+
+Specs written before 2026-12-23 name the repository `corisdev/coris-design` and the screens without
+`coris/`. It is the same repository under its old name, and the commits they record are still valid.
 
 ## When the design changes
 
-1. `git -C ../coris-design pull`
-2. Read `../coris-design/CHANGELOG.md` from the top down to the commit recorded in the spec.
+1. `git -C ../shoal-design pull`
+2. Read `../shoal-design/coris/CHANGELOG.md` from the top down to the commit recorded in the spec.
 3. For each entry that names a screen listed in the spec's **Screens**, look at what changed:
-   `git -C ../coris-design diff <recorded commit>..HEAD -- screens/<Screen>.dc.html`
+   `git -C ../shoal-design diff <recorded commit>..HEAD -- coris/screens/<Screen>.dc.html`
+   For a commit from before the move, name both paths:
+   `git -C ../shoal-design diff <recorded commit>:screens/<Screen>.dc.html HEAD:coris/screens/<Screen>.dc.html`
 4. Update the spec first: acceptance scenarios, requirements, sizes. Then update the code to match
    the spec. Then set the spec's Design reference to the new commit.
 5. If a design change affects no existing spec (a new screen, for example), write a new spec for it.
 
-A spec whose Design reference is behind `../coris-design` HEAD, with changelog entries touching its
+A spec whose Design reference is behind `../shoal-design` HEAD, with changelog entries touching its
 screens in between, is out of date.
 
 ## What the design decides and what it does not

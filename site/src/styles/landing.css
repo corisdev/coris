@@ -3,7 +3,7 @@ html:has(.landing) {
 }
 
 /* The home page. Always dark: it wears the app's own colors
-   (coris-design README, Tokens). */
+   (shoal-design/coris README, Tokens). */
 .landing {
   --bg: #21252b;
   --center: #282c34;

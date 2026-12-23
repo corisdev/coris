@@ -9,14 +9,14 @@
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
 }
 
-/* The mark on light and dark (coris-design README, Brand). */
+/* The mark on light and dark (shoal-design/coris README, Brand). */
 :root {
   --mark-branch: #4f8a35;
   --mark-ground: #ffffff;
   --color-fd-primary: #1f6fb5;
 }
 
-/* One Dark Pro, the app's tokens (coris-design README, Tokens). */
+/* One Dark Pro, the app's tokens (shoal-design/coris README, Tokens). */
 .dark {
   --mark-branch: #98c379;
   --mark-ground: #21252b;

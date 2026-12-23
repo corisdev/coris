@@ -14,7 +14,7 @@ Read these before changing code. When they conflict with this file, they win.
 | [`.specify/memory/constitution.md`](.specify/memory/constitution.md) | The rules every change must keep. Overrides all other guidance. |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Crates, responsibilities, chosen dependencies, design of each area. |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Commit messages, branch names, releases. |
-| [`docs/DESIGN-SYNC.md`](docs/DESIGN-SYNC.md) | Keeping specs in step with `../coris-design`. |
+| [`docs/DESIGN-SYNC.md`](docs/DESIGN-SYNC.md) | Keeping specs in step with `../shoal-design/coris`. |
 | `specs/<NNN>-<slug>/` | The feature being built: `spec.md`, `plan.md`, `tasks.md`. The current one is in `.specify/feature.json`. |
 
 ## Non-negotiables (short form of the constitution)
@@ -120,7 +120,7 @@ Each milestone is one feature under `specs/<NNN>-<slug>/`, built on branch
   that document in the same change.
 - A plan that breaks a constitution principle must name it and justify it in
   its Complexity Tracking section.
-- Screens come from `../coris-design`; record the design commit in the spec's
+- Screens come from `../shoal-design/coris`; record the design commit in the spec's
   **Design reference** block. The design decides layout, sizes, colors and
   labels, not data models or crate boundaries.
 
