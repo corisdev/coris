@@ -1471,7 +1471,7 @@ impl Editors {
         dirs
     }
 
-    fn check(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn check(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(id) else { return };
         match check_disk(&doc.path, &doc.disk) {
             DiskState::Same => {}

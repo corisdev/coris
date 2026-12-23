@@ -461,10 +461,11 @@ impl Shell {
     /// A file or merge tab that no group shows can keep the keyboard focus,
     /// which leaves the shell's actions (⌘W) off the focus path and their
     /// menu items disabled: the shell takes the focus back.
-    pub(crate) fn reclaim_hidden_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reclaim_hidden_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown: Vec<CenterTab> = (0..self.groups.groups().len().max(1))
             .map(|ix| self.group_active(ix))
             .collect();
+        self.focus_beside_closed(window, cx);
         let hidden = |tab| !shown.contains(&tab);
         let held = self.editors.read(cx).docs().iter().any(|doc| {
             hidden(CenterTab::File(doc.id))

@@ -27,8 +27,9 @@ Not part of this feature:
 | Left out | Where it goes |
 |---|---|
 | A terminal bound to an agent session ("Same session as Chat, shown as the raw CLI"), starting a CLI session from the New session dialog | `006-new-session` Part B and M6 |
-| A terminal in a split pane | `011-split-view` Part B |
-| Find in the terminal, links that open on click, shell integration (command marks, cwd tracking) | Later |
+| A terminal in a split pane | `011-split-view` Part B; terminals side by side in the Terminal tab: `071-terminal-links-find-split` |
+| Find in the terminal, links that open on click | `071-terminal-links-find-split` |
+| Shell integration (command marks, cwd tracking) | Later |
 | Terminal settings page (font, cursor style, scrollback size) | Later; the values are constants in this feature |
 
 ## Clarifications
@@ -174,7 +175,7 @@ The developer prefers fish, nushell or a shell with arguments.
 - **FR-002**: Selecting the Terminal tab with no terminal yet MUST start one; after the last terminal is closed, nothing MUST start until the user asks.
 - **FR-003**: Each terminal MUST run its program in its own pseudo-terminal with `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Coris` and `TERM_PROGRAM_VERSION` set to Coris's version, and the rest of the environment inherited from Coris's; `LANG=en_US.UTF-8` is set only when none of `LANG`, `LC_ALL`, `LC_CTYPE` is set.
 - **FR-004**: The terminal MUST support the xterm behaviour agent CLIs and full-screen programs need: the alternate screen, 256 and 24-bit colours, text styles, cursor keys in both modes, bracketed paste, mouse reporting, focus reporting, and wide and combining characters.
-- **FR-005**: Keyboard input, input method composition and paste MUST reach the program of the active terminal when the terminal has focus; Coris's own shortcuts that would take a key the program needs (Ctrl letters) MUST NOT fire while the terminal has focus, except the platform copy and paste chords of User Story 4 and Clear (Ctrl+K on Linux, `067`).
+- **FR-005**: Keyboard input, input method composition and paste MUST reach the program of the active terminal when the terminal has focus; Coris's own shortcuts that would take a key the program needs (Ctrl letters) MUST NOT fire while the terminal has focus, except the platform copy and paste chords of User Story 4 Clear (Ctrl+K on Linux, `067`) and, from `071`, Find (Ctrl+Shift+F on Linux), Split Terminal (Ctrl+Shift+5) and, only in a split, the two keys that move between its terminals (Alt+Left and Alt+Right on Linux).
 - **FR-006**: The grid MUST follow the size of the body; every size change MUST be passed to the program.
 - **FR-007**: Each terminal MUST keep 10,000 lines of scrollback; scrolling, selection by drag, word and line, and copy and paste MUST work as in User Story 4.
 - **FR-008**: Several terminals MUST run at once, keep running in the background, and be switched by their chips; chips MUST show the foreground program name.

@@ -142,6 +142,13 @@ pub struct NewSessionInFolder {
     pub index: usize,
 }
 
+/// Terminal › New Terminal in Folder: the workspace folder at `index`.
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = menu, no_json)]
+pub struct NewTerminalInFolder {
+    pub index: usize,
+}
+
 /// File › Preferences: the Settings page at `index` of
 /// [`SettingsSection::ALL`].
 #[derive(Clone, PartialEq, gpui_kit::Action)]
@@ -330,6 +337,12 @@ fn dynamic(source: Source, state: &MenuState) -> Vec<MenuItem> {
             .enumerate()
             .map(|(index, name)| MenuItem::action(name.clone(), NewSessionInFolder { index }))
             .collect(),
+        Source::TerminalFolders => state
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(index, name)| MenuItem::action(name.clone(), NewTerminalInFolder { index }))
+            .collect(),
         Source::SettingsPages => SettingsSection::ALL
             .iter()
             .enumerate()
@@ -492,7 +505,8 @@ impl Shell {
         let side_chat = agents
             .selected_id()
             .is_some_and(|id| agents.offers_side_chat(id));
-        self.edit_handlers(el, cx)
+        let el = self.edit_handlers(el, cx);
+        self.terminal_handlers(el, cx)
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder_dialog(window, cx)),
             )
@@ -1152,6 +1166,61 @@ mod tests {
         let palette = palette_entries();
         for item in items {
             let name = item.action().unwrap();
+            let action = cx.update(|cx| cx.build_action(name, None).unwrap());
+            assert!(available(cx, &o, &*action), "{name} is disabled");
+            assert!(palette.iter().any(|e| e.action == name), "{name}");
+            let catalogue = crate::keymap_view::CATALOGUE;
+            assert!(catalogue.iter().any(|a| a.action == name), "{name}");
+        }
+    }
+
+    /// The same for the items of the Terminal menu (`071` FR-011, FR-012),
+    /// with a file that may be executed in front and a terminal open.
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn every_terminal_command_can_act(cx: &mut TestAppContext) {
+        use crate::terminals::tests as terminals;
+        use coris_workspace::menu::{TERMINAL_COMMANDS, palette_entries};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let o = open_proj(cx, |p| {
+            write(p, "go.sh", "#!/bin/sh\n");
+            let run = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(p.join("go.sh"), run).unwrap();
+        });
+        terminals::use_program(cx, &o, "cat", &[]);
+        terminals::open_terminal(cx, o.window);
+        open_file(cx, &o, "go.sh");
+        let items: Vec<_> = MENUS
+            .iter()
+            .flat_map(|menu| menu.items)
+            .filter(|item| item.owner() == Some(TERMINAL_COMMANDS))
+            .collect();
+        assert_eq!(items.len(), 6);
+        let palette = palette_entries();
+        for item in items {
+            // New Terminal in Folder has one item for each folder.
+            let Some(name) = item.action() else {
+                let menus = cx.update(|cx| {
+                    let state = o.shell.read(cx).menu_state(cx);
+                    build(Platform::Other, &state, cx)
+                });
+                let menus: Vec<OwnedMenu> = menus.into_iter().map(gpui_kit::Menu::owned).collect();
+                let terminal = menus.iter().find(|m| m.name.as_ref() == "Terminal");
+                let OwnedMenuItem::Submenu(folders) =
+                    find(terminal.unwrap(), item.label().unwrap())
+                else {
+                    panic!("a submenu")
+                };
+                let [OwnedMenuItem::Action { name, action, .. }] = &folders.items[..] else {
+                    panic!("one folder")
+                };
+                assert_eq!(name, "proj");
+                assert!(available(cx, &o, &**action), "{name} is disabled");
+                let listed = cx.update(|cx| o.shell.read(cx).terminal_folder_commands());
+                assert_eq!(listed.len(), 1);
+                continue;
+            };
             let action = cx.update(|cx| cx.build_action(name, None).unwrap());
             assert!(available(cx, &o, &*action), "{name} is disabled");
             assert!(palette.iter().any(|e| e.action == name), "{name}");

@@ -819,7 +819,12 @@ fn key(path: &Path) -> String {
 }
 
 /// A toggle inside a field (`.sb`): 20 px, filled when on.
-fn toggle(name: &'static str, label: &'static str, icon: Codicon, on: bool) -> Stateful<Div> {
+pub(crate) fn toggle(
+    name: &'static str,
+    label: &'static str,
+    icon: Codicon,
+    on: bool,
+) -> Stateful<Div> {
     toggle_box(name, label, icon, on)
         .cursor_pointer()
         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))

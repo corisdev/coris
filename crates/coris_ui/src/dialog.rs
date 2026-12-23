@@ -694,6 +694,40 @@ pub fn trust_task(folder: SharedString, on_confirm: Action, window: &mut Window,
     );
 }
 
+/// The warning before a file of a folder that is not trusted first runs
+/// (`071` US4.7).
+pub fn trust_file(
+    folder: SharedString,
+    file: &str,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    trust(
+        format!("Trust {folder} and run {file}?").into(),
+        "The file runs in the terminal with your access to files and the network. \
+         Only do this for folders you trust.",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// Before a file outside the workspace runs, each time: there is no folder
+/// to trust (`071` R13).
+pub fn run_outside_file(path: String, on_confirm: Action, window: &mut Window, cx: &mut App) {
+    warning(
+        "Run this file?".into(),
+        vec![path.into()],
+        " is in no folder of this workspace. It runs with your access to files and the network."
+            .into(),
+        "Run",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
 /// Refresh in folders that are not trusted, when a source is listed by its
 /// build tool (`033` User Story 4, scenario 7).
 pub fn trust_task_listing(

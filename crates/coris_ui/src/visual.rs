@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -138,6 +138,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         crate::agent_sessions::init(cx);
         crate::composer::init(cx);
         searching::init(cx);
+        crate::terminal_find::init(cx);
         terminals::init(cx);
         crate::graph_view::init(cx);
         crate::split::init(cx);
@@ -364,6 +365,38 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
+    }
+    // `terminal-find=<text>`: two terminals side by side, the text searched in the
+    // right one (`071`).
+    if view == "terminal-find" {
+        let wait = |cx: &mut VisualTestAppContext| {
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(100));
+            }
+        };
+        let act = |cx: &mut VisualTestAppContext,
+                   act: fn(&mut Shell, &mut gpui_kit::Window, &mut gpui_kit::Context<Shell>)| {
+            cx.update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| act(shell, window, cx))
+            })
+            .expect("the window is open");
+            wait(cx);
+        };
+        act(&mut cx, |shell, window, cx| shell.show_terminal(window, cx));
+        act(&mut cx, |shell, window, cx| {
+            shell.split_terminal(window, cx)
+        });
+        act(&mut cx, |shell, window, cx| {
+            if let Some(tab) = shell.terminals.active_tab() {
+                let pane = tab.pane.clone();
+                pane.read(cx).terminal.run("ls -la");
+                pane.update(cx, |pane, cx| pane.open_find(window, cx));
+            }
+        });
+        cx.simulate_input(window.into(), query);
+        wait(&mut cx);
     }
     if view == "graph" {
         cx.update_window(window.into(), |_, window, cx| {

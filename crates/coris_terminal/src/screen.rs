@@ -177,6 +177,8 @@ pub struct Screen {
     pub cursor: Option<CursorView>,
     /// Inclusive, normalised.
     pub selection: Option<(Point, Point)>,
+    /// What the search matches, when there is one.
+    pub matches: Vec<crate::Span>,
     /// Lines scrolled back from the bottom.
     pub display_offset: usize,
     pub modes: Modes,

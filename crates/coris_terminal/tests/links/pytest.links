@@ -1,0 +1,5 @@
+{DIR} => {DIR}
+tests/test_cart.py => {DIR}/tests/test_cart.py
+tests/test_cart.py:8 => {DIR}/tests/test_cart.py:8
+{DIR}/src/cart.py:3 => {DIR}/src/cart.py:3
+https://docs.pytest.org/en/stable/how-to/capture-warnings.html => https://docs.pytest.org/en/stable/how-to/capture-warnings.html

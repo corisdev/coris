@@ -1,0 +1,7 @@
+#! Recorded: `eslint -f unix basket.js`, eslint v7.32.0.
+{DIR}/web/basket.js:1:7: 'total' is assigned a value but never used. [Error/no-unused-vars]
+{DIR}/web/basket.js:2:5: 'totl' is not defined. [Error/no-undef]
+{DIR}/web/basket.js:2:10: Expected '===' and instead saw '=='. [Error/eqeqeq]
+{DIR}/web/basket.js:2:16: Empty block statement. [Error/no-empty]
+
+4 problems

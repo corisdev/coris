@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use coris_terminal::{
     ExitState, Mods, Palette, Point, Rgb, Screen, SelectKind, SpawnCommand, Terminal,
-    TerminalError, TerminalSize,
+    TerminalError, TerminalSize, folder_of,
 };
 
 fn palette() -> Palette {
@@ -537,4 +537,177 @@ fn all_output_is_on_the_screen_once_the_exit_is_known() {
         }
         assert_eq!(t.last_lines(1), ["end"]);
     }
+}
+
+fn wait_until(what: &str, cond: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !cond() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A `/bin/sh` as New Terminal opens one, without the user's start-up files.
+fn shell() -> Terminal {
+    let t = spawn(SpawnCommand {
+        shell: true,
+        env: [("PS1".into(), "ready> ".into())].into(),
+        ..cmd("/bin/sh", &[])
+    });
+    wait_text(&t, "ready>");
+    t
+}
+
+#[test]
+fn the_folder_follows_the_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().canonicalize().unwrap();
+    let gone = real.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let t = shell();
+    t.text(&format!("cd '{}'\r", gone.display()));
+    wait_until("the folder", || {
+        folder_of(t.shell_pid()) == Some(gone.clone())
+    });
+    std::fs::remove_dir(&gone).unwrap();
+    wait_until("no folder", || folder_of(t.shell_pid()).is_none());
+}
+
+#[test]
+fn a_shell_is_at_its_prompt_only_while_nothing_else_has_the_terminal() {
+    let t = shell();
+    wait_until("the prompt", || t.at_prompt());
+    t.run("echo one\necho two");
+    wait_text(&t, "two");
+    wait_until("the prompt again", || t.at_prompt());
+    t.run("sleep 30");
+    wait_until("the program", || !t.at_prompt());
+    t.interrupt();
+    wait_until("the prompt after it", || t.at_prompt());
+    t.run("printf '\\033[?1049h'");
+    wait_until("a full screen", || !t.at_prompt());
+    t.run("printf '\\033[?1049l'");
+    wait_until("the prompt after it", || t.at_prompt());
+    t.run("exec cat");
+    wait_until("another program in its place", || !t.at_prompt());
+    let t = shell();
+    t.run("exit");
+    wait_exit(&t);
+    assert!(!t.at_prompt());
+}
+
+#[test]
+fn only_a_shell_opened_as_one_has_a_prompt() {
+    let task = sh("printf up; read x");
+    wait_text(&task, "up");
+    assert!(!task.at_prompt());
+    let cat = spawn(cmd("cat", &[]));
+    cat.text("up\r");
+    wait_text(&cat, "up");
+    assert!(!cat.at_prompt());
+}
+
+#[test]
+fn a_held_view_stands_still_while_output_arrives() {
+    let t = shell();
+    t.run("i=0; while [ $i -lt 100 ]; do echo row-$i; i=$((i+1)); done; echo target");
+    wait_for(&t, "the output", |s| s.text().contains("\ntarget"));
+    let find = |line: &str| -> Vec<std::ops::Range<usize>> {
+        let at = (line == "target").then_some(0..6);
+        at.into_iter().collect()
+    };
+    assert!(t.finder().step(&find, coris_terminal::Step::Bottom, None));
+    t.hold_view(true);
+    let before = t.screen_with(Some(&find));
+    assert_eq!(before.matches.len(), 1);
+    t.write(b"");
+    t.text("");
+    let first = before.text().lines().next().unwrap().to_owned();
+    // `run` would go to the bottom, as typing does.
+    t.write(
+        b"i=0; while [ $i -lt 100 ]; do echo new-$i; i=$((i+1)); done; echo last > /dev/null\r",
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let held = t.screen_with(Some(&find));
+    assert_eq!(held.text().lines().next(), Some(first.as_str()));
+    assert_eq!(held.matches, before.matches);
+    assert_eq!(t.finder().count(&find).current, Some(1));
+    t.hold_view(false);
+    t.text("\r");
+    wait_text(&t, "new-99");
+}
+
+/// `071` SC-003 and SC-004: a link in full history, a search of 10,000 full
+/// lines, and Ctrl C while 100 MB arrive and are searched.
+#[test]
+#[ignore = "timing; run with --release -- --ignored --nocapture"]
+fn links_and_find_are_quick_in_a_full_history() {
+    use coris_terminal::{Places, Step, resolve};
+    let t = shell();
+    let line = "abcdefghi ".repeat(8);
+    t.run(&format!(
+        "yes '{}' | head -n 12000; echo src/lib.rs:1; echo e''nd",
+        &line[..79]
+    ));
+    wait_text(&t, "\nend");
+    let screen = t.screen().text();
+    let row = screen.lines().position(|l| l == "src/lib.rs:1").unwrap();
+
+    let start = Instant::now();
+    let at = Point {
+        row: row as i32,
+        col: 3,
+    };
+    let candidates = t.link_candidates(at);
+    let places = Places {
+        now: folder_of(t.shell_pid()),
+        start: Some(env!("CARGO_MANIFEST_DIR").into()),
+        ..Places::default()
+    };
+    assert!(resolve(&candidates, &places).is_some());
+    println!("link: {:?}", start.elapsed());
+
+    for pattern in ["(?i)abc", "(?i)no such text"] {
+        let pattern = regex::Regex::new(pattern).unwrap();
+        let find = |line: &str| pattern.find_iter(line).map(|m| m.range()).collect();
+        let start = Instant::now();
+        t.finder().step(&find, Step::Bottom, None);
+        let step = start.elapsed();
+        t.screen_with(Some(&find));
+        let drawn = start.elapsed();
+        let found = t.finder().count(&find);
+        println!(
+            "{pattern}: selected {step:?}, drawn {drawn:?}, counted {:?}: {found:?}",
+            start.elapsed()
+        );
+    }
+
+    let pattern = regex::Regex::new("(?i)y").unwrap();
+    let find = |line: &str| pattern.find_iter(line).map(|m| m.range()).collect();
+    t.run("yes | head -c 100000000");
+    std::thread::sleep(Duration::from_millis(300));
+    let finder = t.finder();
+    let (mut longest, mut done) = (Duration::ZERO, 0);
+    let flood = Instant::now();
+    while flood.elapsed() < Duration::from_secs(2) && !t.at_prompt() {
+        let start = Instant::now();
+        t.screen_with(Some(&find));
+        longest = longest.max(start.elapsed());
+        finder.count(&find);
+        done += 1;
+    }
+    let running = !t.at_prompt();
+    let start = Instant::now();
+    t.write(b"\x03");
+    while !t.at_prompt() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    println!(
+        "flood: {done} counts, longest screen {longest:?}; Ctrl C {:?} (still running: {running})",
+        start.elapsed()
+    );
 }

@@ -1,0 +1,5 @@
+{DIR} => {DIR}
+src/orders.rs:2:9 => {DIR}/src/orders.rs:2:9
+src/lib.rs => {DIR}/src/lib.rs
+tests/total.rs => {DIR}/tests/total.rs
+tests/total.rs:3:5 => {DIR}/tests/total.rs:3:5

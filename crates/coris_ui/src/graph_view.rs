@@ -1490,7 +1490,7 @@ fn confirm_hard_reset(
 }
 
 /// A button of the strip at the right of the details row.
-fn strip_button(
+pub(crate) fn strip_button(
     id: &'static str,
     glyph: Option<Codicon>,
     active: bool,

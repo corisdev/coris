@@ -342,6 +342,9 @@ pub const GRAPH_CHECKBOX: f32 = 14.;
 /// Not in the design: the Find bar between the toolbar and the header
 /// (`specs/023-graph-git-operations`).
 pub const GRAPH_FIND_HEIGHT: f32 = 32.;
+/// The find bar over a terminal (`071`): as wide as fits its counter.
+pub const TERMINAL_FIND_WIDTH: f32 = 420.;
+pub const TERMINAL_FIND_COUNT_WIDTH: f32 = 84.;
 /// The bar at the left of the current Find match.
 pub const GRAPH_FIND_MARK: f32 = 2.;
 /// The toolbar lists (`specs/024-graph-stashes-tags`): Repo, Branches and

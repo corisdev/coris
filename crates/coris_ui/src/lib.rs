@@ -79,6 +79,8 @@ mod syntax;
 mod tab_menu;
 mod tasking;
 mod tasks_panel;
+mod terminal_commands;
+mod terminal_find;
 mod terminal_view;
 mod terminals;
 mod theme;
@@ -213,6 +215,7 @@ pub fn run(launch: Launch) {
         agent_sessions::init(cx);
         composer::init(cx);
         searching::init(cx);
+        terminal_find::init(cx);
         split::init(cx);
         settings_view::init(cx);
         palette::init(cx);
@@ -1141,6 +1144,7 @@ impl Render for Shell {
         self.renders.set(self.renders.get() + 1);
         self.reclaim_hidden_focus(window, cx);
         self.sync_menus(window, cx);
+        self.sync_terminal_panes(cx);
         let menu_bar = self.menu_bar(window, cx);
         // No workspace: the welcome screen, and none of the actions that
         // need one (`009` R2).
@@ -1205,6 +1209,16 @@ impl Render for Shell {
         div()
             .id("shell")
             .key_context(editing::CONTEXT)
+            // The system tells the element with the focus only; the pointer
+            // may be on another terminal (`071` R5).
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                    for tab in &this.terminals.tabs {
+                        tab.pane
+                            .update(cx, |p, cx| p.modifiers_changed(&event.modifiers, cx));
+                    }
+                },
+            ))
             .map(|el| self.menu_handlers(el, cx))
             .when(has_file, |el| {
                 el.on_action(cx.listener(|this, _: &editing::Save, _, cx| this.save_active(cx)))
@@ -1686,6 +1700,7 @@ pub(crate) mod tests {
             agent_sessions::init(cx);
             composer::init(cx);
             searching::init(cx);
+            terminal_find::init(cx);
             split::init(cx);
             settings_view::init(cx);
             palette::init(cx);

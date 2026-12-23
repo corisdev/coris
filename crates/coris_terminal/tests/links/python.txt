@@ -1,0 +1,9 @@
+#! Recorded: `python3 py/run.py`, Python 3.15.2.
+Traceback (most recent call last):
+  File "{DIR}/py/run.py", line 3, in <module>
+    cart.total("a")
+    ~~~~~~~~~~^^^^^
+  File "{DIR}/py/cart.py", line 2, in total
+    return n + 1
+           ~~^~~
+TypeError: can only concatenate str (not "int") to str

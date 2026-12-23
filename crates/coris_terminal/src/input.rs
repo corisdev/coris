@@ -1,5 +1,7 @@
 //! Keys, mouse and paste, encoded the way xterm does.
 
+use std::path::Path;
+
 use crate::screen::{Modes, MouseMode, Point};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +146,32 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// `text` typed at a shell's prompt and run: no control character but tabs
+/// and line breaks, as one paste when the shell asked for that, then Enter.
+/// Empty when there is nothing to run.
+pub fn command_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let clean: String = text
+        .trim_end_matches('\n')
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n'))
+        .collect();
+    if clean.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut out = paste_bytes(&clean, bracketed);
+    out.push(b'\r');
+    out
+}
+
+/// `path` as one word for a shell. `None` for a path that cannot be typed:
+/// with a control character, or not text.
+pub fn quote_path(path: &Path) -> Option<String> {
+    let path = path.to_str()?;
+    let good = !path.chars().any(char::is_control);
+    good.then(|| format!("'{}'", path.replace('\'', r"'\''")))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
@@ -238,6 +266,26 @@ pub fn encode_mouse(event: &MouseInput, modes: &Modes) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_typed_clean_and_run_once() {
+        let typed =
+            |text: &str, bracketed| String::from_utf8(command_bytes(text, bracketed)).unwrap();
+        assert_eq!(typed("ls\n\n", false), "ls\r");
+        assert_eq!(typed("a\r\nb\tc", false), "a\rb\tc\r");
+        assert_eq!(typed("a\nb", true), "\x1b[200~a\rb\x1b[201~\r");
+        // Nothing in the text ends the paste or presses a key.
+        assert_eq!(typed("a\x1b[201~\x03b", false), "a[201~b\r");
+        assert_eq!(typed(" \n\t\n", true), "");
+    }
+
+    #[test]
+    fn a_path_is_quoted_as_one_word() {
+        let quoted = |p: &str| quote_path(Path::new(p));
+        assert_eq!(quoted("/a b/$(x);c").as_deref(), Some("'/a b/$(x);c'"));
+        assert_eq!(quoted("/it's").as_deref(), Some(r"'/it'\''s'"));
+        assert_eq!(quoted("/a\nb"), None);
+    }
 
     fn none() -> Mods {
         Mods::default()

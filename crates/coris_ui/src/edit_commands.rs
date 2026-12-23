@@ -88,11 +88,11 @@ pub struct LastEdit {
 
 /// What the file in front lets the commands do.
 #[derive(Default)]
-struct Front {
+pub(crate) struct Front {
     /// It has text, shown or rendered.
     file: bool,
     /// The text is shown.
-    text: bool,
+    pub(crate) text: bool,
     /// The text is shown and can be changed.
     editable: bool,
     line_comment: bool,
@@ -101,7 +101,7 @@ struct Front {
 }
 
 impl Shell {
-    fn front(&self, cx: &App) -> Front {
+    pub(crate) fn front(&self, cx: &App) -> Front {
         let editors = self.editors.read(cx);
         let Some(doc) = self.active_doc().and_then(|id| editors.doc(id)) else {
             return Front::default();

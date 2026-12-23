@@ -1,6 +1,7 @@
 //! The emulator's event listener and the threads around one PTY.
 
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,7 +13,7 @@ use alacritty_terminal::vte::ansi::{Processor, Rgb as VteRgb};
 use portable_pty::Child;
 
 use crate::screen::Palette;
-use crate::{ExitState, TerminalSize};
+use crate::{ExitState, TerminalSize, find};
 
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
 
@@ -72,6 +73,7 @@ impl EventListener for Listener {
 pub(crate) fn reader(
     mut source: Box<dyn Read + Send>,
     term: Arc<FairMutex<Term<Listener>>>,
+    held: Arc<AtomicBool>,
     notify: Notify,
     _reading: Sender<()>,
 ) {
@@ -83,7 +85,10 @@ pub(crate) fn reader(
             Ok(n) => {
                 {
                     let mut term = term.lock();
+                    let held = held.load(Ordering::Relaxed);
+                    let before = held.then(|| find::anchor(&term)).flatten();
                     parser.advance(&mut *term, &buf[..n]);
+                    find::hold(&mut term, before);
                 }
                 notify();
             }

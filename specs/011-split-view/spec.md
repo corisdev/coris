@@ -149,7 +149,7 @@ The developer drags a file tab beside the chat to read both, or moves a tab into
 
 ## Out of scope
 
-More than two panes, splitting top and bottom, splitting the editor or Git Graph into panes (the design shows chat and terminal only) — all three superseded by User Story 4 (design `e26a2e6`); dragging tabs between windows.
+More than two panes, splitting top and bottom, splitting the editor or Git Graph into panes (the design shows chat and terminal only) — all three superseded by User Story 4 (design `e26a2e6`); dragging tabs between windows. Several terminals side by side inside the Terminal tab are `071-terminal-links-find-split`; they are not panes of this split.
 
 ## Deviations from the design
 

@@ -18,7 +18,7 @@ use coris_project::tasks::{
 use coris_terminal::{ExitState, TerminalId};
 use coris_workspace::{CachedTask, CachedTasks, Layout, PinnedTask};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, Window};
+use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, SharedString, Window};
 
 use crate::agent_sessions::SessionView;
 use crate::tasks_panel::{MenuItem, folder_name};
@@ -36,6 +36,9 @@ const RUN_COMMAND: &str = "task.run";
 const SHOW_COMMAND: &str = "task.show";
 const STOP_COMMAND: &str = "task.stop";
 const COMMAND_SEP: &str = "\u{1f}";
+
+/// What waits for a folder to be trusted.
+type WhenTrusted = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
 /// Where a task runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,16 +402,35 @@ impl Shell {
         if find_task(&self.tasks.folders, key).is_none() {
             return;
         }
+        let key = key.clone();
+        self.when_trusted(
+            &key.folder.clone(),
+            dialog::trust_task,
+            Rc::new(move |this, window, cx| this.confirm_task(&key, run_in, window, cx)),
+            window,
+            cx,
+        );
+    }
+
+    /// Does `then` at once when `folder` is trusted, else after the user
+    /// trusted it in the dialog `ask` (FR-007).
+    pub(crate) fn when_trusted(
+        &mut self,
+        folder: &Path,
+        ask: impl FnOnce(SharedString, dialog::Action, &mut Window, &mut App),
+        then: WhenTrusted,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A worktree goes by the trust of the folder it belongs to.
-        let owner = self.task_owner(&key.folder);
+        let owner = self.task_owner(folder);
         if self.state.is_trusted(&owner).unwrap_or(false) {
-            self.confirm_task(key, run_in, window, cx);
+            then(self, window, cx);
             return;
         }
         let name = folder_name(self, &owner);
         let shell = cx.entity().downgrade();
-        let key = key.clone();
-        dialog::trust_task(
+        ask(
             name.into(),
             Rc::new(move |window, cx| {
                 shell
@@ -424,7 +446,7 @@ impl Shell {
                             );
                         }
                         this.sync_git(window, cx);
-                        this.confirm_task(&key, run_in, window, cx);
+                        then(this, window, cx);
                     })
                     .ok();
             }),

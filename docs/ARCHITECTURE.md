@@ -34,7 +34,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
-| `coris_terminal` | PTY and terminal emulation. | no |
+| `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`). | no |
 | `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`). | no |
 
 ## Dependencies
@@ -55,7 +55,7 @@ added by the milestone that first uses it.
 | UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
 | Text buffer | the `gpui-component` editor's own rope | M2 |
 | LSP | `lsp-types` 0.97 (the version `gpui-component` uses), only inside `coris_lsp` and the editor hooks of `coris_ui` (the component's own types); own stdio client on threads, no async runtime. `flate2` 1, only inside `coris_lsp::install`: the `.gz` release assets of rust-analyzer and taplo, downloaded with the `curl` CLI and checked against their SHA-256 before they are unpacked (`019`). `tar` 0.4, only inside `coris_lsp::install::node`: the pinned Node.js `.tar.gz` that npm servers run on when the machine has none, unpacked after its SHA-256 check, refusing entries outside the staging folder (`053`). Both also in `coris_workspace::updates::apply`, for the Linux update tarball, after its signature and SHA-256 checks (`056`) | in use |
-| Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell) | in use |
+| Terminal | `portable-pty` 0.9 (PTY and child process), `alacritty_terminal` 0.26 (emulation only, no GPUI), `sysinfo` 0.31 (foreground program name), `nix` 0.28 (the account's login shell), `regex` 1 (the forms of a position in output, `071`) | in use |
 | Git | `git2` 0.21 with `vendored-libgit2` and no default features (no network or TLS in-process) for reads; the `git` CLI for writes (stage, commit, discard; hooks run as in a terminal) and for fetch, pull, push, clone | in use |
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
 | Agents | `agent-client-protocol` 5.9 with `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_session_rewind` (cut a conversation before a message, `064`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, kept with the session's usage) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
@@ -548,6 +548,17 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   it at the adapter when offered (`session/close`) and forgets it, and the
   composer locks. When the CLI ends, the chat loads the session again and
   appends only the turns after its own copy.
+- **Links, find and split in the terminal (`071`).** `coris_terminal` reads
+  what the text at a cell may name (`Terminal::link_candidates`, no disk);
+  `resolve` then looks for it on the background executor, only while the key
+  is held. Only `http` and `https` addresses and existing files and folders
+  are links. The find bar counts on the background executor
+  (`Finder::count`) with the matcher of `coris_project::search`; the current
+  match is the terminal's selection. `TerminalGroups` holds which terminals
+  share the view and their widths, for the window's life only. A command is
+  typed only where `Terminal::at_prompt` holds, so no agent's CLI or other
+  program receives it; Run Active File asks for the folder's trust as a task
+  does.
 - **Dialogs and toasts.** Spec `013`. Every dialog is built on one frame in
   `coris_ui/src/dialog.rs` (level, icon, default button with the focus ring,
   footer); a new dialog is a function there, not a new shape. Messages inside

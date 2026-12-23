@@ -5,20 +5,44 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use coris_terminal::{ExitState, ShellProbe, SpawnCommand, TerminalId, resolve_shell};
+use coris_terminal::{
+    ExitState, Group, MIN_COLUMNS, ShellProbe, SpawnCommand, TerminalGroups, TerminalId, folder_of,
+    resolve_shell,
+};
+use gpui_kit::base::InteractiveElementExt as _;
+use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    KeyBinding, NoAction, ParentElement as _, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions, div,
+    AnyElement, App, AppContext as _, Axis, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, NoAction, ParentElement as _,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    TestSupportExt as _, Window, actions, div, px, relative,
 };
 
-use crate::terminal_view::{self, Factory, TerminalPane};
+use crate::menus::SplitTerminal;
+use crate::terminal_view::{self, Factory, PaneEvent, TerminalPane};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip};
 use crate::{CenterTab, Shell, dialog, editing};
 
-actions!(terminals, [ShowTerminal, NewTerminal]);
+actions!(
+    terminals,
+    [
+        ShowTerminal,
+        NewTerminal,
+        FocusPreviousTerminal,
+        FocusNextTerminal
+    ]
+);
+
+/// The key context of a terminal that has another beside it; without one its
+/// program gets these keys (`071` R10).
+pub const SPLIT_CONTEXT: &str = "TerminalSplit > Terminal";
+pub(crate) const SPLIT_KEY: &str = "ctrl-shift-5";
+#[cfg(target_os = "macos")]
+const FOCUS_KEYS: [&str; 2] = ["cmd-alt-left", "cmd-alt-right"];
+#[cfg(not(target_os = "macos"))]
+const FOCUS_KEYS: [&str; 2] = ["alt-left", "alt-right"];
 
 #[cfg(target_os = "macos")]
 const SHOW_KEY: &str = "ctrl-`";
@@ -35,7 +59,6 @@ const NEW_KEY: &str = "ctrl-shift-`";
 pub const KEYS_FOR_PROGRAMS: &[&str] = &[
     "ctrl-s",
     "ctrl-w",
-    "ctrl-shift-f",
     "ctrl-shift-g",
     "ctrl-enter",
     "ctrl-shift-p",
@@ -59,6 +82,11 @@ pub fn init(cx: &mut App) {
         // Tab completes in the shell; it does not move focus out (`037`).
         KeyBinding::new("tab", NoAction, Some(terminal_view::CONTEXT)),
         KeyBinding::new("shift-tab", NoAction, Some(terminal_view::CONTEXT)),
+        // How GPUI reports the chord; the one shown is the last.
+        KeyBinding::new("ctrl-%", SplitTerminal, Some(terminal_view::CONTEXT)),
+        KeyBinding::new(SPLIT_KEY, SplitTerminal, Some(terminal_view::CONTEXT)),
+        KeyBinding::new(FOCUS_KEYS[0], FocusPreviousTerminal, Some(SPLIT_CONTEXT)),
+        KeyBinding::new(FOCUS_KEYS[1], FocusNextTerminal, Some(SPLIT_CONTEXT)),
     ]);
     if cfg!(target_os = "macos") {
         // Open Recent is ⌃R on every platform (`008`), and a shell uses ⌃R for
@@ -98,7 +126,12 @@ pub struct TerminalTab {
 }
 
 pub struct TerminalList {
+    /// In the order of `groups`.
     pub tabs: Vec<TerminalTab>,
+    /// Which show side by side (`071` US3).
+    pub(crate) groups: TerminalGroups,
+    /// The focus of the pane closed last, and who gets it.
+    beside_closed: Option<(FocusHandle, TerminalId)>,
     pub active: Option<TerminalId>,
     /// The terminals in the order they were last shown, the latest at the end.
     recent: Vec<TerminalId>,
@@ -121,6 +154,8 @@ impl TerminalList {
         let factory = terminal_view::real_factory();
         Self {
             tabs: Vec::new(),
+            groups: TerminalGroups::default(),
+            beside_closed: None,
             active: None,
             recent: Vec::new(),
             started_once: false,
@@ -135,7 +170,20 @@ impl TerminalList {
         self.tabs.iter().find(|t| Some(t.id) == self.active)
     }
 
-    fn activate(&mut self, id: TerminalId) {
+    /// The next or previous terminal beside the active one.
+    pub(crate) fn neighbour(&self, forward: bool) -> Option<TerminalId> {
+        self.groups.neighbour(self.active?, forward)
+    }
+
+    /// Scrolls the bar to the chips of `id`'s group.
+    fn show_chip(&self, id: TerminalId) {
+        let groups = self.groups.groups();
+        if let Some(at) = groups.iter().position(|g| g.ids().contains(&id)) {
+            self.bar_scroll.scroll_to_item(at);
+        }
+    }
+
+    pub(crate) fn activate(&mut self, id: TerminalId) {
         self.active = Some(id);
         self.recent.retain(|t| *t != id);
         self.recent.push(id);
@@ -258,6 +306,7 @@ impl Shell {
             .resolve(roots.first().map(PathBuf::as_path))
             .terminal;
         let mut command = spawn_command(&settings, &roots, active_file.as_deref());
+        command.shell = true;
         // In the selected session's directory (`012` US1).
         let session = self
             .agents
@@ -273,6 +322,135 @@ impl Shell {
             && let Some(tab) = self.terminals.tabs.last_mut()
         {
             tab.opened_for = opened_for;
+        }
+    }
+
+    /// The columns each half of a split of the active terminal would have,
+    /// its padding counted.
+    fn columns_of_half(&self, cx: &App) -> u16 {
+        let Some(tab) = self.terminals.active_tab() else {
+            return 0;
+        };
+        let pane = tab.pane.read(cx);
+        let padding = size(theme::SPACE_18) * 2.;
+        let half = (pane.grid.size.width + padding) / 2. - padding;
+        (half / pane.cell.width).max(0.) as u16
+    }
+
+    /// The Chat tab's session split shows one session in each pane: its
+    /// terminals do not split.
+    pub(crate) fn can_split_terminal(&self, cx: &App) -> bool {
+        let in_session_split = self.center == CenterTab::Chat && self.split.is_some();
+        !in_session_split
+            && self.terminals.active.is_some_and(|id| {
+                self.terminals
+                    .groups
+                    .can_split(id, self.columns_of_half(cx))
+            })
+    }
+
+    /// A new shell to the right of the active terminal, in the folder that
+    /// one is in now (`071` US3).
+    pub(crate) fn split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_split_terminal(cx) {
+            return;
+        }
+        let columns = self.columns_of_half(cx);
+        let Some(source) = self.terminals.active_tab() else {
+            return;
+        };
+        let source_id = source.id;
+        let opened_for = source.opened_for.clone().or_else(|| source.session.clone());
+        let dir = {
+            let terminal = &source.pane.read(cx).terminal;
+            folder_of(terminal.shell_pid())
+                .or_else(|| terminal.start_folder().map(Path::to_path_buf))
+        };
+        let roots: Vec<PathBuf> = self
+            .workspace
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
+        let root = start_folder(&roots, dir.as_deref());
+        let settings = self.settings.resolve(root.as_deref()).terminal;
+        let mut command = spawn_command(&settings, &[], None);
+        command.cwd = dir;
+        command.shell = true;
+        if self.open_terminal_with(command, window, cx).is_none() {
+            return;
+        }
+        // Opened at the end like any other, then moved beside its source.
+        let list = &mut self.terminals;
+        let Some(mut tab) = list.tabs.pop() else {
+            return;
+        };
+        tab.opened_for = opened_for;
+        let id = tab.id;
+        list.groups.close(id);
+        list.groups.split(source_id, id, columns);
+        let at = list.index(source_id).map_or(list.tabs.len(), |ix| ix + 1);
+        list.tabs.insert(at, tab);
+        list.show_chip(id);
+        cx.notify();
+    }
+
+    pub(crate) fn focus_neighbour(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.terminals.neighbour(forward) {
+            self.select_center(CenterTab::Terminal, cx);
+            self.select_terminal(id, window, cx);
+        }
+    }
+
+    /// A closed terminal had the focus: the one beside it gets it.
+    pub(crate) fn focus_beside_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = &mut self.terminals;
+        let had_focus = |closed: &mut (FocusHandle, TerminalId)| closed.0.is_focused(window);
+        if let Some((_, id)) = list.beside_closed.take_if(had_focus)
+            && let Some(ix) = self.terminals.index(id)
+        {
+            let pane = self.terminals.tabs[ix].pane.clone();
+            TerminalPane::focus_pane(&pane, window, cx);
+        }
+    }
+
+    /// The widths follow the pointer; each side keeps room for the least
+    /// columns, and its padding.
+    fn drag_divider(
+        &mut self,
+        event: &DragMoveEvent<DividerDrag>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.terminals.active_tab() else {
+            return;
+        };
+        let (id, cell) = (tab.id, tab.pane.read(cx).cell.width);
+        let width = event.bounds.size.width;
+        let at = (event.event.position.x - event.bounds.left()) / width;
+        let least = cell * f32::from(MIN_COLUMNS) + size(theme::SPACE_18) * 2.;
+        let divider = event.drag(cx).0;
+        self.terminals.groups.drag(id, divider, at, least / width);
+        cx.notify();
+    }
+
+    /// Tells the panes what they need of the window: where links are looked
+    /// for, and whether they can be split.
+    pub(crate) fn sync_terminal_panes(&self, cx: &mut Context<Self>) {
+        let projects = &self.workspace.projects;
+        let can_split = self.can_split_terminal(cx);
+        for tab in &self.terminals.tabs {
+            tab.pane.update(cx, |pane, _| {
+                pane.can_split = can_split && Some(tab.id) == self.terminals.active;
+                if !pane.folders.iter().eq(projects.iter().map(|p| &p.root)) {
+                    pane.folders = projects.iter().map(|p| p.root.clone()).collect();
+                }
+            });
         }
     }
 
@@ -294,6 +472,7 @@ impl Shell {
         let settings = self.settings.resolve(root.as_deref()).terminal;
         let mut command = spawn_command(&settings, &[], None);
         command.cwd = Some(dir);
+        command.shell = true;
         self.open_terminal_with(command, window, cx);
     }
 
@@ -385,6 +564,11 @@ impl Shell {
             })
             .detach();
         }
+        cx.subscribe_in(&pane, window, |this, _, event, window, cx| match event {
+            PaneEvent::Open(target) => this.open_link(target, window, cx),
+            PaneEvent::Split => this.split_terminal(window, cx),
+        })
+        .detach();
         TerminalPane::focus_pane(&pane, window, cx);
         self.terminals.tabs.push(TerminalTab {
             pane: pane.clone(),
@@ -397,11 +581,10 @@ impl Shell {
             note: None,
             fixed_label: false,
         });
+        self.terminals.groups.open(id);
         self.terminals.notice = None;
         self.terminals.activate(id);
-        self.terminals
-            .bar_scroll
-            .scroll_to_item(self.terminals.tabs.len() - 1);
+        self.terminals.show_chip(id);
         self.start_polling(window, cx);
         cx.notify();
         Some(pane)
@@ -415,7 +598,7 @@ impl Shell {
     ) {
         if let Some(index) = self.terminals.index(id) {
             self.terminals.activate(id);
-            self.terminals.bar_scroll.scroll_to_item(index);
+            self.terminals.show_chip(id);
             let pane = self.terminals.tabs[index].pane.clone();
             TerminalPane::focus_pane(&pane, window, cx);
             cx.notify();
@@ -465,11 +648,14 @@ impl Shell {
             self.agents.update(cx, |a, cx| a.release_cli(&session, cx));
         }
         self.tasks.runs.terminal_closed(id.0);
+        let grouped = self.terminals.groups.neighbour(id, true).is_some();
+        let next = self.terminals.groups.close(id);
         if self.terminals.active == Some(id) {
-            let next = index
-                .saturating_sub(1)
-                .min(self.terminals.tabs.len().saturating_sub(1));
-            self.terminals.active = self.terminals.tabs.get(next).map(|t| t.id);
+            self.terminals.active = next;
+            if let Some(next) = next.filter(|_| grouped) {
+                let closed = tab.pane.read(cx).focus.clone();
+                self.terminals.beside_closed = Some((closed, next));
+            }
         }
         if self.terminals.tabs.is_empty() {
             self.terminals.poll = None;
@@ -535,8 +721,6 @@ pub fn render(
     reopen: Option<SharedString>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
-    let mono = Fonts::mono(cx);
-
     let mut chips = div()
         .id("terminal-chips")
         .min_w_0()
@@ -545,39 +729,19 @@ pub fn render(
         .gap(size(theme::SPACE_8))
         .overflow_x_scroll()
         .track_scroll(&list.bar_scroll);
-    for (n, tab) in list.tabs.iter().enumerate() {
-        let id = tab.id;
-        let active = Some(id) == list.active;
-        let group: SharedString = format!("terminal-chip-group-{n}").into();
-        chips = chips.child(
-            chip()
-                .id(ElementId::Name(format!("terminal-chip-{n}").into()))
-                .group(group.clone())
-                .cursor_pointer()
-                .when(active, |c| {
-                    c.border_color(color(theme::PRIMARY))
-                        .text_color(color(theme::FOREGROUND_BRIGHT))
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.select_terminal(id, window, cx)
-                }))
-                .child(tab.label.clone())
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("terminal-chip-close-{n}").into()))
-                        .opacity(0.)
-                        .group_hover(group, |s| s.opacity(1.))
-                        .cursor_pointer()
-                        .text_color(color(theme::MUTED))
-                        .child("\u{d7}")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.request_close_terminal(id, window, cx)
-                        }))
-                        .test_support(),
-                )
-                .test_support(),
-        );
+    let mut n = 0;
+    for group in list.groups.groups() {
+        // Chips of one split touch and share their borders.
+        let mut joined = div().flex().flex_shrink_0();
+        let last = group.ids().len() - 1;
+        for (place, id) in group.ids().iter().enumerate() {
+            if let Some(tab) = list.tabs.iter().find(|t| t.id == *id) {
+                let active = Some(tab.id) == list.active;
+                joined = joined.child(tab_chip(tab, n, active, (place > 0, place < last), cx));
+                n += 1;
+            }
+        }
+        chips = chips.child(joined);
     }
 
     let bar = div()
@@ -634,19 +798,10 @@ pub fn render(
         )
         .test_support();
 
+    let group = list.active.and_then(|id| list.groups.group_of(id));
     let body: AnyElement =
-        match list.active_tab() {
-            Some(tab) => div()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .py(size(theme::SPACE_14))
-                .px(size(theme::SPACE_18))
-                .font_family(mono)
-                .text_size(size(theme::TEXT_BASE))
-                .line_height(size(theme::LINE_HEIGHT_CODE))
-                .child(tab.pane.clone())
-                .into_any_element(),
+        match group {
+            Some(group) => panes(list, group, cx),
             None => div()
                 .id("terminal-empty")
                 .flex_1()
@@ -683,6 +838,117 @@ pub fn render(
         .test_support()
 }
 
+/// The chip of terminal number `n`. `joined`: another chip touches it on the
+/// left, on the right.
+fn tab_chip(
+    tab: &TerminalTab,
+    n: usize,
+    active: bool,
+    joined: (bool, bool),
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let id = tab.id;
+    let group: SharedString = format!("terminal-chip-group-{n}").into();
+    chip()
+        .id(ElementId::Name(format!("terminal-chip-{n}").into()))
+        .group(group.clone())
+        .cursor_pointer()
+        .when(joined.0, |c| c.rounded_l_none().ml(px(-1.)))
+        .when(joined.1, |c| c.rounded_r_none())
+        .when(active, |c| {
+            c.border_color(color(theme::PRIMARY))
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+        })
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.select_terminal(id, window, cx)
+            }),
+        )
+        .child(tab.label.clone())
+        .child(
+            div()
+                .id(ElementId::Name(format!("terminal-chip-close-{n}").into()))
+                .opacity(0.)
+                .group_hover(group, |s| s.opacity(1.))
+                .cursor_pointer()
+                .text_color(color(theme::MUTED))
+                .child("\u{d7}")
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.request_close_terminal(id, window, cx)
+                }))
+                .test_support(),
+        )
+        .test_support()
+}
+
+/// Divider number `.0` of the active group is dragged.
+struct DividerDrag(usize);
+
+/// The terminals of `group` side by side.
+fn panes(list: &TerminalList, group: &Group, cx: &mut Context<Shell>) -> AnyElement {
+    let mut row = div()
+        .id("terminal-panes")
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .font_family(Fonts::mono(cx))
+        .text_size(size(theme::TEXT_BASE))
+        .line_height(size(theme::LINE_HEIGHT_CODE))
+        .on_drag_move(cx.listener(Shell::drag_divider));
+    if group.ids().len() > 1 {
+        row = row.key_context("TerminalSplit");
+    }
+    for (n, (id, share)) in group.ids().iter().zip(group.shares()).enumerate() {
+        let Some(tab) = list.tabs.iter().find(|t| t.id == *id) else {
+            continue;
+        };
+        let id = *id;
+        let pane = div()
+            .id(ElementId::Name(format!("terminal-pane-{n}").into()))
+            .size_full()
+            .overflow_hidden()
+            .py(size(theme::SPACE_14))
+            .px(size(theme::SPACE_18))
+            // The pane takes the focus itself.
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                if this.terminals.active != Some(id) {
+                    this.terminals.activate(id);
+                    cx.notify();
+                }
+            }))
+            .child(tab.pane.clone())
+            .test_support();
+        // The divider lies over the left edge of the terminal after it.
+        row = row.child(
+            div()
+                .relative()
+                .h_full()
+                .min_w_0()
+                .w(relative(*share))
+                .child(pane)
+                .when(n > 0, |this| this.child(divider(n - 1, id, cx))),
+        );
+    }
+    row.into_any_element()
+}
+
+/// The line between two terminals: dragged, it moves; a double click makes
+/// all of the group equally wide.
+fn divider(n: usize, id: TerminalId, cx: &mut Context<Shell>) -> impl IntoElement {
+    resize_handle::<DividerDrag, crate::panels::NoGhost>(
+        format!("terminal-divider-{n}"),
+        Axis::Horizontal,
+    )
+    .on_drag(DividerDrag(n), |_, _, _, cx| {
+        cx.new(|_| crate::panels::NoGhost)
+    })
+    .on_double_click(cx.listener(move |this, _, _, cx| {
+        this.terminals.groups.even(id);
+        cx.notify();
+    }))
+}
+
 /// What a new terminal runs: the user's setting is read here, per terminal,
 /// so a change applies to the terminals opened after it and no other.
 pub(crate) fn spawn_command(
@@ -704,24 +970,27 @@ pub(crate) fn spawn_command(
 }
 
 #[cfg(test)]
-mod tests {
-    use gpui_kit::AppContext as _;
+pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui_kit::{ClipboardItem, Entity, TestAppContext, WindowHandle};
+    use gpui_kit::{
+        ClipboardItem, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext,
+        WindowHandle, point,
+    };
 
     use super::*;
+    use crate::edit_commands::tests::{act, can, press, run};
     use crate::files::tests::{Opened, open_proj, right_click, write};
     use crate::git_panel::tests::{click, present, with};
     use crate::terminal_view::{Copy, Paste, program_factory};
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
 
-    fn start(cx: &mut TestAppContext) -> Opened {
+    pub(crate) fn start(cx: &mut TestAppContext) -> Opened {
         open_proj(cx, |proj| write(proj, "main.rs", "fn main() {}\n"))
     }
 
-    fn use_program(
+    pub(crate) fn use_program(
         cx: &mut TestAppContext,
         o: &Opened,
         program: &'static str,
@@ -734,7 +1003,7 @@ mod tests {
         });
     }
 
-    fn pane(cx: &mut TestAppContext, o: &Opened) -> Entity<TerminalPane> {
+    pub(crate) fn pane(cx: &mut TestAppContext, o: &Opened) -> Entity<TerminalPane> {
         cx.update(|cx| {
             o.shell
                 .read(cx)
@@ -746,12 +1015,16 @@ mod tests {
         })
     }
 
-    fn tab_count(cx: &mut TestAppContext, o: &Opened) -> usize {
+    pub(crate) fn tab_count(cx: &mut TestAppContext, o: &Opened) -> usize {
         cx.update(|cx| o.shell.read(cx).terminals.tabs.len())
     }
 
     /// Polls (with the real threads running) until `cond` holds.
-    fn wait_until(cx: &mut TestAppContext, what: &str, cond: impl Fn(&mut TestAppContext) -> bool) {
+    pub(crate) fn wait_until(
+        cx: &mut TestAppContext,
+        what: &str,
+        cond: impl Fn(&mut TestAppContext) -> bool,
+    ) {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
@@ -768,11 +1041,11 @@ mod tests {
         }
     }
 
-    fn screen_text(cx: &mut TestAppContext, pane: &Entity<TerminalPane>) -> String {
+    pub(crate) fn screen_text(cx: &mut TestAppContext, pane: &Entity<TerminalPane>) -> String {
         cx.update(|cx| pane.read(cx).terminal.screen().text())
     }
 
-    fn wait_text(cx: &mut TestAppContext, pane: &Entity<TerminalPane>, needle: &str) {
+    pub(crate) fn wait_text(cx: &mut TestAppContext, pane: &Entity<TerminalPane>, needle: &str) {
         let pane = pane.clone();
         wait_until(cx, needle, move |cx| {
             screen_text(cx, &pane).contains(needle)
@@ -780,7 +1053,7 @@ mod tests {
     }
 
     /// What the close mark does; the mark itself shows only on hover.
-    fn close_chip(cx: &mut TestAppContext, o: &Opened, n: usize) {
+    pub(crate) fn close_chip(cx: &mut TestAppContext, o: &Opened, n: usize) {
         let id = cx.update(|cx| o.shell.read(cx).terminals.tabs[n].id);
         let shell = o.shell.clone();
         cx.update_window(o.window.into(), |_, window, cx| {
@@ -790,7 +1063,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn open_terminal(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+    pub(crate) fn open_terminal(cx: &mut TestAppContext, window: WindowHandle<Root>) {
         click(cx, window, "center-tab-Terminal");
     }
 
@@ -1347,5 +1620,304 @@ mod tests {
         assert_eq!(get("CORIS_WINDOW"), *window);
         assert_eq!(get("CORIS_AGENT"), "1");
         assert!(in_front(&get("PATH")));
+    }
+
+    /// The active group's terminals, left to right, as numbers of `tabs`.
+    fn group(cx: &mut TestAppContext, o: &Opened) -> Vec<usize> {
+        cx.update(|cx| {
+            let list = &o.shell.read(cx).terminals;
+            let group = list.groups.group_of(list.active.unwrap()).unwrap();
+            let ids = group.ids().iter();
+            ids.map(|id| list.index(*id).unwrap()).collect()
+        })
+    }
+
+    fn active(cx: &mut TestAppContext, o: &Opened) -> usize {
+        cx.update(|cx| {
+            let list = &o.shell.read(cx).terminals;
+            list.index(list.active.unwrap()).unwrap()
+        })
+    }
+
+    fn nth(cx: &mut TestAppContext, o: &Opened, n: usize) -> Entity<TerminalPane> {
+        cx.update(|cx| o.shell.read(cx).terminals.tabs[n].pane.clone())
+    }
+
+    fn focused(cx: &mut TestAppContext, o: &Opened, n: usize) -> bool {
+        let p = nth(cx, o, n);
+        act(cx, o, |_, window, cx| p.read(cx).focus.is_focused(window))
+    }
+
+    fn cols(cx: &mut TestAppContext, o: &Opened) -> Vec<u16> {
+        cx.update(|cx| {
+            let tabs = &o.shell.read(cx).terminals.tabs;
+            tabs.iter()
+                .map(|t| t.pane.read(cx).terminal.size().cols)
+                .collect()
+        })
+    }
+
+    fn mouse(cx: &TestAppContext, o: &Opened) -> VisualTestContext {
+        VisualTestContext::from_window(o.window.into(), cx)
+    }
+
+    fn can_split(cx: &mut TestAppContext, o: &Opened) -> bool {
+        can(cx, o, &SplitTerminal)
+    }
+
+    #[gpui_kit::test]
+    fn a_split_starts_where_the_first_one_is_and_takes_half(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            write(proj, "main.rs", "");
+            write(proj, "nested/a.txt", "");
+        });
+        // The second one starts in `nested`, where this `cd` fails.
+        use_program(cx, &o, "/bin/sh", &["-c", "cd nested; pwd; exec cat"]);
+        open_terminal(cx, o.window);
+        let first = pane(cx, &o);
+        wait_text(cx, &first, "nested");
+        let before = cols(cx, &o)[0];
+        press(cx, &o, SPLIT_KEY);
+        assert_eq!(group(cx, &o), [0, 1]);
+        assert!(focused(cx, &o, 1) && !focused(cx, &o, 0));
+        let second = nth(cx, &o, 1);
+        wait_text(cx, &second, "proj/nested");
+        let halves = cols(cx, &o);
+        assert_eq!(halves[0], halves[1]);
+        assert!(halves[0] < before / 2 && halves[0] > before / 2 - 6);
+
+        // A third one halves the one it was split from only.
+        press(cx, &o, "ctrl-%");
+        let three = cols(cx, &o);
+        assert_eq!(three[0], halves[0]);
+        assert_eq!(three[1], three[2]);
+        // The menu item and the right-click menu do the same.
+        if !can_split(cx, &o) {
+            click(cx, o.window, "terminal-chip-0");
+        }
+        run(cx, &o, SplitTerminal);
+        assert_eq!(tab_count(cx, &o), 4);
+        assert!(!can_split(cx, &o), "four is the limit");
+        let at = cx.update(|cx| first.read(cx).grid.origin + point(px(30.), px(200.)));
+        mouse(cx, &o).simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        mouse(cx, &o).simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        wait_until(cx, "the menu", |cx| present(cx, o.window, "terminal-menu"));
+        click(cx, o.window, "terminal-menu-split");
+        assert_eq!(tab_count(cx, &o), 4, "dimmed");
+    }
+
+    #[gpui_kit::test]
+    fn the_right_click_menu_splits(cx: &mut TestAppContext) {
+        let o = start(cx);
+        open_terminal(cx, o.window);
+        right_click(cx, o.window, "terminal-grid");
+        click(cx, o.window, "terminal-menu-split");
+        assert_eq!(group(cx, &o), [0, 1]);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_the_keys_and_a_chip_move_the_focus(cx: &mut TestAppContext) {
+        let o = start(cx);
+        open_terminal(cx, o.window);
+        // Alone, its program gets the key.
+        assert!(!can(cx, &o, &FocusNextTerminal));
+        press(cx, &o, "alt-left");
+        let p = pane(cx, &o);
+        wait_text(cx, &p, "^[[1;3D");
+        press(cx, &o, SPLIT_KEY);
+        press(cx, &o, FOCUS_KEYS[0]);
+        assert!(focused(cx, &o, 0));
+        press(cx, &o, FOCUS_KEYS[0]);
+        assert!(focused(cx, &o, 1), "wraps");
+        press(cx, &o, FOCUS_KEYS[1]);
+        assert_eq!(active(cx, &o), 0);
+        let at = {
+            let right = nth(cx, &o, 1);
+            cx.update(|cx| right.read(cx).grid.center())
+        };
+        mouse(cx, &o).simulate_click(at, Modifiers::default());
+        assert_eq!(active(cx, &o), 1);
+        assert!(focused(cx, &o, 1));
+
+        // Another group: its chip hides the split, one of its chips shows it.
+        click(cx, o.window, "terminal-new");
+        assert_eq!(group(cx, &o), [2]);
+        assert!(!present(cx, o.window, "terminal-pane-1"));
+        click(cx, o.window, "terminal-chip-0");
+        assert!(present(cx, o.window, "terminal-pane-1"));
+        assert!(focused(cx, &o, 0));
+    }
+
+    /// `071` US1.2: the key shows the link in a terminal without the focus.
+    #[gpui_kit::test]
+    fn a_link_shows_in_the_terminal_without_the_focus(cx: &mut TestAppContext) {
+        let o = start(cx);
+        use_program(cx, &o, "/bin/sh", &["-c", "echo main.rs; exec cat"]);
+        open_terminal(cx, o.window);
+        press(cx, &o, SPLIT_KEY);
+        let left = nth(cx, &o, 0);
+        wait_text(cx, &left, "main.rs");
+        let at = cx.update(|cx| {
+            let p = left.read(cx);
+            p.grid.origin + point(p.cell.width * 1.5, p.cell.height * 0.5)
+        });
+        mouse(cx, &o).simulate_mouse_move(at, None, Modifiers::default());
+        let key = cx.update(|cx| Modifiers::secondary_key(cx));
+        mouse(cx, &o).simulate_modifiers_change(key);
+        assert!(!focused(cx, &o, 0));
+        wait_until(cx, "the link", |cx| {
+            present(cx, o.window, "terminal-link-0")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_one_beside_a_closed_terminal_takes_its_room_and_the_focus(cx: &mut TestAppContext) {
+        let o = start(cx);
+        open_terminal(cx, o.window);
+        let whole = cols(cx, &o)[0];
+        for closed in [0, 1] {
+            press(cx, &o, SPLIT_KEY);
+            click(cx, o.window, &format!("terminal-chip-{closed}"));
+            close_chip(cx, &o, closed);
+            act(cx, &o, |_, _, cx| cx.notify());
+            assert_eq!(tab_count(cx, &o), 1);
+            assert_eq!(cols(cx, &o), [whole]);
+            assert!(focused(cx, &o, 0), "closed {closed}");
+        }
+        // The same when the shell ends by itself: here `cat`, at Ctrl D.
+        press(cx, &o, SPLIT_KEY);
+        press(cx, &o, "ctrl-d");
+        wait_until(cx, "the shell to end", |cx| tab_count(cx, &o) == 1);
+        act(cx, &o, |_, _, cx| cx.notify());
+        assert!(focused(cx, &o, 0));
+    }
+
+    #[gpui_kit::test]
+    fn the_divider_moves_and_every_program_learns_its_size(cx: &mut TestAppContext) {
+        let o = start(cx);
+        open_terminal(cx, o.window);
+        press(cx, &o, SPLIT_KEY);
+        let even = cols(cx, &o);
+        let (from, bounds) = with(cx, o.window, |w, _| {
+            let right = w.find("terminal-pane-1").bounds();
+            let left = w.find("terminal-pane-0").bounds();
+            (point(right.left(), right.center().y), left.union(&right))
+        });
+        let drag = |cx: &mut TestAppContext, x: Pixels| {
+            let mut m = mouse(cx, &o);
+            m.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            for x in [from.x + px(5.), x] {
+                m.simulate_mouse_move(point(x, from.y), MouseButton::Left, Modifiers::default());
+            }
+            m.simulate_mouse_up(point(x, from.y), MouseButton::Left, Modifiers::default());
+            act(cx, &o, |_, _, cx| cx.notify());
+        };
+        drag(cx, from.x + px(100.));
+        let moved = cols(cx, &o);
+        assert!(moved[0] > even[0] && moved[1] < even[1], "{moved:?}");
+        // A double click makes them equally wide again.
+        with(cx, o.window, |w, cx| {
+            w.render_frame(cx);
+            let at = w.find("terminal-pane-1").bounds();
+            let at = point(at.left(), at.center().y);
+            for click_count in [1, 2] {
+                w.dispatch_event(
+                    gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                        position: at,
+                        click_count,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                        position: at,
+                        click_count,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+        });
+        act(cx, &o, |_, _, cx| cx.notify());
+        assert_eq!(cols(cx, &o), even);
+        // Far past the edge: the least width stays.
+        drag(cx, bounds.right() + px(50.));
+        assert!((MIN_COLUMNS..MIN_COLUMNS + 2).contains(&cols(cx, &o)[1]));
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_window_shrinks_both_and_forbids_a_split(cx: &mut TestAppContext) {
+        let o = start(cx);
+        open_terminal(cx, o.window);
+        press(cx, &o, SPLIT_KEY);
+        let wide = cols(cx, &o);
+        let smaller = gpui_kit::size(px(700.), px(600.));
+        cx.simulate_window_resize(o.window.into(), smaller);
+        cx.run_until_parked();
+        act(cx, &o, |_, _, cx| cx.notify());
+        let narrow = cols(cx, &o);
+        assert!(narrow[0] < wide[0] && narrow[1] < wide[1]);
+        assert_eq!(tab_count(cx, &o), 2);
+        assert!(!can_split(cx, &o));
+    }
+
+    /// US3.6, 3.7 and the saved layout (FR-010).
+    #[gpui_kit::test]
+    fn splitting_a_task_opens_a_plain_shell_and_saves_nothing(cx: &mut TestAppContext) {
+        let o = start(cx);
+        let proj = o.proj();
+        act(cx, &o, |s, window, cx| {
+            s.open_task_terminal("cat", &proj, proj.clone(), window, cx);
+        });
+        let layout = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let s = o.shell.read(cx);
+                let key = s.workspace.key().unwrap();
+                format!("{:?}", s.state.load_layout(&key))
+            })
+        };
+        let before = layout(cx);
+        let session = coris_agent::SessionId("s1".into());
+        act(cx, &o, |s, _, _| {
+            s.terminals.tabs[0].session = Some(session.clone());
+        });
+        let task = nth(cx, &o, 0);
+        press(cx, &o, SPLIT_KEY);
+        cx.update(|cx| {
+            let tabs = &o.shell.read(cx).terminals.tabs;
+            assert_eq!(tabs[1].opened_for.as_ref(), Some(&session));
+            assert!(tabs[1].session.is_none() && !tabs[1].bound);
+            assert!(task.read(cx).terminal.exit().is_none());
+        });
+        assert_eq!(layout(cx), before);
+        // The session's terminal is found again with its group.
+        click(cx, o.window, "terminal-new");
+        act(cx, &o, |s, window, cx| {
+            let id = s.terminals.latest_of(&session).unwrap();
+            s.select_terminal(id, window, cx);
+        });
+        assert_eq!(group(cx, &o), [0, 1]);
+        assert!(focused(cx, &o, 1));
+        // In a session split the panes show one session each.
+        act(cx, &o, |s, _, cx| {
+            s.select_center(CenterTab::Chat, cx);
+            s.split_right(cx);
+        });
+        assert!(cx.update(|cx| o.shell.read(cx).split.is_some()));
+        assert!(!can_split(cx, &o));
+    }
+
+    #[gpui_kit::test]
+    fn quitting_counts_each_terminal_of_a_split(cx: &mut TestAppContext) {
+        let o = start(cx);
+        start_busy(cx, &o);
+        press(cx, &o, SPLIT_KEY);
+        let second = pane(cx, &o);
+        second.update(cx, |p, _| p.terminal.text("sleep 5\r"));
+        let shell = o.shell.clone();
+        wait_until(cx, "two programs", move |cx| {
+            cx.update(|cx| shell.read(cx).busy_terminals(cx)) == 2
+        });
     }
 }

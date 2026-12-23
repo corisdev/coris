@@ -1,0 +1,12 @@
+#! Recorded: `gcc -c src/main.c`, Apple clang version 21.0.0 (clang-2100.5.3.3).
+In file included from src/main.c:1:
+src/../include/broken.h:1:27: error: use of undeclared identifier 'x'
+    1 | int broken(void) { return x; }
+      |                           ^
+src/main.c:3:9: error: incompatible pointer to integer conversion initializing 'int' with an expression of type 'char[2]' [-Wint-conversion]
+    3 |     int y = "a";
+      |         ^   ~~~
+src/main.c:4:12: error: call to undeclared function 'missing'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]
+    4 |     return missing(y);
+      |            ^
+3 errors generated.

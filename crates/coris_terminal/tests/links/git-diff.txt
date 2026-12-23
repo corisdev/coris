@@ -1,0 +1,29 @@
+#! Recorded: `git diff -M -- src web`, git version 2.56.1.
+[1mdiff --git a/src/bad.rs b/src/bad.rs[m
+[1mdeleted file mode 100644[m
+[1mindex f328e4d..0000000[m
+[1m--- a/src/bad.rs[m
+[1m+++ /dev/null[m
+[36m@@ -1 +0,0 @@[m
+[31m-fn main() {}[m
+[1mdiff --git a/src/new.rs b/src/new.rs[m
+[1mnew file mode 100644[m
+[1mindex 0000000..3e75765[m
+[1m--- /dev/null[m
+[1m+++ b/src/new.rs[m
+[36m@@ -0,0 +1 @@[m
+[32m+[m[32mnew[m
+[1mdiff --git a/src/orders.rs b/src/orders.rs[m
+[1mindex 10efe26..7d5bf6c 100644[m
+[1m--- a/src/orders.rs[m
+[1m+++ b/src/orders.rs[m
+[36m@@ -1,4 +1,4 @@[m
+ pub fn total(prices: &[u32]) -> u32 {[m
+[31m-    let unused = 1;[m
+[32m+[m[32m    let spare = 1;[m
+     prices.iter().sum()[m
+ }[m
+[1mdiff --git a/web/cart.js b/web/basket.js[m
+[1msimilarity index 100%[m
+[1mrename from web/cart.js[m
+[1mrename to web/basket.js[m

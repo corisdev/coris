@@ -1,0 +1,21 @@
+#! Recorded: `go test`, go version go1.27.4 darwin/arm64.
+--- FAIL: TestTotal (0.00s)
+    store_test.go:7: got 2, want 3
+--- FAIL: TestCrash (0.00s)
+panic: runtime error: index out of range [3] with length 0 [recovered, repanicked]
+
+goroutine 22 [running]:
+testing.tRunner.func1.2({0x105004280, 0x6ee581de6030})
+	/no/go/src/testing/testing.go:2125 +0x1a0
+testing.tRunner.func1()
+	/no/go/src/testing/testing.go:2128 +0x2c8
+panic({0x105004280?, 0x6ee581de6030?})
+	/no/go/src/runtime/panic.go:859 +0x120
+example.com/orders/store.TestCrash(0x6ee581ddc488?)
+	{DIR}/gomod/store/store_test.go:13 +0x1c
+testing.tRunner(0x6ee581ddc488, 0x10500f710)
+	/no/go/src/testing/testing.go:2195 +0xc4
+created by testing.(*T).Run in goroutine 1
+	/no/go/src/testing/testing.go:2260 +0x3b8
+exit status 2
+FAIL	example.com/orders/store	0.140s

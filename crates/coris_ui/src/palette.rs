@@ -129,6 +129,13 @@ fn always(_: &Shell, _: &App) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn in_terminal_split(shell: &Shell, _: &App) -> Result<(), &'static str> {
+    match shell.terminals.neighbour(true) {
+        Some(_) => Ok(()),
+        None => Err("the terminal is not split"),
+    }
+}
+
 const COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         id: "session.next_waiting",
@@ -195,6 +202,38 @@ const COMMANDS: &[PaletteCommand] = &[
             }
         },
         run: |shell, window, cx| shell.toggle_markdown_preview(window, cx),
+    },
+    PaletteCommand {
+        id: "terminal.new_in_folder",
+        category: "Terminal",
+        name: "New Terminal in Folder",
+        action: None,
+        available: |shell, _| {
+            if shell.workspace.projects.is_empty() {
+                Err("no folder is open")
+            } else {
+                Ok(())
+            }
+        },
+        run: |shell, window, cx| {
+            shell.open_quick_pick(Mode::Commands, ">New Terminal in Folder: ", window, cx)
+        },
+    },
+    PaletteCommand {
+        id: "terminal.focus_previous",
+        category: "Terminal",
+        name: "Focus Previous Terminal",
+        action: Some(|| Box::new(crate::terminals::FocusPreviousTerminal)),
+        available: in_terminal_split,
+        run: |shell, window, cx| shell.focus_neighbour(false, window, cx),
+    },
+    PaletteCommand {
+        id: "terminal.focus_next",
+        category: "Terminal",
+        name: "Focus Next Terminal",
+        action: Some(|| Box::new(crate::terminals::FocusNextTerminal)),
+        available: in_terminal_split,
+        run: |shell, window, cx| shell.focus_neighbour(true, window, cx),
     },
     PaletteCommand {
         id: "mcp.add_server",
@@ -2298,8 +2337,10 @@ impl Shell {
             ));
         }
         // The tasks of the folders and the running ones (`033` User Story 5),
-        // and each folder's language server commands (`019`).
-        for (id, title) in self.task_commands().into_iter().chain(self.lsp_commands()) {
+        // each folder's language server commands (`019`), and a new terminal in
+        // each folder (`071`).
+        let of_folders = self.task_commands().into_iter().chain(self.lsp_commands());
+        for (id, title) in of_folders.chain(self.terminal_folder_commands()) {
             commands.push((
                 Candidate {
                     key: ItemKey::Command(id),
@@ -2532,7 +2573,9 @@ impl Shell {
         cx.notify();
         // A task command is of the moment: it is not kept as a recent item.
         if let ItemKey::Command(id) = &key
-            && (self.run_task_command(id, window, cx) || self.run_lsp_command(id, window, cx))
+            && (self.run_task_command(id, window, cx)
+                || self.run_lsp_command(id, window, cx)
+                || self.run_terminal_folder_command(id, window, cx))
         {
             return;
         }
@@ -3549,6 +3592,7 @@ pub(crate) mod tests {
                 ["turn on", "turn off", "restart"]
                     .map(|verb| format!("Language servers: {verb} for proj")),
             )
+            .chain(["New Terminal in Folder: proj".to_owned()])
             // The one that applies comes last (`058`).
             .chain(["Shell Command: Install 'coris' command in PATH".to_owned()])
             .collect()

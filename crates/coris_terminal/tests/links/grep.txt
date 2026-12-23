@@ -1,0 +1,4 @@
+#! Recorded: `grep -rn total src tests web/cart.js`, grep.
+src/orders.rs:1:pub fn total(prices: &[u32]) -> u32 {
+web/cart.js:1:const total = 1;
+tests/total.rs:3:    assert_eq!(orders::orders::total(&[1, 2]), 4);

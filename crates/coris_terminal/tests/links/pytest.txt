@@ -1,0 +1,26 @@
+#! Written by hand after the format of pytest 8: pytest was not installed here.
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.2.0, pluggy-1.5.0
+rootdir: {DIR}
+collected 2 items
+
+tests/test_cart.py .F                                                    [100%]
+
+=================================== FAILURES ===================================
+__________________________________ test_total __________________________________
+
+    def test_total():
+>       assert total([1, 2]) == 4
+E       assert 3 == 4
+E        +  where 3 = total([1, 2])
+
+tests/test_cart.py:8: AssertionError
+=============================== warnings summary ===============================
+tests/test_cart.py::test_total
+  {DIR}/src/cart.py:3: DeprecationWarning: total is old
+    return sum(prices)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_cart.py::test_total - assert 3 == 4
+==================== 1 failed, 1 passed, 1 warning in 0.02s ====================

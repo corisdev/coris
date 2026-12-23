@@ -177,9 +177,9 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 | Git | Draft Commit Message, Create Pull Request… | `031-agent-drafts` |
 | Git | Open Git Graph | `005-git-graph` |
 | Git | Git Settings… | `026-settings-git` |
-| Terminal | New Terminal, Split Terminal, New Terminal in Folder ›, Clear, Kill Terminal | `020-terminal`, `011-split-view` (split) |
+| Terminal | New Terminal | `020-terminal` |
 | Terminal | Run Task…, Run Last Task, Show Running Tasks…, Stop Task… | `033-tasks` |
-| Terminal | Run Selected Text, Run Active File | no spec yet: disabled |
+| Terminal | Split Terminal, New Terminal in Folder ›, Run Selected Text, Run Active File, Clear, Kill Terminal | `071-terminal-links-find-split` |
 | Help | Welcome | `009-welcome` |
 | Help | Show All Commands | `008-command-palette` |
 | Help | Keyboard Shortcuts Reference | `017-settings-keymap` |

@@ -4704,6 +4704,7 @@ impl crate::Shell {
             // The terminal has the login environment already; the entry's
             // own variables go on top (FR-003).
             env: definition.env.clone(),
+            shell: false,
         };
         let (command, resume) = match launch {
             coris_agent::CliLaunch::Unchanged => return false,
@@ -4723,6 +4724,7 @@ impl crate::Shell {
                 let settings = self.settings.resolve(root.as_deref()).terminal;
                 let mut shell = crate::terminals::spawn_command(&settings, &[], None);
                 shell.cwd = Some(dir.clone());
+                shell.shell = true;
                 (shell, false)
             }
             coris_agent::CliLaunch::Fresh(c) => (cli_spawn(c), false),
@@ -4737,6 +4739,7 @@ impl crate::Shell {
             tab.bound = true;
             tab.note = note;
             // First in the bar (US1.1).
+            self.terminals.groups.move_first(tab.id);
             self.terminals.tabs.insert(0, tab);
             self.terminals.bar_scroll.scroll_to_item(0);
         }
@@ -4817,6 +4820,7 @@ impl crate::Shell {
             args,
             cwd: Some(session.info.workdir.dir().to_path_buf()),
             env,
+            shell: false,
         };
         let id = id.clone();
         if let Some(pane) = self.open_terminal_with(command, window, cx)
@@ -4867,6 +4871,7 @@ impl crate::Shell {
             args: all,
             cwd: Some(session.info.workdir.dir().to_path_buf()),
             env,
+            shell: false,
         };
         self.open_terminal_with(command, window, cx);
     }

@@ -5,14 +5,18 @@
 //! `alacritty_terminal` (emulation only); their types stay inside this crate.
 //! See `specs/020-terminal`.
 
+mod find;
+mod groups;
 mod input;
+mod links;
 mod process;
 mod screen;
 mod shell;
+mod text;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -25,13 +29,20 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, TermMode};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+pub use find::{Finder, Found, Matches, Step};
+pub use groups::{Group, MAX_IN_GROUP, MIN_COLUMNS, TerminalGroups};
 pub use input::{
-    Key, Mods, MouseButton, MouseInput, MouseKind, encode_key, encode_mouse, paste_bytes,
+    Key, Mods, MouseButton, MouseInput, MouseKind, command_bytes, encode_key, encode_mouse,
+    paste_bytes, quote_path,
 };
+pub use links::{Candidate, Link, LinkTarget, Named, Places, resolve};
 pub use screen::{
     Cell, CellFlags, CursorShapeView, CursorView, Modes, MouseMode, Palette, Point, Rgb, Screen,
 };
-pub use shell::{ShellProbe, login_environment, login_path, resolve_shell, terminal_env};
+pub use shell::{
+    ShellProbe, is_executable, login_environment, login_path, resolve_shell, terminal_env,
+};
+pub use text::Span;
 
 use process::{Listener, Notify};
 
@@ -80,6 +91,9 @@ pub struct SpawnCommand {
     /// `None` starts in the home directory.
     pub cwd: Option<PathBuf>,
     pub env: BTreeMap<String, String>,
+    /// A shell the user types in, not a program or a task: commands may be
+    /// typed at its prompt ([`Terminal::at_prompt`]).
+    pub shell: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +160,10 @@ pub struct Terminal {
     palette: Palette,
     /// The cell where the current selection started.
     anchor: Mutex<Point>,
+    start_folder: Option<PathBuf>,
+    started_as_shell: bool,
+    /// The view stands still while output arrives ([`Self::hold_view`]).
+    held: Arc<AtomicBool>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -179,7 +197,7 @@ impl Terminal {
         let cwd = cmd
             .cwd
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-        if let Some(cwd) = cwd {
+        if let Some(cwd) = &cwd {
             builder.cwd(cwd);
         }
         for (k, v) in terminal_env().into_iter().chain(cmd.env) {
@@ -227,10 +245,12 @@ impl Terminal {
 
         let notify: Notify = notify;
         let (reading, read) = mpsc::channel();
+        let held = Arc::new(AtomicBool::new(false));
         {
             let term = term.clone();
             let notify = notify.clone();
-            std::thread::spawn(move || process::reader(reader, term, notify, reading));
+            let held = held.clone();
+            std::thread::spawn(move || process::reader(reader, term, held, notify, reading));
         }
         std::thread::spawn(move || process::writer(sink, rx));
         {
@@ -254,6 +274,9 @@ impl Terminal {
             size: shared_size,
             palette,
             anchor: Mutex::new(Point::default()),
+            start_folder: cwd,
+            started_as_shell: cmd.shell,
+            held,
         })
     }
 
@@ -264,6 +287,16 @@ impl Terminal {
     /// The pid of the program that was started.
     pub fn pid(&self) -> u32 {
         self.shell_pid
+    }
+
+    /// The process started in the terminal, for [`folder_of`].
+    pub fn shell_pid(&self) -> u32 {
+        self.shell_pid
+    }
+
+    /// The folder the program was started in.
+    pub fn start_folder(&self) -> Option<&Path> {
+        self.start_folder.as_deref()
     }
 
     // Input
@@ -292,6 +325,14 @@ impl Terminal {
         let bracketed = self.modes().bracketed_paste;
         self.scroll_to_bottom();
         self.write(&paste_bytes(text, bracketed));
+    }
+
+    /// Types `text` and Enter. Only for a shell at its prompt: the caller
+    /// checks [`Self::at_prompt`] right before.
+    pub fn run(&self, text: &str) {
+        let bytes = command_bytes(text, self.modes().bracketed_paste);
+        self.scroll_to_bottom();
+        self.write(&bytes);
     }
 
     /// Sends a mouse event when the program asked for them; returns whether
@@ -385,7 +426,13 @@ impl Terminal {
 
     /// A copy of what is on screen now.
     pub fn screen(&self) -> Screen {
+        self.screen_with(None)
+    }
+
+    /// The same, with what `find` matches in it.
+    pub fn screen_with(&self, find: Option<Matches<'_>>) -> Screen {
         let term = self.term.lock();
+        let matches = find.map_or_else(Vec::new, |find| find::in_view(&term, find));
         let content = term.renderable_content();
         let rows = usize::from(lock(&self.size).rows);
         let cols = usize::from(lock(&self.size).cols);
@@ -424,6 +471,7 @@ impl Terminal {
             rows: grid,
             cursor,
             selection,
+            matches,
             display_offset: offset,
             modes: Modes::from_term(content.mode),
         }
@@ -488,6 +536,26 @@ impl Terminal {
         self.term.lock().selection_to_string()
     }
 
+    // Links and find
+
+    /// What the text at `at` may name, best first. Reads the screen, never
+    /// the disk: [`resolve`] does.
+    pub fn link_candidates(&self, at: Point) -> Vec<Candidate> {
+        links::candidates(&self.term.lock(), at)
+    }
+
+    /// Searches this terminal from any thread.
+    pub fn finder(&self) -> Finder {
+        Finder {
+            term: self.term.clone(),
+        }
+    }
+
+    /// While on, output does not move the view off the selected match.
+    pub fn hold_view(&self, on: bool) {
+        self.held.store(on, Ordering::Relaxed);
+    }
+
     // Process
 
     pub fn exit(&self) -> Option<ExitState> {
@@ -506,6 +574,26 @@ impl Terminal {
             .and_then(process_name)
             .unwrap_or_else(|| self.shell_name.clone());
         Foreground { name, is_shell }
+    }
+
+    /// Whether this was started as a shell and that shell has the terminal:
+    /// what is typed now reaches it and no other program (`071` R12).
+    pub fn at_prompt(&self) -> bool {
+        let leader = lock(&self.master)
+            .process_group_leader()
+            .and_then(|p| u32::try_from(p).ok());
+        self.started_as_shell
+            && self.exit().is_none()
+            && leader == Some(self.shell_pid)
+            && !self.modes().alt_screen
+            // `exec claude` keeps the shell's process. Linux cuts names, and
+            // on macOS `/bin/sh` is one of three shells.
+            && process_name(self.shell_pid).is_some_and(|name| {
+                name == self.shell_name
+                    || (name.len() == 15 && self.shell_name.starts_with(&name))
+                    || (self.shell_name == "sh"
+                        && matches!(name.as_str(), "bash" | "dash" | "zsh"))
+            })
     }
 
     /// Interrupts what runs in the terminal: SIGINT to the foreground
@@ -601,4 +689,17 @@ fn process_name(pid: u32) -> Option<String> {
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), ProcessRefreshKind::new());
     let name = system.process(pid)?.name().to_string_lossy().into_owned();
     (!name.is_empty()).then_some(name)
+}
+
+/// The folder process `pid` is in now, when the system tells it.
+pub fn folder_of(pid: u32) -> Option<PathBuf> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        ProcessRefreshKind::new().with_cwd(UpdateKind::Always),
+    );
+    let folder = system.process(pid)?.cwd()?.to_path_buf();
+    folder.is_dir().then_some(folder)
 }

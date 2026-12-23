@@ -1,0 +1,4 @@
+src/main.c:1 => {DIR}/src/main.c:1
+src/../include/broken.h:1:27 => {DIR}/include/broken.h:1:27
+src/main.c:3:9 => {DIR}/src/main.c:3:9
+src/main.c:4:12 => {DIR}/src/main.c:4:12

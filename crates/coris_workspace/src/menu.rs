@@ -52,8 +52,10 @@ pub enum Contents {
 pub enum Source {
     /// Recent folders and workspaces, newest first.
     Recent,
-    /// The workspace's folders.
+    /// The workspace's folders, to start a session in.
     Folders,
+    /// The same, to open a terminal in.
+    TerminalFolders,
     /// The pages of Settings.
     SettingsPages,
 }
@@ -139,6 +141,8 @@ const TERMINAL: &str = "020-terminal";
 const TASKS: &str = "033-tasks";
 const SPLIT: &str = "011-split-view";
 const SETTINGS: &str = "007-settings";
+/// The Terminal menu's commands (`071`); a window test goes through its items.
+pub const TERMINAL_COMMANDS: &str = "071-terminal-links-find-split";
 const NONE_YET: &str = "none yet";
 
 /// New Session is in File and in Session (FR-004).
@@ -453,8 +457,12 @@ const TERMINAL_MENU: Menu = Menu {
     name: "Terminal",
     items: &[
         act("New Terminal", "terminals::NewTerminal", TERMINAL),
-        act("Split Terminal", "menu::SplitTerminal", SPLIT),
-        sub("New Terminal in Folder", Contents::Off, TERMINAL),
+        act("Split Terminal", "menu::SplitTerminal", TERMINAL_COMMANDS),
+        sub(
+            "New Terminal in Folder",
+            Contents::Dynamic(Source::TerminalFolders),
+            TERMINAL_COMMANDS,
+        ),
         SEP,
         act("Run Task\u{2026}", "menu::RunTask", TASKS),
         act("Run Last Task", "menu::RunLastTask", TASKS),
@@ -465,11 +473,15 @@ const TERMINAL_MENU: Menu = Menu {
         ),
         act("Stop Task\u{2026}", "menu::StopTask", TASKS),
         SEP,
-        act("Run Selected Text", "menu::RunSelectedText", NONE_YET),
-        act("Run Active File", "menu::RunActiveFile", NONE_YET),
+        act(
+            "Run Selected Text",
+            "menu::RunSelectedText",
+            TERMINAL_COMMANDS,
+        ),
+        act("Run Active File", "menu::RunActiveFile", TERMINAL_COMMANDS),
         SEP,
-        act("Clear", "menu::ClearTerminal", TERMINAL),
-        act("Kill Terminal", "menu::KillTerminal", TERMINAL),
+        act("Clear", "menu::ClearTerminal", TERMINAL_COMMANDS),
+        act("Kill Terminal", "menu::KillTerminal", TERMINAL_COMMANDS),
     ],
 };
 
@@ -780,7 +792,7 @@ mod tests {
         assert_eq!(owner("Git", "Pull"), GIT_OPS);
         assert_eq!(owner("Git", "Stash"), STASHES);
         assert_eq!(owner("Terminal", "Run Task\u{2026}"), TASKS);
-        assert_eq!(owner("Terminal", "Run Active File"), NONE_YET);
+        assert_eq!(owner("Terminal", "Run Active File"), TERMINAL_COMMANDS);
         assert_eq!(owner("Help", "About Coris"), MENU_SPEC);
     }
 

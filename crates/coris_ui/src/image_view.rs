@@ -599,7 +599,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
@@ -607,7 +607,7 @@ mod tests {
     use crate::git_panel::tests::{click, label, present, with};
 
     /// A 4 × 2 png, red at half opacity.
-    const PNG: [u8; 74] = [
+    pub(crate) const PNG: [u8; 74] = [
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6,
         0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 208,
         128, 140, 25, 208, 5, 0, 209, 142, 11, 249, 46, 202, 90, 28, 0, 0, 0, 0, 73, 69, 78, 68,

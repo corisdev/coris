@@ -202,6 +202,22 @@ pub const CATALOGUE: &[CatalogueAction] = {
         ),
         entry("terminals::ShowTerminal", "Show terminal", Terminal),
         entry("terminals::NewTerminal", "New terminal", Terminal),
+        entry("menu::SplitTerminal", "Split terminal", Terminal),
+        entry(
+            "terminals::FocusPreviousTerminal",
+            "Focus previous terminal",
+            Terminal,
+        ),
+        entry(
+            "terminals::FocusNextTerminal",
+            "Focus next terminal",
+            Terminal,
+        ),
+        entry("menu::RunSelectedText", "Run selected text", Terminal),
+        entry("menu::RunActiveFile", "Run active file", Terminal),
+        entry("menu::ClearTerminal", "Clear active terminal", Terminal),
+        entry("menu::KillTerminal", "Kill terminal", Terminal),
+        entry("terminal::Find", "Find", Terminal),
         entry("terminal::Copy", "Copy", Terminal),
         entry("terminal::Paste", "Paste", Terminal),
         entry("terminal::Clear", "Clear", Terminal),
@@ -261,6 +277,7 @@ fn when_label(when: Option<&str>) -> String {
     match when {
         None | Some("Shell") => String::new(),
         Some("Terminal") => "terminal focused".into(),
+        Some(crate::terminals::SPLIT_CONTEXT) => "split terminal focused".into(),
         Some("GitPanel") => "changes focused".into(),
         Some("GitGraph") => "git graph focused".into(),
         Some("InteractiveRebase") => "rebase focused".into(),
@@ -1207,6 +1224,11 @@ mod tests {
                             | "menu::AddCursorsToLineEnds"
                             | "menu::GoToBracket"
                             | "menu::LastEditLocation"
+                            // `071`.
+                            | "menu::RunSelectedText"
+                            | "menu::RunActiveFile"
+                            | "menu::ClearTerminal"
+                            | "menu::KillTerminal"
                     ),
                     "{} has {:?}",
                     d.action,

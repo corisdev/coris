@@ -1426,6 +1426,7 @@ dependencies = [
  "alacritty_terminal",
  "nix",
  "portable-pty",
+ "regex",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",

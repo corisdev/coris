@@ -2,27 +2,35 @@
 //! and the element that draws its grid (`specs/020-terminal`, research R5).
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use coris_terminal::{
-    Key, Mods, MouseButton as TermButton, MouseInput, MouseKind, Point as CellPoint, Rgb,
-    SelectKind, SpawnCommand, Terminal, TerminalError, TerminalSize,
+    Candidate, Key, Link, LinkTarget, Mods, MouseButton as TermButton, MouseInput, MouseKind,
+    Places, Point as CellPoint, Rgb, SelectKind, SpawnCommand, Terminal, TerminalError,
+    TerminalSize,
 };
 use futures::StreamExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Element,
-    ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Font, FontFeatures,
-    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _,
-    IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement as _, StrikethroughStyle, Style, Styled as _, TestSupportExt as _,
-    TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div, fill,
-    outline, point, px, relative, size as gsize,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Font,
+    FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, LayoutId, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    ScrollEvent, SharedString, Size, StatefulInteractiveElement as _, StrikethroughStyle, Style,
+    Styled as _, Task, TestSupportExt as _, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, anchored, deferred, div, fill, outline, point, px, relative, size as gsize,
 };
 
+use gpui_kit::base::input;
+use gpui_kit::component::tooltip::Tooltip;
+
+use crate::terminal_find::FindBar;
+use crate::terminals::SPLIT_KEY;
 use crate::theme::{self, color, size};
 use crate::widgets::Fonts;
+use crate::workspace_menu::separator;
 
 /// The key context of the grid.
 pub const CONTEXT: &str = "Terminal";
@@ -33,6 +41,7 @@ actions!(
         Copy,
         Paste,
         Clear,
+        Find,
         ScrollPageUp,
         ScrollPageDown,
         ScrollToTop,
@@ -78,6 +87,9 @@ pub fn init(cx: &mut App) {
 const COALESCE: std::time::Duration = std::time::Duration::from_millis(4);
 /// How long composed text stays drawn while its echo is awaited.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(80);
+/// How long text under a still pointer stays the same before it is looked up,
+/// and how long the right-click menu waits for a look-up (`071` R5).
+const LOOK_UP: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Starts terminals; tests swap it for one that runs `cat`.
 pub type Factory = Rc<
@@ -110,6 +122,23 @@ pub fn program_factory(program: &'static str, args: &'static [&'static str]) -> 
     })
 }
 
+/// What the pane asks of the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneEvent {
+    /// Open what a link names.
+    Open(LinkTarget),
+    /// Split this terminal.
+    Split,
+}
+
+impl EventEmitter<PaneEvent> for TerminalPane {}
+
+/// The right-click menu (`067`), with the link it was opened on.
+struct Menu {
+    at: gpui_kit::Point<Pixels>,
+    link: Option<LinkTarget>,
+}
+
 pub struct TerminalPane {
     pub(crate) terminal: Terminal,
     pub(crate) focus: FocusHandle,
@@ -120,7 +149,7 @@ pub struct TerminalPane {
     committed: Option<String>,
     /// Where the grid is in the window and how big one cell is, set when drawn.
     pub(crate) grid: Bounds<Pixels>,
-    cell: Size<Pixels>,
+    pub(crate) cell: Size<Pixels>,
     scroll_remainder: f32,
     selecting: bool,
     /// The button a program is being sent drags for.
@@ -129,8 +158,28 @@ pub struct TerminalPane {
     font_size: f32,
     /// How the task run here ended (`033` US2.7).
     pub(crate) task_end: Option<String>,
-    /// Where the right-click menu is open (`067`).
-    menu: Option<gpui_kit::Point<Pixels>>,
+    menu: Option<Menu>,
+    /// The find bar, while it is open (`071` US2).
+    pub(crate) find: Option<Entity<FindBar>>,
+    /// The menu waits for the look-up of its link.
+    menu_soon: Option<Task<()>>,
+    /// The workspace's folders, where links are looked for.
+    pub(crate) folders: Vec<PathBuf>,
+    /// Split Terminal can act on it; like the folders, set by the window.
+    pub(crate) can_split: bool,
+    /// The pointer, while it is over the grid.
+    pointer: Option<gpui_kit::Point<Pixels>>,
+    /// The key that shows links is held.
+    link_key: bool,
+    /// The link under the pointer, underlined.
+    link: Option<Link>,
+    /// What the pointer was last on; `link` is what was found for it.
+    asked: Vec<Candidate>,
+    look_up: Option<Task<()>>,
+    /// The link the button went down on.
+    pressed: Option<Link>,
+    #[cfg(test)]
+    pub(crate) look_ups: usize,
 }
 
 impl TerminalPane {
@@ -166,6 +215,7 @@ impl TerminalPane {
                         if let Some(text) = this.terminal.take_clipboard() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                         }
+                        this.count_matches(cx);
                         cx.notify();
                     });
                     if alive.is_err() {
@@ -190,6 +240,13 @@ impl TerminalPane {
             cx.notify();
         })
         .detach();
+        // The key's release goes to the window that became active.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.set_link_key(false, cx);
+            }
+        })
+        .detach();
         Self {
             terminal,
             focus,
@@ -203,6 +260,18 @@ impl TerminalPane {
             font_size: theme::TEXT_BASE,
             task_end: None,
             menu: None,
+            find: None,
+            menu_soon: None,
+            folders: Vec::new(),
+            can_split: false,
+            pointer: None,
+            link_key: false,
+            link: None,
+            asked: Vec::new(),
+            look_up: None,
+            pressed: None,
+            #[cfg(test)]
+            look_ups: 0,
         }
     }
 
@@ -231,6 +300,109 @@ impl TerminalPane {
         }
     }
 
+    /// Finds which of `candidates` exists, off the interface's thread.
+    fn find_link(&mut self, candidates: Vec<Candidate>, cx: &App) -> Task<Option<Link>> {
+        #[cfg(test)]
+        {
+            self.look_ups += 1;
+        }
+        let pid = self.terminal.shell_pid();
+        let start = self.terminal.start_folder().map(Into::into);
+        let folders = self.folders.clone();
+        cx.background_spawn(async move {
+            let places = Places {
+                now: coris_terminal::folder_of(pid),
+                start,
+                folders,
+                home: std::env::home_dir(),
+            };
+            coris_terminal::resolve(&candidates, &places)
+        })
+    }
+
+    pub(crate) fn modifiers_changed(&mut self, modifiers: &Modifiers, cx: &mut Context<Self>) {
+        self.set_link_key(modifiers.secondary(cx), cx);
+    }
+
+    fn set_link_key(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.link_key != held {
+            self.link_key = held;
+            self.follow_link(None, cx);
+        }
+    }
+
+    /// Looks up what is under the pointer when that is something else than
+    /// before; what was found for other text is gone (`071` R5).
+    fn follow_link(&mut self, wait: Option<std::time::Duration>, cx: &mut Context<Self>) {
+        let at = self.pointer.filter(|_| self.link_key);
+        let asked = at.map_or_else(Vec::new, |at| {
+            self.terminal.link_candidates(self.cell_at(at))
+        });
+        if asked == self.asked {
+            return;
+        }
+        // Another place on the same link.
+        let same = self.link.take().filter(|l| asked.contains(&l.candidate));
+        self.asked = asked.clone();
+        self.look_up = None;
+        cx.notify();
+        if same.is_some() {
+            self.link = same;
+            return;
+        }
+        if asked.is_empty() {
+            return;
+        }
+        self.look_up = Some(cx.spawn(async move |this, cx| {
+            if let Some(wait) = wait {
+                cx.background_executor().timer(wait).await;
+            }
+            let Ok(found) = this.update(cx, |this, cx| this.find_link(asked, cx)) else {
+                return;
+            };
+            let link = found.await;
+            this.update(cx, |this, cx| {
+                this.link = link;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The underlined link at `at`, unless the text there is another by now.
+    fn link_at(&self, at: CellPoint) -> Option<&Link> {
+        let link = self.link.as_ref().filter(|_| self.link_key)?;
+        self.has_link(link, at).then_some(link)
+    }
+
+    fn has_link(&self, link: &Link, at: CellPoint) -> bool {
+        link.candidate.spans.iter().any(|s| s.contains(at))
+            && self.terminal.link_candidates(at).contains(&link.candidate)
+    }
+
+    /// The right-click menu, once it is known whether it is on a link.
+    fn open_menu(&mut self, at: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) {
+        let candidates = self.terminal.link_candidates(self.cell_at(at));
+        if candidates.is_empty() {
+            self.menu = Some(Menu { at, link: None });
+            cx.notify();
+            return;
+        }
+        let found = self.find_link(candidates, cx);
+        let late = cx.background_executor().timer(LOOK_UP);
+        self.menu_soon = Some(cx.spawn(async move |this, cx| {
+            let link = match futures::future::select(found, late).await {
+                futures::future::Either::Left((link, _)) => link.map(|l| l.target),
+                futures::future::Either::Right(_) => None,
+            };
+            this.update(cx, |this, cx| {
+                this.menu = Some(Menu { at, link });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = self.terminal.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -244,12 +416,41 @@ impl TerminalPane {
         }
     }
 
-    fn clear(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         if self.in_alt_screen(cx) {
             return;
         }
         self.terminal.clear();
+        self.count_matches(cx);
         cx.notify();
+    }
+
+    /// The Find key: the bar opens, or its field takes the focus.
+    pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bar = self.find.take().unwrap_or_else(|| {
+            let pane = cx.weak_entity();
+            let finder = self.terminal.finder();
+            let selected = self.terminal.selected_text();
+            cx.new(|cx| FindBar::new(pane, finder, selected, window, cx))
+        });
+        bar.update(cx, |bar, cx| bar.focus(window, cx));
+        self.find = Some(bar);
+        cx.notify();
+    }
+
+    /// The highlights go; the last match stays selected.
+    pub(crate) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        self.terminal.hold_view(false);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The text changed: the find bar counts again.
+    fn count_matches(&mut self, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            find.update(cx, |find, cx| find.count(cx));
+        }
     }
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
@@ -258,14 +459,83 @@ impl TerminalPane {
     }
 
     /// The right-click menu at the pointer.
-    fn render_menu(&self, at: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        type Run = fn(&mut TerminalPane, &mut Context<TerminalPane>);
+    fn render_menu(&self, menu: &Menu, cx: &mut Context<Self>) -> AnyElement {
+        type Run = Rc<dyn Fn(&mut TerminalPane, &mut Context<TerminalPane>)>;
         let can_copy = self.terminal.selected_text().is_some_and(|t| !t.is_empty());
-        let items: [(&str, &str, &str, bool, Run); 3] = [
-            ("terminal-menu-copy", "Copy", COPY_KEY, can_copy, Self::copy),
-            ("terminal-menu-paste", "Paste", PASTE_KEY, true, Self::paste),
-            ("terminal-menu-clear", "Clear", CLEAR_KEY, true, Self::clear),
-        ];
+        let row = |id: &'static str, label: &str, key: &str, enabled: bool, run: Run| {
+            let row = crate::graph_view::menu_item(id.into(), label.into(), false)
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(size(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(coris_workspace::palette::binding_label(key)),
+                );
+            if enabled {
+                row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.close_menu(cx);
+                    run(this, cx);
+                }))
+            } else {
+                row.opacity(theme::DISABLED_OPACITY).cursor_default()
+            }
+            .test_support()
+            .into_any_element()
+        };
+        let mut rows = Vec::new();
+        if let Some(link) = &menu.link {
+            let (open, label) = (link.clone(), link.label());
+            rows.extend([
+                row(
+                    "terminal-menu-open-link",
+                    "Open Link",
+                    "",
+                    true,
+                    Rc::new(move |_, cx| cx.emit(PaneEvent::Open(open.clone()))),
+                ),
+                row(
+                    "terminal-menu-copy-link",
+                    "Copy Link",
+                    "",
+                    true,
+                    Rc::new(move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(label.clone()))
+                    }),
+                ),
+                separator(),
+            ]);
+        }
+        rows.extend([
+            row(
+                "terminal-menu-copy",
+                "Copy",
+                COPY_KEY,
+                can_copy,
+                Rc::new(Self::copy),
+            ),
+            row(
+                "terminal-menu-paste",
+                "Paste",
+                PASTE_KEY,
+                true,
+                Rc::new(Self::paste),
+            ),
+            row(
+                "terminal-menu-clear",
+                "Clear",
+                CLEAR_KEY,
+                true,
+                Rc::new(Self::clear),
+            ),
+            separator(),
+            row(
+                "terminal-menu-split",
+                "Split Terminal",
+                SPLIT_KEY,
+                self.can_split,
+                Rc::new(|_, cx| cx.emit(PaneEvent::Split)),
+            ),
+        ]);
         let list = div()
             .id("terminal-menu")
             .w(size(theme::MENU_WIDTH))
@@ -281,27 +551,9 @@ impl TerminalPane {
             .font_family(cx.global::<Fonts>().ui.clone())
             .text_size(size(theme::TEXT_BASE))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
-            .children(items.map(|(id, label, key, enabled, run)| {
-                let row = crate::graph_view::menu_item(id.into(), label.into(), false)
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_size(size(theme::TEXT_SM))
-                            .text_color(color(theme::MUTED))
-                            .child(coris_workspace::palette::binding_label(key)),
-                    );
-                if enabled {
-                    row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.close_menu(cx);
-                        run(this, cx);
-                    }))
-                } else {
-                    row.opacity(theme::DISABLED_OPACITY).cursor_default()
-                }
-                .test_support()
-            }))
+            .children(rows)
             .test_support();
-        deferred(anchored().position(at).child(list)).into_any_element()
+        deferred(anchored().position(menu.at).child(list)).into_any_element()
     }
 
     /// A full-screen program (`less`, `vim`) has no history to scroll: the
@@ -361,6 +613,15 @@ impl TerminalPane {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         let at = self.cell_at(event.position);
+        self.menu_soon = None;
+        self.pressed = None;
+        if event.button == MouseButton::Left
+            && let Some(link) = self.link_at(at)
+        {
+            // Neither the program nor the selection sees it (`071` FR-005).
+            self.pressed = Some(link.clone());
+            return;
+        }
         let mods = mods_of(&event.modifiers);
         if !mods.shift {
             let button = button_of(event.button);
@@ -376,8 +637,7 @@ impl TerminalPane {
             }
         }
         if event.button == MouseButton::Right {
-            self.menu = Some(event.position);
-            cx.notify();
+            self.open_menu(event.position, cx);
             return;
         }
         if event.button != MouseButton::Left {
@@ -395,6 +655,14 @@ impl TerminalPane {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let at = self.cell_at(event.position);
+        self.pointer = Some(event.position);
+        if event.pressed_button.is_none() {
+            self.link_key = event.modifiers.secondary(cx);
+            self.follow_link(None, cx);
+        }
+        if self.pressed.is_some() || self.link_at(at).is_some() {
+            return;
+        }
         let mods = mods_of(&event.modifiers);
         if let Some(button) = self.reporting {
             self.terminal.mouse(MouseInput {
@@ -418,6 +686,12 @@ impl TerminalPane {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         let at = self.cell_at(event.position);
+        if let Some(link) = self.pressed.take() {
+            if self.has_link(&link, at) {
+                cx.emit(PaneEvent::Open(link.target));
+            }
+            return;
+        }
         if let Some(button) = self.reporting.take() {
             self.terminal.mouse(MouseInput {
                 kind: MouseKind::Release,
@@ -543,7 +817,31 @@ pub(crate) fn key_from(name: &str, typed: Option<&str>) -> Option<Key> {
 
 impl Render for TerminalPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The text may have moved on under the link; text that keeps changing
+        // is not looked up (`071` FR-004).
+        self.follow_link(Some(LOOK_UP), cx);
         let pane = cx.entity();
+        let link = self.link.as_ref().filter(|_| self.link_key).map(|link| {
+            let label: SharedString = link.target.label().into();
+            let cell = self.cell;
+            let rows = link.candidate.spans.iter().enumerate();
+            rows.map(move |(n, span)| {
+                let label = label.clone();
+                div()
+                    .id(ElementId::Name(format!("terminal-link-{n}").into()))
+                    .absolute()
+                    .left(cell.width * f32::from(span.cols.start))
+                    .top(cell.height * span.row as f32)
+                    .w(cell.width * span.cols.len() as f32)
+                    .h(cell.height)
+                    .border_b_1()
+                    .border_color(color(theme::FOREGROUND_BRIGHT))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                    .test_support()
+            })
+            .collect::<Vec<_>>()
+        });
         let mut body = div()
             .id("terminal-grid")
             .key_context(CONTEXT)
@@ -597,13 +895,22 @@ impl Render for TerminalPane {
                 cx.listener(|this, e, _, cx| this.mouse_up(e, cx)),
             )
             .on_scroll(cx.listener(|this, e, _, cx| this.scroll_wheel(e, cx)))
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if !inside {
+                    this.pointer = None;
+                    this.follow_link(None, cx);
+                }
+            }))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(GridElement { pane: pane.clone() }),
+                    .relative()
+                    .overflow_hidden()
+                    .child(GridElement { pane: pane.clone() })
+                    .children(link.into_iter().flatten()),
             )
-            .children(self.menu.map(|at| self.render_menu(at, cx)));
+            .children(self.menu.as_ref().map(|menu| self.render_menu(menu, cx)));
         if let Some(line) = self.exit_line() {
             body = body.child(
                 div()
@@ -614,7 +921,19 @@ impl Render for TerminalPane {
                     .test_support(),
             );
         }
-        body.test_support()
+        // What belongs to the terminal but not to its keys goes beside the
+        // grid, out of its key context (`071` R8).
+        div()
+            .id("terminal-pane")
+            .relative()
+            .size_full()
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            // Edit › Find, from the menu and the palette.
+            .on_action(
+                cx.listener(|this, _: &input::Search, window, cx| this.open_find(window, cx)),
+            )
+            .child(body.test_support())
+            .children(self.find.clone())
     }
 }
 
@@ -799,8 +1118,13 @@ impl Element for GridElement {
             });
         });
         let pane = self.pane.read(cx);
+        let matcher = pane.find.as_ref().and_then(|f| f.read(cx).matcher());
+        let screen = match matcher {
+            Some(m) => pane.terminal.screen_with(Some(&|line| m.ranges(line))),
+            None => pane.terminal.screen(),
+        };
         Prepaint {
-            screen: pane.terminal.screen(),
+            screen,
             cell,
             font,
             focused,
@@ -852,6 +1176,17 @@ impl Element for GridElement {
                     ));
                 }
             }
+        }
+
+        // The matches of the find bar; the current one is the selection.
+        for span in &pre.screen.matches {
+            window.paint_quad(fill(
+                Bounds::new(
+                    at(span.row as usize, usize::from(span.cols.start)),
+                    gsize(cell.width * span.cols.len() as f32, cell.height),
+                ),
+                color(theme::MATCH_HIGHLIGHT),
+            ));
         }
 
         // Selection, over the backgrounds and under the text.

@@ -4,7 +4,7 @@ The table `coris_workspace::menu` holds (R1), in board order (`MenuBar.dc.html` 
 separator. **Action** is the GPUI action the item runs: an existing one, or a new one declared in
 `coris_ui::menus` under the `menu` namespace (R2). **Now** says whether this feature gives it a
 handler: `yes` (enabled whenever its condition holds), or `—` (disabled until the owner of
-`spec.md` FR-012 adds the handler; "yes (`068`)" where `068-editor-commands` did). **When** is the condition under which the handler is registered.
+`spec.md` FR-012 adds the handler; "yes (`068`)" where `068-editor-commands` did, "yes (`071`)" where `071-terminal-links-find-split` did). **When** is the condition under which the handler is registered.
 
 Toggles are marked ✓ (checked state from `MenuState`, R6). Submenus are marked ›; "dyn" means its
 items come from state, "fixed" lists them, "off" is sent disabled and empty (R6).
@@ -51,7 +51,7 @@ items come from state, "fixed" lists them, "off" is sent disabled and empty (R6)
 | Copy | `input::Copy` (OsAction Copy) | yes | a text field has focus |
 | Paste | `input::Paste` (OsAction Paste) | yes | a text field has focus |
 | --- | | | |
-| Find | `input::Search` | yes | a file editor has focus |
+| Find | `input::Search` | yes | a file editor has focus, or a terminal or its find bar (`071`) |
 | Replace | `menu::Replace` | — | |
 | --- | | | |
 | Find in Files | `search::FindInWorkspace` | yes | a workspace is open |
@@ -199,19 +199,19 @@ pick (open question for `004`/`023`: the active folder's repository, or ask).
 | Item | Action | Now | When |
 |---|---|---|---|
 | New Terminal | `terminals::NewTerminal` | yes | a workspace is open |
-| Split Terminal | `menu::SplitTerminal` | — | |
-| New Terminal in Folder › (off) | | — | |
+| Split Terminal | `menu::SplitTerminal` | yes (`071`) | a terminal is active, with room for another beside it |
+| New Terminal in Folder › (dyn) | `menu::NewTerminalInFolder` | yes (`071`) | a workspace is open |
 | --- | | | |
 | Run Task… | `menu::RunTask` | — | |
 | Run Last Task | `menu::RunLastTask` | — | |
 | Show Running Tasks… | `menu::ShowRunningTasks` | — | |
 | Stop Task… | `menu::StopTask` | — | |
 | --- | | | |
-| Run Selected Text | `menu::RunSelectedText` | — | |
-| Run Active File | `menu::RunActiveFile` | — | |
+| Run Selected Text | `menu::RunSelectedText` | yes (`071`) | a file tab that shows its text is in front |
+| Run Active File | `menu::RunActiveFile` | yes (`071`) | a file that the system may execute is in front |
 | --- | | | |
-| Clear | `menu::ClearTerminal` | — | |
-| Kill Terminal | `menu::KillTerminal` | — | |
+| Clear | `menu::ClearTerminal` | yes (`071`) | a terminal is active and in no full-screen program |
+| Kill Terminal | `menu::KillTerminal` | yes (`071`) | a terminal is active |
 
 ## Help
 
