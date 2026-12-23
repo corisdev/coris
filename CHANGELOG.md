@@ -5,6 +5,56 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.22] - 2026-12-23
+
+### Features
+
+- **ui:** Cut whole lines and wrap selections in quotes (018) ([`87f8f3e`](https://github.com/corisdev/coris/commit/87f8f3e154260e5c353d438afdca901bbf02e11a))
+- **ui:** Editor commands of the menus (068) ([`f79369a`](https://github.com/corisdev/coris/commit/f79369a42e643f2543ad09dfe3e733d115533bac))
+
+### Bug fixes
+
+- **ui:** Give history titles room with icon actions (028) ([`2323c6d`](https://github.com/corisdev/coris/commit/2323c6dc9e48bace4b17aaa5fcff09461c86e804))
+- **ui:** Crop tall pasted images to their thumbnail (043) ([`4afdef1`](https://github.com/corisdev/coris/commit/4afdef18489e9f6e743a05c36cddb3569b3ff6ee))
+- **ui:** Keep worktree mark and tally in session rows (027) ([`f96938a`](https://github.com/corisdev/coris/commit/f96938a2998cc592686a4bde2d121f2c648a0e36))
+
+### Performance
+
+- **agent:** Save only what changed, in the background (070) ([`6b0a202`](https://github.com/corisdev/coris/commit/6b0a2020a2f480ee300a04e4cf874d58edc0f90b))
+
+### Specifications
+
+- **spec:** Specify the editor commands of the menus (068) ([`61de240`](https://github.com/corisdev/coris/commit/61de240fde8cbcf8441e3895d68d90b702fa99fa))
+- **spec:** Review the agent's plan before it starts (069) ([`a225e24`](https://github.com/corisdev/coris/commit/a225e249f354cdbc82fd335b50c79ecf5029f47c))
+- **spec:** Save sessions without blocking the interface (070) ([`c0cd904`](https://github.com/corisdev/coris/commit/c0cd904daa977b113f500ce84c671f92a0b9e5db))
+- **spec:** Specify terminal links, find and split (071) ([`56a7c79`](https://github.com/corisdev/coris/commit/56a7c79c53f6842c6fa8a63a80b5a1a4f3a76292))
+- **spec:** Specify replace in files (072) ([`6bc5584`](https://github.com/corisdev/coris/commit/6bc558418a618cadad4ef233d46d0916894f5e2c))
+- **spec:** Show and stop the agent's background tasks (073) ([`9727a42`](https://github.com/corisdev/coris/commit/9727a42ab0157f9faa912231290782d5d8cda782))
+- **spec:** Follow a session's pull request on github (074) ([`e53cff3`](https://github.com/corisdev/coris/commit/e53cff34c90b0dbc232bd6925f1fbe9733e2ade5))
+- **spec:** Specify quick fixes, rename and format (075) ([`c927916`](https://github.com/corisdev/coris/commit/c9279169c168242275dde8748052eed3ba6de10d))
+- **spec:** Point quick fixes and rename at their design (075) ([`314e571`](https://github.com/corisdev/coris/commit/314e571baca47ba7b4090964a8d77cadae4cb157))
+- **spec:** Share one undo command for changes in files (072) ([`2deb35a`](https://github.com/corisdev/coris/commit/2deb35abdfe83a7f1f50fc96dd1d35227ea8653f))
+- **spec:** Specify task problems and tasks.json (076) ([`5999bbf`](https://github.com/corisdev/coris/commit/5999bbf3811effbb9dbac8d925d8dba1b434146e))
+- **spec:** Specify the tests view and marks in code (077) ([`496b3d7`](https://github.com/corisdev/coris/commit/496b3d7cc8be3f265dd52c921226eb04f3824ad4))
+- **spec:** Specify peek and call hierarchy (078) ([`a921e6b`](https://github.com/corisdev/coris/commit/a921e6bd336dc4473bdc7980e65a8b03dc74e6e8))
+- **spec:** Specify diagrams in markdown (079) ([`b7bbd80`](https://github.com/corisdev/coris/commit/b7bbd803786c3bff94136de0f420b08c1c50cdd3))
+- **spec:** Point specs at their new screens (077, 078, 079) ([`ac88963`](https://github.com/corisdev/coris/commit/ac88963e915009b2490e307f630beb09947e5d6b))
+- **spec:** Follow the Tests icon in the design (077, 078, 079) ([`10a8d22`](https://github.com/corisdev/coris/commit/10a8d223e5a6ffc46d5fe670f03965961c7bbebb))
+- **spec:** Search results to the agent and in a tab (080) ([`52e981b`](https://github.com/corisdev/coris/commit/52e981b111e3686b0640d36b7d98a0791710124d))
+- **spec:** Run tests after the agent's turn (082) ([`5fca7e3`](https://github.com/corisdev/coris/commit/5fca7e3f470c900b6db72797827b338baaf34d8b))
+- **spec:** Point specs at their new screens (080, 082) ([`ec6898a`](https://github.com/corisdev/coris/commit/ec6898a91fcc8f86f16456016879ae8fc7bdfb9f))
+- **spec:** Plan and tasks for session saving (070) ([`da49cba`](https://github.com/corisdev/coris/commit/da49cba43f30fa36fc3589c8b38f7ff21b8223ee))
+- **spec:** Plan and tasks for the editor commands (068) ([`7cc6cdb`](https://github.com/corisdev/coris/commit/7cc6cdbc563e50e1f12c5b6d6162868ada49d3fc))
+
+### Documentation
+
+- List the planned features in the readme ([`2a723e7`](https://github.com/corisdev/coris/commit/2a723e7ba178bf4c26e70ff6009165bc3ecb3873))
+- Add tasks, timeline and previews to the readme ([`22d143d`](https://github.com/corisdev/coris/commit/22d143db2c5960fee1dcd1ab0ee4e7a7614c7f63))
+- Add the home page and the docs site (#6) ([`7225f3f`](https://github.com/corisdev/coris/commit/7225f3f5f08f56e0c1ed4c7d4f8a00362bc1c5de))
+
+### CI
+
+- Skip docs-only pushes and prune caches daily ([`3621c1d`](https://github.com/corisdev/coris/commit/3621c1d1371273a723dcf0afb4ac8204eab3ff87))
 ## [0.1.0-alpha.21] - 2026-12-22
 
 ### Features
