@@ -15,20 +15,22 @@ use coris_project::doc::{
     self, DiskState, DiskVersion, OpenError, SavedMark, TextFormat, check_disk, language_for,
     read_text, write_text,
 };
+use coris_project::edit::{self, Edit, Sel};
 use coris_project::media::MediaKind;
 use coris_project::search::Matcher;
 use coris_settings::AutoSave;
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent, LineDecoration,
-    LineDecorationCollection, LineDecorationProvider, Position, TextDecoration,
-    TextDecorationCollection,
+    Cut, Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent,
+    LineDecoration, LineDecorationCollection, LineDecorationProvider, Paste, Position,
+    TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EntityInputHandler as _,
-    EventEmitter, Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, TestSupportExt as _, Window, div, relative,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity,
+    EntityInputHandler as _, EventEmitter, Focusable as _, HighlightStyle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, Keystroke, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    div, relative,
 };
 
 use crate::icons::Codicon;
@@ -272,6 +274,9 @@ pub struct Editors {
     word_wrap: bool,
     /// `editor.font_size`, in pixels.
     font_size: f32,
+    /// The line or lines last cut whole. While the clipboard still holds
+    /// them, Paste puts one line above the cursor's.
+    cut_line: Option<String>,
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
@@ -284,6 +289,7 @@ impl Editors {
             auto_save: AutoSave::Off,
             word_wrap: false,
             font_size: theme::TEXT_BASE,
+            cut_line: None,
         }
     }
 
@@ -1031,6 +1037,120 @@ impl Editors {
         }
     }
 
+    /// The text and selections of `id` while its text, not its find bar, has
+    /// the focus and no input method is composing.
+    fn focused_text(
+        &self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, Vec<Sel>)> {
+        let state = self.doc(id)?.state.clone();
+        if !state.focus_handle(cx).is_focused(window) {
+            return None;
+        }
+        state.update(cx, |state, cx| {
+            if state.marked_text_range(window, cx).is_some() {
+                return None;
+            }
+            let sels = state
+                .selections()
+                .into_iter()
+                .map(|(range, reversed)| Sel { range, reversed })
+                .collect();
+            Some((state.value().to_string(), sels))
+        })
+    }
+
+    /// Applies `edit` to `text`, the text of `id`, as one undo step.
+    fn apply_edit(
+        &mut self,
+        id: DocId,
+        text: &str,
+        edit: Edit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id) else { return };
+        let utf16 = |at: usize| text[..at].encode_utf16().count();
+        let span = utf16(edit.span.start)..utf16(edit.span.end);
+        let selections = edit
+            .selections
+            .into_iter()
+            .map(|s| (s.range, s.reversed))
+            .collect();
+        doc.state.clone().update(cx, |state, cx| {
+            state.replace_text_in_range(Some(span), &edit.text, window, cx);
+            state.set_selections(selections, cx);
+        });
+    }
+
+    /// Cut with nothing selected takes the whole line, as in VS Code; the
+    /// component would only empty the clipboard. With a selection it cuts.
+    fn cut(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((text, sels)) = self.focused_text(id, window, cx) else {
+            return;
+        };
+        if sels.iter().any(|s| !s.range.is_empty()) {
+            return;
+        }
+        cx.stop_propagation();
+        if self.doc(id).is_none_or(|d| d.read_only) {
+            return;
+        }
+        if let Some((line, edit)) = edit::cut_lines(&text, &sels) {
+            cx.write_to_clipboard(ClipboardItem::new_string(line.clone()));
+            self.cut_line = Some(line);
+            self.apply_edit(id, &text, edit, window, cx);
+        }
+    }
+
+    /// A line cut whole is pasted above the cursor's line; anything else is
+    /// left to the component.
+    fn paste(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = self.cut_line.clone() else {
+            return;
+        };
+        if self.doc(id).is_none_or(|d| d.read_only)
+            || cx.read_from_clipboard().and_then(|c| c.text()).as_ref() != Some(&line)
+        {
+            return;
+        }
+        if let Some((text, sels)) = self.focused_text(id, window, cx)
+            && let Some(edit) = edit::paste_line(&text, &sels, &line)
+        {
+            cx.stop_propagation();
+            self.apply_edit(id, &text, edit, window, cx);
+        }
+    }
+
+    /// A quote or bracket typed over a selection goes around it.
+    fn surround(
+        &mut self,
+        id: DocId,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut chars = key.key_char.iter().flat_map(|k| k.chars());
+        let (Some(typed), None) = (chars.next(), chars.next()) else {
+            return;
+        };
+        if !matches!(typed, '"' | '\'' | '`' | '(' | '[' | '{')
+            || key.modifiers.platform
+            || key.modifiers.control
+            || self.doc(id).is_none_or(|d| d.read_only)
+        {
+            return;
+        }
+        if let Some((text, sels)) = self.focused_text(id, window, cx)
+            && let Some(edit) = edit::surround(&text, &sels, typed)
+        {
+            cx.stop_propagation();
+            self.apply_edit(id, &text, edit, window, cx);
+        }
+    }
+
     fn on_change(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else {
             return;
@@ -1668,7 +1788,18 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 // The user's own scroll, click or key pauses following.
                 .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
                 .on_scroll(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
-                .capture_key_down(cx.listener(move |this, _, _, cx| this.follow_input(id, cx)))
+                .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    this.follow_input(id, cx);
+                    this.editors.update(cx, |e, cx| {
+                        e.surround(id, &event.keystroke, window, cx)
+                    });
+                }))
+                .capture_action(cx.listener(move |this, _: &Cut, window, cx| {
+                    this.editors.update(cx, |e, cx| e.cut(id, window, cx))
+                }))
+                .capture_action(cx.listener(move |this, _: &Paste, window, cx| {
+                    this.editors.update(cx, |e, cx| e.paste(id, window, cx))
+                }))
                 .map(|this| match (view.preview, &view.picture) {
                     (_, Some(picture)) if raster => {
                         let focus = view.state.read(cx).focus_handle(cx);
@@ -2127,6 +2258,106 @@ mod tests {
         with(cx, o.window, |_, _| {});
         assert_eq!(buffer(cx, &o, 1), "fn main() {}\n");
         assert!(!present(cx, o.window, "tab-dot-1"));
+    }
+
+    fn select(cx: &mut TestAppContext, o: &Opened, id: u64, range: Range<usize>) {
+        let state = cx.update(|cx| {
+            editors(o, cx)
+                .read(cx)
+                .doc(DocId(id))
+                .unwrap()
+                .state
+                .clone()
+        });
+        cx.update(|cx| state.update(cx, |s, cx| s.set_selected_range(range, cx)));
+    }
+
+    fn selected(cx: &mut TestAppContext, o: &Opened, id: u64) -> Range<usize> {
+        cx.update(|cx| {
+            let state = editors(o, cx)
+                .read(cx)
+                .doc(DocId(id))
+                .unwrap()
+                .state
+                .clone();
+            state.read(cx).selected_range()
+        })
+    }
+
+    fn press(cx: &mut TestAppContext, o: &Opened, key: &str) {
+        with(cx, o.window, |w, cx| w.press(key, cx));
+        cx.run_until_parked();
+    }
+
+    fn clipboard(cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+    }
+
+    #[gpui_kit::test]
+    fn cut_without_a_selection_takes_the_line_and_paste_puts_it_above(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.rs", "one\ntwo\nthree\n"));
+        open(cx, &o, "a.rs");
+        select(cx, &o, 1, 5..5);
+        press(cx, &o, "secondary-x");
+        assert_eq!(buffer(cx, &o, 1), "one\nthree\n");
+        assert_eq!(clipboard(cx).as_deref(), Some("two\n"));
+        assert_eq!(selected(cx, &o, 1), 4..4);
+        assert!(present(cx, o.window, "tab-dot-1"));
+        // One Undo, with the cursor where it was.
+        press(cx, &o, "secondary-z");
+        assert_eq!(buffer(cx, &o, 1), "one\ntwo\nthree\n");
+        assert_eq!(selected(cx, &o, 1), 5..5);
+
+        press(cx, &o, "secondary-x");
+        select(cx, &o, 1, 2..2);
+        press(cx, &o, "secondary-v");
+        assert_eq!(buffer(cx, &o, 1), "two\none\nthree\n");
+        assert_eq!(selected(cx, &o, 1), 6..6);
+
+        // A selection is cut and pasted as before.
+        select(cx, &o, 1, 0..2);
+        press(cx, &o, "secondary-x");
+        assert_eq!(clipboard(cx).as_deref(), Some("tw"));
+        press(cx, &o, "secondary-v");
+        assert_eq!(buffer(cx, &o, 1), "two\none\nthree\n");
+    }
+
+    #[gpui_kit::test]
+    fn a_quote_or_bracket_typed_over_a_selection_wraps_it(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.txt", "say hello\n"));
+        open(cx, &o, "a.txt");
+        select(cx, &o, 1, 4..9);
+        press(cx, &o, "\"");
+        assert_eq!(buffer(cx, &o, 1), "say \"hello\"\n");
+        assert_eq!(selected(cx, &o, 1), 5..10);
+        press(cx, &o, "(");
+        assert_eq!(buffer(cx, &o, 1), "say \"(hello)\"\n");
+        press(cx, &o, "secondary-z");
+        press(cx, &o, "secondary-z");
+        assert_eq!(buffer(cx, &o, 1), "say hello\n");
+        assert_eq!(selected(cx, &o, 1), 4..9);
+        // Any other key replaces the selection.
+        press(cx, &o, "x");
+        assert_eq!(buffer(cx, &o, 1), "say x\n");
+    }
+
+    #[gpui_kit::test]
+    fn a_read_only_file_keeps_its_text_and_the_clipboard(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.txt", "one\ntwo\n"));
+        open(cx, &o, "a.txt");
+        cx.update(|cx| {
+            editors(&o, cx).update(cx, |e, cx| {
+                e.doc_mut(DocId(1)).unwrap().read_only = true;
+                cx.notify();
+            });
+            cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
+        });
+        with(cx, o.window, |_, _| {});
+        press(cx, &o, "secondary-x");
+        select(cx, &o, 1, 0..3);
+        press(cx, &o, "\"");
+        assert_eq!(buffer(cx, &o, 1), "one\ntwo\n");
+        assert_eq!(clipboard(cx).as_deref(), Some("kept"));
     }
 
     #[gpui_kit::test]

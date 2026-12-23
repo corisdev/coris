@@ -12,6 +12,7 @@
 
 mod create;
 pub mod doc;
+pub mod edit;
 mod entries;
 pub mod files;
 mod ignore_rules;
