@@ -49,7 +49,8 @@ grep -qx "Icon=$app/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg" "$ent
 [ -f "$app/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg" ] || fail "entry: the icon is missing"
 grep -q "installed in $app" /tmp/out || fail "message: no installed line"
 
-as_tester "CORIS_BUNDLE=/dist/$ASSET" >/tmp/out 2>&1 || { cat /tmp/out >&2; fail "again: a second run failed"; }
+# As in a terminal of another Coris, whose program would answer instead.
+as_tester "CORIS_EXE=/bin/true CORIS_BUNDLE=/dist/$ASSET" >/tmp/out 2>&1 || { cat /tmp/out >&2; fail "again: a second run failed"; }
 leftovers=$(find "$home/.local" -maxdepth 1 \( -name ".coris-install-*" -o -name "coris.app.previous" \))
 [ -z "$leftovers" ] || fail "leftovers: $leftovers"
 

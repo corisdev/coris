@@ -128,7 +128,8 @@ else
   program=Contents/MacOS/coris
 fi
 [ -x "$new/$program" ] || fail "$asset holds no $program"
-reported=$("$new/$program" --version 2>/dev/null || true)
+# In a Coris terminal CORIS_EXE hands the command over to the running Coris.
+reported=$(unset CORIS_EXE; "$new/$program" --version 2>/dev/null || true)
 [ "$reported" = "coris $version" ] || fail "the downloaded program reports '$reported', not 'coris $version'"
 
 # The previous copy is moved aside and put back if the new one cannot be
