@@ -88,6 +88,11 @@ tarball as a normal user in clean `ubuntu:24.04` and `fedora:43` containers,
 and each macOS job runs it on its zip (spec `056`). A failure stops the
 release.
 
+The draft is published only once CI has passed on the tagged commit. If CI
+failed or was cancelled, the release stays a draft: re-run CI (or start it on
+the tag: `gh workflow run ci.yml --ref v0.1.0-alpha.2`), then re-run the failed
+`publish` job of the release.
+
 After publishing, the release workflow starts `.github/workflows/pages.yml`
 on `main`, which deploys the site (`site/`) and the install script
 (`assets/site/install.sh`) to GitHub Pages, so

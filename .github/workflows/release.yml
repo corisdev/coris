@@ -3,8 +3,8 @@ name: Release
 # Pushing a tag such as v0.1.0 or v0.1.0-alpha.1 builds the app, signs
 # SHA256SUMS.txt, creates a draft GitHub Release, verifies the draft's assets
 # as the app will, and only then publishes it (045 research R10). Tags with a
-# pre-release suffix are marked as pre-releases. CI is not repeated here: the
-# tagged commit already passed it on main.
+# pre-release suffix are marked as pre-releases. Tests are not repeated here:
+# the draft is published only once CI has passed on the tagged commit.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -255,6 +255,28 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # CI runs beside this workflow. If it did not pass, the release stays a
+      # draft: re-run CI, then re-run this job.
+      - name: Wait for CI on the tagged commit
+        timeout-minutes: 120
+        run: |
+          sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          while true; do
+            state=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$sha" --jq '
+              [.workflow_runs[] | select(.event != "pull_request")]
+              | if any(.conclusion == "success") then "passed"
+                elif any(.status != "completed") then "running"
+                elif length == 0 then "missing"
+                else "failed" end') || state=unknown
+            echo "CI on $sha: $state"
+            case "$state" in
+              passed) exit 0 ;;
+              missing | failed)
+                echo "::error::CI has not passed on $sha ($state); $TAG stays a draft"
+                exit 1 ;;
+            esac
+            sleep 60
+          done
       - run: gh release edit "$TAG" --draft=false
       # The site serves install.sh as of main; it is deployed after
       # publishing so the live script never runs ahead of the release. If

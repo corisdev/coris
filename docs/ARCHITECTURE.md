@@ -1096,7 +1096,8 @@ Specs `045` and `047`. The deciding and verifying live in
   built into the app; the secret key is the repository secret
   `MINISIGN_SECRET_KEY`, used only by the release workflow, which signs
   `SHA256SUMS.txt`, creates a draft, checks it with
-  `scripts/verify-release.sh` and only then publishes it. Coris sends no
+  `scripts/verify-release.sh` and publishes it once CI has passed on the
+  tagged commit. Coris sends no
   credentials: the only requests are the release list and the asset downloads.
 - **macOS identity.** Release builds are signed with a self-signed code
   signing certificate (secrets `MACOS_SIGNING_P12`, `MACOS_SIGNING_PASSWORD`)
