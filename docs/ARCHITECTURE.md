@@ -1063,7 +1063,10 @@ runner image.
   it at a local archive, for the release checks.
 - **Updates.** A `LinuxApp` update unpacks the tarball with `tar`/`flate2`
   next to the folder, checks the single `coris.app` and `bin/coris
-  --version`, and the helper swaps the whole folder (see Updates).
+  --version`, and the helper swaps the whole folder (see Updates). The
+  launcher entry lies outside it: at start `updates::rename_launcher` moves an
+  entry with the app id used up to 0.1.0-alpha.23 to `dev.shoal.Coris`, whose
+  icon the new folder holds.
 - **Checks.** `scripts/check-install.sh` runs the script on the build's
   tarball as a normal user in clean `ubuntu:24.04` and `fedora:43`
   containers (the folder, the link, the entry, `coris --version`, a second

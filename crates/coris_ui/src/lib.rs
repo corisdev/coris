@@ -293,6 +293,18 @@ pub fn run(launch: Launch) {
             }
         })
         .detach();
+        // An update in place leaves the entry of the old app id (`056`).
+        if cfg!(target_os = "linux")
+            && let Some(home) = std::env::home_dir()
+        {
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = coris_workspace::updates::rename_launcher(&home) {
+                        eprintln!("coris: the launcher entry could not be renamed: {error}");
+                    }
+                })
+                .detach();
+        }
         // An update kept from the last run is verified again (`045`).
         cx.defer(move |cx| {
             let settings = update_model::user_update_settings(cx).unwrap_or_default();
