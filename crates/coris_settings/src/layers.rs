@@ -1190,17 +1190,17 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_folders_belong_to_the_workspace_layer_and_resolve_to_nothing() {
+    fn expanded_folders_belong_to_the_workspace_layer_and_resolve_to_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let key = "lsp.collapsed_folders";
+        let key = "lsp.expanded_folders";
         user(
             dir.path(),
-            r#"{ "lsp": { "collapsed_folders": ["user"], "auto_download": false } }"#,
+            r#"{ "lsp": { "expanded_folders": ["user"], "auto_download": false } }"#,
         );
         let root = project(
             dir.path(),
             "api",
-            r#"{ "lsp": { "collapsed_folders": ["own"] } }"#,
+            r#"{ "lsp": { "expanded_folders": ["own"] } }"#,
         );
         for value in [
             serde_json::json!(["api"]),

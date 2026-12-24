@@ -1004,7 +1004,7 @@ mod tests {
     }
 
     fn open_menu(cx: &mut TestAppContext, o: &Opened, package: &str) {
-        click(cx, o.window, "status-lsp");
+        crate::lsp_panel::tests::open_expanded(cx, o);
         let package = package.to_owned();
         wait(cx, "the menu row", |cx| menu_row(cx, o, &package).is_some());
     }
@@ -1078,7 +1078,7 @@ mod tests {
                 .collect()
         };
         let menu = |cx: &mut TestAppContext| -> Vec<(String, String)> {
-            click(cx, o.window, "status-lsp");
+            crate::lsp_panel::tests::open_expanded(cx, &o);
             let mut rows = vec![(
                 "folder".to_owned(),
                 label(cx, o.window, "lsp-folder-summary-proj"),
@@ -1095,7 +1095,7 @@ mod tests {
                     rows.push((p.name().to_owned(), label(cx, o.window, &id)));
                 }
             }
-            click(cx, o.window, "status-lsp");
+            crate::lsp_panel::tests::open_expanded(cx, &o);
             rows
         };
         let settle = |cx: &mut TestAppContext, secs: u64| {

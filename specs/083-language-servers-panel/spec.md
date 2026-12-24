@@ -31,6 +31,12 @@ In this spec, **top dropdowns** are the lists that open at the top centre, at th
 
 ## Clarifications
 
+### Session 2026-12-24
+
+- Q: Do folders start expanded? → A: No, collapsed. The workspace file keeps the expanded ones, as `lsp.expanded_folders`; `lsp.collapsed_folders` of an earlier version has no effect.
+- Q: In which order are the folders? → A: Those whose servers are on come first, then the others, each part in the workspace's order.
+- Q: Does a folder move when it is turned on or off in the open panel? → A: No, only when the panel opens again: no row moves under the pointer, and scroll position and highlight stay (decided while building, to be reviewed).
+
 ### Session 2026-12-23 (decided by the author of the spec, to be reviewed)
 
 - Q: A Mac whose system setting shows scroll bars "Always"? → A: The top dropdowns still show theirs only while scrolling, as the request says for macOS.
@@ -54,6 +60,7 @@ The developer presses the language server item in the status bar. A panel opens 
 1. **Given** the status bar's language server item, **When** it is pressed, **Then** a panel 600 wide opens centred, 4 from the top of the window like the quick pick, with the quick pick's background, outline, radius and shadow. No menu opens above the status bar, and the window behind is not dimmed.
 2. **Given** the open panel, **When** the user presses Escape, clicks outside it or presses the status bar item, **Then** it closes and the focus returns to where it was.
 3. **Given** the panel, **When** it renders, **Then** each available workspace folder has a 28-high row: a chevron, its name (600 weight), its language in `muted`, and at the right a 7 px status dot, its summary ("3 of 4 running · 1 starting", "Stopped", "Not trusted" or "No language server") and a Stop / Start button.
+3a. **Given** folders whose servers are on and others, **When** the panel opens, **Then** those that are on come first, each part in the workspace's order. A folder turned on or off keeps its place until the panel opens again.
 4. **Given** a folder with servers in different states, **When** its row renders, **Then** its dot shows the most urgent one: red when any failed, else yellow when any is starting or not installed, else green when any runs, else grey.
 5. **Given** an expanded folder, **When** it renders, **Then** each of its servers has a 26-high row under it: a status dot, the name, and beside the name its state in `muted`: "Running · 4 min", "Starting…", "Stopped", "Not installed", "Failed: <reason>", or "Idle · starts once the folder is read". A long state ends in an ellipsis.
 6. **Given** a server row under the pointer or with the focus, **When** it renders, **Then** three icon buttons with tooltips show at its right: View Logs, Restart Server, and Stop Server (Start Server when it is not running or starting). Other rows show none, and no submenu exists.
@@ -102,26 +109,26 @@ In a workspace of twenty folders the developer opens the panel, types "pay", and
 
 ---
 
-### User Story 4 - Folders stay collapsed (Priority: P2)
+### User Story 4 - Folders stay as they were left (Priority: P2)
 
-The developer never looks at `infra`. They collapse it once; next week, after restarting Coris, it is still collapsed.
+The folders start collapsed. The developer looks at the servers of `api` every day. They expand it once; next week, after restarting Coris, it is still expanded.
 
 **Why this priority**: Folding exists today but is forgotten when the window closes.
 
-**Independent Test**: Collapse a folder in a saved workspace, quit, start again and open the panel; the folder is collapsed and the workspace file names it.
+**Independent Test**: Expand a folder in a saved workspace, quit, start again and open the panel; the folder is expanded and the workspace file names it.
 
 **Acceptance Scenarios**:
 
 1. **Given** a folder row, **When** the user clicks it or presses Enter on it, **Then** it collapses or expands; → expands and ← collapses the highlighted folder. A folder with no rows under it has no chevron and does not fold.
 2. **Given** a collapsed folder, **When** it renders, **Then** only its server rows are hidden: its dot, summary and Stop / Start stay. A search does not expand it.
 3. **Given** the button beside the search field, **When** any folder is expanded, **Then** it is Collapse All; when all are collapsed, it is Expand All. It acts on all folders of the workspace, also those hidden by a search.
-4. **Given** a workspace with a file (saved or Untitled), **When** a folder is collapsed or expanded, **Then** the file's `settings` hold it at once, as `"lsp": { "collapsed_folders": ["infra"] }`, each folder written as its path in `folders`; the rest of the file is unchanged.
-5. **Given** a workspace file, **When** it is opened, **Then** the listed folders start collapsed; all others, new ones too, start expanded.
-6. **Given** a single folder with no workspace file, **When** its window opens, **Then** the folder starts expanded; collapsing it lasts until the window closes and writes nothing.
+4. **Given** a workspace with a file (saved or Untitled), **When** a folder is collapsed or expanded, **Then** the file's `settings` hold it at once, as `"lsp": { "expanded_folders": ["api"] }`, each folder written as its path in `folders`; the rest of the file is unchanged.
+5. **Given** a workspace file, **When** it is opened, **Then** the listed folders start expanded; all others, new ones too, start collapsed.
+6. **Given** a single folder with no workspace file, **When** its window opens, **Then** the folder starts collapsed; expanding it lasts until the window closes and writes nothing.
 
 ### Edge Cases
 
-- `collapsed_folders` in the user's settings or in a folder's own settings has no effect.
+- `expanded_folders` in the user's settings or in a folder's own settings has no effect.
 - An entry for a folder that is not in the workspace has no effect and is dropped the next time the list is saved. A value of the wrong type counts as an empty list.
 - The workspace file cannot be written or is not valid JSON: the folder still folds in this window, the file is left as it is, and an error names the file and the reason (`060` FR-002, FR-016).
 - Two folders with the same name are told apart by path: folding one does not fold the other.
@@ -142,18 +149,18 @@ The developer never looks at `infra`. They collapse it once; next week, after re
 - **FR-005**: The panel MUST filter folders by name as in User Story 3, mark the match, and never save the search.
 - **FR-006**: Everything in the panel MUST be reachable by keyboard, every icon button MUST have a tooltip and an accessible name, and folder rows MUST expose whether they are expanded.
 - **FR-007**: Folders MUST collapse and expand one by one and all together, as in User Story 4.
-- **FR-008**: Collapsed folders MUST be saved at once in the workspace file's settings under `lsp.collapsed_folders`, keeping every other key, and MUST be read only from there. No file inside a folder and no user setting may be written.
-- **FR-009**: `lsp.collapsed_folders` MUST only affect what the panel shows. Reading it from an untrusted workspace file MUST NOT start, stop or trust anything.
+- **FR-008**: Expanded folders MUST be saved at once in the workspace file's settings under `lsp.expanded_folders`, keeping every other key, and MUST be read only from there. No file inside a folder and no user setting may be written.
+- **FR-009**: `lsp.expanded_folders` MUST only affect what the panel shows. Reading it from an untrusted workspace file MUST NOT start, stop or trust anything.
 - **FR-010**: Every top dropdown MUST show a scrollbar when its list is longer than its box, and none when it fits.
 - **FR-011**: On macOS that scrollbar MUST show only while the list scrolls and shortly after, or while it is dragged. On other systems it MUST follow the system's setting.
 - **FR-012**: The scrollbar MUST be draggable without closing the dropdown, choosing a row or taking the focus from the search field.
 - **FR-013**: Sizes, colours, spacing and labels of the panel MUST come from `shoaldev/shoal-design` @ `f1d61ac`: the list at most 560 high, folder rows 28, server rows 26, icon buttons 22.
-- **FR-014**: The most urgent state of a folder and the reading and saving of collapsed folders MUST live in core crates with unit tests. Window tests MUST cover opening and closing, search, keyboard, folding, row buttons and the scrollbars.
+- **FR-014**: The most urgent state of a folder and the reading and saving of expanded folders MUST live in core crates with unit tests. Window tests MUST cover opening and closing, search, keyboard, folding, row buttons and the scrollbars.
 - **FR-015**: The same change MUST update `019-lsp` (User Story 1, scenarios 7, 10, 11 and 13 to 16, the design reference and the deviation about the menu's search) and, for the new settings key, `docs/ARCHITECTURE.md`.
 
 ### Key Entities
 
-- **Collapsed folders**: the workspace folders whose servers the panel hides; a list of folder paths in the settings of the workspace file. It belongs to the workspace, so Save As carries it along, and people sharing the file share it. Save As into another folder rewrites its relative paths, as it does those of `folders`.
+- **Expanded folders**: the workspace folders whose servers the panel shows; a list of folder paths in the settings of the workspace file. It belongs to the workspace, so Save As carries it along, and people sharing the file share it. Save As into another folder rewrites its relative paths, as it does those of `folders`.
 
 ## Success Criteria *(mandatory)*
 
@@ -161,7 +168,7 @@ The developer never looks at `infra`. They collapse it once; next week, after re
 
 - **SC-001**: From the main window, restarting one server takes at most two presses when its folder is expanded: the status bar item and the row's button (three today).
 - **SC-002**: In a workspace of 30 folders, a user reaches a named folder's Stop / Start with the keyboard only in under 5 seconds.
-- **SC-003**: Collapsed folders are the same after quitting and starting again in 100% of runs with a workspace file, and the rest of that file is unchanged.
+- **SC-003**: Expanded folders are the same after quitting and starting again in 100% of runs with a workspace file, and the rest of that file is unchanged.
 - **SC-004**: For every top dropdown on macOS and Linux, a list longer than its box shows a scrollbar as in User Story 2, and a list that fits shows none.
 - **SC-005**: With 50 folders of 4 servers each, opening the panel, typing and scrolling have no visible delay (under 100 ms to show the result).
 - **SC-006**: Beside `Main.dc.html` @ `f1d61ac` at 1440×900, the panel matches in position, size, colour and labels, apart from the Deviations.
@@ -178,6 +185,7 @@ The developer never looks at `infra`. They collapse it once; next week, after re
 
 | Design | This spec | Why |
 |---|---|---|
+| Folders drawn expanded, in one order | Collapsed at first, those that are on on top | Asked for by the user (Clarifications 2026-12-24). |
 | Folder states: running, starting, stopped, failed | Also "Not trusted", "No language server", "Not installed", "Idle" and the install rows | They exist in `019` and `053`; the sample data has none. |
 | Rows reached with Tab only | ↑ and ↓ as well | The same as in the quick pick, whose look the panel takes. |
 | No scrollbar drawn | As in User Story 2 | Asked for by the user. |

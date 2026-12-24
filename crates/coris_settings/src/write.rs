@@ -499,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_folders_keep_the_rest_of_the_workspace_file() {
+    fn expanded_folders_keep_the_rest_of_the_workspace_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("w.coris-workspace");
         let mut json = serde_json::json!({
@@ -511,9 +511,9 @@ mod tests {
         let mut s = store(dir.path());
         s.set_workspace(Some(file.clone()), crate::Table::new());
         let list = serde_json::json!(["zeta"]);
-        s.write(Scope::Workspace, "lsp.collapsed_folders", list.clone())
+        s.write(Scope::Workspace, "lsp.expanded_folders", list.clone())
             .unwrap();
-        json["settings"]["lsp"]["collapsed_folders"] = list;
+        json["settings"]["lsp"]["expanded_folders"] = list;
         let after: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(after, json);

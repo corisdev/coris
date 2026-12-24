@@ -9,7 +9,7 @@
 
 The menu in `coris_ui::lsp_menu` becomes a panel drawn over the window at the quick pick's place
 (R1). The search field keeps the focus and a highlight moves over rows and buttons, as in the quick
-pick (R2). Actions keep the panel open unless they ask or lead elsewhere (R3). Collapsed folders go
+pick (R2). Actions keep the panel open unless they ask or lead elsewhere (R3). Expanded folders go
 through the existing settings writer into the workspace file. `coris_workspace` turns folders into
 paths and back, and rewrites them on Save As (R4, R5). One small helper puts a scrollbar on the
 four top dropdowns and picks its mode: macOS only while scrolling, Linux by GNOME's setting, which GPUI
@@ -22,7 +22,7 @@ does not read (R6, R7).
 **Primary Dependencies**: nothing new. `gpui-kit` 0.13 (`component::scroll::Scrollbar`),
 `coris_project::search` for the marked match.
 
-**Storage**: `settings.lsp.collapsed_folders` in the `.coris-workspace` file. No database change.
+**Storage**: `settings.lsp.expanded_folders` in the `.coris-workspace` file. No database change.
 
 **Testing**: unit tests in `coris_lsp` and `coris_workspace`; GPUI window tests in `coris_ui`; the
 `shot` example against the design; by hand on macOS and Linux ([quickstart](./quickstart.md)).
@@ -71,14 +71,14 @@ specs/083-language-servers-panel/
 
 ```text
 crates/coris_lsp/src/lib.rs                # Urgency, ServerState::urgency (R8)
-crates/coris_workspace/src/file.rs         # collapsed folders: read, value, Save As (R4, R5)
+crates/coris_workspace/src/file.rs         # expanded folders: read, value, Save As (R4, R5)
 crates/coris_ui/src/lsp_menu.rs            # becomes lsp_panel.rs: status item, panel, tests (R1–R3)
 crates/coris_ui/src/scrollbars.rs          # new: the mode and the helper (R6, R7)
 crates/coris_ui/src/palette.rs             # scrollbar; opening closes the other dropdowns
 crates/coris_ui/src/branch_picker.rs       # scrollbar, highlight kept in view; same closing
 crates/coris_ui/src/lsp_offer.rs           # says whether it showed an offer; tests follow the panel
 crates/coris_ui/src/lib.rs                 # overlay in place of the backdrop, field names
-crates/coris_ui/src/workspace_actions.rs   # collapsed folders loaded when a workspace opens
+crates/coris_ui/src/workspace_actions.rs   # expanded folders loaded when a workspace opens
 crates/coris_ui/src/icons/mod.rs           # View Logs glyph
 crates/coris_ui/src/visual.rs, examples/shot.rs   # view `lsp-panel`
 assets/icons/codicons/                     # its SVG
@@ -91,10 +91,10 @@ exists; its status bar item stays in the same file.
 ## Order of work
 
 1. Scrollbar helper and its use in the quick pick, branch and theme pickers (User Story 2). It stands alone.
-2. Core: `Urgency`, collapsed folder paths, Save As.
+2. Core: `Urgency`, expanded folder paths, Save As.
 3. The panel with rows, buttons, footer and closing rules (User Story 1); the old menu goes.
 4. Search mark and keyboard (User Story 3).
-5. Collapsed folders loaded and saved (User Story 4).
+5. Expanded folders loaded and saved (User Story 4).
 6. Documents, `shot` comparison, full gates.
 
 ## Complexity Tracking

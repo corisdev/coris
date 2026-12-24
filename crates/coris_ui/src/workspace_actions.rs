@@ -267,7 +267,7 @@ impl Shell {
         let old = std::mem::replace(&mut self.workspace, workspace);
         startup::adopt(&mut self.settings, &self.state, &old, &self.workspace);
         self.lsp_forget_switches(cx);
-        self.lsp_read_collapsed();
+        self.lsp_read_expanded();
         self.general.forget_missing(&self.workspace);
         self.files.update(cx, |files, _| files.clear());
         self.sync_files(window, cx);

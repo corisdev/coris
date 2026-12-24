@@ -114,3 +114,8 @@ T001 → US2 (T002–T006) → US1 (T007–T014) ─┬→ US3 (T015–T017) ─
 2. Then US3 and US4, stopping at each checkpoint to run the story's independent test.
 3. Each story can be a commit of its own ending in `(083)`. Scope tests to the crate while working
    and run the full gates at the end of each story.
+
+## Folders that are on first, collapsed at first (US1 s3a, US4, 2026-12-24)
+
+- [X] T028 [US4] `lsp.expanded_folders` in place of `lsp.collapsed_folders`: `Workspace::expanded_from`, `expanded_value` and `save_as` in `crates/coris_workspace/src/file.rs`, `Shell.lsp_expanded`; unit and window tests turned around
+- [X] T029 [US1] Folders that are on first, their place kept while the panel is open, in `crates/coris_ui/src/lsp_panel.rs`; window test `folders_that_are_on_come_first`

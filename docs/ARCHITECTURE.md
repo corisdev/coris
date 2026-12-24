@@ -298,8 +298,8 @@ setting edits the file's syntax tree, so only that key changes and comments,
 key order and indentation stay; a file that does not parse, or a read-only one,
 is not written. The workspace file is plain JSON, rewritten by Coris.
 
-`lsp.collapsed_folders` is read from the workspace layer only: the folders the
-language servers panel keeps collapsed (`083`), written as their paths in
+`lsp.expanded_folders` is read from the workspace layer only: the folders the
+language servers panel shows expanded (`083`), written as their paths in
 `folders`. It changes what the panel shows and nothing else.
 
 `SettingsStore::resolve_at(scope)` gives the values that apply at one scope

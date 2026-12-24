@@ -2,7 +2,7 @@
 
 ```sh
 cargo test -p coris_lsp urgency
-cargo test -p coris_workspace collapsed
+cargo test -p coris_workspace expanded
 cargo test -p coris_ui lsp_
 cargo test -p coris_ui scrollbars
 cargo test -p coris_ui palette
@@ -20,7 +20,7 @@ Behaviour: [contracts/ui.md](./contracts/ui.md). File format: [data-model.md](./
 | US2.1, 2.4–2.6 none when it fits, drag, content change, field and footer in place | window tests on the four lists |
 | US2.2, 2.3 the mode for each system and setting | `scrollbars` units; by hand |
 | US3 empty at opening, mark, no match, keys, highlight in view | window tests |
-| US4 fold, Collapse All during a search, file written at once and otherwise unchanged, reopened, single folder writes nothing | `collapsed` units, window tests |
+| US4 fold, Collapse All during a search, file written at once and otherwise unchanged, reopened, single folder writes nothing | `expanded` units, window tests |
 | Edge cases: read-only and broken file, same names, small window, folder removed while open | window tests |
 
 ## Compare with the design
@@ -35,7 +35,7 @@ Next to `Main.dc.html` with the panel open, at 1440×900 (SC-006).
 
 1. A workspace of several folders with servers on. Open the panel, restart a server with two presses
    (SC-001); the row goes yellow, then green, and the panel stays.
-2. Collapse `infra`, read the `.coris-workspace` file, quit, start: still collapsed.
+2. Expand `infra`, read the `.coris-workspace` file, quit, start: still expanded.
 3. Save As into another folder: the list still names the same folder.
 4. macOS: open the quick pick in a large project. No scrollbar; scroll: it shows and fades. Drag it.
    Repeat with System Settings › Appearance › Show scroll bars: Always; it is the same.

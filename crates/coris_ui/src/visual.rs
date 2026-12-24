@@ -1205,7 +1205,12 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         }
         if view == "lsp-panel" {
             cx.update_window(window.into(), |_, window, cx| {
-                shell.update(cx, |shell, cx| shell.toggle_lsp_panel(window, cx))
+                shell.update(cx, |shell, cx| {
+                    // As the design draws it.
+                    let folders = shell.workspace.projects.iter();
+                    shell.lsp_expanded = folders.map(|p| p.root.clone()).collect();
+                    shell.toggle_lsp_panel(window, cx)
+                })
             })
             .expect("the window is open");
             cx.run_until_parked();

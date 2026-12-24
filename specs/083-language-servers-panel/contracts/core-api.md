@@ -16,16 +16,16 @@ impl ServerState {
 
 ```rust
 impl Workspace {
-    /// The roots `value` (`lsp.collapsed_folders`) names; empty without a file.
-    pub fn collapsed_from(&self, value: Option<&serde_json::Value>) -> HashSet<PathBuf>;
+    /// The roots `value` (`lsp.expanded_folders`) names; empty without a file.
+    pub fn expanded_from(&self, value: Option<&serde_json::Value>) -> HashSet<PathBuf>;
 
-    /// The setting's value for `collapsed`: only folders of this workspace,
+    /// The setting's value for `expanded`: only folders of this workspace,
     /// in their order, written as in `folders`. `None` without a file.
-    pub fn collapsed_value(&self, collapsed: &HashSet<PathBuf>) -> Option<serde_json::Value>;
+    pub fn expanded_value(&self, expanded: &HashSet<PathBuf>) -> Option<serde_json::Value>;
 }
 ```
 
-`Workspace::save_as` rewrites `settings.lsp.collapsed_folders` for the new file's folder. Every
+`Workspace::save_as` rewrites `settings.lsp.expanded_folders` for the new file's folder. Every
 other key is copied as before.
 
 Tests: a folder under the file and one outside; `./infra`; a missing folder; a wrong type; two
@@ -33,6 +33,6 @@ folders of the same name; round trip; Save As into another folder and from an Un
 
 ## `coris_settings`
 
-No change. The key is written with `write(Scope::Workspace, "lsp.collapsed_folders", …)` and read
-with `layer_value(Scope::Workspace, "lsp.collapsed_folders")`. A test pins that the key leaves
+No change. The key is written with `write(Scope::Workspace, "lsp.expanded_folders", …)` and read
+with `layer_value(Scope::Workspace, "lsp.expanded_folders")`. A test pins that the key leaves
 `resolve()` unchanged, whatever its type.

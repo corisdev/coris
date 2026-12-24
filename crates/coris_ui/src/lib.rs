@@ -705,8 +705,8 @@ pub struct Shell {
     lsp: Entity<lsp::LspModel>,
     /// The language servers panel, while open.
     lsp_panel: Option<lsp_panel::LspPanel>,
-    /// The folders folded in that panel.
-    lsp_collapsed: std::collections::HashSet<PathBuf>,
+    /// The folders expanded in that panel.
+    lsp_expanded: std::collections::HashSet<PathBuf>,
     /// `appearance` as last read (`016`), and the picker of themes, which
     /// draws the windows with another one while open.
     appearance: coris_settings::AppearanceSettings,
@@ -1012,7 +1012,7 @@ impl Shell {
             theme_picker: None,
             task_prompt: None,
             lsp_panel: None,
-            lsp_collapsed: Default::default(),
+            lsp_expanded: Default::default(),
             problems: None,
             problems_view: problems::ProblemsView::new(window, cx),
             welcome: welcome::Welcome::default(),
@@ -1020,7 +1020,7 @@ impl Shell {
             agent_line_tasks: HashMap::new(),
             agent_lines_seen: None,
         };
-        shell.lsp_read_collapsed();
+        shell.lsp_read_expanded();
         // File tabs show each file's git status (`012` US3).
         cx.observe(&shell.git, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {

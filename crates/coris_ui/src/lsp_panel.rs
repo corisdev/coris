@@ -44,8 +44,8 @@ const SERVER_INDENT: f32 = 32.;
 /// How often "Running · 4 min" is drawn again.
 const TICK: Duration = Duration::from_secs(60);
 
-/// The setting of the workspace file with the folders kept collapsed.
-const COLLAPSED: &str = "lsp.collapsed_folders";
+/// The setting of the workspace file with the folders kept expanded.
+const EXPANDED: &str = "lsp.expanded_folders";
 
 /// What the keys can reach beside the field: a row, or a button of a row, of
 /// the header or of the footer.
@@ -85,6 +85,9 @@ impl Spot {
 pub(crate) struct LspPanel {
     /// The folder search field.
     query: Entity<InputState>,
+    /// The folders that were on when it opened, listed first. A folder turned
+    /// on or off later keeps its place, so no row moves under the pointer.
+    first: Vec<PathBuf>,
     _query_changes: Subscription,
     /// `None` is the field.
     highlight: Option<Spot>,
@@ -124,7 +127,8 @@ impl Folder {
 }
 
 struct Listing {
-    /// The available folders the search leaves.
+    /// The available folders the search leaves, those that were on when the
+    /// panel opened first.
     folders: Vec<Folder>,
     /// Whether any folder with rows is open, the ones the search hides too;
     /// `None` when none has rows.
@@ -234,8 +238,11 @@ impl Shell {
                 }
             }
         });
+        let mut first = self.available_roots();
+        first.retain(|root| self.lsp_folder_on(root, cx));
         self.lsp_panel = Some(LspPanel {
             query,
+            first,
             _query_changes: changes,
             highlight: None,
             row: None,
@@ -286,12 +293,16 @@ impl Shell {
                 installs: self.lsp_install_rows(root, cx),
             };
             if folder.can_fold() {
-                let open = !self.lsp_collapsed.contains(root);
+                let open = self.lsp_expanded.contains(root);
                 listing.any_open = Some(open || listing.any_open == Some(true));
             }
             if hit != Some(None) {
                 listing.folders.push(folder);
             }
+        }
+        if let Some(panel) = &self.lsp_panel {
+            let folders = &mut listing.folders;
+            folders.sort_by_key(|f| !panel.first.contains(&f.root));
         }
         listing
     }
@@ -301,7 +312,7 @@ impl Shell {
         let mut rows = Vec::new();
         for folder in folders {
             rows.push(Spot::Folder(folder.root.clone()));
-            if self.lsp_collapsed.contains(&folder.root) {
+            if !self.lsp_expanded.contains(&folder.root) {
                 continue;
             }
             let servers = folder.servers.iter();
@@ -428,7 +439,7 @@ impl Shell {
         let panel = self.lsp_panel.as_ref();
         if let Some(Spot::Folder(root)) = panel.and_then(|p| p.highlight.clone()) {
             cx.stop_propagation();
-            if self.lsp_can_fold(&root, cx) && self.lsp_collapsed.contains(&root) != fold {
+            if self.lsp_can_fold(&root, cx) && self.lsp_expanded.contains(&root) == fold {
                 self.lsp_fold(vec![root], fold, window, cx);
             }
         }
@@ -469,7 +480,7 @@ impl Shell {
             }
             Spot::Folder(root) => {
                 if self.lsp_can_fold(&root, cx) {
-                    let fold = !self.lsp_collapsed.contains(&root);
+                    let fold = self.lsp_expanded.contains(&root);
                     self.lsp_fold(vec![root], fold, window, cx);
                 }
             }
@@ -507,11 +518,11 @@ impl Shell {
         }
     }
 
-    /// Collapses the folders the workspace file names. Only when a workspace
+    /// Expands the folders the workspace file names. Only when a workspace
     /// opens: later the window knows better (`083` R4).
-    pub(crate) fn lsp_read_collapsed(&mut self) {
-        let value = self.settings.layer_value(Scope::Workspace, COLLAPSED);
-        self.lsp_collapsed = self.workspace.collapsed_from(value);
+    pub(crate) fn lsp_read_expanded(&mut self) {
+        let value = self.settings.layer_value(Scope::Workspace, EXPANDED);
+        self.lsp_expanded = self.workspace.expanded_from(value);
     }
 
     fn lsp_can_fold(&self, root: &Path, cx: &App) -> bool {
@@ -530,13 +541,13 @@ impl Shell {
     ) {
         for root in folders {
             if fold {
-                self.lsp_collapsed.insert(root);
+                self.lsp_expanded.remove(&root);
             } else {
-                self.lsp_collapsed.remove(&root);
+                self.lsp_expanded.insert(root);
             }
         }
-        if let Some(value) = self.workspace.collapsed_value(&self.lsp_collapsed)
-            && let Err(error) = self.settings.write(Scope::Workspace, COLLAPSED, value)
+        if let Some(value) = self.workspace.expanded_value(&self.lsp_expanded)
+            && let Err(error) = self.settings.write(Scope::Workspace, EXPANDED, value)
         {
             // No server changes, so nothing is planned again as after other
             // settings (`083` R4).
@@ -755,7 +766,7 @@ fn render(
     for folder in &listing.folders {
         // Rows are children of the list itself, for its scroll handle.
         list = list.child(folder_row(shell, folder, marked, cx));
-        if shell.lsp_collapsed.contains(&folder.root) {
+        if !shell.lsp_expanded.contains(&folder.root) {
             continue;
         }
         for (def, state) in &folder.servers {
@@ -1051,7 +1062,7 @@ fn folder_row(
 ) -> AnyElement {
     let name = &folder.name;
     let spot = Spot::Folder(folder.root.clone());
-    let folded = shell.lsp_collapsed.contains(&folder.root);
+    let folded = !shell.lsp_expanded.contains(&folder.root);
     let states: Vec<ServerState> = folder.servers.iter().map(|(_, s)| s.clone()).collect();
     let summary = summary(folder.switch, &states);
     let urgency = states.iter().map(ServerState::urgency).max();
@@ -1308,6 +1319,15 @@ pub(crate) mod tests {
         assert!(present(cx, o.window, "lsp-panel"));
     }
 
+    /// The panel with every folder expanded, which is saved nowhere.
+    pub(crate) fn open_expanded(cx: &mut TestAppContext, o: &Opened) {
+        open_panel(cx, o);
+        act(cx, o, |s, _, cx| {
+            s.lsp_expanded = s.available_roots().into_iter().collect();
+            cx.notify();
+        });
+    }
+
     /// Presses `what` (`logs`, `restart` or `stop`) of the server `row`,
     /// `<folder>-<server>`: it shows once the pointer is on the row.
     pub(crate) fn press_button(cx: &mut TestAppContext, o: &Opened, what: &str, row: &str) {
@@ -1333,7 +1353,7 @@ pub(crate) mod tests {
         assert_eq!(label(cx, o.window, "status-lsp-count"), "0");
         assert!(script.recorder.messages().is_empty(), "off: nothing runs");
 
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         assert_eq!(label(cx, o.window, "lsp-folder-summary-proj"), "Stopped");
         click(cx, o.window, "lsp-folder-toggle-proj");
         assert!(present(cx, o.window, "lsp-panel"), "it stays open");
@@ -1365,7 +1385,7 @@ pub(crate) mod tests {
             s.reload_settings_in(&coris_project::FsEvent::DirChanged(dir), cx)
         });
         open_a(cx, &o);
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         assert_eq!(label(cx, o.window, "lsp-folder-summary-proj"), "Stopped");
         assert!(script.recorder.messages().is_empty(), "nothing runs");
     }
@@ -1377,7 +1397,7 @@ pub(crate) mod tests {
         let before = user_text(&o);
         open_a(cx, &o);
         assert!(script.recorder.messages().is_empty());
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         assert_eq!(
             label(cx, o.window, "lsp-folder-summary-proj"),
             "Not trusted"
@@ -1390,7 +1410,7 @@ pub(crate) mod tests {
         assert_eq!(user_text(&o), before, "Cancel writes nothing");
         assert!(script.recorder.messages().is_empty());
 
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         click(cx, o.window, "lsp-folder-toggle-proj");
         click(cx, o.window, "dialog-confirm");
         let root = o.proj();
@@ -1417,7 +1437,7 @@ pub(crate) mod tests {
         open_a(cx, &o);
         wait_state(cx, &o, "running", ServerState::is_running);
 
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         let state_text = "lsp-server-state-proj-fake";
         assert!(label(cx, o.window, state_text).starts_with("Running \u{b7} "));
         assert_eq!(label(cx, o.window, "lsp-folder-dot-proj"), "Running");
@@ -1499,7 +1519,7 @@ pub(crate) mod tests {
         let before = with(cx, o.window, |w, cx| w.focused(cx));
 
         // Opening focuses the field; typing keeps the folders that match.
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         with(cx, o.window, |w, cx| w.input("WE", cx));
         cx.run_until_parked();
         assert!(present(cx, o.window, "lsp-folder-web"));
@@ -1512,7 +1532,7 @@ pub(crate) mod tests {
         assert_eq!(with(cx, o.window, |w, cx| w.focused(cx)), before);
 
         // A folder's row folds it, and the panel keeps that when it reopens.
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         assert!(present(cx, o.window, "lsp-folder-proj"), "a new search");
         assert!(present(cx, o.window, "lsp-server-proj-fake"));
         click(cx, o.window, "lsp-folder-proj");
@@ -1537,7 +1557,7 @@ pub(crate) mod tests {
     fn start_in_the_panel_runs_the_folders_servers_with_no_file_open(cx: &mut TestAppContext) {
         let script = Script::default();
         let o = open_off(cx, fake_only(), &script);
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         assert_eq!(label(cx, o.window, "lsp-folder-summary-proj"), "Stopped");
         click(cx, o.window, "lsp-folder-toggle-proj");
         wait_state(cx, &o, "running", ServerState::is_running);
@@ -1553,7 +1573,7 @@ pub(crate) mod tests {
         let o = open_lsp(cx, fake_only(), true, &Script::default());
         // `proj` has `a.txt`: the fake starts without a file open.
         wait_state(cx, &o, "running", ServerState::is_running);
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         assert_eq!(
             label(cx, o.window, "lsp-folder-summary-proj"),
             "1 of 1 running"
@@ -1572,13 +1592,13 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn escape_a_click_outside_and_the_item_close_the_panel(cx: &mut TestAppContext) {
         let o = open_lsp(cx, fake_only(), true, &Script::default());
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         click(cx, o.window, "lsp-panel-dismiss");
         assert!(!present(cx, o.window, "lsp-panel"));
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         cx.simulate_keystrokes(o.window.into(), "escape");
         assert!(!present(cx, o.window, "lsp-panel"));
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         click(cx, o.window, "status-lsp");
         assert!(!present(cx, o.window, "lsp-panel"));
     }
@@ -1588,7 +1608,7 @@ pub(crate) mod tests {
         let o = open_lsp(cx, fake_only(), true, &Script::default());
         open_a(cx, &o);
         wait_state(cx, &o, "running", ServerState::is_running);
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         press_button(cx, &o, "logs", "proj-fake");
         assert!(!present(cx, o.window, "lsp-panel"));
         let (name, text) = cx.update(|cx| {
@@ -1716,7 +1736,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn the_panel_opens_at_the_top_centre(cx: &mut TestAppContext) {
         let o = open_lsp(cx, fake_only(), true, &Script::default());
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         let panel = bounds(cx, o.window, "lsp-panel");
         let window = with(cx, o.window, |w, _| w.viewport_size());
         assert_eq!(panel.top(), gpui_kit::px(theme::QUICK_PICK_TOP));
@@ -1767,7 +1787,7 @@ pub(crate) mod tests {
         let names: Vec<String> = (0..40).map(|i| format!("proj-{i:02}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let o = with_folders(cx, &names, &Script::default());
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         drag_scrolls(cx, o.window, "lsp-panel-list", "lsp-folder-proj");
         assert!(present(cx, o.window, "lsp-panel"), "dragging keeps it open");
         type_in(cx, &o, "pro");
@@ -1792,7 +1812,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn stop_all_stops_the_folders_a_search_hides(cx: &mut TestAppContext) {
         let o = with_folders(cx, &["web"], &Script::default());
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         type_in(cx, &o, "web");
         assert!(!present(cx, o.window, "lsp-folder-proj"));
         click(cx, o.window, "lsp-stop-all");
@@ -1803,7 +1823,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn without_folders_only_the_settings_can_be_pressed(cx: &mut TestAppContext) {
         let o = with_folders(cx, &["web"], &Script::default());
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         // The rows follow a folder that leaves, and so does the highlight.
         let web = o.dir.path().join("web").canonicalize().unwrap();
         act(cx, &o, |s, _, cx| {
@@ -1848,11 +1868,9 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn the_keys_reach_every_row_and_button(cx: &mut TestAppContext) {
         let o = with_folders(cx, &["web"], &Script::default());
-        // `web` is not on: it has no rows of its own here.
-        act(cx, &o, |s, w, cx| {
-            let web = s.workspace.projects[1].root.clone();
-            s.lsp_fold(vec![web], true, w, cx)
-        });
+        // `web` stays folded: it has no rows of its own here.
+        let proj = o.proj();
+        act(cx, &o, |s, w, cx| s.lsp_fold(vec![proj], false, w, cx));
         open_panel(cx, &o);
         assert_eq!(
             marks(cx, &o, "down down down down up up up up"),
@@ -1879,7 +1897,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn the_keys_press_fold_and_go_on_typing(cx: &mut TestAppContext) {
         let o = with_folders(cx, &["web"], &Script::default());
-        open_panel(cx, &o);
+        open_expanded(cx, &o);
         // In the field the arrows move the caret and Space types.
         type_in(cx, &o, "rj");
         press(cx, &o, "left");
@@ -1932,7 +1950,6 @@ pub(crate) mod tests {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let o = with_folders(cx, &names, &Script::default());
         open_panel(cx, &o);
-        click(cx, o.window, "lsp-collapse");
         for _ in 0..41 {
             press(cx, &o, "down");
         }
@@ -1962,9 +1979,9 @@ pub(crate) mod tests {
         act(cx, o, |s, w, cx| s.open_workspace(workspace, w, cx));
     }
 
-    fn collapsed(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+    fn expanded(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
         cx.update(|cx| {
-            let set = &o.shell.read(cx).lsp_collapsed;
+            let set = &o.shell.read(cx).lsp_expanded;
             let names = set.iter().map(|p| p.file_name().unwrap().to_string_lossy());
             let mut names: Vec<String> = names.map(Into::into).collect();
             names.sort();
@@ -1972,8 +1989,48 @@ pub(crate) mod tests {
         })
     }
 
+    /// The folders that are on come first, each part in the workspace's order;
+    /// all start collapsed.
     #[gpui_kit::test]
-    fn the_workspace_file_keeps_the_collapsed_folders(cx: &mut TestAppContext) {
+    fn folders_that_are_on_come_first(cx: &mut TestAppContext) {
+        let o = with_folders(cx, &["api", "web"], &Script::default());
+        let shown = |cx: &mut TestAppContext| -> Vec<String> {
+            cx.update(|cx| {
+                let folders = o.shell.read(cx).lsp_listing(cx).folders;
+                folders.into_iter().map(|f| f.name).collect()
+            })
+        };
+        let switch = |cx: &mut TestAppContext, at: usize, on: bool| {
+            act(cx, &o, |s, w, cx| {
+                let root = s.workspace.projects[at].root.clone();
+                s.state.set_trusted(&root, true).unwrap();
+                s.set_lsp_enabled(root, on, w, cx);
+            })
+        };
+        switch(cx, 0, false);
+        switch(cx, 2, true);
+        open_panel(cx, &o);
+        assert_eq!(shown(cx), ["web", "proj", "api"]);
+        for server in ["lsp-server-web-fake", "lsp-server-proj-fake"] {
+            assert!(!present(cx, o.window, server), "{server} is folded away");
+        }
+        let top = |cx: &mut TestAppContext, id: &str| bounds(cx, o.window, id).top();
+        assert!(top(cx, "lsp-folder-web") < top(cx, "lsp-folder-proj"));
+        assert_eq!(marks(cx, &o, "down down"), ["web", "proj"], "the keys too");
+
+        // Turned on in the open panel, a folder keeps its place until it
+        // opens again.
+        switch(cx, 1, true);
+        assert_eq!(shown(cx), ["web", "proj", "api"]);
+        type_in(cx, &o, "p");
+        assert_eq!(shown(cx), ["proj", "api"]);
+        click(cx, o.window, "lsp-panel-dismiss");
+        open_panel(cx, &o);
+        assert_eq!(shown(cx), ["api", "web", "proj"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_workspace_file_keeps_the_expanded_folders(cx: &mut TestAppContext) {
         let (o, file) = saved(cx);
         let mut before = read(&file);
         before["settings"] = json!({ "lsp": { "enabled": true }, "editor": { "word_wrap": true } });
@@ -1981,30 +2038,30 @@ pub(crate) mod tests {
         reopen(cx, &o, &file);
         turn_on(cx, &o);
         wait_state(cx, &o, "running", ServerState::is_running);
-        assert!(collapsed(cx, &o).is_empty(), "folders start expanded");
+        assert!(expanded(cx, &o).is_empty(), "folders start collapsed");
 
         open_panel(cx, &o);
         click(cx, o.window, "lsp-folder-proj");
         let mut expected = before.clone();
-        expected["settings"]["lsp"]["collapsed_folders"] = json!(["proj"]);
+        expected["settings"]["lsp"]["expanded_folders"] = json!(["proj"]);
         assert_eq!(read(&file), expected, "at once, and nothing else changes");
         // Collapse All and Expand All act on the folders a search hides too.
         type_in(cx, &o, "proj");
-        assert!(!present(cx, o.window, "lsp-server-proj-fake"));
-        click(cx, o.window, "lsp-expand");
-        assert_eq!(
-            read(&file)["settings"]["lsp"]["collapsed_folders"],
-            json!([])
-        );
+        assert!(present(cx, o.window, "lsp-server-proj-fake"));
         click(cx, o.window, "lsp-collapse");
         assert_eq!(
-            read(&file)["settings"]["lsp"]["collapsed_folders"],
+            read(&file)["settings"]["lsp"]["expanded_folders"],
+            json!([])
+        );
+        click(cx, o.window, "lsp-expand");
+        assert_eq!(
+            read(&file)["settings"]["lsp"]["expanded_folders"],
             json!(["proj", "infra"])
         );
         click(cx, o.window, "lsp-panel-dismiss");
 
         reopen(cx, &o, &file);
-        assert_eq!(collapsed(cx, &o), ["infra", "proj"]);
+        assert_eq!(expanded(cx, &o), ["infra", "proj"]);
         // Saved elsewhere, it keeps what is shown, for the new place.
         let sub = o.dir.path().join("sub");
         std::fs::create_dir(&sub).unwrap();
@@ -2013,14 +2070,14 @@ pub(crate) mod tests {
         act(cx, &o, move |s, w, cx| {
             assert!(s.save_workspace_as(path, w, cx))
         });
-        assert_eq!(collapsed(cx, &o), ["infra", "proj"]);
-        act(cx, &o, |s, _, _| s.lsp_collapsed.clear());
+        assert_eq!(expanded(cx, &o), ["infra", "proj"]);
+        act(cx, &o, |s, _, _| s.lsp_expanded.clear());
         reopen(cx, &o, &other);
-        assert_eq!(collapsed(cx, &o), ["infra", "proj"]);
+        assert_eq!(expanded(cx, &o), ["infra", "proj"]);
     }
 
     #[gpui_kit::test]
-    fn a_new_window_starts_with_the_files_collapsed_folders(cx: &mut TestAppContext) {
+    fn a_new_window_starts_with_the_files_expanded_folders(cx: &mut TestAppContext) {
         let (o, file) = saved(cx);
         open_panel(cx, &o);
         click(cx, o.window, "lsp-folder-proj");
@@ -2028,8 +2085,8 @@ pub(crate) mod tests {
         let boot = crate::startup::Boot::for_test(workspace, &o.dir.path().join("user"));
         let (_, second) =
             crate::tests::open_boot(cx, theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT, boot);
-        let folded = cx.update(|cx| second.read(cx).lsp_collapsed.clone());
-        assert_eq!(folded, [o.proj()].into());
+        let shown = cx.update(|cx| second.read(cx).lsp_expanded.clone());
+        assert_eq!(shown, [o.proj()].into());
     }
 
     #[gpui_kit::test]
@@ -2039,7 +2096,7 @@ pub(crate) mod tests {
         let before = user_text(&o);
         open_panel(cx, &o);
         click(cx, o.window, "lsp-folder-proj");
-        assert_eq!(collapsed(cx, &o), ["proj"]);
+        assert_eq!(expanded(cx, &o), ["proj"]);
         assert_eq!(user_text(&o), before);
         folder_untouched(&o);
         assert!(with(cx, o.window, |w, cx| crate::toast::texts(w, cx)).is_empty());
@@ -2048,13 +2105,13 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&web).unwrap();
         act(cx, &o, move |s, w, cx| s.add_folder(web, w, cx));
         assert!(cx.update(|cx| o.shell.read(cx).workspace.untitled));
-        assert_eq!(collapsed(cx, &o), ["proj"]);
+        assert_eq!(expanded(cx, &o), ["proj"]);
         act(cx, &o, |s, w, cx| {
             let web = s.workspace.projects[1].root.clone();
-            s.lsp_fold(vec![web], true, w, cx)
+            s.lsp_fold(vec![web], false, w, cx)
         });
         let file = cx.update(|cx| o.shell.read(cx).workspace.file.clone().unwrap());
-        let list = read(&file)["settings"]["lsp"]["collapsed_folders"].clone();
+        let list = read(&file)["settings"]["lsp"]["expanded_folders"].clone();
         assert_eq!(list.as_array().unwrap().len(), 2, "{list}");
     }
 
@@ -2068,7 +2125,7 @@ pub(crate) mod tests {
         read_only.set_readonly(true);
         std::fs::set_permissions(&file, read_only).unwrap();
         click(cx, o.window, "lsp-folder-proj");
-        assert_eq!(collapsed(cx, &o), ["proj"]);
+        assert_eq!(expanded(cx, &o), ["proj"]);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), good);
         let toasts = with(cx, o.window, |w, cx| crate::toast::texts(w, cx));
         assert!(toasts.iter().any(|t| t.contains("ws.json")), "{toasts:?}");
@@ -2076,7 +2133,7 @@ pub(crate) mod tests {
 
         std::fs::write(&file, "{ not json").unwrap();
         click(cx, o.window, "lsp-folder-proj");
-        assert!(present(cx, o.window, "lsp-server-proj-fake"), "it unfolds");
+        assert!(!present(cx, o.window, "lsp-server-proj-fake"), "it folds");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
         let toasts = with(cx, o.window, |w, cx| crate::toast::texts(w, cx));
         assert!(

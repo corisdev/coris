@@ -7,7 +7,7 @@ Sources: this repository at `0bd3e3b`, `gpui-component` / `gpui-base` 0.13.0, `g
 
 - `lsp_menu.rs` draws the status bar item, a 380-wide menu anchored to it and a submenu per server.
   `Shell` holds the state. Escape is caught on `Shell`; every action closes the menu.
-- Folding is a set of paths on `Shell` (`lsp_collapsed`), lost with the window.
+- Folding is a set of paths on `Shell` (`lsp_expanded`), lost with the window.
 - The quick pick is 4 from the top of the *window*, over the title bar. The spec said "content
   area"; corrected.
 - The quick pick and the branch picker scroll with no scrollbar. The branch picker has no scroll
@@ -51,9 +51,9 @@ shows something else: turning on a folder that is not trusted (the dialog), or a
 A panel that stays open would show an old "Running · 4 min", so it redraws once a minute while open.
 The task is dropped with the panel.
 
-## R4. Saving collapsed folders
+## R4. Saving expanded folders
 
-**Decision.** `SettingsStore::write(Scope::Workspace, "lsp.collapsed_folders", list)`. It already
+**Decision.** `SettingsStore::write(Scope::Workspace, "lsp.expanded_folders", list)`. It already
 keeps other keys, writes atomically, refuses a read-only or broken file and names it in the error.
 Reading uses `layer_value(Scope::Workspace, …)`, so the user's and a folder's settings are never
 looked at (FR-008).
@@ -72,7 +72,7 @@ folding changes no server.
 ## R5. Paths
 
 **Decision.** `coris_workspace` owns the rule already used for `folders`: relative under the file's
-folder, else absolute. Collapsed folders use the same function. Reading joins each entry with the
+folder, else absolute. Expanded folders use the same function. Reading joins each entry with the
 file's folder and compares canonical paths, so `./infra` works too.
 
 **Save As.** It copies `settings` as they are on disk. A relative `infra` would point to another

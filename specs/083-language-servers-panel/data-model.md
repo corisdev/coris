@@ -1,11 +1,11 @@
 # Data model: Language servers panel (083)
 
-## `Settings.lsp.collapsed_folders` in the workspace file
+## `Settings.lsp.expanded_folders` in the workspace file
 
 ```json
 {
   "folders": [{ "path": "api" }, { "path": "infra" }],
-  "settings": { "lsp": { "collapsed_folders": ["infra"] } }
+  "settings": { "lsp": { "expanded_folders": ["api"] } }
 }
 ```
 
@@ -13,13 +13,13 @@
 |---|---|
 | Value | A list of paths, each written as `folders` writes it: relative under the file's folder, else absolute |
 | Order | The order of the workspace's folders |
-| Empty | `[]` is written when the last folder is expanded |
+| Empty | `[]` is written when the last folder is collapsed |
 | Read | Only from the workspace layer, when the workspace opens |
 | Ignored | Entries that name no workspace folder, entries that are not text, a value that is not a list |
 | Written | On each fold, expand, Collapse All, Expand All; never without a workspace file |
 | Save As | Rewritten for the new file's folder |
 
-In the window: `Shell.lsp_collapsed`, a set of folder roots, as today. It is what the panel
+In the window: `Shell.lsp_expanded`, a set of folder roots, as today. It is what the panel
 shows, also when the file could not be written.
 
 ## `LspPanel` (on `Shell`, while open)
@@ -27,6 +27,7 @@ shows, also when the file could not be written.
 | Field | Meaning |
 |---|---|
 | `query` | The search field; empty at each opening |
+| `first` | The folders that were on when it opened, listed first |
 | `highlight` | None, or a `Spot` |
 | `row` | The highlight's row; kept while the footer is highlighted, for Shift Tab |
 | `rows` | The rows last drawn, to find the nearest one |
