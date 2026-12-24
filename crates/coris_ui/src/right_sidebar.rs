@@ -1,5 +1,5 @@
 //! Right sidebar in the VS Code layout (`Main.dc.html` @ `fc62caf`): the
-//! active view (Explorer, Search, References, Source Control, Tasks or Timeline), which draws its own
+//! active view (Explorer, Search, References, Source Control, Tasks, Tests or Timeline), which draws its own
 //! title row, and the icon bar at the bottom that switches between them.
 
 use gpui_kit::component::tooltip::Tooltip;
@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::{RightTab, Shell, tasks_panel, timeline_panel};
+use crate::{RightTab, Shell, tasks_panel, tests_panel, timeline_panel};
 
 pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
     let (tab, width) = (shell.right, shell.right_width);
@@ -23,6 +23,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         RightTab::Search => shell.search.clone().into_any_element(),
         RightTab::References => shell.references.clone().into_any_element(),
         RightTab::Tasks => tasks_panel::render(shell, cx),
+        RightTab::Tests => tests_panel::render(shell, cx),
         RightTab::Timeline => timeline_panel::render(shell, cx),
     };
     div()
@@ -89,6 +90,14 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                     tab,
                     "Tasks",
                     Codicon::RunAll,
+                    0,
+                    cx,
+                ))
+                .child(view_button(
+                    RightTab::Tests,
+                    tab,
+                    "Tests",
+                    Codicon::Beaker,
                     0,
                     cx,
                 ))

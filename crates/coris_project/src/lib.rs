@@ -26,6 +26,7 @@ pub mod replace;
 pub mod results;
 pub mod search;
 pub mod tasks;
+pub mod testing;
 mod tree;
 mod watch;
 pub mod worktree_config;

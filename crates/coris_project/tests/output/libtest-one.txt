@@ -1,0 +1,82 @@
+[1m[92m   Compiling[0m api v0.1.0 (/work/ws/api)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/api/a7d90d11013251ff/out/api-a7d90d11013251ff)
+
+running 12 tests
+test routes::tests::finds ... [32mok(B[m
+test tests::compares ... [31mFAILED(B[m
+test tests::compares_long ... [31mFAILED(B[m
+test tests::differs ... [31mFAILED(B[m
+test tests::ignored ... [33mignored(B[m
+test tests::ignored_why ... [33mignored, needs a server(B[m
+test tests::in_a_thread ... [31mFAILED(B[m
+test tests::panics_with_another - should panic ... [31mFAILED(B[m
+test tests::passes ... [32mok(B[m
+test tests::returns ... [31mFAILED(B[m
+test tests::should_but_does_not - should panic ... [31mFAILED(B[m
+test tests::should_panic - should panic ... [32mok(B[m
+
+failures:
+
+---- tests::compares stdout ----
+
+thread 'tests::compares' (1411613) panicked at api/src/lib.rs:10:9:
+assertion `left == right` failed: status of x
+  left: 400
+ right: 422
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::compares_long stdout ----
+failures:
+    tests::compares
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+thread 'tests::compares_long' (1411614) panicked at api/src/lib.rs:20:9:
+assertion `left == right` failed
+  left: one
+two
+ right: one
+three
+
+---- tests::differs stdout ----
+
+thread 'tests::differs' (1411615) panicked at api/src/lib.rs:24:9:
+assertion `left != right` failed
+  left: 1
+ right: 1
+
+---- tests::in_a_thread stdout ----
+
+thread 'worker' (1411617) panicked at api/src/lib.rs:51:68:
+in the thread
+
+thread 'tests::in_a_thread' (1411616) panicked at api/src/lib.rs:51:109:
+called `Result::unwrap()` on an `Err` value: Any { .. }
+
+---- tests::panics_with_another stdout ----
+
+thread 'tests::panics_with_another' (1411618) panicked at api/src/lib.rs:47:9:
+early
+note: panic did not contain expected string
+      panic message: "early"
+ expected substring: "late"
+---- tests::returns stdout ----
+Error: "no such order"
+
+---- tests::should_but_does_not stdout ----
+note: test did not panic as expected at api/src/lib.rs:43:8
+
+failures:
+    tests::compares
+    tests::compares_long
+    tests::differs
+    tests::in_a_thread
+    tests::panics_with_another
+    tests::returns
+    tests::should_but_does_not
+
+test result: [31mFAILED(B[m. 3 passed; 7 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: test failed, to rerun pass `-p api --lib`
+[1m[91merror[0m: 1 target failed:
+    `-p api --lib`

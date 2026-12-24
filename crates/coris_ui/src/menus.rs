@@ -111,6 +111,7 @@ actions!(
         ShowSearch,
         ShowSourceControl,
         ShowTasks,
+        ShowTests,
         ShowTimeline,
         ShowUsage,
         ShrinkSelection,
@@ -530,6 +531,7 @@ impl Shell {
             .selected_id()
             .is_some_and(|id| agents.offers_side_chat(id));
         let el = self.edit_handlers(el, cx);
+        let el = self.test_handlers(el, cx);
         self.terminal_handlers(el, cx)
             .on_action(
                 cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder_dialog(window, cx)),
@@ -692,6 +694,9 @@ impl Shell {
                 }))
                 .on_action(
                     cx.listener(|this, _: &ShowTasks, _, cx| this.show_right(RightTab::Tasks, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ShowTests, _, cx| this.show_right(RightTab::Tests, cx)),
                 )
                 .on_action(cx.listener(|this, _: &ShowTimeline, _, cx| {
                     this.show_right(RightTab::Timeline, cx)

@@ -327,6 +327,7 @@ const VIEW: Menu = Menu {
         act("Search", "menu::ShowSearch", "010-search"),
         act("Source Control", "menu::ShowSourceControl", GIT_PANEL),
         act("Tasks", "menu::ShowTasks", TASKS),
+        act("Tests", "menu::ShowTests", "077-test-explorer"),
         act("Timeline", "menu::ShowTimeline", "034-timeline"),
         SEP,
         act("Git Graph", "graph::ShowGraph", "005-git-graph"),
@@ -721,7 +722,7 @@ mod tests {
             ),
             (
                 "View",
-                "Command Palette…|Open View…|---|Appearance ›|Editor Layout ›|---|Explorer|Search|Source Control|Tasks|Timeline|---|Git Graph|Problems|Terminal|---|Word Wrap|Minimap|Render Whitespace|File Blame",
+                "Command Palette…|Open View…|---|Appearance ›|Editor Layout ›|---|Explorer|Search|Source Control|Tasks|Tests|Timeline|---|Git Graph|Problems|Terminal|---|Word Wrap|Minimap|Render Whitespace|File Blame",
             ),
             (
                 "Go",

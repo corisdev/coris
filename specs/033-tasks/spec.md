@@ -192,7 +192,7 @@ The same tree lists the rest of the sources the design names: `Taskfile.yml`, Co
 ## Out of scope
 
 - Tasks of nested packages: Cargo workspace members, npm/pnpm workspaces, monorepo subfolders (Terraform directories excepted).
-- Test results per test. (Problems from the output of a task came with `076-task-problems`.)
+- Test results per test: they came with `077-test-explorer`. (Problems from the output of a task came with `076-task-problems`.)
 - A tasks file of Coris's own. (The tasks of `.vscode/tasks.json`, and tasks that need others, came with `076`.)
 - Running tasks in the background without a terminal.
 - Agents running tasks themselves: they run commands through their own tools (`027`).

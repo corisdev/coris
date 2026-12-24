@@ -55,6 +55,11 @@ thiserror = "2"
 toml = { version = "1", features = ["preserve_order"] }
 # `Taskfile.yml` and Compose files of the same view.
 saphyr = "0.4.1"
+# Finds tests in source files without running anything (`077`), only inside
+# `coris_project::testing` (already in the lock file through gpui-kit).
+tree-sitter = "0.27"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
 # The Explorer's Delete moves entries to the system Trash, only inside
 # `coris_project`: NSFileManager on macOS, the freedesktop Trash on Linux.
 trash = "5.4"

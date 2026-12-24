@@ -1,0 +1,19 @@
+[1m[92m   Compiling[0m api v0.1.0 (/work/ws/api)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+[1m[92m     Running[0m tests/ends.rs (target/debug/build/api/09905a738c24b91b/out/ends-09905a738c24b91b)
+
+running 3 tests
+[1m[91merror[0m: test failed, to rerun pass `-p api --test ends`
+
+Caused by:
+  process didn't exit successfully: `/work/ws/target/debug/build/api/09905a738c24b91b/out/ends-09905a738c24b91b` (exit status: 3)
+[1m[92mnote[0m: test exited abnormally; to see the full output pass --no-capture to the harness.
+[1m[92m     Running[0m tests/refunds.rs (target/debug/build/api/c4cf4bd70a1b63fc/out/refunds-c4cf4bd70a1b63fc)
+
+running 1 test
+test refunds ... [32mok(B[m
+
+test result: [32mok(B[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: 1 target failed:
+    `-p api --test ends`

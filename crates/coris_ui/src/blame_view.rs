@@ -86,6 +86,8 @@ pub struct BlameView {
     pub blame: Option<Arc<Blame>>,
     pub gutter: bool,
     pub card: Option<Card>,
+    /// Rows whose end says why a test failed (`077`): no blame there.
+    pub taken: Vec<usize>,
 }
 
 /// Why blame is unavailable, in the words the toolbar shows.
@@ -306,16 +308,10 @@ fn inline_text(
     cx: &App,
 ) -> Option<(usize, ShapedLine, Bounds<Pixels>)> {
     let blame = view.blame.as_ref()?;
-    let (line, end, height) = {
-        let s = state.read(cx);
-        let line = s.cursor_position().line as usize;
-        let end = s.text().line_end_offset(line);
-        (
-            line,
-            s.range_to_bounds(&(end..end))?,
-            s.line_height().unwrap_or(px(21.)),
-        )
-    };
+    let line = state.read(cx).cursor_position().line as usize;
+    if view.taken.contains(&line) {
+        return None;
+    }
     let text = match blame.commit(line) {
         Some(c) => format!(
             "{}, {} \u{b7} {}",
@@ -326,14 +322,33 @@ fn inline_text(
         None if blame.is_uncommitted(line) => "Not committed yet".into(),
         None => return None,
     };
-    let shape = |text: String| shape(text.into(), true, font_size, theme::SUBTLE, window, cx);
-    let shaped = shape(text);
-    // The editor paints the message right after the code, a space before it.
-    let message = line_message(&view.lsp.read(cx).registry, &view.path, line);
-    let message = message.map_or(px(0.), |message| shape(format!(" {message}")).width);
-    let at = point(end.right() + message + px(INLINE_GAP), end.top());
+    let end = after_line(state, view, line, font_size, window, cx)?;
+    let shaped = shape(text.into(), true, font_size, theme::SUBTLE, window, cx);
+    let height = state.read(cx).line_height().unwrap_or(px(21.));
+    let at = point(end.x + px(INLINE_GAP), end.y);
     let bounds = Bounds::new(at, gsize(shaped.width, height));
     Some((line, shaped, bounds))
+}
+
+/// Where a line ends, with what a language server says there.
+pub(crate) fn after_line(
+    state: &Entity<EditorState>,
+    view: &BlameView,
+    line: usize,
+    font_size: f32,
+    window: &Window,
+    cx: &App,
+) -> Option<Point<Pixels>> {
+    let s = state.read(cx);
+    let end = s.text().line_end_offset(line);
+    let end = s.range_to_bounds(&(end..end))?;
+    // The editor paints the message right after the code, a space before it.
+    let message = line_message(&view.lsp.read(cx).registry, &view.path, line);
+    let message = message.map_or(px(0.), |message| {
+        let text = format!(" {message}").into();
+        shape(text, true, font_size, theme::SUBTLE, window, cx).width
+    });
+    Some(point(end.right() + message, end.top()))
 }
 
 /// The blame of the caret's line, after its code in subtle text.
@@ -484,6 +499,7 @@ impl Shell {
                 .and_then(|r| r.as_ref().ok().cloned()),
             gutter: self.blame.gutter,
             card: self.blame.card.clone().filter(|c| c.doc == id),
+            taken: self.test_failure_rows(id, cx),
         }
     }
 

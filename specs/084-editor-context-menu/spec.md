@@ -12,7 +12,7 @@
 
 **Screens**: none draws this menu. `screens/MenuBar.dc.html` (Go menu) and `screens/SettingsKeymap.dc.html` show some of the names; see Deviations.
 
-**Depends on**: `019-lsp` (definitions, references, the References tab, a mention of lines in the message box), `018-code-editor` (File Blame), `035-menu-bar`, `017-settings-keymap`, `068-editor-commands`. `075-lsp-code-edits`, `077-test-explorer` and `078-peek-call-hierarchy` add their items when they are built; this feature does not wait for them.
+**Depends on**: `019-lsp` (definitions, references, the References tab, a mention of lines in the message box), `018-code-editor` (File Blame), `035-menu-bar`, `017-settings-keymap`, `068-editor-commands`. `075-lsp-code-edits` and `077-test-explorer` have added their items; `078-peek-call-hierarchy` adds its own when it is built; this feature does not wait for them.
 
 See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
@@ -27,7 +27,7 @@ This feature gives the menu VS Code's groups and order, adds going to type defin
 | Go to Source Definition, Format Document With…, Dictation | Not planned (user's decision; Dictation also `048`) |
 | Inline Chat | A spec of its own |
 | Quick Fix…, Rename Symbol, Format Document, Format Selection, Refactor… | Built by `075`; their places are fixed here |
-| Run Test at Cursor, Run Tests in File | `077`; their places are fixed here |
+| Run Test at Cursor, Run Tests in File | Built by `077`; their places are fixed here |
 | Peek ›, Show Call Hierarchy | `078`; their places are fixed here |
 | Peek at type definitions and implementations | A later spec, after `078` |
 | Source Action… | Not planned, as fixing and organizing imports in `075` |

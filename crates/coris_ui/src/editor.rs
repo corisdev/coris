@@ -25,6 +25,7 @@ use coris_project::replace::{self, FileError, LineOutcome, Replacement, UndoText
 use coris_project::results::FileLines;
 use coris_project::search::Matcher;
 use coris_settings::AutoSave;
+use gpui_kit::component::RopeExt as _;
 use gpui_kit::component::input::{
     Cut, Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, InputEvent,
     LineDecoration, LineDecorationCollection, LineDecorationProvider, Paste, Position, Replace,
@@ -139,6 +140,8 @@ pub struct OpenDoc {
     /// The bar on the lines the selected session's agent added (`012`
     /// US2); only while there are some, as the strip takes gutter room.
     agent_lines: Option<GutterDecorationCollection>,
+    /// The strip of `agent_lines` has room for the marks of tests (`077`).
+    test_marks: bool,
     /// The row the followed agent is at (`030` R5).
     follow_row: Rc<std::cell::Cell<Option<usize>>>,
     _follow_mark: LineDecorationCollection,
@@ -837,6 +840,7 @@ impl Editors {
             problem_rows,
             _problem_marks: problem_marks,
             agent_lines: None,
+            test_marks: false,
             follow_row,
             _follow_mark: follow_mark,
             _subscriptions: [subscription, moves],
@@ -900,14 +904,25 @@ impl Editors {
     /// US2), replacing the previous marks; no rows remove the strip.
     pub fn set_agent_lines(&mut self, id: DocId, rows: Vec<Range<usize>>, cx: &mut App) {
         let Some(doc) = self.doc_mut(id) else { return };
-        if rows.is_empty() {
+        // The marks of tests stand in the same strip, whatever it holds.
+        if rows.is_empty() && !doc.test_marks {
             if let Some(marks) = doc.agent_lines.take() {
                 marks.dispose(cx);
             }
             return;
         }
         let text = doc.state.read(cx).value().to_string();
-        let bar = color(theme::SUCCESS).into();
+        let (bar, width) = match doc.test_marks {
+            // `test_marks::column` draws the bar.
+            true => (
+                gpui_kit::transparent_black(),
+                theme::AGENT_LINE_BAR_WIDTH + theme::TEST_MARKS_WIDTH,
+            ),
+            false => (color(theme::SUCCESS).into(), theme::AGENT_LINE_BAR_WIDTH),
+        };
+        doc.state.update(cx, |state, cx| {
+            state.set_gutter_decorations_width(gpui_kit::px(width), cx)
+        });
         let marks: Vec<GutterDecoration> = rows
             .iter()
             .map(|r| {
@@ -925,15 +940,39 @@ impl Editors {
             Some(collection) => collection.set(marks, cx),
             None => {
                 let collection = doc.state.update(cx, |state, cx| {
-                    state.set_gutter_decorations_width(
-                        gpui_kit::px(theme::AGENT_LINE_BAR_WIDTH),
-                        cx,
-                    );
                     state.create_gutter_decorations_collection(marks, cx)
                 });
                 doc.agent_lines = Some(collection);
             }
         }
+    }
+
+    /// The file of `id` has tests: their marks get a place left of its line
+    /// numbers, with or without results (`077` FR-010).
+    pub fn set_test_marks(&mut self, id: DocId, on: bool, cx: &mut App) {
+        if self.doc(id).is_none_or(|doc| doc.test_marks == on) {
+            return;
+        }
+        let rows = self.agent_bars(id, cx);
+        if let Some(doc) = self.doc_mut(id) {
+            doc.test_marks = on;
+        }
+        self.set_agent_lines(id, rows, cx);
+    }
+
+    /// The rows with the agent-line bar.
+    pub fn agent_bars(&self, id: DocId, cx: &App) -> Vec<Range<usize>> {
+        let Some((doc, marks)) = self
+            .doc(id)
+            .and_then(|d| Some((d, d.agent_lines.as_ref()?)))
+        else {
+            return Vec::new();
+        };
+        let text = doc.state.read(cx).text();
+        let row = |offset: usize| text.offset_to_position(offset).line as usize;
+        (marks.get_ranges(cx).into_iter())
+            .map(|r| row(r.start)..row(r.end.saturating_sub(1).max(r.start)) + 1)
+            .collect()
     }
 
     /// The rows the agent-line bar covers now, as the editor tracks them.
@@ -953,8 +992,9 @@ impl Editors {
     }
 
     /// Whether the file of `id` shows the agent-line bar.
-    pub fn has_agent_lines(&self, id: DocId) -> bool {
-        self.doc(id).is_some_and(|d| d.agent_lines.is_some())
+    pub fn has_agent_lines(&self, id: DocId, cx: &App) -> bool {
+        let lines = self.doc(id).and_then(|d| d.agent_lines.as_ref());
+        lines.is_some_and(|marks| !marks.get_ranges(cx).is_empty())
     }
 
     pub fn set_agent_rows(&self, id: DocId, rows: Vec<Range<usize>>) {
@@ -2067,6 +2107,8 @@ pub struct FileView {
     pub dir: PathBuf,
     /// Git blame of the file (US8).
     pub blame: crate::blame_view::BlameView,
+    /// The marks of its tests, in a file that has any (`077`).
+    pub tests: Option<crate::test_marks::Column>,
     /// The lines changed since the last commit (`068` US1.9).
     pub line_changes: Option<std::sync::Arc<Vec<coris_git::RowChange>>>,
     /// Why the file has no blame, once it was tried.
@@ -2462,6 +2504,11 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                                 &view.blame,
                                 view.font_size,
                             ))
+                            .children(
+                                view.tests
+                                    .clone()
+                                    .map(|tests| crate::test_marks::column(id, tests, view, cx)),
+                            )
                             .children(view.find.clone()),
                     ),
                 }),

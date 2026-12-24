@@ -161,7 +161,7 @@ fn id(text: String) -> ElementId {
 
 /// A 22 px icon button with its label as the accessible name and `tip` as
 /// its tooltip. `enabled` false draws it faded and takes no click.
-fn icon_button(
+pub(crate) fn icon_button(
     element_id: String,
     label: &'static str,
     tip: impl Into<SharedString>,
@@ -569,7 +569,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
     // A run whose terminal was closed can only run again.
     let again = (run.terminal.is_none() && (run.state.ended() || run.state == RunState::NotRun))
         .then(|| {
-            let key = run.task.clone();
+            let (key, is_test) = (run.task.clone(), run.is_test);
             icon_button(
                 format!("run-again-{n}"),
                 "Run again",
@@ -581,7 +581,10 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.run_task(&key, RunIn::NewTerminal, window, cx);
+                match is_test {
+                    true => this.run_tests_of(run_id, window, cx),
+                    false => this.run_task(&key, RunIn::NewTerminal, window, cx),
+                }
             }))
             .test_support()
         });
@@ -599,11 +602,15 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
                 .child(run.name.clone()),
         )
         .child(command_text(
-            format!("{} \u{b7} {}", run.place, run.command),
+            match output_gap(run).filter(|_| run.is_test) {
+                // As the design has it: "api · without unsaved changes".
+                Some(note) => format!("{} \u{b7} {note}", run.place),
+                None => format!("{} \u{b7} {}", run.place, run.command),
+            },
             cx,
         ))
         .child(div().flex_1())
-        .when_some(output_gap(run), |this, note| {
+        .when_some(output_gap(run).filter(|_| !run.is_test), |this, note| {
             this.child(
                 div()
                     .id(id(format!("run-note-{n}")))

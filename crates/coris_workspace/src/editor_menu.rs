@@ -19,6 +19,8 @@ pub struct Place {
     pub read_only: bool,
     /// The file is in a git repository.
     pub repository: bool,
+    /// The file has tests (`077`).
+    pub tests: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,8 +31,8 @@ pub struct Entry {
     pub enabled: bool,
 }
 
-/// The menu's groups in order; none is empty. The items of `077` and `078`
-/// have their places in the spec's FR-002.
+/// The menu's groups in order; none is empty. The items of `078` have
+/// their places in the spec's FR-002.
 pub fn groups(place: &Place) -> Vec<Vec<Entry>> {
     let item = |shown: bool, label, action, enabled| {
         shown.then_some(Entry {
@@ -143,6 +145,20 @@ pub fn groups(place: &Place) -> Vec<Vec<Entry>> {
             item(true, "Paste", "input::Paste", editable),
             item(true, "Select All", "input::SelectAll", true),
         ],
+        vec![
+            item(
+                place.tests,
+                "Run Test at Cursor",
+                "tests::RunTestAtCursor",
+                true,
+            ),
+            item(
+                place.tests,
+                "Run Tests in File",
+                "tests::RunTestsInFile",
+                true,
+            ),
+        ],
         vec![item(
             true,
             "Command Palette\u{2026}",
@@ -173,6 +189,7 @@ mod tests {
         selection: true,
         read_only: false,
         repository: true,
+        tests: true,
     };
 
     /// The labels, "|" between groups and "-" before a disabled one.
@@ -200,7 +217,8 @@ mod tests {
              Quick Fix\u{2026}, Rename Symbol, Change All Occurrences, \
              Format Document, Format Selection, Refactor\u{2026} | \
              Toggle File Blame, Copy Remote URL + Line | \
-             Cut, Copy, Paste, Select All | Command Palette\u{2026}"
+             Cut, Copy, Paste, Select All | \
+             Run Test at Cursor, Run Tests in File | Command Palette\u{2026}"
         );
     }
 

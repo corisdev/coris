@@ -1,0 +1,108 @@
+[1m[2mDetermining test suites to run...[22m[22m[?2026h[999D[K
+[?2026l[?2026h[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","with tax","adds"]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","with tax","adds"],"state":"passed","line":3,"ms":0,"errors":[]}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","with tax","rounds \u2192 up"]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","with tax","rounds \u2192 up"],"state":"failed","line":4,"ms":1,"errors":[{"message":"expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Object {\n-   \"sum\": 422,\n+   \"sum\": 400,\n  }","expected":"{ sum: 422 }","actual":"{ sum: 400 }","file":"/work/js/src/total.test.js","line":4}]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","later"],"state":"skipped","line":7,"errors":[]}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","sums 1 and 2"]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","sums 1 and 2"],"state":"passed","line":8,"ms":0,"errors":[]}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","sums 3 and 4"]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","sums 3 and 4"],"state":"passed","line":8,"ms":1,"errors":[]}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","of a","is known"]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","of a","is known"],"state":"passed","line":9,"ms":0,"errors":[]}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","of b","is known"]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","of b","is known"],"state":"failed","line":9,"ms":1,"errors":[{"message":"expect(received).toBe(expected) // Object.is equality\n\nExpected: \"a\"\nReceived: \"b\"","expected":"\"a\"","actual":"\"b\"","file":"/work/js/src/total.test.js","line":9}]}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["throws"]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["throws"],"state":"failed","line":11,"ms":0,"errors":[{"message":"no such order","file":"/work/js/src/total.test.js","line":11}]}[?2026h[K[1A[K[1A[0m[7m[1m[31m FAIL [39m[22m[27m[0m [2msrc/[22m[1mtotal.test.js[22m
+
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l[?2026h[K[1A[K[1A[1m[31m  [1m● [22m[1mtotal › with tax › rounds → up[39m[22m
+
+    [2mexpect([22m[31mreceived[39m[2m).[22mtoEqual[2m([22m[32mexpected[39m[2m) // deep equality[22m
+
+    [32m- Expected  - 1[39m
+    [31m+ Received  + 1[39m
+
+    [2m  Object {[22m
+    [32m-   "sum": 422,[39m
+    [31m+   "sum": 400,[39m
+    [2m  }[22m
+
+[2m    [0m [90m 2 |[39m   describe([32m'with tax'[39m[33m,[39m () [33m=>[39m {[22m
+[2m     [90m 3 |[39m     it([32m'adds'[39m[33m,[39m () [33m=>[39m { expect([35m1[39m [33m+[39m [35m1[39m)[33m.[39mtoBe([35m2[39m) })[22m
+[2m    [31m[1m>[22m[2m[39m[90m 4 |[39m     it([32m'rounds → up'[39m[33m,[39m () [33m=>[39m { expect({ sum[33m:[39m [35m400[39m })[33m.[39mtoEqual({ sum[33m:[39m [35m422[39m }) })[22m
+[2m     [90m   |[39m                                                    [31m[1m^[22m[2m[39m[22m
+[2m     [90m 5 |[39m   })[22m
+[2m     [90m 6 |[39m   it[33m.[39mskip([32m'waits'[39m[33m,[39m () [33m=>[39m {})[22m
+[2m     [90m 7 |[39m   it[33m.[39mtodo([32m'later'[39m)[0m[22m
+
+[2m      [2mat Object.toEqual ([22m[2m[0m[36msrc/total.test.js[39m[0m[2m:4:52)[22m[2m[22m
+
+[1m[31m  [1m● [22m[1mtotal › of b › is known[39m[22m
+
+    [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m
+
+    Expected: [32m"a"[39m
+    Received: [31m"b"[39m
+
+[2m    [0m [90m  7 |[39m   it[33m.[39mtodo([32m'later'[39m)[22m
+[2m     [90m  8 |[39m   it[33m.[39meach([[[35m1[39m[33m,[39m [35m2[39m][33m,[39m [[35m3[39m[33m,[39m [35m4[39m]])([32m'sums %i and %i'[39m[33m,[39m (a[33m,[39m b) [33m=>[39m { expect(a)[33m.[39mtoBeLessThan(b) })[22m
+[2m    [31m[1m>[22m[2m[39m[90m  9 |[39m   describe[33m.[39meach([[32m'a'[39m[33m,[39m [32m'b'[39m])([32m'of %s'[39m[33m,[39m (x) [33m=>[39m { it([32m'is known'[39m[33m,[39m () [33m=>[39m { expect(x)[33m.[39mtoBe([32m'a'[39m) }) })[22m
+[2m     [90m    |[39m                                                                                [31m[1m^[22m[2m[39m[22m
+[2m     [90m 10 |[39m })[22m
+[2m     [90m 11 |[39m test([32m'throws'[39m[33m,[39m () [33m=>[39m { [36mthrow[39m [36mnew[39m [33mError[39m([32m'no such order'[39m) })[22m
+[2m     [90m 12 |[39m[0m[22m
+
+[2m      [2mat Object.toBe ([22m[2m[0m[36msrc/total.test.js[39m[0m[2m:9:80)[22m[2m[22m
+
+[1m[31m  [1m● [22m[1mthrows[39m[22m
+
+    no such order
+
+[2m    [0m [90m  9 |[39m   describe[33m.[39meach([[32m'a'[39m[33m,[39m [32m'b'[39m])([32m'of %s'[39m[33m,[39m (x) [33m=>[39m { it([32m'is known'[39m[33m,[39m () [33m=>[39m { expect(x)[33m.[39mtoBe([32m'a'[39m) }) })[22m
+[2m     [90m 10 |[39m })[22m
+[2m    [31m[1m>[22m[2m[39m[90m 11 |[39m test([32m'throws'[39m[33m,[39m () [33m=>[39m { [36mthrow[39m [36mnew[39m [33mError[39m([32m'no such order'[39m) })[22m
+[2m     [90m    |[39m                              [31m[1m^[22m[2m[39m[22m
+[2m     [90m 12 |[39m[0m[22m
+
+[2m      [2mat Object.<anonymous> ([22m[2m[0m[36msrc/total.test.js[39m[0m[2m:11:30)[22m[2m[22m
+
+
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","waits"],"state":"skipped","line":6,"errors":[]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l[?2026h[K[1A[K[1A[0m[7m[1m[31m FAIL [39m[22m[27m[0m [2msrc/[22m[1mbroken.test.js[22m
+
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l[?2026h[K[1A[K[1A  [1m● [22mTest suite failed to run
+
+    cannot load
+
+    [0m[31m[1m>[22m[39m[90m 1 |[39m [36mthrow[39m [36mnew[39m [33mError[39m([32m'cannot load'[39m)
+     [90m   |[39m       [31m[1m^[22m[39m
+     [90m 2 |[39m[0m
+
+      [2mat Object.<anonymous> ([22m[0m[36msrc/broken.test.js[39m[0m[2m:1:7)[22m
+
+
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"file","file":"/work/js/src/broken.test.js","message":"  \u25cf Test suite failed to run\n\n    cannot load\n\n    > 1 | throw new Error('cannot load')\n        |       ^\n      2 |\n\n      at Object.<anonymous> (src/broken.test.js:1:7)\n"}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"start","file":"/work/js/src/nested/total.test.js","names":["adds"]}[?2026h[K[1A[K[1A
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l]7077;run1;{"event":"end","file":"/work/js/src/nested/total.test.js","names":["adds"],"state":"passed","line":1,"ms":0,"errors":[]}[?2026h[K[1A[K[1A[0m[7m[1m[32m PASS [39m[22m[27m[0m [2msrc/nested/[22m[1mtotal.test.js[22m
+
+[0m[7m[33m[1m RUNS [22m[39m[27m[0m [1m...[22m
+[?2026l[?2026h[K[1A[K[1A[?2026l[999D[K]7077;run1;{"event":"done","passed":5,"failed":3,"skipped":2}
+[1mTest Suites: [22m[1m[31m2 failed[39m[22m, [1m[32m1 passed[39m[22m, 3 total
+[1mTests:       [22m[1m[31m3 failed[39m[22m, [1m[33m1 skipped[39m[22m, [1m[35m1 todo[39m[22m, [1m[32m5 passed[39m[22m, 10 total
+[1mSnapshots:   [22m0 total
+[1mTime:[22m        0.085 s, estimated 1 s
+[2mRan all test suites[22m[2m.[22m
+[?2026h[?2026l

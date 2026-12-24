@@ -195,6 +195,7 @@ impl Shell {
                 };
                 self.tasks.runs.start(NewRun {
                     task: task.key.clone(),
+                    is_test: false,
                     name: task.def.name.clone(),
                     command: command.to_owned(),
                     place: place.name.clone(),
@@ -343,6 +344,9 @@ impl Shell {
         let run = self.tasks.runs.of_terminal(terminal);
         let run = run.filter(|r| r.state.is_running()).map(|r| r.id);
         self.tasks.runs.terminal_closed(terminal);
+        if let Some(run) = run {
+            self.tests_terminal_closed(run, cx);
+        }
         if let Some((mut running, at)) = run.and_then(|run| self.take_chain(run)) {
             let next = running.chain.ended(at, Ended::Stopped);
             self.tell_not_run(&running, &next);

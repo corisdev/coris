@@ -84,6 +84,8 @@ impl RunState {
 pub struct TaskRun {
     pub id: RunId,
     pub task: TaskKey,
+    /// Of a run of tests (`077`), which is no task: `task` has its folder.
+    pub is_test: bool,
     /// Copied from the task, so the row outlives a new listing.
     pub name: String,
     pub command: String,
@@ -109,6 +111,7 @@ pub struct TaskRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRun {
     pub task: TaskKey,
+    pub is_test: bool,
     pub name: String,
     pub command: String,
     pub place: String,
@@ -153,12 +156,15 @@ impl RunList {
     pub fn start(&mut self, run: NewRun) -> RunId {
         self.next += 1;
         let id = RunId(self.next);
-        self.last = Some(run.task.clone());
+        if !run.is_test {
+            self.last = Some(run.task.clone());
+        }
         self.runs.insert(
             0,
             TaskRun {
                 id,
                 task: run.task,
+                is_test: run.is_test,
                 name: run.name,
                 command: run.command,
                 place: run.place,
@@ -299,6 +305,7 @@ mod tests {
                 file: "Cargo.toml".into(),
                 name: name.into(),
             },
+            is_test: false,
             name: name.into(),
             command: format!("cargo {name}"),
             place: "api".into(),
@@ -320,6 +327,18 @@ mod tests {
         assert_eq!(list.running().count(), 2);
         assert_eq!(list.of_terminal(1).unwrap().id, a);
         assert_eq!(list.get(b).unwrap().terminal, Some(2));
+    }
+
+    #[test]
+    fn a_run_of_tests_is_not_the_last_task() {
+        let mut list = RunList::default();
+        list.start(new_run("build", 1));
+        let test = list.start(NewRun {
+            is_test: true,
+            ..new_run("test", 2)
+        });
+        assert_eq!(list.last().unwrap().name, "build");
+        assert_eq!(list.runs()[0].id, test);
     }
 
     #[test]

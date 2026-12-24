@@ -5,6 +5,11 @@
 /// What is looked at of one line. A longer one is cut.
 const MAX_LINE: usize = 16 * 1024;
 
+/// The number of the sequence in which Coris's own reporters tell of tests
+/// (`077`, contracts/reporter.md), and the most of one that is read.
+const OWN: &[u8] = b"7077;";
+const MAX_OWN: usize = 64 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum State {
     #[default]
@@ -18,19 +23,37 @@ enum State {
     /// In a title, a link's address or another string, until BEL or ESC \.
     String,
     StringEscape,
+    /// In `ESC ] …`, which may be one of Coris's own.
+    Command,
+    CommandEscape,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Lines {
+pub(crate) struct Lines {
     line: Vec<u8>,
     state: State,
     /// The parameters of the control sequence.
     params: Vec<u8>,
     /// A carriage return came: what follows, if anything does, starts anew.
     returned: bool,
+    /// What Coris's own sequences held, when they are asked for.
+    own: Option<Vec<String>>,
+    command: Vec<u8>,
 }
 
 impl Lines {
+    /// Keeps what Coris's own sequences hold, for [`Self::take_own`].
+    pub fn with_own() -> Self {
+        Self {
+            own: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    pub fn take_own(&mut self) -> Vec<String> {
+        self.own.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
     /// Reads `bytes`, cut anywhere, and gives each finished line to `line`.
     pub fn feed(&mut self, bytes: &[u8], mut line: impl FnMut(&str)) {
         for &b in bytes {
@@ -57,6 +80,10 @@ impl Lines {
                         b'[' => {
                             self.params.clear();
                             State::Control
+                        }
+                        b']' if self.own.is_some() => {
+                            self.command.clear();
+                            State::Command
                         }
                         b']' | b'P' | b'X' | b'^' | b'_' => State::String,
                         b' '..=b'/' => State::Skip,
@@ -89,6 +116,19 @@ impl Lines {
                         State::String
                     }
                 }
+                State::Command => match b {
+                    0x07 => self.command_ended(),
+                    0x1b => self.state = State::CommandEscape,
+                    _ => {
+                        self.command.push(b);
+                        let own = self.command.len().min(OWN.len());
+                        if self.command[..own] != OWN[..own] || self.command.len() > MAX_OWN {
+                            self.state = State::String;
+                        }
+                    }
+                },
+                State::CommandEscape if b == b'\\' => self.command_ended(),
+                State::CommandEscape => self.state = State::String,
             }
         }
     }
@@ -102,7 +142,18 @@ impl Lines {
 
     /// Output is missing here: what was read of a line is of no use.
     pub fn gap(&mut self) {
+        let own = self.own.take();
         *self = Self::default();
+        self.own = own;
+    }
+
+    fn command_ended(&mut self) {
+        self.state = State::Text;
+        if let Some(own) = &mut self.own
+            && let Some(told) = self.command.strip_prefix(OWN)
+        {
+            own.push(String::from_utf8_lossy(told).into_owned());
+        }
     }
 
     fn end(&mut self, line: &mut impl FnMut(&str)) {
@@ -174,5 +225,32 @@ mod tests {
         lines.gap();
         lines.feed(b" line\nwhole\n", |l| out.push(l.len()));
         assert_eq!(out, [MAX_LINE, 5, 5]);
+    }
+
+    #[test]
+    fn own_sequences_are_handed_over_from_between_the_text() {
+        let text = b"one \x1b]7077;a;{\"x\":1}\x07line\r\n\x1b]0;title\x07\x1b]70770;no\x07\x1b]7077;b;2\x1b\\end\n";
+        for at in 0..text.len() {
+            let mut lines = Lines::with_own();
+            let mut out = Vec::new();
+            lines.feed(&text[..at], |l| out.push(l.to_owned()));
+            lines.feed(&text[at..], |l| out.push(l.to_owned()));
+            assert_eq!(out, ["one line", "end"], "{at}");
+            assert_eq!(lines.take_own(), ["a;{\"x\":1}", "b;2"], "{at}");
+            assert!(lines.take_own().is_empty());
+        }
+        // Dropped where nobody asks for them.
+        assert_eq!(read(&[text]), ["one line", "end"]);
+    }
+
+    #[test]
+    fn an_own_sequence_that_is_too_long_is_dropped() {
+        let mut lines = Lines::with_own();
+        let mut out = Vec::new();
+        let long = [b"\x1b]7077;".as_slice(), &vec![b'x'; MAX_OWN], b"\x07"].concat();
+        lines.feed(&long, |_| {});
+        lines.feed(b"\x1b]7077;next\x07text\n", |l| out.push(l.to_owned()));
+        assert_eq!(lines.take_own(), ["next"]);
+        assert_eq!(out, ["text"]);
     }
 }

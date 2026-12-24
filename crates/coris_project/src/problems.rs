@@ -7,7 +7,7 @@
 
 mod builtin;
 mod filter;
-mod lines;
+pub(crate) mod lines;
 mod matcher;
 
 use std::collections::{HashMap, HashSet};

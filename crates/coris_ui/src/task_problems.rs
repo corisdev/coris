@@ -7,6 +7,7 @@ use std::path::Path;
 use coris_lsp::diagnostics::{Reported, Severity};
 use coris_project::problems::{self, Matcher, Problem, Reader, Update};
 use coris_project::tasks::{RunId, TaskKey};
+use coris_project::testing;
 use coris_terminal::{OutputReader, OutputTap, output_tap};
 use futures::{SinkExt as _, StreamExt as _};
 use gpui_kit::{Context, Window};
@@ -23,6 +24,10 @@ const GAP: &str = "Some of the output was not read for problems";
 enum Read {
     Update(Update),
     Gap,
+    /// Of a run of tests (`077`).
+    Tests(Vec<testing::Event>),
+    /// The same, once all of the output was read.
+    TestsOver(Vec<testing::Event>),
 }
 
 fn reported(problem: Problem) -> Reported {
@@ -42,21 +47,37 @@ fn reported(problem: Problem) -> Reported {
 }
 
 /// Reads until the program is done or `send` says that nobody listens.
-fn read_output(mut reader: Reader, output: OutputReader, mut send: impl FnMut(Read) -> bool) {
+fn read_output(
+    mut reader: Reader,
+    mut tests: Option<testing::Reader>,
+    output: OutputReader,
+    mut send: impl FnMut(Read) -> bool,
+) {
     while let Some(part) = output.read() {
         let updates = reader.feed(&part.bytes);
         if !updates.into_iter().all(|u| send(Read::Update(u))) {
             return;
         }
+        let mut events = Vec::new();
+        if let Some(tests) = &mut tests {
+            events.extend(tests.feed(&part.bytes));
+        }
         if part.gap {
             reader.gap();
+            events.extend(tests.as_mut().into_iter().flat_map(|t| t.gap()));
             if !send(Read::Gap) {
                 return;
             }
         }
+        if !events.is_empty() && !send(Read::Tests(events)) {
+            return;
+        }
     }
     for update in reader.finish() {
         send(Read::Update(update));
+    }
+    if let Some(mut tests) = tests {
+        send(Read::TestsOver(tests.finish()));
     }
 }
 
@@ -72,21 +93,44 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<OutputTap> {
+        self.begin_problems((run, task), (owner, root), cx);
+        if matchers.is_empty() {
+            return None;
+        }
+        self.read_output_of((run, run), (matchers, root, dir), None, window, cx)
+    }
+
+    /// The problems of the last run of `task` in `root` go.
+    pub(crate) fn begin_problems(
+        &mut self,
+        (run, task): (RunId, &TaskKey),
+        (owner, root): (&Path, &Path),
+        cx: &mut Context<Self>,
+    ) {
         self.lsp.update(cx, |lsp, cx| {
             let key = format!("{}\u{1f}{}", task.file.display(), task.name);
             lsp.registry.begin_run(run.0, &key, &task.name, owner, root);
             cx.notify();
         });
-        if matchers.is_empty() {
-            return None;
-        }
+    }
+
+    /// Reads what the terminal of `run` gives to the tap: problems by
+    /// `matchers`, listed as those of `listed`, and results by `tests`.
+    pub(crate) fn read_output_of(
+        &mut self,
+        (run, listed): (RunId, RunId),
+        (matchers, root, dir): (Vec<Matcher>, &Path, &Path),
+        tests: Option<testing::Reader>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<OutputTap> {
         let (tap, output) = output_tap();
         let (mut tell, mut told) = futures::channel::mpsc::channel(WAITING);
         let (root, dir) = (root.to_path_buf(), dir.to_path_buf());
         let read = move || {
             let reader = Reader::new(matchers, &root, &dir);
             // An error: the window is gone.
-            read_output(reader, output, |read| {
+            read_output(reader, tests, output, |read| {
                 futures::executor::block_on(tell.send(read)).is_ok()
             });
         };
@@ -101,7 +145,7 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             while let Some(read) = told.next().await {
                 let done = this.update_in(cx, |this, window, cx| {
-                    this.problems_read(run, read, window, cx)
+                    this.output_read((run, listed), read, window, cx)
                 });
                 if done.is_err() {
                     return;
@@ -112,23 +156,28 @@ impl Shell {
         Some(tap)
     }
 
-    fn problems_read(
+    fn output_read(
         &mut self,
-        run: RunId,
+        (run, listed): (RunId, RunId),
         read: Read,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (found, replace) = match read {
+            Read::Tests(events) => return self.tests_read(run, events, false, window, cx),
+            Read::TestsOver(events) => return self.tests_read(run, events, true, window, cx),
             Read::Gap => {
-                self.tasks.runs.noted(run, GAP);
-                cx.notify();
+                // The Tests view says it of a run of tests.
+                if self.tasks.runs.get(run).is_some_and(|r| !r.is_test) {
+                    self.tasks.runs.noted(run, GAP);
+                    cx.notify();
+                }
                 return;
             }
             Read::Update(Update::Ready) => return self.chain_ready(run, window, cx),
             Read::Update(Update::More) => {
                 self.lsp.update(cx, |lsp, cx| {
-                    lsp.registry.report_more(run.0);
+                    lsp.registry.report_more(listed.0);
                     cx.notify();
                 });
                 return;
@@ -138,7 +187,7 @@ impl Shell {
         };
         let found: Vec<Reported> = found.into_iter().map(reported).collect();
         self.lsp.update(cx, |lsp, cx| {
-            lsp.registry.report(run.0, &found, replace);
+            lsp.registry.report(listed.0, &found, replace);
             cx.notify();
         });
     }
@@ -556,7 +605,7 @@ pub(crate) mod tests {
                 std::thread::spawn(move || {
                     let reader = Reader::new(Matcher::unnamed(), &root, &root);
                     let mut gap = false;
-                    read_output(reader, output, |read| {
+                    read_output(reader, None, output, |read| {
                         gap |= matches!(read, Read::Gap);
                         true
                     });

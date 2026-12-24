@@ -123,6 +123,10 @@ pub const CATALOGUE: &[CatalogueAction] = {
         ),
         entry("shell::ToggleRightSidebar", "Toggle Right Sidebar", General),
         entry("split::SplitRight", "Split Right", General),
+        entry("menu::ShowTests", "Show Tests", General),
+        entry("tests::RunAllTests", "Run All Tests", General),
+        entry("tests::RunFailedTests", "Run Failed Tests", General),
+        entry("tests::RunLastTests", "Run Last Test Again", General),
         entry("agent::NewSession", "New Session", Sessions),
         entry("agent::StopTurn", "Stop Turn", Sessions),
         entry("menu::OpenSideChat", "Open Side Chat", Sessions),
@@ -234,6 +238,8 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("agent::AddFileToChat", "Add File to Chat", Editor),
         entry("agent::AddSelectionToChat", "Add Selection to Chat", Editor),
         entry("agent::ExplainSelection", "Explain", Editor),
+        entry("tests::RunTestAtCursor", "Run Test at Cursor", Editor),
+        entry("tests::RunTestsInFile", "Run Tests in File", Editor),
         entry("editor::ToggleFileBlame", "Toggle File Blame", Editor),
         entry(
             "editor::ToggleMarkdownPreview",
@@ -1278,6 +1284,13 @@ mod tests {
                             // `072`.
                             | "search::UndoFilesChange"
                             | "editor::ToggleFileBlame"
+                            // `077`.
+                            | "menu::ShowTests"
+                            | "tests::RunAllTests"
+                            | "tests::RunFailedTests"
+                            | "tests::RunLastTests"
+                            | "tests::RunTestAtCursor"
+                            | "tests::RunTestsInFile"
                             // `071`.
                             | "menu::RunSelectedText"
                             | "menu::RunActiveFile"
@@ -1544,6 +1557,8 @@ mod tests {
     fn add_gives_stop_turn_keys(cx: &mut TestAppContext) {
         let o = open_with(cx, "");
         open_page(cx, &o);
+        // The row is below the fold of the whole list.
+        type_search(cx, &o, "stop turn");
         click(cx, o.window, &element_id("keymap-add", "agent::StopTurn"));
         press(cx, o.window, FREE);
         cx.executor().advance_clock(Duration::from_millis(1100));

@@ -6,11 +6,11 @@
 
 mod cargo;
 mod chain;
-mod fill;
+pub(crate) mod fill;
 mod just;
 mod make;
 mod more;
-mod npm;
+pub(crate) mod npm;
 pub mod runs;
 mod tool;
 mod vscode;
@@ -28,7 +28,7 @@ pub use more::{
     terraform_tasks,
 };
 pub use npm::{PackageManager, npm_tasks};
-pub use runs::{NewRun, RunId, RunList, RunState, TaskRun, dir_in_worktree};
+pub use runs::{NewRun, RunId, RunList, RunState, TaskRun, dir_in_worktree, duration_text};
 pub use tool::{
     TOOL_LIMIT, ToolError, compose_running, gradle_output, list_with_tool, mix_output, rake_output,
 };
@@ -854,6 +854,7 @@ pub(crate) mod tests {
         };
         let mut runs = RunList::default();
         let id = runs.start(NewRun {
+            is_test: false,
             task: test.clone(),
             name: "test".into(),
             command: "cargo test".into(),

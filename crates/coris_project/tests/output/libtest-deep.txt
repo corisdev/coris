@@ -1,0 +1,14 @@
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+[1m[92m     Running[0m tests/ends.rs (target/debug/build/api/09905a738c24b91b/out/ends-09905a738c24b91b)
+
+running 2 tests
+test stays ... [32mok(B[m
+
+thread 'deep' (1411861) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+[1m[91merror[0m: test failed, to rerun pass `-p api --test ends`
+
+Caused by:
+  process didn't exit successfully: `/work/ws/target/debug/build/api/09905a738c24b91b/out/ends-09905a738c24b91b --exact deep stays` (signal: 6, SIGABRT: process abort signal)
+[1m[91merror[0m: 1 target failed:
+    `-p api --test ends`

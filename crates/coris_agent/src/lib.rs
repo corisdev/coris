@@ -861,16 +861,95 @@ pub fn task_failure_message(command: &str, code: i32, place: &str, lines: &[Stri
         kept.push(line);
     }
     kept.reverse();
-    let output = kept.join("\n");
-    // A fence longer than any run of backticks in the output.
+    let output = fenced(&kept.join("\n"));
+    format!("`{command}` failed with exit code {code} in {place}:\n\n{output}")
+}
+
+/// `text` between fences longer than any run of backticks in it.
+fn fenced(text: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
-    for c in output.chars() {
+    for c in text.chars() {
         run = if c == '`' { run + 1 } else { 0 };
         longest = longest.max(run);
     }
     let fence = "`".repeat(longest.max(2) + 1);
-    format!("`{command}` failed with exit code {code} in {place}:\n\n{fence}\n{output}\n{fence}")
+    format!("{fence}\n{text}\n{fence}")
+}
+
+/// A failed test, for [`test_failures_message`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FailedTest {
+    /// With the groups it is in.
+    pub name: String,
+    /// "src/lib.rs:12", when it is known.
+    pub place: Option<String>,
+    /// Why, over as many lines as it takes.
+    pub message: String,
+}
+
+impl FailedTest {
+    /// Its part of the message; a reason longer than `room` bytes is cut.
+    fn text(&self, room: usize) -> String {
+        let name = &self.name;
+        let whole = self.message.trim();
+        let mut end = room.min(whole.len());
+        while !whole.is_char_boundary(end) {
+            end -= 1;
+        }
+        let cut = if end < whole.len() { "\u{2026}" } else { "" };
+        let reason = format!("{}{cut}", &whole[..end]);
+        let short = !reason.contains(['\n', '`']);
+        let mut text = format!("`{name}`\n");
+        text.extend(self.place.as_deref());
+        if !reason.is_empty() {
+            text.push_str(match (&self.place, short) {
+                (Some(_), true) => " \u{b7} ",
+                (Some(_), false) => "\n",
+                (None, _) => "",
+            });
+            text.push_str(&if short { reason } else { fenced(&reason) });
+        }
+        format!("{}\n\n", text.trim_end())
+    }
+}
+
+/// The user message that hands failed tests to a session's agent (`077`
+/// R11): each with its place and reason, then the command that runs them. At
+/// most [`TASK_OUTPUT_BYTES`] bytes: it says how many are left out, and keeps
+/// a command that leaves room for a test.
+pub fn test_failures_message(place: &str, tests: &[FailedTest], command: &str) -> String {
+    let what = match tests.len() {
+        1 => "1 test fails".to_owned(),
+        n => format!("{n} tests fail"),
+    };
+    let mut text = format!("{what} in {place}:\n\n");
+    let run = match (tests.len(), command.contains('\n')) {
+        _ if command.is_empty() || command.len() > TASK_OUTPUT_BYTES / 2 => String::new(),
+        (1, false) => format!("Run it: `{command}`"),
+        (_, false) => format!("Run them: `{command}`"),
+        (_, true) => format!("Run them:\n{}", fenced(command)),
+    };
+    let left_out = |n: usize| format!("{n} more left out.\n\n");
+    let room = TASK_OUTPUT_BYTES - text.len() - run.len() - left_out(tests.len()).len();
+    let mut used = 0;
+    for (at, test) in tests.iter().enumerate() {
+        let mut part = test.text(usize::MAX);
+        if at == 0 && part.len() > room {
+            // The fences and the name take the rest.
+            let more = part.len() - test.message.trim().len();
+            part = test.text(room.saturating_sub(more + "\u{2026}".len()));
+        }
+        if used + part.len() > room {
+            text.push_str(&left_out(tests.len() - at));
+            break;
+        }
+        used += part.len();
+        text.push_str(&part);
+    }
+    text.push_str(&run);
+    text.truncate(text.trim_end().len());
+    text
 }
 
 /// The session a task of `folder` sends its failure to (`033` FR-011): the
@@ -1451,6 +1530,60 @@ mod tests {
         let message = task_failure_message("make", 2, "web", &huge);
         assert!(message.len() < TASK_OUTPUT_BYTES + 100);
         assert!(message.ends_with("é-end\n```"));
+    }
+
+    /// `077` US3.1, US3.2 and SC-006.
+    #[test]
+    fn failed_tests_come_with_place_reason_and_command() {
+        let test = |name: &str, place: Option<&str>, message: &str| FailedTest {
+            name: name.into(),
+            place: place.map(Into::into),
+            message: message.into(),
+        };
+        let two = [
+            test("a::b", Some("src/a.rs:49"), "expected 422, got 400\n"),
+            test("a::c", None, "one\n```two"),
+        ];
+        let command = "cargo test -p api -- --exact a::b a::c";
+        assert_eq!(
+            test_failures_message("api", &two, command),
+            format!(
+                "2 tests fail in api:\n\n`a::b`\nsrc/a.rs:49 \u{b7} expected 422, got 400\n\n\
+                 `a::c`\n````\none\n```two\n````\n\nRun them: `{command}`"
+            )
+        );
+        assert_eq!(
+            test_failures_message("web", &[test("x", Some("a.ts:1"), "")], "npx vitest"),
+            "1 test fails in web:\n\n`x`\na.ts:1\n\nRun it: `npx vitest`"
+        );
+        let several = test_failures_message("web", &two[..1], "one\ntwo");
+        assert!(
+            several.ends_with("Run them:\n```\none\ntwo\n```"),
+            "{several}"
+        );
+
+        // Cut between tests, with the command kept.
+        let many = vec![test("t", None, &"m".repeat(1000)); 100];
+        let text = test_failures_message("api", &many, command);
+        assert!(text.len() <= TASK_OUTPUT_BYTES && text.len() > TASK_OUTPUT_BYTES - 1100);
+        let kept = text.matches("`t`").count();
+        assert!(
+            text.contains(&format!("\n{} more left out.\n", 100 - kept)),
+            "{text}"
+        );
+        assert!(text.ends_with(&format!("Run them: `{command}`")));
+
+        // One that is too long by itself.
+        for message in ["\u{e9}".repeat(20_000), "a\n`".repeat(20_000)] {
+            let long = [test("t", Some("a.rs:1"), &message), two[0].clone()];
+            let text = test_failures_message("api", &long, command);
+            assert!(text.len() <= TASK_OUTPUT_BYTES && text.len() > TASK_OUTPUT_BYTES - 100);
+            assert!(text.contains('\u{2026}') && text.contains("1 more left out."));
+            assert!(text.ends_with(&format!("Run them: `{command}`")));
+        }
+        // A command that would leave no room.
+        let text = test_failures_message("api", &two, &"n ".repeat(20_000));
+        assert!(!text.contains("Run them") && text.contains("a::c"));
     }
 
     #[test]

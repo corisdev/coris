@@ -1,0 +1,97 @@
+[?25l
+ RUN  v5.1.2 /private/tmp/t077/js/v5
+
+[?2026h
+ ❯ src/total.test.js [queued]
+
+ Test Files 0 passed (3)
+      Tests 0 passed (0)
+   Start at 10:53:21
+   Duration 0ms
+[?2026l]7077;run1;{"event":"file","file":"/work/js/src/broken.test.js","message":"cannot load"}]7077;run1;{"event":"start","file":"/work/js/src/nested/total.test.js","names":["adds"]}]7077;run1;{"event":"end","file":"/work/js/src/nested/total.test.js","names":["adds"],"state":"passed","ms":0.47825000000000273}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","with tax","adds"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","with tax","adds"],"state":"passed","ms":0.510791999999995}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","with tax","rounds \u2192 up"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","with tax","rounds \u2192 up"],"state":"failed","ms":2.2045420000000036,"errors":[{"message":"expected { sum: 400 } to deeply equal { sum: 422 }","expected":"{\n  \"sum\": 422,\n}","actual":"{\n  \"sum\": 400,\n}","file":"/work/js/src/total.test.js","line":5}]}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","waits"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","waits"],"state":"skipped"}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","later"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","later"],"state":"skipped"}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","sums 1 and 2"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","sums 1 and 2"],"state":"passed","ms":0.0815419999999989}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","sums 3 and 4"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","sums 3 and 4"],"state":"passed","ms":0.045040999999997666}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","of a","is known"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","of a","is known"],"state":"passed","ms":0.04574999999999818}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["total","of b","is known"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["total","of b","is known"],"state":"failed","ms":0.38341699999999435,"errors":[{"message":"expected 'b' to be 'a' // Object.is equality","expected":"a","actual":"b","file":"/work/js/src/total.test.js","line":10}]}]7077;run1;{"event":"start","file":"/work/js/src/total.test.js","names":["throws"]}]7077;run1;{"event":"end","file":"/work/js/src/total.test.js","names":["throws"],"state":"failed","ms":0.16141700000000014,"errors":[{"message":"no such order","file":"/work/js/src/total.test.js","line":12}]}[?2026h[K ❯ src/broken.test.js (0 test)
+ ✓ src/nested/total.test.js (1 test) 1ms
+ ❯ src/total.test.js (9 tests | 3 failed | 1 skipped | 1 todo) 4ms
+   ❯ total (8)
+     ❯ with tax (2)
+       ✓ adds 1ms
+       × rounds → up 2ms
+     ↓ waits
+     □ later
+     ✓ sums 1 and 2 0ms
+     ✓ sums 3 and 4 0ms
+     ✓ of a (1)
+       ✓ is known 0ms
+     ❯ of b (1)
+       × is known 0ms
+   × throws 0ms
+[?2026l[?2026h
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/broken.test.js [ src/broken.test.js ]
+Error: cannot load
+ ❯ src/broken.test.js:2:7
+      1| import { describe, it, test, expect } from 'vitest'
+      2| throw new Error('cannot load')
+       |       ^
+      3|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/total.test.js > total > with tax > rounds → up
+AssertionError: expected { sum: 400 } to deeply equal { sum: 422 }
+
+- Expected
++ Received
+
+  {
+-   "sum": 422,
++   "sum": 400,
+  }
+
+ ❯ src/total.test.js:5:52
+      3|   describe('with tax', () => {
+      4|     it('adds', () => { expect(1 + 1).toBe(2) })
+      5|     it('rounds → up', () => { expect({ sum: 400 }).toEqual({ sum: 422 …
+       |                                                    ^
+      6|   })
+      7|   it.skip('waits', () => {})
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  src/total.test.js > total > of b > is known
+AssertionError: expected 'b' to be 'a' // Object.is equality
+
+Expected: "a"
+Received: "b"
+
+ ❯ src/total.test.js:10:80
+      8|   it.todo('later')
+      9|   it.each([[1, 2], [3, 4]])('sums %i and %i', (a, b) => { expect(a).to…
+     10|   describe.each(['a', 'b'])('of %s', (x) => { it('is known', () => { e…
+       |                                                                                ^
+     11| })
+     12| test('throws', () => { throw new Error('no such order') })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  src/total.test.js > throws
+Error: no such order
+ ❯ src/total.test.js:12:30
+     10|   describe.each(['a', 'b'])('of %s', (x) => { it('is known', () => { e…
+     11| })
+     12| test('throws', () => { throw new Error('no such order') })
+       |                              ^
+     13|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+[?2026l[?2026h
+ Test Files  2 failed | 1 passed (3)
+      Tests  3 failed | 5 passed | 1 skipped | 1 todo (10)
+   Start at  10:53:21
+   Duration  73ms (import 38%, tests 27%, worker 24%, transform 10%, environment 1%)
+
+[?2026l]7077;run1;{"event":"done","passed":5,"failed":3,"skipped":2}[?2026h[?2026l[?25h

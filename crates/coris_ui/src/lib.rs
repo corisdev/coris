@@ -105,6 +105,9 @@ mod terminal_commands;
 mod terminal_find;
 mod terminal_view;
 mod terminals;
+mod test_marks;
+mod testing;
+mod tests_panel;
 mod theme;
 mod theme_picker;
 mod themes;
@@ -191,6 +194,7 @@ pub enum RightTab {
     Search,
     References,
     Tasks,
+    Tests,
     Timeline,
 }
 
@@ -545,6 +549,8 @@ pub struct Shell {
     terminals: terminals::TerminalList,
     /// The Tasks view (`033`).
     pub(crate) tasks: tasks_panel::Tasks,
+    /// The tests, their results and the Tests view (`077`).
+    pub(crate) tests: testing::Tests,
     /// The Timeline view (`034`).
     pub(crate) timeline: timeline_panel::TimelineView,
     /// The tab bars' scroll, one per group.
@@ -814,6 +820,7 @@ impl Shell {
                     this.lsp_sync_docs(cx);
                     this.blame_prune(cx);
                     this.line_changes_prune(cx);
+                    this.tests_docs_changed(cx);
                     this.code_actions_prune(cx);
                     this.follow_completion(cx);
                     this.follow_hints(cx);
@@ -828,11 +835,15 @@ impl Shell {
                     this.lsp_edited(*id, cx);
                     this.blame_edited(*id, cx);
                     this.line_changes_edited(*id, cx);
+                    this.refresh_test_marks(Some(*id), test_marks::EDIT_REST, cx);
                     if *user {
                         this.note_edit(*id, cx);
                     }
                 }
-                EditorsEvent::Saved(id) => this.lsp_saved(*id, cx),
+                EditorsEvent::Saved(id) => {
+                    this.lsp_saved(*id, cx);
+                    this.tests_saved(*id, cx);
+                }
                 EditorsEvent::UserSaved { path, text } => {
                     this.timeline_saved(path, text.clone(), cx)
                 }
@@ -896,6 +907,7 @@ impl Shell {
             picker: None,
             terminals: terminals::TerminalList::new(),
             tasks: tasks_panel::Tasks::new(cx),
+            tests: testing::Tests::new(boot.agents_dir.with_file_name("test-reporters"), cx),
             timeline: timeline_panel::TimelineView::new(boot.local_history.clone()),
             tab_scrolls: Default::default(),
             groups: Default::default(),
@@ -1216,6 +1228,7 @@ impl Shell {
             self.git
                 .update(cx, |git, cx| git.on_dir_changed(dir, window, cx));
             self.tasks_dir_changed(dir, cx);
+            self.tests_dir_changed(dir, cx);
             self.timeline_dir_changed(dir, cx);
             self.lsp_dir_changed(dir, cx);
         }
@@ -1286,6 +1299,9 @@ impl Shell {
 
     pub(crate) fn select_right(&mut self, tab: RightTab, cx: &mut Context<Self>) {
         self.right = tab;
+        if tab == RightTab::Tests {
+            self.want_all_tests(cx);
+        }
         self.save_layout(cx);
         cx.notify();
     }
@@ -1678,6 +1694,7 @@ impl Render for Shell {
                 this.child(agent_usage::backdrop(cx))
             })
             .children(tasks_panel::render_menu(self, cx))
+            .children(tests_panel::render_menu(self))
             .children(timeline_panel::render_menu(self, cx))
             .children(problems::render_menu(self, cx))
             .children(self.tab_menu.map(|(tab, at)| {
@@ -1790,12 +1807,13 @@ impl Shell {
                 count.map(|(current, total)| ("Match", current, total))
             },
             blame: self.blame_view(id, cx),
+            tests: self.test_marks_of(id, cx),
             line_changes: self.line_changes_of(id),
             blame_reason: self.blame_unavailable(id),
             font_size: editors.font_size(),
             read_only: doc.read_only,
             symbols: self.symbol_chain(id, cx),
-            agent_legend: editors.has_agent_lines(id),
+            agent_legend: editors.has_agent_lines(id, cx),
             follow: self.follow_bar_of(id, cx),
         })
     }

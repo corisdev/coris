@@ -2,7 +2,7 @@
 //! with the design. See `coris_ui::visual` for the arguments.
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|changes|graph|chat|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|mcp|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<name>|toasts|banners|lsp=<file>|code-edits=<state>:<file>|lsp-panel=<file>|lsp-settings|lsp-offer=<file>|lsp-installed|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tabmenu=<file>|editormenu=<file>|theme-picker|appearance][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|changes|graph|chat|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|mcp|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<name>|toasts|banners|lsp=<file>|code-edits=<state>:<file>|lsp-panel=<file>|lsp-settings|lsp-offer=<file>|lsp-installed|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|tabmenu=<file>|editormenu=<file>|theme-picker|appearance][@<theme>]
 //! ```
 
 fn main() {

@@ -31,7 +31,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`) and the items of the editor's context menu (`editor_menu`, `084`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the list of what a search found (`results`) and replacing it in files, with its Undo (`replace`, `072`); writing a change over several files, all or none (`change`), and the indentation a file uses (`indent`, `075`); the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, `.vscode/tasks.json` among them with its variables, inputs and dependent tasks, and the runs of a task (`tasks`, `033`, `076`); the problems in a task's output and the filter field of PROBLEMS (`problems`, `076`, `019`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the list of what a search found (`results`) and replacing it in files, with its Undo (`replace`, `072`); writing a change over several files, all or none (`change`), and the indentation a file uses (`indent`, `075`); the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, `.vscode/tasks.json` among them with its variables, inputs and dependent tasks, and the runs of a task (`tasks`, `033`, `076`); the tests a folder has, the commands that run them and their results, read from the output (`testing`, `077`); the problems in a task's output and the filter field of PROBLEMS (`problems`, `076`, `019`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics and beside them the problems tasks reported (`076`), the rows of PROBLEMS (`problem_list`), requests (hover, definition, references, completion, symbols, rename, formatting, parameter hints), a server's quick fixes (`actions`), its changes to files in Coris's own terms (`change`), the text and places of a completion (`snippet`) and a call's signatures (`signature`, `075`), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
 | `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`); a screen without a program, for the output of background tasks (`Terminal::output`, `073`); a copy of a program's output for whoever reads it beside the screen (`tap`, `076`). | no |
@@ -49,7 +49,8 @@ added by the milestone that first uses it.
 | Settings, files | `serde`, `serde_json` (with `preserve_order`); `jsonc-parser` 0.34 with `cst` and `serde`, only inside `coris_settings` (reads settings files with comments and trailing commas, and changes one key keeping the rest of the file) and `coris_project::tasks` (reads `package.json`, `composer.json`, `deno.json(c)`, `tasks.json`) | in use |
 | Task sources | `toml` 1 with `preserve_order` (`Cargo.toml`, `.cargo/config.toml`, `pyproject.toml`; already built through GPUI) and `saphyr` 0.4 (`Taskfile.yml`, Compose files), only inside `coris_project::tasks`. `justfile` and `Makefile` are scanned line by line; nothing is evaluated | in use |
 | UI tests | `gpui-kit` feature `test-support`, development only: headless windows for layout and interaction tests in `coris_ui` | in use |
-| File tree | `notify` 9 (non-recursive watches on the directories shown), `ignore` 0.4 (gitignore matching) | in use |
+| Tests | `tree-sitter` 0.27, `tree-sitter-rust` 0.24 and `tree-sitter-typescript` 0.23, only inside `coris_project::testing`: finds tests in source files without running anything; already built through GPUI's editor (`077`) | in use |
+| File tree | `notify` 9 (non-recursive watches on the directories shown; one recursive watch per folder on macOS for its tests, `077`), `ignore` 0.4 (gitignore matching) | in use |
 | Explorer Delete | `trash` 5.4 with its default features, only inside `coris_project`: the context menu's Delete moves an entry to the system Trash (NSFileManager on macOS, so no AppleScript prompt; the freedesktop Trash on Linux), so it can be restored. Reveal in Finder / Open Containing Folder runs the system opener (`open -R`, `xdg-open`) with arguments, never through a shell | in use |
 | Session state | `rusqlite` 0.44 with `bundled`: recent workspaces, layout, trusted folders and agent sessions, in WAL mode | in use |
 | UI channel | `futures` 0.3: the watcher's events reach the window through an unbounded channel | in use |
@@ -971,6 +972,42 @@ folder already defines and runs it on the user's click.
 - The Terminal menu's task items open the quick pick on "Run Task: …",
   "Show Running Task: …" and "Stop Task: …" commands the shell adds for the
   listed tasks and the running runs.
+
+### Tests
+
+Spec `077`. The Tests view of the right sidebar and marks in the editor run
+one test or many, of Cargo, Vitest and Jest, and show each result.
+
+- **Finding reads files only.** `coris_project::testing::list_tests` parses
+  the source files that are not ignored, on four threads, and starts no
+  program: a test checks it with stub tools on the `PATH`. Rust modules are
+  followed from each target's root, so a test has the name Cargo gives it. A
+  folder is read when the Tests view or a file that may hold tests is first
+  opened. Tests that only a run tells of (macros, `it.each`) join the list
+  then.
+- **Following a folder.** `Watcher::watch_tree` follows every directory with
+  files that are not ignored: one recursive watch on macOS, which allows few
+  paths, and one watch for each directory elsewhere, so that `target/` and
+  `node_modules/` cost nothing. A listing after a change parses again only
+  the files that changed.
+- **A run is a run of a task.** `testing::commands` gives the commands that
+  run what was picked and nothing else; each gets a terminal and a row under
+  RUNNING AND RECENT, asks for trust as a task does, and Stop ends it the
+  same way. Names from the folder that are not made of plain characters go
+  into the command through variables, as in `tasks.json`.
+- **Results come from the output.** The thread that looks for problems also
+  feeds `testing::Reader`. Cargo's text is read as it is; for Vitest and Jest
+  a reporter of Coris, written to its data folder, prints each event as a
+  terminal sequence that no terminal shows. What was read is compared with the
+  tool's own sums, and a difference is told. `testing::Results` keeps them
+  for the window's life, and marks them out of date when a file of the
+  package changes. Test output is not logged or saved.
+- **Marks in the editor.** The column of the agent bar is wider in files with
+  tests; `coris_ui::test_marks` draws the bar, the marks and the text of
+  failures over it. A result never moves the code.
+- **A failure reaches an agent only on the user's action.** "Send failures"
+  and "Send to agent" fill the message box of the target session with
+  `coris_agent::test_failures_message` and send nothing.
 
 ### Timeline
 

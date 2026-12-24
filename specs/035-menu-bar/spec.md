@@ -158,6 +158,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with â
 | View | Editor Layout â€º | `011-split-view`, `018-editor` (tab groups) |
 | View | Explorer, Search, Source Control, Git Graph | `001-app-shell`, `010-search`, `004-git-panel`, `005-git-graph` |
 | View | Tasks | `033-tasks` |
+| View | Tests | `077-test-explorer` |
 | View | Timeline | `034-timeline` |
 | View | Problems | `019-lsp`, `012-main-window-controls` |
 | View | Terminal | `020-terminal` |

@@ -86,6 +86,7 @@ impl Shell {
             selection: !doc.state.read(cx).selected_range().is_empty(),
             read_only: doc.read_only,
             repository: blamed || repos.iter().any(|r| doc.path.starts_with(&r.root)),
+            tests: self.file_has_tests(),
         })
     }
 
@@ -470,6 +471,7 @@ mod tests {
                 selection,
                 read_only: false,
                 repository: true,
+                tests: true,
             })
         };
         let palette = palette_entries();
@@ -500,7 +502,7 @@ mod tests {
         }
         for row in CATALOGUE {
             for (n, word) in row.label.split(' ').enumerate() {
-                let small = ["to", "and", "in", "the", "of", "without"].contains(&word);
+                let small = ["to", "and", "at", "in", "the", "of", "without"].contains(&word);
                 let capital = word.starts_with(|c: char| c.is_uppercase());
                 assert!(capital || (n > 0 && small), "{}", row.label);
             }

@@ -155,6 +155,12 @@ fn text_selected(shell: &Shell, cx: &App) -> Result<(), &'static str> {
         .ok_or("nothing is selected")
 }
 
+fn file_with_tests(shell: &Shell, _: &App) -> Result<(), &'static str> {
+    (shell.file_has_tests())
+        .then_some(())
+        .ok_or("no file with tests is in front")
+}
+
 fn server_can(can: bool) -> Result<(), &'static str> {
     can.then_some(()).ok_or("no language server offers it here")
 }
@@ -349,6 +355,55 @@ const COMMANDS: &[PaletteCommand] = &[
         action: Some(|| Box::new(crate::parameter_hints::ParameterHints)),
         available: |shell, cx| server_can(shell.can_hint(cx)),
         run: |shell, window, cx| shell.parameter_hints(window, cx),
+    },
+    PaletteCommand {
+        id: "tests.at_cursor",
+        category: "Tests",
+        name: "Run Test at Cursor",
+        action: Some(|| Box::new(crate::testing::RunTestAtCursor)),
+        available: file_with_tests,
+        run: |shell, window, cx| shell.run_test_at_cursor(window, cx),
+    },
+    PaletteCommand {
+        id: "tests.in_file",
+        category: "Tests",
+        name: "Run Tests in File",
+        action: Some(|| Box::new(crate::testing::RunTestsInFile)),
+        available: file_with_tests,
+        run: |shell, window, cx| shell.run_tests_in_file(window, cx),
+    },
+    PaletteCommand {
+        id: "tests.all",
+        category: "Tests",
+        name: "Run All Tests",
+        action: Some(|| Box::new(crate::testing::RunAllTests)),
+        available: |shell, _| match shell.tests.roots.is_empty() {
+            true => Err("no folder is open"),
+            false => Ok(()),
+        },
+        run: |shell, window, cx| shell.run_all_tests(window, cx),
+    },
+    PaletteCommand {
+        id: "tests.failed",
+        category: "Tests",
+        name: "Run Failed Tests",
+        action: Some(|| Box::new(crate::testing::RunFailedTests)),
+        available: |shell, _| match shell.tests.results.any_failed() {
+            true => Ok(()),
+            false => Err("no test failed"),
+        },
+        run: |shell, window, cx| shell.run_failed_tests(window, cx),
+    },
+    PaletteCommand {
+        id: "tests.last",
+        category: "Tests",
+        name: "Run Last Test Again",
+        action: Some(|| Box::new(crate::testing::RunLastTests)),
+        available: |shell, _| match shell.ran_tests() {
+            true => Ok(()),
+            false => Err("no test was run"),
+        },
+        run: |shell, window, cx| shell.run_last_tests(window, cx),
     },
     PaletteCommand {
         id: "chat.add_file",

@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|theme-picker|appearance][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -55,6 +55,11 @@
 //!
 //! `references=<word>` lists where the word stands in the folder in the
 //! References tab and opens the first; without a word, the tab after Clear.
+//!
+//! `tests` is the Tests view (`077`). With a file it opens that and really
+//! runs the tests of the folder, which must be one you trust; then `card`
+//! rests the mouse on the first failure in the file, `menu` opens the menu of
+//! its first mark, and `failed` filters the view.
 //!
 //! `lsp-offer=<file>` opens `<file>` in a folder that is on, with a fake
 //! installer, and shows the offer to install its language server;
@@ -276,6 +281,71 @@ fn code_edits(
     }
 }
 
+/// The Tests view after a run, with `<file>[:<state>]` in front (`077`).
+fn tests_view(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    folder: &Path,
+    query: &str,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    let wait = |cx: &mut VisualTestAppContext, until: &dyn Fn(&Shell) -> bool| {
+        for n in 0..1200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(100));
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .expect("the window is open");
+            if n > 10 && cx.update(|cx| until(shell.read(cx))) {
+                return;
+            }
+        }
+    };
+    let root = folder.canonicalize().expect("the folder exists");
+    wait(cx, &|shell| shell.tests.folder(&root).is_some());
+    let (file, state) = query.split_once(':').unwrap_or((query, ""));
+    if file.is_empty() {
+        return;
+    }
+    let path = root.join(file);
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.state.set_trusted(&root, true).expect("it is trusted");
+            let all = coris_project::testing::Pick::Folder(root.as_path().into());
+            shell.run_tests(vec![all], window, cx);
+            shell.open_file(path, window, cx);
+        })
+    })
+    .expect("the window is open");
+    wait(cx, &|shell| {
+        shell.tests.shown().next().is_some() && shell.tests.shown().all(|run| run.end.is_some())
+    });
+    let id = match state {
+        "card" => "test-failure-",
+        "menu" => "test-mark-",
+        "failed" => "tests-filter",
+        _ => return,
+    };
+    let at = cx
+        .update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let lines = 1..2000;
+            let ids = std::iter::once(id.to_owned()).chain(lines.map(|n| format!("{id}{n}")));
+            let found = ids.into_iter().find_map(|id| window.try_find(id));
+            found.expect("it is on screen").bounds().center()
+        })
+        .expect("the window is open");
+    let plain = gpui_kit::Modifiers::default();
+    cx.simulate_mouse_move(window, at, None, plain);
+    match state {
+        "menu" => cx.simulate_mouse_down(window, at, gpui_kit::MouseButton::Right, plain),
+        "failed" => cx.simulate_click(window, at, plain),
+        _ => {}
+    }
+    wait(cx, &|_| true);
+}
+
 /// Copies of typescript and taplo in `data`, as Coris installs them.
 fn fake_installed(data: &Path) {
     use coris_lsp::defs::Package;
@@ -379,6 +449,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         "search" | "replace" => RightTab::Search,
         "changes" => RightTab::Changes,
         "tasks" => RightTab::Tasks,
+        "tests" => RightTab::Tests,
         "timeline" => RightTab::Timeline,
         _ => RightTab::Files,
     };
@@ -693,6 +764,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .expect("the window is open");
         cx.simulate_input(window.into(), text);
         wait(&mut cx);
+    }
+    if view == "tests" {
+        tests_view(&mut cx, window.into(), &shell, folder, query);
     }
     // `terminal-find=<text>`: two terminals side by side, the text searched in the
     // right one (`071`).

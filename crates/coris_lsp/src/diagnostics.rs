@@ -263,6 +263,15 @@ impl Store {
         run.map_or(0, |r| r.items.values().map(Vec::len).sum())
     }
 
+    /// The errors kept of run `id`, each with its file.
+    pub fn run_errors(&self, id: u64) -> Vec<(&Path, &Diagnostic)> {
+        let run = self.runs.iter().find(|r| r.id == id);
+        (run.into_iter().flat_map(|r| &r.items))
+            .flat_map(|(path, items)| items.iter().map(|i| (path.as_path(), &i.shown)))
+            .filter(|(_, d)| d.severity == Severity::Error)
+            .collect()
+    }
+
     /// The problems kept of all runs in `root`.
     pub fn task_count(&self, root: &Path) -> usize {
         let runs = self.runs.iter().filter(|r| r.root == root);
@@ -699,6 +708,9 @@ mod tests {
         // The old run still writes: nobody listens.
         store.report(1, &one("late"), false, |_| None);
         assert_eq!((store.run_count(1), store.run_count(2)), (0, 1));
+        let errors = store.run_errors(2);
+        assert_eq!(errors[0].0, Path::new("/api/a.rs"));
+        assert_eq!((errors.len(), &*errors[0].1.message), (1, "l1"));
 
         // A round of a watcher takes the place of what was there.
         store.report(4, &one("b2"), false, |_| None);

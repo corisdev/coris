@@ -1,0 +1,113 @@
+[1m[92m   Compiling[0m api v0.1.0 (/work/ws/api)
+[1m[92m   Compiling[0m core-parts v0.1.0 (/work/ws/core)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/api/a41eec1360b11203/out/api-a41eec1360b11203)
+
+running 12 tests
+test tests::ignored ... [33mignored(B[m
+test routes::tests::finds ... [32mok(B[m
+test tests::ignored_why ... [33mignored, needs a server(B[m
+test tests::passes ... [32mok(B[m
+test tests::should_but_does_not - should panic ... [31mFAILED(B[m
+test tests::returns ... [31mFAILED(B[m
+test tests::panics_with_another - should panic ... [31mFAILED(B[m
+test tests::should_panic - should panic ... [32mok(B[m
+test tests::differs ... [31mFAILED(B[m
+test tests::compares_long ... [31mFAILED(B[m
+test tests::compares ... [31mFAILED(B[m
+test tests::in_a_thread ... [31mFAILED(B[m
+
+failures:
+
+---- tests::should_but_does_not stdout ----
+note: test did not panic as expected at api/src/lib.rs:43:8
+---- tests::returns stdout ----
+Error: "no such order"
+
+---- tests::panics_with_another stdout ----
+
+thread 'tests::panics_with_another' (1411404) panicked at api/src/lib.rs:47:9:
+early
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+note: panic did not contain expected string
+      panic message: "early"
+ expected substring: "late"
+---- tests::differs stdout ----
+
+thread 'tests::differs' (1411402) panicked at api/src/lib.rs:24:9:
+assertion `left != right` failed
+  left: 1
+ right: 1
+
+---- tests::compares_long stdout ----
+failures:
+    tests::compares
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+thread 'tests::compares_long' (1411401) panicked at api/src/lib.rs:20:9:
+assertion `left == right` failed
+  left: one
+two
+ right: one
+three
+
+---- tests::compares stdout ----
+
+thread 'tests::compares' (1411400) panicked at api/src/lib.rs:10:9:
+assertion `left == right` failed: status of x
+  left: 400
+ right: 422
+
+---- tests::in_a_thread stdout ----
+
+thread 'worker' (1411409) panicked at api/src/lib.rs:51:68:
+in the thread
+
+thread 'tests::in_a_thread' (1411403) panicked at api/src/lib.rs:51:109:
+called `Result::unwrap()` on an `Err` value: Any { .. }
+
+
+failures:
+    tests::compares
+    tests::compares_long
+    tests::differs
+    tests::in_a_thread
+    tests::panics_with_another
+    tests::returns
+    tests::should_but_does_not
+
+test result: [31mFAILED(B[m. 3 passed; 7 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: test failed, to rerun pass `-p api --lib`
+[1m[92m     Running[0m tests/ends.rs (target/debug/build/api/58b02e51accf2b91/out/ends-58b02e51accf2b91)
+
+running 3 tests
+test leaves ... [32mok(B[m
+test deep ... [32mok(B[m
+test stays ... [32mok(B[m
+
+test result: [32mok(B[m. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/gated.rs (target/debug/build/api/1a78ef397bfc4cdf/out/gated-1a78ef397bfc4cdf)
+
+running 1 test
+test gated ... [32mok(B[m
+
+test result: [32mok(B[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/refunds.rs (target/debug/build/api/24fbfd4c0475c6aa/out/refunds-24fbfd4c0475c6aa)
+
+running 1 test
+test refunds ... [32mok(B[m
+
+test result: [32mok(B[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/core-parts/39977a6d19f17eaf/out/core_parts-39977a6d19f17eaf)
+
+running 1 test
+test lives ... [32mok(B[m
+
+test result: [32mok(B[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[91merror[0m: 1 target failed:
+    `-p api --lib`

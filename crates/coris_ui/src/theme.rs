@@ -207,6 +207,13 @@ pub const DOT_SIZE_SMALL: f32 = 6.;
 pub const INDICATOR_THICKNESS: f32 = 2.;
 /// The bar beside lines the agent wrote, in the open file.
 pub const AGENT_LINE_BAR_WIDTH: f32 = 3.;
+/// What the marks of tests take after that bar, in a file that has tests:
+/// where one starts from the left edge, and its size (`077`).
+pub const TEST_MARKS_WIDTH: f32 = 18.;
+pub const TEST_MARK_LEFT: f32 = 6.;
+pub const TEST_MARK_SIZE: f32 = 15.;
+/// `DANGER` over the line that failed a test.
+pub const FAILED_LINE_OPACITY: f32 = 0.10;
 /// The bar beside lines changed since the last commit.
 pub const LINE_CHANGE_BAR_WIDTH: f32 = 3.;
 pub const TERMINAL_TAB_BAR_HEIGHT: f32 = 30.;

@@ -844,6 +844,10 @@ impl Registry {
         self.store.run_count(id)
     }
 
+    pub fn run_errors(&self, id: u64) -> Vec<(&Path, &Diagnostic)> {
+        self.store.run_errors(id)
+    }
+
     pub fn task_count(&self, root: &Path) -> usize {
         self.store.task_count(root)
     }

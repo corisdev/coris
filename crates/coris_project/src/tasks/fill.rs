@@ -337,6 +337,41 @@ fn is_plain(value: &str) -> bool {
         .all(|c| c.is_alphanumeric() || "_./@%+:,-".contains(c))
 }
 
+/// A command made of words, each given to the program as it is (`077`
+/// research R5): one that is not plain goes in through a variable.
+#[derive(Debug, Default)]
+pub(crate) struct Words {
+    pub script: String,
+    /// The same for reading and copying, with quotes for variables.
+    pub shown: String,
+    pub env: Vec<(String, String)>,
+}
+
+impl Words {
+    /// Text of Coris's own, for the shell to read.
+    pub fn text(&mut self, text: &str) {
+        self.script.push_str(text);
+        self.shown.push_str(text);
+    }
+
+    /// A value, right after what stands there.
+    pub fn value(&mut self, value: &str) {
+        if is_plain(value) && !value.is_empty() {
+            return self.text(value);
+        }
+        self.hidden(value);
+        let value = value.replace('\'', "'\\''");
+        self.shown.push_str(&format!("'{value}'"));
+    }
+
+    /// A value that is not shown.
+    pub fn hidden(&mut self, value: &str) {
+        let name = format!("{NAME}{}", self.env.len() + 1);
+        self.script.push_str(&format!("\"${name}\""));
+        self.env.push((name, value.to_owned()));
+    }
+}
+
 /// Whether VS Code would take the word as one: it holds a space outside
 /// quotes and is not quoted as a whole.
 fn has_space(text: &str) -> bool {
@@ -525,6 +560,48 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_reach_the_program_unchanged_and_run_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let values = [
+            "it's",
+            "$(touch ran)",
+            "`touch ran`; touch ran",
+            "two\nlines",
+            "-x",
+            "a\\b \"c\"",
+            "",
+            "plain::name",
+            "* ~ !x",
+        ];
+        let mut words = Words::default();
+        words.text("printf '<%s>'");
+        for value in values {
+            words.text(" ");
+            words.value(value);
+        }
+        let expected: String = values.iter().map(|v| format!("<{v}>")).collect();
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            // What is shown can be pasted.
+            for (script, env) in [
+                (&words.script, words.env.clone()),
+                (&words.shown, Vec::new()),
+            ] {
+                let launch = Launch {
+                    script: Some(script.clone()),
+                    env,
+                    dir: dir.path().to_path_buf(),
+                };
+                assert_eq!(run(shell, &launch), expected, "{shell}: {script}");
+            }
+            assert!(!dir.path().join("ran").exists(), "{shell}");
+        }
     }
 
     #[test]

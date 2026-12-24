@@ -24,6 +24,7 @@ fn tab_to_layout(tab: RightTab) -> LayoutTab {
         // The list of references is not saved.
         RightTab::Search | RightTab::References => LayoutTab::Search,
         RightTab::Tasks => LayoutTab::Tasks,
+        RightTab::Tests => LayoutTab::Tests,
         RightTab::Timeline => LayoutTab::Timeline,
     }
 }
@@ -34,6 +35,7 @@ fn tab_from_layout(tab: LayoutTab) -> RightTab {
         LayoutTab::Changes => RightTab::Changes,
         LayoutTab::Search => RightTab::Search,
         LayoutTab::Tasks => RightTab::Tasks,
+        LayoutTab::Tests => RightTab::Tests,
         LayoutTab::Timeline => RightTab::Timeline,
     }
 }
@@ -335,6 +337,9 @@ impl Shell {
             return;
         };
         self.right = tab_from_layout(layout.right_tab);
+        if self.right == RightTab::Tests {
+            self.want_all_tests(cx);
+        }
         self.files
             .update(cx, |files, cx| files.restore(&layout, cx));
         self.restore_open_tabs(&layout, window, cx);

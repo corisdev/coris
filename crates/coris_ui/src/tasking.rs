@@ -298,6 +298,7 @@ impl Shell {
             .iter()
             .filter_map(|(root, owner)| Some((root.clone(), owner.clone()?)))
             .collect();
+        self.sync_tests(places.iter().map(|(root, _)| root.clone()).collect(), cx);
         let roots: Vec<(PathBuf, Vec<CachedSource>)> = places
             .into_iter()
             .map(|(root, _)| {
@@ -531,6 +532,7 @@ impl Shell {
             cx.notify();
         });
         self.chain_ended(run, state, window, cx);
+        self.tests_exited(run, state, window, cx);
         cx.notify();
         let (RunState::Failed { code, .. }, Some(run)) = (state, self.tasks.runs.get(run)) else {
             return;
@@ -584,6 +586,7 @@ impl Shell {
             return;
         };
         self.tasks.runs.stop_requested(id);
+        self.tests_stopping(id);
         pane.read(cx).terminal.interrupt();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(KILL_AFTER).await;
@@ -639,11 +642,23 @@ impl Shell {
                 .collect(),
         };
         let message = coris_agent::task_failure_message(&run.command, code, &run.place, &lines);
-        self.select_session(&session, window, cx);
+        self.add_to_composer(&session, message, window, cx);
+    }
+
+    /// Shows a session with `message` in its box, after what is there. The
+    /// user sends it.
+    pub(crate) fn add_to_composer(
+        &mut self,
+        session: &SessionId,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_session(session, window, cx);
         let Some(composer) = self
             .agents
             .read(cx)
-            .session(&session)
+            .session(session)
             .map(|s| s.composer.clone())
         else {
             return;

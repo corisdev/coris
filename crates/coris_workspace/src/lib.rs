@@ -245,6 +245,7 @@ pub enum LayoutTab {
     Changes,
     Search,
     Tasks,
+    Tests,
     Timeline,
 }
 
@@ -711,6 +712,9 @@ mod tests {
         let json = serde_json::to_string(&layout).unwrap();
         assert!(json.contains("\"right_tab\":\"tasks\""));
         assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), layout);
+
+        let tests: Layout = serde_json::from_str(r#"{"right_tab":"tests"}"#).unwrap();
+        assert_eq!(tests.right_tab, LayoutTab::Tests);
 
         let old: Layout = serde_json::from_str(r#"{"right_tab":"changes"}"#).unwrap();
         assert!(old.collapsed_tasks.is_empty() && old.pinned_tasks.is_empty());
