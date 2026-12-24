@@ -533,9 +533,11 @@ impl Shell {
             CenterTab::Diff(id) => Some(self.diff_body(id, cx)),
             CenterTab::Merge(id) => self.merge(id).map(|m| m.clone().into_any_element()),
             CenterTab::TaskOutput(id) => self.task_output(id).map(|v| v.clone().into_any_element()),
-            CenterTab::File(id) => self
-                .file_view_of(id, cx)
-                .map(|view| crate::editor::file_view(&view, cx)),
+            CenterTab::File(id) => self.file_view_of(id, cx).map(|view| {
+                let shown = view.preview != Some(true) && view.picture.is_none();
+                let peek = shown.then(|| self.peek_over_file(id, cx)).flatten();
+                crate::editor::file_view(&view, peek, cx)
+            }),
             CenterTab::Chat => self.split_body(cx),
         };
         body.unwrap_or_else(|| {

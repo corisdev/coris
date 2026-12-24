@@ -209,6 +209,7 @@ The developer Cmd/Ctrl-clicks `RefundRequest` and lands on its definition in `mo
 10. **Given** the list, **When** the user presses the dismiss button of a row (shown under the pointer, and on the selected place) or Delete, **Then** the place, or the file with its places, leaves the list and the next row is selected. ↑ and ↓ move, ← and → fold and unfold a file, Enter opens a place and goes to the editor, and Collapse All folds every file.
 11. **Given** the user presses Clear, or dismisses every row, **When** the tab shows, **Then** it reads "No results. Run an earlier search again:" over the earlier searches of this window, the last one first; Refresh, Clear and Collapse All are dimmed.
 12. **Given** Refresh or an earlier search, **When** pressed, **Then** the server is asked again where the word stands now, nearest to where it stood; a file that was closed opens first in the preview tab. With no answer, scenario 7's message shows and the list stays.
+13. **Given** callers asked for with Show Call Hierarchy, or "Open in References" of a peek (`078`), **When** they show, **Then** they take the place of the list in this tab: callers as a tree whose rows open level by level, with F4, Clear and the earlier searches as above.
 
 ---
 

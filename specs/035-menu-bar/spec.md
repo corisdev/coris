@@ -165,7 +165,7 @@ On macOS the same menus are in the system menu bar, after a "Coris" menu, with �
 | View | Word Wrap, Minimap, File Blame | `018-editor` |
 | View | Render Whitespace | `068-editor-commands` |
 | Go | Back, Forward, Go to File…, Go to Session… | `008-command-palette` (command center) |
-| Go | Go to Symbol in Workspace…, Go to Symbol in Editor…, Go to Definition, Go to Type Definition, Go to Implementations, Find All References, Next Problem, Previous Problem | `019-lsp`, `008-command-palette`, `084-editor-context-menu` |
+| Go | Go to Symbol in Workspace…, Go to Symbol in Editor…, Go to Definition, Peek Definition, Go to Type Definition, Go to Implementations, Find All References, Peek References, Show Call Hierarchy, Next Problem, Previous Problem | `019-lsp`, `008-command-palette`, `084-editor-context-menu`, `078-peek-call-hierarchy` |
 | Go | Last Edit Location, Go to Line…, Go to Bracket, Next Change, Previous Change | `068-editor-commands` |
 | Go | Switch Editor ›, Switch Group › | `018-editor`, `011-split-view` |
 | Session | New Session in Folder ›, Session History…, Stop Turn, Review Changes, Mode ›, Model ›, Agent ›, Mark as Done, Show Usage, Agents and Usage… | `027-agent-sessions` |

@@ -35,7 +35,8 @@ pub use blame::{Blame, BlameCommit, age_ago, compact_age};
 pub use branch::{is_valid_branch_name, is_valid_tag_name};
 pub use clone::{clone_repository, repo_name_from_url};
 pub use diff::{
-    RowChange, changed_rows, diff_texts, hunk_patch, next_change, patch_text, shift_changes,
+    RowChange, changed_rows, diff_texts, hunk_patch, line_now, next_change, patch_text,
+    shift_changes,
 };
 pub use drafts::{CommitDraftSource, PullRequestSource};
 pub use graph::GraphWalker;

@@ -12,7 +12,7 @@ use coris_lsp::defs::{ServerDef, languages};
 use coris_lsp::diagnostics::{Diagnostic, Severity};
 use coris_lsp::plan::{FolderPlan, FolderSwitch, plan};
 use coris_lsp::{HoverBlock, Location};
-use coris_lsp::{Launcher, LspEvent, Registry, ServerState};
+use coris_lsp::{Launcher, LspEvent, Registry, ServerState, Standing};
 use coris_project::references::{Asked, AskedKind, Place};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::{FutureExt, StreamExt as _};
@@ -28,6 +28,7 @@ use lsp_types::{Hover, InlayHint, InlayHintLabel, LocationLink};
 
 use crate::Shell;
 use crate::editor::DocId;
+use crate::references::ReferencesPanel;
 
 /// The palette commands per folder: id prefix and label.
 const LSP_COMMANDS: [(&str, &str); 3] = [
@@ -443,9 +444,8 @@ impl CompletionProvider for Typed {
     }
 }
 
-/// The word around `offset`: letters, digits and `_`.
 /// The question `kind` about the word at `offset` of the file at `path`.
-fn asked_at(kind: AskedKind, path: &Path, text: &str, offset: usize) -> Asked {
+pub(crate) fn asked_at(kind: AskedKind, path: &Path, text: &str, offset: usize) -> Asked {
     let before = &text[..offset.min(text.len())];
     let line = before.rsplit('\n').next().unwrap_or_default();
     Asked {
@@ -457,6 +457,7 @@ fn asked_at(kind: AskedKind, path: &Path, text: &str, offset: usize) -> Asked {
     }
 }
 
+/// The word around `offset`: letters, digits and `_`.
 pub(crate) fn word_at(text: &str, offset: usize) -> std::ops::Range<usize> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let offset = offset.min(text.len());
@@ -904,6 +905,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(asked.kind, AskedKind::Callers | AskedKind::Called) {
+            self.end_diff_question(&asked.path, false, cx);
+            return self.lsp_ask_calls(asked, offset, show, window, cx);
+        }
         let registry = &self.lsp.read(cx).registry;
         let request = match asked.kind {
             AskedKind::References => registry
@@ -918,6 +923,7 @@ impl Shell {
             AskedKind::Implementations => registry
                 .implementation(&asked.path, offset)
                 .map(FutureExt::boxed),
+            AskedKind::Callers | AskedKind::Called => None,
         };
         let Some(request) = request else {
             if registry.has_server(&asked.path) {
@@ -954,6 +960,8 @@ impl Shell {
                 AskedKind::Definitions => "definition",
                 AskedKind::TypeDefinitions => "type definition",
                 AskedKind::Implementations => "implementations",
+                AskedKind::Callers => "callers",
+                AskedKind::Called => "calls",
             };
             let text = format!("No {what} found for {}", asked.name);
             crate::toast::show(crate::toast::Toast::note(text), window, cx);
@@ -963,8 +971,16 @@ impl Shell {
             self.open_location(&asked.path, &found[0], window, cx);
             return;
         }
+        let places = self.lsp_places(found, cx);
+        self.lsp_show_list(&asked.clone(), show, window, cx, |r, cx| {
+            r.show(asked, places, cx)
+        });
+    }
+
+    /// `found` as places of the References tab.
+    pub(crate) fn lsp_places(&self, found: Vec<Location>, cx: &App) -> Vec<Place> {
         let registry = &self.lsp.read(cx).registry;
-        let places = found
+        found
             .into_iter()
             .map(|l| {
                 let root = registry
@@ -990,7 +1006,18 @@ impl Shell {
                     read_only: l.read_only,
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    /// Puts a new list in the References tab with `put`.
+    pub(crate) fn lsp_show_list(
+        &mut self,
+        asked: &Asked,
+        show: Show,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        put: impl FnOnce(&mut ReferencesPanel, &mut Context<ReferencesPanel>),
+    ) {
         // The list takes the keys, unless the user went on meanwhile.
         let waiting = self.active_doc().is_some_and(|id| {
             let editors = self.editors.read(cx);
@@ -1007,12 +1034,80 @@ impl Shell {
         self.show_right(crate::RightTab::References, cx);
         self.step_references = true;
         let focus = self.references.update(cx, |r, cx| {
-            r.show(asked, places, cx);
+            put(r, cx);
             r.focus.clone()
         });
         if show == Show::Again || waiting {
             window.focus(&focus, cx);
         }
+    }
+
+    /// Show Call Hierarchy: the function at `offset`, or around it, with its
+    /// callers or what it calls (`078` US3).
+    fn lsp_ask_calls(
+        &mut self,
+        asked: Asked,
+        offset: usize,
+        show: Show,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let registry = &self.lsp.read(cx).registry;
+        let version = registry.version(&asked.path);
+        let Some(request) = registry.call_hierarchy(&asked.path, offset) else {
+            let why = self.lsp_calls_refused(&asked.path, cx);
+            self.end_diff_question(&asked.path, true, cx);
+            return self.note_at_cursor(why, cx);
+        };
+        let request = cx.background_executor().spawn(request);
+        let asking = cx.spawn_in(window, async move |this, cx| {
+            let found = request.await;
+            this.update_in(cx, |this, window, cx| {
+                // An answer about a text that has changed is none (`019` FR-016).
+                let now = this.lsp.read(cx).registry.version(&asked.path);
+                this.end_diff_question(&asked.path, true, cx);
+                if now != version {
+                    return;
+                }
+                let root = match found {
+                    Ok(Some(root)) => root,
+                    Ok(None) => return this.note_at_cursor("No function here", cx),
+                    Err(e) => return crate::toast::show(crate::toast::Toast::error(e), window, cx),
+                };
+                let mut named = asked.clone();
+                // Refresh asks where its name is, not where the cursor was.
+                if root.at.path == asked.path {
+                    named.name = root.name.clone();
+                    named.line = root.at.line.saturating_sub(1);
+                    named.column = root.at.column.saturating_sub(1);
+                }
+                let folder = this.lsp_folder_name(&root.at.path, cx);
+                this.lsp_show_list(&asked, show, window, cx, |r, cx| {
+                    r.show_calls(named, root, folder, cx)
+                });
+            })
+            .ok();
+        });
+        self.references.update(cx, |r, _| r.asking = Some(asking));
+    }
+
+    /// Why nobody can say who calls a function of `path`.
+    fn lsp_calls_refused(&self, path: &Path, cx: &App) -> String {
+        let standing = self.lsp.read(cx).registry.standing(path);
+        let reason = standing.reason(&self.lsp_folder_name(path, cx));
+        reason.unwrap_or_else(|| match standing {
+            Standing::Ready(servers) => format!("{} cannot list callers", servers[0]),
+            _ => String::new(),
+        })
+    }
+
+    /// The name of the folder of `path`: the workspace's, else the one it is
+    /// in.
+    pub(crate) fn lsp_folder_name(&self, path: &Path, cx: &App) -> String {
+        let registry = &self.lsp.read(cx).registry;
+        let folder = registry.folder_of(path).filter(|f| path.starts_with(f));
+        let folder = folder.or(path.parent()).unwrap_or(path);
+        crate::tasks_panel::folder_name(self, folder)
     }
 
     /// The server of the file `from` serves `path` too, which is outside
@@ -1038,6 +1133,7 @@ impl Shell {
         if place.read_only {
             self.lsp_adopt(from, &place.path, cx);
         }
+        let is_other_file = self.active_path(cx).as_ref() != Some(&place.path);
         self.open_file(place.path.clone(), window, cx);
         let Some(id) = self.active_doc().filter(|id| {
             self.editors
@@ -1058,7 +1154,12 @@ impl Shell {
                 state.focus(window, cx);
             });
         }
-        self.record_place(cx);
+        // Another file is a place already, at the line it opened with.
+        if is_other_file {
+            self.nav_sync(cx);
+        } else {
+            self.record_place(cx);
+        }
     }
 
     /// The folder the problems are counted and listed for: the active
@@ -1560,7 +1661,7 @@ pub(crate) mod tests {
         recorder.with(method)
     }
 
-    fn open(cx: &mut TestAppContext, o: &Opened, rel: &str) -> DocId {
+    pub(crate) fn open(cx: &mut TestAppContext, o: &Opened, rel: &str) -> DocId {
         let path = o.proj().join(rel);
         act(cx, o, |s, w, cx| {
             s.open_file(path.clone(), w, cx);
@@ -1809,14 +1910,14 @@ pub(crate) mod tests {
         });
     }
 
-    fn place(path: &Path, line: u32, start: u32, end: u32) -> Value {
+    pub(crate) fn place(path: &Path, line: u32, start: u32, end: u32) -> Value {
         json!({ "uri": format!("file://{}", path.display()),
                 "range": { "start": { "line": line, "character": start },
                            "end": { "line": line, "character": end } } })
     }
 
     /// The active file's name and cursor.
-    fn here(cx: &mut TestAppContext, o: &Opened) -> (String, Position) {
+    pub(crate) fn here(cx: &mut TestAppContext, o: &Opened) -> (String, Position) {
         cx.update(|cx| {
             let shell = o.shell.read(cx);
             let doc = shell
@@ -1830,7 +1931,13 @@ pub(crate) mod tests {
     }
 
     /// Opens `rel` with the cursor at `at` and waits for its server.
-    fn open_at(cx: &mut TestAppContext, o: &Opened, script: &Script, rel: &str, at: Position) {
+    pub(crate) fn open_at(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        script: &Script,
+        rel: &str,
+        at: Position,
+    ) {
         let id = open(cx, o, rel);
         received(cx, script, "textDocument/didOpen", 1);
         let state = cx.update(|cx| {
@@ -1967,14 +2074,14 @@ pub(crate) mod tests {
     }
 
     /// Whether the keys go to the list of the References tab.
-    fn list_focused(cx: &mut TestAppContext, o: &Opened) -> bool {
+    pub(crate) fn list_focused(cx: &mut TestAppContext, o: &Opened) -> bool {
         with(cx, o.window, |w, cx| {
             let focus = o.shell.read(cx).references.read(cx).focus.clone();
             focus.is_focused(w)
         })
     }
 
-    fn keys(cx: &mut TestAppContext, o: &Opened, keys: &str) {
+    pub(crate) fn keys(cx: &mut TestAppContext, o: &Opened, keys: &str) {
         cx.simulate_keystrokes(o.window.into(), keys);
         cx.run_until_parked();
         with(cx, o.window, |_, _| {});

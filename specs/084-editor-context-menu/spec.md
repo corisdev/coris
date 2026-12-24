@@ -28,14 +28,14 @@ This feature gives the menu VS Code's groups and order, adds going to type defin
 | Inline Chat | A spec of its own |
 | Quick Fix…, Rename Symbol, Format Document, Format Selection, Refactor… | Built by `075`; their places are fixed here |
 | Run Test at Cursor, Run Tests in File | Built by `077`; their places are fixed here |
-| Peek ›, Show Call Hierarchy | `078`; their places are fixed here |
+| Peek ›, Show Call Hierarchy | Built by `078`; their places are fixed here |
 | Peek at type definitions and implementations | A later spec, after `078` |
 | Source Action… | Not planned, as fixing and organizing imports in `075` |
 | Review in the chat group | Not planned; the user adds the code to the chat and asks. `030` reviews the agent's changes |
 | Open Changes ›, File History › | A later spec; Source Control and the Timeline tab show both today |
 | Open on Remote (Web), Copy As › | Not planned; Copy Remote URL + Line stays |
 | Opening the menu with the keyboard | Not now; the editor offers no key for it today |
-| Context menus of diffs, the Markdown preview, the message box and the terminal | Unchanged |
+| Context menus of the Markdown preview, the message box and the terminal | Unchanged; diffs got theirs with `078` |
 
 ## Clarifications
 

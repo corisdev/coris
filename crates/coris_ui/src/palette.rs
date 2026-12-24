@@ -33,6 +33,7 @@ use gpui_kit::{
     Styled as _, Subscription, TestSupportExt as _, Window, actions, div,
 };
 
+use crate::diff_view::DiffId;
 use crate::git_panel::unique_names;
 use crate::icons::{Codicon, codicon};
 use crate::lsp::Show;
@@ -335,7 +336,7 @@ const COMMANDS: &[PaletteCommand] = &[
         category: "Code",
         name: "Refactor",
         action: Some(|| Box::new(crate::code_actions::Refactor)),
-        available: |shell, cx| server_can(shell.can_fix(cx)),
+        available: |shell, cx| server_can(shell.offers_fixes(cx)),
         run: |shell, window, cx| {
             shell.quick_fix(Some(coris_lsp::actions::Group::Refactor), window, cx)
         },
@@ -2921,6 +2922,7 @@ impl Shell {
                 .read(cx)
                 .session(&SessionId(id.clone()))
                 .is_some_and(|s| !s.info.closed),
+            Place::Diff(id) => self.diffs.read(cx).tab(DiffId(*id)).is_some(),
         }
     }
 
@@ -2962,6 +2964,13 @@ impl Shell {
                 }
             }
             Place::Session(id) => self.select_session(&SessionId(id), window, cx),
+            Place::Diff(id) => {
+                let id = DiffId(id);
+                self.select_center(CenterTab::Diff(id), cx);
+                if let Some(tab) = self.diffs.read(cx).tab(id) {
+                    window.focus(&tab.focus.clone(), cx);
+                }
+            }
         }
         self.nav_replaying = false;
         cx.notify();

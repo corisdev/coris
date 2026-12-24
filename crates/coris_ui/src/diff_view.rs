@@ -13,6 +13,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -129,6 +130,24 @@ impl DiffKey {
         }
     }
 
+    /// Whether the new side of a file is the file as it is now, line for line
+    /// unless it was changed since (`078` FR-001). `unstaged`: the file has
+    /// changes that are not staged.
+    pub fn shows_file_now(&self, unstaged: bool) -> bool {
+        match self {
+            DiffKey::File { side, .. } | DiffKey::Group { side, .. } => match side {
+                DiffSide::Unstaged => true,
+                DiffSide::Staged => !unstaged,
+                DiffSide::Commit | DiffSide::Proposed => false,
+            },
+            DiffKey::Review { .. } => true,
+            DiffKey::Commit { .. }
+            | DiffKey::CommitFile { .. }
+            | DiffKey::Compare { .. }
+            | DiffKey::Texts { .. } => false,
+        }
+    }
+
     /// Shown as a list of files, each under its name.
     fn grouped(&self) -> bool {
         !matches!(
@@ -200,7 +219,7 @@ fn gap_key(diffs: &[FileDiff], gaps: &[Vec<Gap>], file: usize, gap: usize) -> (P
 }
 
 /// What sizes a tab's rows besides its data: the mode, the wrap and the
-/// comments' signature.
+/// signature of the comments and the peek.
 type Layout = (DiffMode, bool, u64);
 
 /// Highlight colors of both sides of one file, as byte ranges of its texts.
@@ -223,6 +242,26 @@ pub struct DiffData {
     grouped: bool,
     /// Files left out of `diffs`; a last row says so.
     more: usize,
+    /// The turn of each file, in a review.
+    turns: Vec<u32>,
+}
+
+/// A character of a diff's code, clicked: the commands that look up a name
+/// act on it (`078` FR-013).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodePlace {
+    /// In a review, where a file has one diff for each turn.
+    pub turn: Option<u32>,
+    /// As in its [`FileDiff`].
+    pub path: PathBuf,
+    /// On a removed line, or in the left half of Split.
+    pub old_side: bool,
+    /// From 1, on its side.
+    pub line: u32,
+    /// Bytes into the line.
+    pub at: usize,
+    /// Under the name there, from the corner of the line's code.
+    pub under: gpui_kit::Point<gpui_kit::Pixels>,
 }
 
 impl DiffData {
@@ -273,7 +312,109 @@ impl DiffData {
             diffs,
             grouped,
             more,
+            turns: Vec::new(),
         }
+    }
+
+    /// The file `place` is in.
+    pub(crate) fn file_of(&self, place: &CodePlace) -> Option<usize> {
+        let mut files = self.diffs.iter().enumerate();
+        files.find_map(|(file, d)| {
+            let same = d.path == place.path && self.turns.get(file).copied() == place.turn;
+            same.then_some(file)
+        })
+    }
+
+    /// The text `place` is in.
+    pub(crate) fn text_of(&self, place: &CodePlace) -> Option<&str> {
+        let diff = &self.diffs[self.file_of(place)?];
+        match place.old_side {
+            true => diff.old_text.as_deref(),
+            false => diff.new_text.as_deref(),
+        }
+    }
+
+    /// `place` in `now`, the same diff read again; `None` when its line is
+    /// gone.
+    pub(crate) fn follow(&self, place: &CodePlace, now: &DiffData) -> Option<CodePlace> {
+        let (then, text) = (self.text_of(place)?, now.text_of(place)?);
+        let line = place.line as usize - 1;
+        let line = match then == text {
+            true => line,
+            false => coris_git::line_now(then, text, line)?,
+        };
+        Some(CodePlace {
+            line: line as u32 + 1,
+            ..place.clone()
+        })
+    }
+
+    /// The row that shows `place`.
+    pub(crate) fn row_of(&self, place: &CodePlace, mode: DiffMode) -> Option<usize> {
+        let at = self.file_of(place)?;
+        let is_it = |l: &coris_git::DiffLine, left: bool| {
+            shown_line(l, left) == Some((place.old_side, place.line))
+        };
+        self.rows(mode).iter().position(|row| match *row {
+            DisplayRow::Unified { file, hunk, line } => {
+                file == at && is_it(&self.diffs[file].hunks[hunk].lines[line], false)
+            }
+            DisplayRow::Hidden { file, gap, line } => {
+                file == at && is_it(&self.gaps[file][gap].lines[line], false)
+            }
+            DisplayRow::Split {
+                file,
+                hunk,
+                left,
+                right,
+            } => {
+                let lines = &self.diffs[file].hunks[hunk].lines;
+                file == at
+                    && (left.is_some_and(|l| is_it(&lines[l], true))
+                        || right.is_some_and(|r| is_it(&lines[r], false)))
+            }
+            _ => false,
+        })
+    }
+
+    /// The start of the line that `row` shows, if it shows one.
+    fn place_of(&self, row: &DisplayRow) -> Option<CodePlace> {
+        let (file, line, left) = match *row {
+            DisplayRow::Unified { file, hunk, line } => {
+                (file, &self.diffs[file].hunks[hunk].lines[line], false)
+            }
+            DisplayRow::Hidden { file, gap, line } => {
+                (file, &self.gaps[file][gap].lines[line], false)
+            }
+            DisplayRow::Split {
+                file,
+                hunk,
+                left,
+                right,
+            } => {
+                let lines = &self.diffs[file].hunks[hunk].lines;
+                (file, &lines[right.or(left)?], right.is_none())
+            }
+            _ => return None,
+        };
+        let (old_side, line) = shown_line(line, left)?;
+        Some(CodePlace {
+            turn: self.turns.get(file).copied(),
+            path: self.diffs[file].path.clone(),
+            old_side,
+            line,
+            at: 0,
+            under: gpui_kit::Point::default(),
+        })
+    }
+
+    /// The gap that holds `place`, folded or not.
+    fn gap_of(&self, place: &CodePlace) -> Option<(usize, usize)> {
+        let file = self.file_of(place)?;
+        let mut gaps = self.gaps.get(file)?.iter();
+        let is_it = |l: &coris_git::DiffLine| l.new_no == Some(place.line);
+        let gap = gaps.position(|g| !place.old_side && g.lines.iter().any(is_it))?;
+        Some((file, gap))
     }
 
     pub(crate) fn rows(&self, mode: DiffMode) -> &[DisplayRow] {
@@ -282,6 +423,18 @@ impl DiffData {
             DiffMode::Split => &self.split,
         }
     }
+}
+
+/// How far a view looks for a line that is still there when its diff was
+/// read again.
+const ROWS_TRIED: usize = 20;
+
+/// Whether a line is of the old side where it is drawn, and its number there.
+/// `left`: in the left half of Split.
+fn shown_line(line: &coris_git::DiffLine, left: bool) -> Option<(bool, u32)> {
+    let old = left || line.kind == LineKind::Removed;
+    let number = if old { line.old_no } else { line.new_no };
+    number.map(|n| (old, n))
 }
 
 pub struct DiffTab {
@@ -309,6 +462,8 @@ pub struct DiffTab {
     /// and hunk (`041`): what Stage Selected Ranges and the line commit act
     /// on.
     pub current: Option<(usize, usize)>,
+    /// The character last clicked in the code (`078`).
+    pub place: Option<CodePlace>,
     /// A Review tab's changes in the order drawn (`030`).
     pub review: Vec<ReviewItem>,
     /// The review store's revision the rows were built from, and the
@@ -330,6 +485,29 @@ pub struct ReviewItem {
 }
 
 impl DiffTab {
+    /// Takes the diff read again, drawn in `mode`: the lines in view and the
+    /// place clicked stay.
+    fn replace(&mut self, data: Arc<DiffData>, mode: DiffMode) {
+        let old = std::mem::replace(&mut self.data, data);
+        let top = self.list.logical_scroll_top();
+        // The first line of code in view that is still there.
+        let rows = old.rows(mode).iter().enumerate().skip(top.item_ix);
+        let mut still = rows.take(ROWS_TRIED).filter_map(|(at, row)| {
+            let place = old.place_of(row)?;
+            let now = self.data.row_of(&old.follow(&place, &self.data)?, mode)?;
+            Some((now + top.item_ix).saturating_sub(at))
+        });
+        if let Some(item_ix) = still.next().filter(|now| *now != top.item_ix) {
+            self.list.scroll_to(ListOffset { item_ix, ..top });
+        }
+        let place = self.place.take();
+        self.place = place.and_then(|p| old.follow(&p, &self.data));
+    }
+
+    pub(crate) fn list(&self) -> &ListState {
+        &self.list
+    }
+
     /// "<file> (Working Tree)", "<file> (Index)", "Changes", "Staged Changes".
     pub fn label(&self) -> String {
         match &self.key {
@@ -448,6 +626,7 @@ impl Diffs {
                     opened: OpenGaps::new(),
                     collapsed: true,
                     current: None,
+                    place: None,
                     review: Vec::new(),
                     review_revision: None,
                     review_title: String::new(),
@@ -471,7 +650,13 @@ impl Diffs {
     }
 
     /// Opens or closes gap `gap` of file `file`.
-    fn toggle_gap(&mut self, id: DiffId, file: usize, gap: usize, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_gap(
+        &mut self,
+        id: DiffId,
+        file: usize,
+        gap: usize,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return;
         };
@@ -484,6 +669,30 @@ impl Diffs {
         }
         tab.data = Arc::new(tab.data.reopened(&tab.opened));
         cx.notify();
+    }
+
+    pub(crate) fn set_place(&mut self, id: DiffId, place: CodePlace, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            tab.place = Some(place);
+            cx.notify();
+        }
+    }
+
+    /// Opens the gap that hides `place`, if one does.
+    pub(crate) fn uncover(&mut self, id: DiffId, place: &CodePlace, cx: &mut Context<Self>) {
+        let gap = self.tab(id).and_then(|t| t.data.gap_of(place));
+        if let Some((file, gap)) = gap {
+            self.toggle_gap(id, file, gap, cx);
+        }
+    }
+
+    /// The mode tab `tab` is drawn in.
+    pub(crate) fn mode_of(&self, tab: &DiffTab) -> DiffMode {
+        // A Review tab draws its changes one under another (`030`).
+        match tab.narrow || matches!(tab.key, DiffKey::Review { .. }) {
+            true => DiffMode::Unified,
+            false => self.mode,
+        }
     }
 
     /// Collapse Unchanged Regions on or off for tab `id` (`041`).
@@ -680,7 +889,11 @@ impl Diffs {
         tab.generation += 1;
         let generation = tab.generation;
         let to_color = diffs.clone();
-        tab.data = Arc::new(DiffData {
+        let mut turns = vec![0; diffs.len()];
+        for item in &tab.review {
+            turns[item.file] = item.at.turn;
+        }
+        let data = Arc::new(DiffData {
             gaps: vec![Vec::new(); diffs.len()],
             diffs,
             styles: Vec::new(),
@@ -688,7 +901,9 @@ impl Diffs {
             split: rows,
             grouped: false,
             more: 0,
+            turns,
         });
+        tab.replace(data, DiffMode::Unified);
         cx.notify();
         self.color(id, generation, to_color, cx);
     }
@@ -727,6 +942,7 @@ impl Diffs {
         result: Result<(Vec<FileDiff>, usize), GitError>,
         cx: &mut Context<Self>,
     ) -> Option<Vec<FileDiff>> {
+        let mode = self.mode_of(self.tab(id)?);
         let tab = self.tabs.iter_mut().find(|t| t.id == id)?;
         if tab.generation != generation {
             return None;
@@ -738,7 +954,8 @@ impl Diffs {
                 tab.error = None;
                 let grouped = tab.key.grouped();
                 let to_color = diffs.clone();
-                tab.data = Arc::new(DiffData::with_more(diffs, grouped, more, &tab.opened));
+                let data = DiffData::with_more(diffs, grouped, more, &tab.opened);
+                tab.replace(Arc::new(data), mode);
                 if !tab.collapsed {
                     tab.opened = all_gaps(&tab.data);
                     tab.data = Arc::new(tab.data.reopened(&tab.opened));
@@ -813,6 +1030,7 @@ impl Diffs {
             split: old.split.clone(),
             grouped: old.grouped,
             more: old.more,
+            turns: old.turns.clone(),
         });
         cx.notify();
     }
@@ -1067,6 +1285,25 @@ pub(crate) struct RowContext {
     pub(crate) review: Option<Rc<ReviewRows>>,
     /// The owning session's comments, when the diff takes them (`030`).
     pub(crate) comments: Option<Rc<crate::diff_comments::CommentRows>>,
+    /// The character clicked, and what is said about it (`078`).
+    place: Option<CodePlace>,
+    note: Option<SharedString>,
+    peek: Option<crate::peek::PeekRow>,
+}
+
+impl RowContext {
+    /// Whether `place` is on `line`, drawn in the `left` half of Split or
+    /// not.
+    fn is_at(
+        &self,
+        place: &CodePlace,
+        file: usize,
+        line: &coris_git::DiffLine,
+        left: bool,
+    ) -> bool {
+        shown_line(line, left) == Some((place.old_side, place.line))
+            && self.data.file_of(place) == Some(file)
+    }
 }
 
 impl Shell {
@@ -1253,16 +1490,13 @@ impl Shell {
         });
         let foot =
             foot.map(|(s, drafts, agent)| crate::diff_comments::foot_bar(&s, drafts, &agent, cx));
+        let note = self.diff_note(id);
+        let peek = self.peek_under_line(id, cx);
         let diffs = self.diffs.read(cx);
         let Some(tab) = diffs.tab(id) else {
             return div().id("diff-view").flex_1().into_any_element();
         };
-        // A Review tab draws its changes one under another (`030`).
-        let mode = if tab.narrow || is_review {
-            DiffMode::Unified
-        } else {
-            diffs.mode
-        };
+        let mode = diffs.mode_of(tab);
         let review = is_review.then(|| {
             Rc::new(
                 tab.review
@@ -1285,7 +1519,13 @@ impl Shell {
         let state = tab.list.clone();
         let rows = data.rows(mode).len();
         // New rows, another mode or wrap: measure again, keeping the place.
-        let signature = comments.as_ref().map_or(0, |c| c.signature);
+        let mut signature = comments.as_ref().map_or(0, |c| c.signature);
+        let peek_row = peek.as_ref().and_then(|p| data.row_of(&p.place, mode));
+        if let Some((peek, row)) = peek.as_ref().zip(peek_row) {
+            let mut hasher = std::hash::DefaultHasher::new();
+            (signature, row, peek.height.as_f32().to_bits(), peek.narrow).hash(&mut hasher);
+            signature = hasher.finish();
+        }
         let layout: Layout = (mode, wrap, signature);
         let same = tab
             .shown
@@ -1302,7 +1542,18 @@ impl Shell {
                     offset_in_item: top.offset_in_item,
                 });
             }
+            // Scrolled away, it keeps its keys.
+            if let Some(row) = peek_row {
+                let top = state.logical_scroll_top();
+                state.splice_focusable(row..row + 1, [self.peek_focus(id)]);
+                state.scroll_to(top);
+            }
         }
+        let place = tab.place.clone();
+        let top_note = note.clone().filter(|_| {
+            let row = place.as_ref().and_then(|p| data.row_of(p, mode));
+            row.is_none()
+        });
         let side = key.side();
         let mono = Fonts::mono(cx);
         let title = match &key {
@@ -1364,10 +1615,20 @@ impl Shell {
             actions: !ignore_whitespace,
             review,
             comments,
+            place,
+            note,
+            peek,
         });
         let list = list(
             state,
-            cx.processor(move |_, at: usize, _, cx| render_row(&context, mode, at, cx)),
+            cx.processor(move |this, at: usize, _, cx| {
+                let row = render_row(&context, mode, at, cx);
+                let peek = context.peek.as_ref().filter(|_| peek_row == Some(at));
+                match peek.and_then(|peek| this.peek_in_diff(id, peek, cx)) {
+                    Some(panel) => div().child(row).child(panel).into_any_element(),
+                    None => row,
+                }
+            }),
         )
         .flex_1()
         .min_h_0();
@@ -1384,19 +1645,28 @@ impl Shell {
             .flex()
             .flex_col()
             .child(measure_width(id, &self.diffs))
+            .track_focus(&focus)
+            .key_context(crate::review_diff::CONTEXT)
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.drop_notes(cx)))
+            .on_scroll(cx.listener(|this, _, _, cx| this.drop_notes(cx)))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    let focus = this.diffs.read(cx).tab(id).map(|t| t.focus.clone());
+                    if let Some(focus) = focus {
+                        window.focus(&focus, cx);
+                    }
+                }),
+            )
+            .on_key_down(
+                cx.listener(move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                        this.peek_escape(CenterTab::Diff(id), window, cx);
+                    }
+                }),
+            )
             .map(|this| match review_header {
                 Some(review) => this
-                    .track_focus(&focus)
-                    .key_context(crate::review_diff::CONTEXT)
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            let focus = this.diffs.read(cx).tab(id).map(|t| t.focus.clone());
-                            if let Some(focus) = focus {
-                                window.focus(&focus, cx);
-                            }
-                        }),
-                    )
                     .on_action(cx.listener(
                         move |this, _: &crate::agent_sessions::KeepAgentHunk, window, cx| {
                             this.review_key(id, Some(true), window, cx)
@@ -1441,6 +1711,11 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .py(size(theme::SPACE_6))
+                    .relative()
+                    .children(top_note.map(|text| {
+                        let at = div().absolute().top_0().left(size(theme::SPACE_14));
+                        at.child(crate::code_actions::note_below(text, theme::TEXT_BASE))
+                    }))
                     .child(list),
             )
             .children(foot)
@@ -1588,14 +1863,15 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
         DisplayRow::Hidden { file, gap, line } => {
             let l = &c.data.gaps[file][gap].lines[line];
             match mode {
-                DiffMode::Unified => unified_line(c, file, l, at),
-                DiffMode::Split => split_line(c, file, Some(l), Some(l), at, rows.len()),
+                DiffMode::Unified => unified_line(c, file, l, at, cx),
+                DiffMode::Split => split_line(c, file, Some(l), Some(l), at, rows.len(), cx),
             }
         }
         DisplayRow::Unified { file, hunk, line } => {
             let l = &c.data.diffs[file].hunks[hunk].lines[line];
             let gutter = crate::diff_comments::gutter(c, file, at, l, cx);
-            let row = change_row(c, file, hunk, at, unified_line(c, file, l, at), gutter, cx);
+            let line = unified_line(c, file, l, at, cx);
+            let row = change_row(c, file, hunk, at, line, gutter, cx);
             crate::diff_comments::under(c, file, &[l], row, cx)
         }
         DisplayRow::Split {
@@ -1612,6 +1888,7 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
                 right.map(|i| &lines[i]),
                 at,
                 rows.len(),
+                cx,
             );
             let row = change_row(c, file, hunk, at, line, None, cx);
             let shown: Vec<_> = [left, right]
@@ -1662,7 +1939,13 @@ fn change_row(
 }
 
 /// A line of Unified mode: number, sign and code.
-fn unified_line(c: &RowContext, file: usize, l: &coris_git::DiffLine, at: usize) -> AnyElement {
+fn unified_line(
+    c: &RowContext,
+    file: usize,
+    l: &coris_git::DiffLine,
+    at: usize,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let number = match l.kind {
         LineKind::Removed => l.old_no,
         _ => l.new_no,
@@ -1691,7 +1974,7 @@ fn unified_line(c: &RowContext, file: usize, l: &coris_git::DiffLine, at: usize)
                 .text_color(color(sign_color))
                 .child(sign),
         )
-        .child(code(c, file, l, at as u64))
+        .child(code(c, file, l, false, at as u64, cx))
         .into_any_element()
 }
 
@@ -1704,17 +1987,18 @@ fn split_line(
     right: Option<&coris_git::DiffLine>,
     at: usize,
     count: usize,
+    cx: &mut Context<Shell>,
 ) -> AnyElement {
     let order = |left: bool| (if left { 0 } else { count } + at) as u64;
     code_row(c)
         .when(c.wrap, |this| this.items_stretch())
         .child(
-            half(c, file, left, true, order(true))
+            half(c, file, left, true, order(true), cx)
                 .id(element_id(format!("split-old-{at}")))
                 .test_support(),
         )
         .child(
-            half(c, file, right, false, order(false))
+            half(c, file, right, false, order(false), cx)
                 .id(element_id(format!("split-new-{at}")))
                 .test_support(),
         )
@@ -1787,26 +2071,141 @@ fn gap_row(
 }
 
 /// The text of a line, plain until the colors arrive, selectable; `order`
-/// places it among the lines a selection runs through.
-fn code(c: &RowContext, file: usize, line: &coris_git::DiffLine, order: u64) -> impl IntoElement {
+/// places it among the lines a selection runs through. A click in it sets the
+/// place the commands act on, whose name is underlined; `left`: in the left
+/// half of Split.
+fn code(
+    c: &RowContext,
+    file: usize,
+    line: &coris_git::DiffLine,
+    left: bool,
+    order: u64,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
     let styles = c.data.styles.get(file).and_then(|s| match line.kind {
         LineKind::Removed => line.old_range.as_ref().map(|r| line_styles(&s.old, r)),
         _ => line.new_range.as_ref().map(|r| line_styles(&s.new, r)),
     });
+    let mut styles = styles.unwrap_or_default();
+    let here = c.place.as_ref().filter(|p| c.is_at(p, file, line, left));
+    if let Some(place) = here {
+        let underline = HighlightStyle {
+            underline: Some(gpui_kit::UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color(theme::PRIMARY).into()),
+                wavy: false,
+            }),
+            ..HighlightStyle::default()
+        };
+        let name = crate::lsp::word_at(&line.text, place.at);
+        styles = gpui_kit::combine_highlights(styles, [(name, underline)]).collect();
+    }
+    let note = here.and(c.note.clone()).zip(here.map(|p| p.under));
     let text = SelectableText::new(
         element_id(format!("diff-code-{}-{order}", c.tab.0)),
         line.text.clone(),
     )
     .document_order(order)
-    .highlights(styles.unwrap_or_default());
+    .highlights(styles);
+    let clicked = shown_line(line, left).map(|(old_side, number)| Clicked {
+        tab: c.tab,
+        place: CodePlace {
+            turn: c.data.turns.get(file).copied(),
+            path: c.data.diffs[file].path.clone(),
+            old_side,
+            line: number,
+            at: 0,
+            under: gpui_kit::Point::default(),
+        },
+        text: line.text.clone().into(),
+        font: gpui_kit::font(c.mono.clone()),
+        wrap: c.wrap,
+        bounds: Rc::default(),
+    });
     div()
         .id(element_id(format!("diff-code-{order}")))
         .flex_1()
         .min_w_0()
         // The I-beam says the code can be selected.
         .cursor_text()
+        .relative()
         .child(text)
+        .when_some(clicked, |code, clicked| {
+            let (bounds, right) = (clicked.bounds.clone(), clicked.clone());
+            let measure = canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {});
+            code.child(measure.absolute().top_0().left_0().size_full())
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // A drag selects text.
+                    if let ClickEvent::Mouse(e) = event
+                        && (e.up.position - e.down.position).magnitude() < DRAG
+                    {
+                        clicked.set(this, e.up.position, window, cx);
+                    }
+                }))
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Right,
+                    cx.listener(move |this, e: &gpui_kit::MouseDownEvent, window, cx| {
+                        right.set(this, e.position, window, cx);
+                        this.open_diff_menu(right.tab, e.position, window, cx);
+                    }),
+                )
+        })
+        .children(note.map(|(text, under)| {
+            let at = div().absolute().left(under.x).top(under.y);
+            at.child(crate::code_actions::note_below(text, theme::TEXT_BASE))
+        }))
         .test_support()
+}
+
+/// Moved so far, in pixels, a press is a drag.
+const DRAG: f64 = 4.;
+
+/// A line of code that can be clicked.
+#[derive(Clone)]
+struct Clicked {
+    tab: DiffId,
+    /// The line; the character comes with the click.
+    place: CodePlace,
+    text: SharedString,
+    font: gpui_kit::Font,
+    wrap: bool,
+    bounds: Rc<Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>,
+}
+
+impl Clicked {
+    /// Makes the character at `at` the place of the tab. The line is laid out
+    /// again for it, as its element does not tell what is where.
+    fn set(
+        &self,
+        shell: &mut Shell,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &Window,
+        cx: &mut Context<Shell>,
+    ) {
+        let bounds = self.bounds.get();
+        let run = gpui_kit::TextRun {
+            len: self.text.len(),
+            font: self.font.clone(),
+            ..Default::default()
+        };
+        let (font, line) = (size(theme::TEXT_BASE), size(theme::LINE_HEIGHT_CODE));
+        let wrap = self.wrap.then_some(bounds.size.width);
+        let text = window.text_system();
+        let Ok(lines) = text.shape_text(self.text.clone(), font, &[run], wrap, None) else {
+            return;
+        };
+        let mut place = self.place.clone();
+        if let Some(shaped) = lines.first() {
+            let at = shaped.index_for_position(at - bounds.origin, line);
+            place.at = at.unwrap_or_else(|nearest| nearest);
+            let name = crate::lsp::word_at(&self.text, place.at);
+            let start = shaped.position_for_index(name.start, line);
+            place.under = start.unwrap_or_default() + gpui_kit::point(px(0.), line);
+        }
+        shell
+            .diffs
+            .update(cx, |diffs, cx| diffs.set_place(self.tab, place, cx));
+    }
 }
 
 /// One column of a Split row; a missing line is an empty row on the panel.
@@ -1816,6 +2215,7 @@ fn half(
     line: Option<&coris_git::DiffLine>,
     left: bool,
     order: u64,
+    cx: &mut Context<Shell>,
 ) -> Div {
     let column = div()
         .flex_1()
@@ -1865,7 +2265,7 @@ fn half(
                 .text_color(color(sign_color))
                 .child(sign),
         )
-        .child(code(c, file, l, order))
+        .child(code(c, file, l, left, order, cx))
 }
 
 fn hunk_header(
@@ -2950,5 +3350,199 @@ mod tests {
             .unwrap();
         let range = line.new_range.clone().unwrap();
         assert!(!line_styles(new, &range).is_empty());
+    }
+
+    /// `078` FR-001: which diffs show the file as it is now.
+    #[test]
+    fn the_new_side_is_the_file_as_it_is_now() {
+        let (root, path) = (PathBuf::from("/p"), PathBuf::from("a.txt"));
+        let now = |key: DiffKey| [key.shows_file_now(false), key.shows_file_now(true)];
+        for (side, expected) in [
+            (DiffSide::Unstaged, [true, true]),
+            (DiffSide::Staged, [true, false]),
+            (DiffSide::Commit, [false, false]),
+            (DiffSide::Proposed, [false, false]),
+        ] {
+            let (root, path) = (root.clone(), path.clone());
+            let group = DiffKey::Group {
+                root: root.clone(),
+                side,
+            };
+            assert_eq!(now(group), expected, "{side:?}");
+            assert_eq!(now(DiffKey::File { root, path, side }), expected);
+        }
+        let id = coris_git::CommitId("1".into());
+        let review = DiffKey::Review {
+            root: root.clone(),
+            session: coris_agent::SessionId("s".into()),
+        };
+        assert_eq!(now(review), [true, true]);
+        for old in [
+            DiffKey::Commit {
+                root: root.clone(),
+                id: id.clone(),
+            },
+            DiffKey::CommitFile {
+                root: root.clone(),
+                id,
+                path: path.clone(),
+            },
+            DiffKey::Compare {
+                root: root.clone(),
+                path: path.clone(),
+                side: coris_git::Side::Current,
+                base: String::new(),
+                other: String::new(),
+            },
+            DiffKey::Texts {
+                root,
+                path,
+                title: String::new(),
+                old: None,
+                new: None,
+            },
+        ] {
+            assert_eq!(now(old), [false, false]);
+        }
+    }
+
+    /// `078` FR-013: a click finds its character after tabs and wide ones,
+    /// in a wrapped line and in both halves of Split; a drag selects.
+    #[gpui_kit::test]
+    fn a_click_in_the_code_is_the_place_of_the_diff(cx: &mut TestAppContext) {
+        let long = format!("{}name end", "word ".repeat(80));
+        let o = open_proj(cx, |proj| {
+            git(proj, &["init", "-q", "-b", "main"]);
+            write(proj, "a.txt", "old name here\nsame\n");
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "init"]);
+            let new = format!("\t\t\u{4f60}\u{597d}\u{1f600} name here\nsame\n{long}\n");
+            write(proj, "a.txt", &new);
+        });
+        click(cx, o.window, "right-tab-Changes");
+        click(cx, o.window, "file-proj-changes-a.txt");
+        let place = |cx: &mut TestAppContext| {
+            cx.update(|cx| o.shell.read(cx).diffs.read(cx).tabs()[0].place.clone())
+        };
+        let shell = o.shell.clone();
+        let note = |cx: &mut TestAppContext| {
+            cx.update(|cx| shell.update(cx, |s, cx| s.note_at_cursor("Why", cx)));
+            cx.run_until_parked();
+            with(cx, o.window, |w, _| w.find("code-note").bounds())
+        };
+        // Clicks the middle of character `at` of `text`, in element `id`.
+        let click_char = |cx: &mut TestAppContext, id: &str, text: &str, at: usize| {
+            let (id, text) = (id.to_owned(), SharedString::from(text.to_owned()));
+            with(cx, o.window, move |w, cx| {
+                let bounds = w.find(id.clone()).bounds();
+                let wraps = shell_wraps(bounds);
+                let run = gpui_kit::TextRun {
+                    len: text.len(),
+                    font: gpui_kit::font(Fonts::mono(cx)),
+                    ..Default::default()
+                };
+                let (font, line) = (size(theme::TEXT_BASE), size(theme::LINE_HEIGHT_CODE));
+                let system = w.text_system();
+                let wrap = wraps.then_some(bounds.size.width);
+                let shaped = system.shape_text(text, font, &[run], wrap, None).unwrap();
+                let at = shaped[0].position_for_index(at, line).unwrap();
+                let at = at + gpui_kit::point(px(1.), line / 2.);
+                w.click_with_options(id, gpui_kit::test::ClickOptions::new().with_offset(at), cx);
+            });
+            cx.run_until_parked();
+        };
+        fn shell_wraps(bounds: gpui_kit::Bounds<gpui_kit::Pixels>) -> bool {
+            bounds.size.height > size(theme::LINE_HEIGHT_CODE) * 1.5
+        }
+
+        // Without a place, at the top of the view.
+        let view = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let diffs = o.shell.read(cx).diffs.read(cx);
+                diffs.tabs()[0].list.viewport_bounds()
+            })
+        };
+        assert_eq!(place(cx), None);
+        let (at, top) = (note(cx), view(cx).top());
+        assert!((at.top() - top).abs() < px(8.), "{at:?} {top:?}");
+
+        // The new line has 2 tabs, 2 wide characters and an emoji first.
+        let first = "\t\t\u{4f60}\u{597d}\u{1f600} name here";
+        let new = format!("diff-code-{}", row_of(cx, &o, "\u{1f600}"));
+        let name = first.find("name").unwrap();
+        click_char(cx, &new, first, name + 2);
+        let clicked = place(cx).unwrap();
+        assert_eq!(
+            (clicked.old_side, clicked.line, clicked.at),
+            (false, 1, name + 2)
+        );
+        // The note is below the name, and goes with the next press.
+        let line = with(cx, o.window, {
+            let new = new.clone();
+            move |w, _| w.find(new).bounds()
+        });
+        let under = note(cx);
+        assert!((under.top() - line.bottom()).abs() < px(2.));
+        assert!((under.left() - line.left() - clicked.under.x).abs() < px(2.));
+        assert!(clicked.under.x > px(0.));
+        let old = format!("diff-code-{}", row_of(cx, &o, "old name"));
+        click_char(cx, &old, "old name here", 5);
+        assert!(!present(cx, o.window, "code-note"));
+        let clicked = place(cx).unwrap();
+        assert_eq!((clicked.old_side, clicked.line, clicked.at), (true, 1, 5));
+        assert!(current(cx, &o).is_some(), "its change is the current one");
+
+        // Wrapped, on a later row of the same line.
+        cx.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.editors.update(cx, |e, _| e.set_word_wrap(true));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let wrapped = format!("diff-code-{}", row_of(cx, &o, "name end"));
+        let name = long.find("name").unwrap();
+        click_char(cx, &wrapped, &long, name + 1);
+        let clicked = place(cx).unwrap();
+        assert_eq!((clicked.line, clicked.at), (3, name + 1));
+        assert!(clicked.under.y > size(theme::LINE_HEIGHT_CODE));
+
+        // Both halves of Split, where a line that is the same has two sides.
+        let size = gpui_kit::size(px(2400.), px(900.));
+        cx.simulate_window_resize(o.window.into(), size);
+        cx.run_until_parked();
+        let data = tab_data(cx, &o, 0);
+        let rows = data.rows(DiffMode::Split);
+        let same = |r: &DisplayRow| match r {
+            DisplayRow::Split {
+                left: Some(l),
+                hunk,
+                file,
+                ..
+            } => data.diffs[*file].hunks[*hunk].lines[*l].text == "same",
+            _ => false,
+        };
+        let at = rows.iter().position(same).unwrap();
+        click_char(cx, &format!("diff-code-{at}"), "same", 2);
+        let clicked = place(cx).unwrap();
+        assert_eq!((clicked.old_side, clicked.line, clicked.at), (true, 2, 2));
+        click_char(cx, &format!("diff-code-{}", rows.len() + at), "same", 2);
+        let clicked = place(cx).unwrap();
+        assert_eq!((clicked.old_side, clicked.line, clicked.at), (false, 2, 2));
+
+        // A drag selects, and leaves the place.
+        let id = format!("diff-code-{}", rows.len() + at);
+        with(cx, o.window, |w, cx| {
+            w.render_frame(cx);
+            let line = w.find(id).bounds();
+            let start = line.origin + gpui_kit::point(px(1.), px(8.));
+            w.drag(start, start + gpui_kit::point(px(200.), px(0.)), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(place(cx), Some(clicked));
+        with(cx, o.window, |w, cx| w.press("secondary-c", cx));
+        cx.run_until_parked();
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("same"));
     }
 }

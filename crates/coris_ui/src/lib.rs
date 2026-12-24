@@ -64,6 +64,7 @@ mod new_session;
 mod palette;
 mod panels;
 mod parameter_hints;
+mod peek;
 mod permissions_view;
 mod plan_card;
 mod plan_tab;
@@ -625,6 +626,11 @@ pub struct Shell {
     files: Entity<FilesPanel>,
     search: Entity<SearchPanel>,
     references: Entity<references::ReferencesPanel>,
+    /// The open peeks, one per tab, and the question that opens the next.
+    peeks: Vec<peek::OpenPeek>,
+    peek_asking: Option<Task<()>>,
+    /// The file of a diff, lent to its servers for the question asked there.
+    diff_asked: Option<PathBuf>,
     /// F4 goes through the references, not the search results: the list
     /// used last.
     step_references: bool,
@@ -785,14 +791,15 @@ impl Shell {
             },
         )
         .detach();
-        let references = cx.new(references::ReferencesPanel::new);
+        let references = cx.new(|cx| references::ReferencesPanel::new(files.clone(), cx));
         cx.subscribe_in(&references, window, |this, _, event, window, cx| {
             this.on_references(event, window, cx)
         })
         .detach();
         let diffs = cx.new(|_| Diffs::new());
-        cx.observe(&diffs, |this, _, cx| {
+        cx.observe_in(&diffs, window, |this, _, window, cx| {
             commanding::tabs_changed(this, cx);
+            this.peeks_follow_diffs(window, cx);
             cx.notify()
         })
         .detach();
@@ -822,6 +829,7 @@ impl Shell {
                     this.line_changes_prune(cx);
                     this.tests_docs_changed(cx);
                     this.code_actions_prune(cx);
+                    this.peeks_follow(window, cx);
                     this.follow_completion(cx);
                     this.follow_hints(cx);
                     this.line_changes_active(cx);
@@ -833,6 +841,7 @@ impl Shell {
                 EditorsEvent::Edited { id, user } => {
                     this.refresh_agent_lines(Some(*id), cx);
                     this.lsp_edited(*id, cx);
+                    this.peeks_follow(window, cx);
                     this.blame_edited(*id, cx);
                     this.line_changes_edited(*id, cx);
                     this.refresh_test_marks(Some(*id), test_marks::EDIT_REST, cx);
@@ -949,6 +958,9 @@ impl Shell {
             files,
             search,
             references,
+            peeks: Vec::new(),
+            peek_asking: None,
+            diff_asked: None,
             step_references: false,
             workspace: boot.workspace,
             settings: boot.settings,
@@ -1231,6 +1243,7 @@ impl Shell {
             self.tests_dir_changed(dir, cx);
             self.timeline_dir_changed(dir, cx);
             self.lsp_dir_changed(dir, cx);
+            self.peeks_dir_changed(dir, window, cx);
         }
         if let FsEvent::Error(_) = &event {
             self.git

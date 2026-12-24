@@ -198,12 +198,12 @@ pub(crate) fn match_marks(ranges: impl IntoIterator<Item = Range<usize>>) -> Vec
 }
 
 /// Paints the row of the current match.
-struct CurrentRow(usize);
+pub(crate) struct CurrentRow(pub(crate) usize, pub(crate) u32);
 
 impl LineDecorationProvider for CurrentRow {
     fn line_decorations(&self, rows: Range<usize>, _: &App) -> Vec<LineDecoration> {
         if rows.contains(&self.0) {
-            vec![LineDecoration::new(self.0).with_background(color(theme::ELEVATED).into())]
+            vec![LineDecoration::new(self.0).with_background(color(self.1).into())]
         } else {
             Vec::new()
         }
@@ -299,7 +299,7 @@ pub fn offset_of(text: &str, line: u32, column: u32) -> usize {
 
 /// Puts the cursor on `offset` of `text` and its line in the middle of the
 /// view, and focuses the editor.
-fn put_in_the_middle(
+pub(crate) fn put_in_the_middle(
     state: &Entity<EditorState>,
     text: &str,
     offset: usize,
@@ -343,7 +343,7 @@ fn position_of(text: &str, offset: usize) -> Position {
 
 /// Where `new` differs from `old`: the start, and the end in each, as byte
 /// offsets on character boundaries.
-fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
+pub(crate) fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
     let mut start = old
         .bytes()
         .zip(new.bytes())
@@ -367,7 +367,7 @@ fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
 }
 
 /// Zero-based row of a byte offset.
-fn row_of(text: &str, offset: usize) -> usize {
+pub(crate) fn row_of(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())].matches('\n').count()
 }
 
@@ -1158,7 +1158,9 @@ impl Editors {
         let found = match self.doc_mut(id).and_then(|d| d.found.take()) {
             Some(found) => {
                 found.text.set(decorations, cx);
-                found.line.set_provider(Rc::new(CurrentRow(row)), cx);
+                found
+                    .line
+                    .set_provider(Rc::new(CurrentRow(row, theme::ELEVATED)), cx);
                 Found {
                     current,
                     reference: false,
@@ -1167,7 +1169,10 @@ impl Editors {
             }
             None => state.update(cx, |state, cx| Found {
                 text: state.create_decorations_collection(decorations, cx),
-                line: state.create_line_decorations_collection(Rc::new(CurrentRow(row)), cx),
+                line: state.create_line_decorations_collection(
+                    Rc::new(CurrentRow(row, theme::ELEVATED)),
+                    cx,
+                ),
                 current,
                 reference: false,
             }),
@@ -1267,7 +1272,9 @@ impl Editors {
         };
         let text = doc.state.read(cx).value();
         let row = row_of(&text, range.start);
-        found.line.set_provider(Rc::new(CurrentRow(row)), cx);
+        found
+            .line
+            .set_provider(Rc::new(CurrentRow(row, theme::ELEVATED)), cx);
     }
 
     /// The cursor of the file as "Ln L, Col C", one-based.
@@ -2148,7 +2155,8 @@ pub fn center_tab_id(tab: CenterTab) -> String {
 }
 
 /// The file tabs and the path bar, notice and text of the active file.
-pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
+/// `peek` is the panel over the text (`078`).
+pub fn file_view(view: &FileView, peek: Option<AnyElement>, cx: &mut Context<Shell>) -> AnyElement {
     let follow = view
         .follow
         .clone()
@@ -2371,6 +2379,11 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         .child(
             div()
                 .key_context(crate::edit_commands::FILE_EDITOR)
+                .when(peek.is_some(), |this| {
+                    this.on_action(cx.listener(move |this, _: &Escape, window, cx| {
+                        this.peek_escape(CenterTab::File(id), window, cx)
+                    }))
+                })
                 .flex_1()
                 .min_h_0()
                 .font_family(mono)
@@ -2520,6 +2533,7 @@ pub fn file_view(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                 .zip(view.blame.blame.as_ref())
                 .and_then(|(card, blame)| crate::blame_view::card(card, blame, cx)),
         )
+        .children(peek)
         .test_support()
         .into_any_element()
 }

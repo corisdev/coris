@@ -56,6 +56,11 @@
 //! `references=<word>` lists where the word stands in the folder in the
 //! References tab and opens the first; without a word, the tab after Clear.
 //!
+//! `peek=[references:|unified:|split:]<word>` peeks from the last file with
+//! the word at its declaration, or at every place; `unified` and `split`
+//! from the first repository's unstaged changes, where the last file must
+//! be (`078`). `calls=<word>` shows its callers, as a fake server finds them.
+//!
 //! `tests` is the Tests view (`077`). With a file it opens that and really
 //! runs the tests of the folder, which must be one you trust; then `card`
 //! rests the mouse on the first failure in the file, `menu` opens the menu of
@@ -105,6 +110,11 @@ fn lsp_settings(folder: &Path, view: &str, query: &str, user_dir: &Path, setting
               "message": "unused variable: `refund`" }
         ] }
     });
+    if view == "calls" {
+        script["capabilities"] =
+            serde_json::json!({ "textDocumentSync": 2, "callHierarchyProvider": true });
+        script["replies"] = calls_of(folder, query);
+    }
     if view == "code-edits" {
         let uri = |path: &str| {
             let root = folder.canonicalize().expect("the folder exists");
@@ -189,6 +199,51 @@ fn lsp_settings(folder: &Path, view: &str, query: &str, user_dir: &Path, setting
         }
     } });
     std::fs::write(settings, value.to_string()).expect("the shot's settings");
+}
+
+/// What a server answers about the callers of `name`: the functions around
+/// the lines that have it.
+fn calls_of(folder: &Path, name: &str) -> serde_json::Value {
+    let item = |name: &str, path: &Path, line: u32, column: usize| {
+        let range = serde_json::json!({
+            "start": { "line": line, "character": column },
+            "end": { "line": line, "character": column + name.len() } });
+        serde_json::json!({ "name": name, "kind": 12, "range": range, "selectionRange": range,
+            "uri": format!("file://{}", path.display()) })
+    };
+    let mut asked = serde_json::Value::Null;
+    let mut callers: Vec<serde_json::Value> = Vec::new();
+    for place in places_of(folder, name) {
+        let (line, column) = (place.line - 1, place.column as usize - 1);
+        if place.text.contains(&format!("fn {name}")) {
+            asked = serde_json::json!([item(name, &place.path, line, column)]);
+            continue;
+        }
+        let text = std::fs::read_to_string(&place.path).expect("the file can be read");
+        let above = text
+            .lines()
+            .enumerate()
+            .take(line as usize)
+            .collect::<Vec<_>>();
+        let around = above.into_iter().rev().find_map(|(n, text)| {
+            let at = text.find("fn ")? + 3;
+            Some((n as u32, at, text[at..].split('(').next()?))
+        });
+        let Some((n, at, caller)) = around else {
+            continue;
+        };
+        let from = item(caller, &place.path, n, at);
+        let range = item(name, &place.path, line, column)["range"].take();
+        match callers.iter_mut().find(|c| c["from"] == from) {
+            Some(call) => call["fromRanges"]
+                .as_array_mut()
+                .expect("a list")
+                .push(range),
+            None => callers.push(serde_json::json!({ "from": from, "fromRanges": [range] })),
+        }
+    }
+    serde_json::json!({ "textDocument/prepareCallHierarchy": asked,
+        "callHierarchy/incomingCalls": callers })
 }
 
 /// The states of `CodeEdits.dc.html` (`075`), at the error of the file.
@@ -376,10 +431,135 @@ fn references(
     name: &str,
 ) {
     use coris_project::references::{Asked, AskedKind};
-    use coris_project::search::{Query, SearchOptions, search_folder};
-    let root = folder.canonicalize().expect("the folder exists");
     let clear = name.is_empty();
     let name = if clear { "refund" } else { name };
+    let found = places_of(folder, name);
+    let first = found.first().expect("the word is in the folder");
+    let asked = Asked {
+        kind: AskedKind::References,
+        name: name.into(),
+        path: first.path.clone(),
+        line: first.line - 1,
+        column: first.column - 1,
+    };
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.lsp_show_locations(asked, found, crate::lsp::Show::List, window, cx);
+            shell.references.update(cx, |r, cx| match clear {
+                true => r.clear(cx),
+                false => r.step(true, cx),
+            });
+        })
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+}
+
+/// Peeks at `query`, a word after `references:`, `unified:` or `split:`,
+/// from the last file that has it: at its first line with a declaration, or
+/// at every place.
+fn peek(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    folder: &Path,
+    query: &str,
+) {
+    use coris_project::references::{Asked, AskedKind};
+    let (from_what, name) = query.split_once(':').unwrap_or(("", query));
+    let kind = match from_what {
+        "references" => AskedKind::References,
+        _ => AskedKind::Definitions,
+    };
+    let mut found = places_of(folder, name);
+    let from = found.last().expect("the word is in the folder").clone();
+    if kind == AskedKind::Definitions {
+        found.retain(|l| l.text.contains(&format!("fn {name}")));
+    }
+    let asked = Asked {
+        kind,
+        name: name.into(),
+        path: from.path.clone(),
+        line: from.line - 1,
+        column: from.column - 1,
+    };
+    let mode = match from_what {
+        "unified" => Some(crate::diff_view::DiffMode::Unified),
+        "split" => Some(crate::diff_view::DiffMode::Split),
+        _ => None,
+    };
+    if let Some(mode) = mode {
+        open_changes(cx, window, shell, mode);
+        let root = folder.canonicalize().expect("the folder exists");
+        let place = crate::diff_view::CodePlace {
+            turn: None,
+            path: from.path.strip_prefix(root).expect("in it").to_path_buf(),
+            old_side: false,
+            line: from.line,
+            at: from.column as usize - 1,
+            under: gpui_kit::Point::default(),
+        };
+        cx.update(|cx| {
+            let crate::CenterTab::Diff(id) = shell.read(cx).center else {
+                panic!("the diff is in front")
+            };
+            let diffs = shell.read(cx).diffs.clone();
+            diffs.update(cx, |d, cx| d.set_place(id, place, cx));
+        });
+    } else {
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_location(&from.path, &from, window, cx);
+            })
+        })
+        .expect("the window is open");
+    }
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| {
+            let places = shell.lsp_places(found, cx);
+            shell.open_peek_at_cursor(asked, places, window, cx);
+        })
+    })
+    .expect("the window is open");
+    for _ in 0..5 {
+        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Opens the first repository's Changes as one diff, in `mode`.
+fn open_changes(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    mode: crate::diff_view::DiffMode,
+) {
+    cx.update_window(window, |_, _, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.diffs.update(cx, |d, cx| d.set_mode(mode, cx));
+            shell.open_diff(
+                git_panel::OpenDiff {
+                    repo: 0,
+                    path: None,
+                    side: coris_git::DiffSide::Unstaged,
+                },
+                cx,
+            );
+        })
+    })
+    .expect("the window is open");
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Where the word `name` stands in the files of `folder`.
+fn places_of(folder: &Path, name: &str) -> Vec<coris_lsp::Location> {
+    use coris_project::search::{Query, SearchOptions, search_folder};
+    let root = folder.canonicalize().expect("the folder exists");
     let query = Query {
         text: name.into(),
         match_case: true,
@@ -408,25 +588,7 @@ fn references(
     );
     let mut found = found.into_inner().unwrap();
     found.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
-    let first = found.first().expect("the word is in the folder");
-    let asked = Asked {
-        kind: AskedKind::References,
-        name: name.into(),
-        path: first.path.clone(),
-        line: first.line - 1,
-        column: first.column - 1,
-    };
-    cx.update_window(window, |_, window, cx| {
-        shell.update(cx, |shell, cx| {
-            shell.lsp_show_locations(asked, found, crate::lsp::Show::List, window, cx);
-            shell.references.update(cx, |r, cx| match clear {
-                true => r.clear(cx),
-                false => r.step(true, cx),
-            });
-        })
-    })
-    .expect("the window is open");
-    cx.run_until_parked();
+    found
 }
 
 /// Opens `folder` in a 1440×900 off-screen window, shows `view` in the right
@@ -508,7 +670,10 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             ),
         )
         .expect("the shot's settings");
-    } else if matches!(view, "lsp" | "lsp-panel" | "lsp-settings" | "code-edits") {
+    } else if matches!(
+        view,
+        "lsp" | "lsp-panel" | "lsp-settings" | "code-edits" | "calls"
+    ) {
         lsp_settings(folder, view, query, &user_dir, &settings);
     } else if matches!(view, "lsp-offer" | "lsp-installed") {
         let root = folder.canonicalize().expect("the folder exists");
@@ -983,10 +1148,21 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             cx.advance_clock(std::time::Duration::from_millis(100));
         }
     }
-    if matches!(view, "lsp" | "lsp-panel" | "lsp-settings" | "code-edits") {
+    if matches!(
+        view,
+        "lsp" | "lsp-panel" | "lsp-settings" | "code-edits" | "calls"
+    ) {
         let (state, file) = query.split_once(':').unwrap_or(("", query));
         // The registry finds a file's folder by its real path.
-        let path = folder.canonicalize().expect("the folder exists").join(file);
+        let mut path = folder.canonicalize().expect("the folder exists").join(file);
+        let mut declared = match view {
+            "calls" => places_of(folder, query),
+            _ => Vec::new(),
+        };
+        declared.retain(|l| l.text.contains(&format!("fn {query}")));
+        if let Some(function) = declared.first() {
+            path = function.path.clone();
+        }
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 let root = shell.workspace.projects.first().map(|p| p.root.clone());
@@ -999,7 +1175,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                     shell.open_lsp_settings(cx);
                 } else {
                     shell.open_file(path, window, cx);
-                    shell.show_problems(cx);
+                    if view != "calls" {
+                        shell.show_problems(cx);
+                    }
                 }
             })
         })
@@ -1008,6 +1186,21 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             std::thread::sleep(std::time::Duration::from_millis(100));
             cx.run_until_parked();
             cx.advance_clock(std::time::Duration::from_millis(100));
+        }
+        if let Some(function) = declared.first() {
+            cx.update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| {
+                    use coris_project::references::AskedKind;
+                    shell.open_location(&function.path, function, window, cx);
+                    shell.lsp_go_to(AskedKind::Callers, crate::lsp::Show::List, window, cx);
+                })
+            })
+            .expect("the window is open");
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(100));
+            }
         }
         if view == "code-edits" {
             code_edits(&mut cx, window.into(), &shell, state);
@@ -1022,6 +1215,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     }
     if view == "references" {
         references(&mut cx, window.into(), &shell, folder, query);
+    }
+    if view == "peek" {
+        peek(&mut cx, window.into(), &shell, folder, query);
     }
     if matches!(view, "lsp-offer" | "lsp-installed") {
         let data = user_dir.join("lsp-data");
@@ -1077,25 +1273,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         } else {
             crate::diff_view::DiffMode::Unified
         };
-        cx.update_window(window.into(), |_, _, cx| {
-            shell.update(cx, |shell, cx| {
-                shell.diffs.update(cx, |d, cx| d.set_mode(mode, cx));
-                shell.open_diff(
-                    git_panel::OpenDiff {
-                        repo: 0,
-                        path: None,
-                        side: coris_git::DiffSide::Unstaged,
-                    },
-                    cx,
-                );
-            })
-        })
-        .expect("the window is open");
-        for _ in 0..30 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            cx.run_until_parked();
-            cx.advance_clock(std::time::Duration::from_millis(100));
-        }
+        open_changes(&mut cx, window.into(), &shell, mode);
     }
     if view == "terminal" {
         cx.update_window(window.into(), |_, window, cx| {

@@ -227,9 +227,12 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("input::ShowHover", "Show Hover", Editor),
         entry("input::ShowCompletions", "Show Completions", Editor),
         entry("menu::GoToDefinition", "Go to Definition", Editor),
+        entry("menu::PeekDefinition", "Peek Definition", Editor),
         entry("menu::GoToTypeDefinition", "Go to Type Definition", Editor),
         entry("menu::GoToImplementations", "Go to Implementations", Editor),
         entry("menu::GoToReferences", "Find All References", Editor),
+        entry("menu::PeekReferences", "Peek References", Editor),
+        entry("menu::ShowCallHierarchy", "Show Call Hierarchy", Editor),
         entry(
             "menu::FindAllImplementations",
             "Find All Implementations",
@@ -1271,6 +1274,8 @@ mod tests {
                             | "menu::AddCursorsToLineEnds"
                             | "menu::GoToBracket"
                             | "menu::LastEditLocation"
+                            // `078`.
+                            | "menu::PeekReferences"
                             // `084`.
                             | "menu::GoToTypeDefinition"
                             | "menu::FindAllImplementations"

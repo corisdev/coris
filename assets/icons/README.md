@@ -16,7 +16,9 @@ that `gpui-kit`'s dialog, button and input ask for are answered with codicons by
   `output` (`083`, `073`), `pass` and `circle-slash` (`073`) fetched 2026-12-23;
   `references` (`019`) taken from the design's `References.dc.html`, 2026-12-23;
   `lightbulb` (`075`) taken from the design's `CodeEdits.dc.html`, 2026-12-23;
-  `beaker`, `run-errors` and `send` (`077`) taken from the design's `Tests.dc.html`, 2026-12-24.
+  `beaker`, `run-errors` and `send` (`077`) taken from the design's `Tests.dc.html`, 2026-12-24;
+  `call-outgoing` and `symbol-method` (`078`) taken from the design's `PeekCalls.dc.html`,
+  2026-12-24.
 - License: CC BY 4.0, in `codicons/LICENSE`.
 - Only the icons named in the `codicons!` table of `crates/coris_ui/src/icons/mod.rs` are kept. To add
   one, copy its SVG from the source into this folder and add a variant to that table. The SVGs draw

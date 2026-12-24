@@ -579,6 +579,15 @@ impl FilesPanel {
         cx.notify();
     }
 
+    /// The git letter of the file `path`, as the Explorer shows it. The outer
+    /// `None`: its folder is in no repository, or not in the window.
+    pub(crate) fn letter(&self, path: &Path) -> Option<Option<(char, ChangeKind)>> {
+        let views = self.projects.iter().filter(|v| v.git_dir.is_some());
+        let of = views.filter_map(|v| Some((v, path.strip_prefix(&v.root).ok()?)));
+        let (view, rel) = of.min_by_key(|(_, rel)| rel.components().count())?;
+        Some(view.letters.get(rel).copied())
+    }
+
     /// Test accessors.
     #[cfg(test)]
     pub(crate) fn letter_count(&self, name: &str) -> usize {

@@ -13,6 +13,7 @@ use lsp_types::{
 
 use crate::ServerKey;
 use crate::actions::{Action, Group};
+use crate::calls::Call;
 use crate::change::{Change, FileEdits, Raw, Refused, Seen, Snapshot};
 use crate::completion::{CompletionItem, CompletionList, Resolved};
 use crate::diagnostics::{Diagnostic, Severity};
@@ -362,6 +363,29 @@ pub(crate) fn locations(
         }
     }
     out
+}
+
+/// A function a server names in a call hierarchy, which calls or is called
+/// at `ranges` of `caller`, or of its own file. `None` for one whose file
+/// cannot be read.
+pub(crate) fn call(
+    item: serde_json::Value,
+    ranges: Vec<lsp_types::Range>,
+    caller: Option<&Uri>,
+    server: &ServerKey,
+    doc_of: &mut dyn FnMut(&Path) -> Option<Document>,
+) -> Option<Call> {
+    let parsed: lsp_types::CallHierarchyItem = serde_json::from_value(item.clone()).ok()?;
+    let at = locations(vec![(parsed.uri.clone(), parsed.selection_range)], doc_of);
+    let uri = caller.unwrap_or(&parsed.uri);
+    let places = ranges.into_iter().map(|r| (uri.clone(), r)).collect();
+    Some(Call {
+        name: parsed.name,
+        at: at.into_iter().next()?,
+        places: locations(places, doc_of),
+        server: server.clone(),
+        raw: Raw(item),
+    })
 }
 
 pub(crate) fn symbol_kind(kind: SymbolKind) -> &'static str {

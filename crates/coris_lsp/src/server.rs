@@ -256,6 +256,43 @@ impl Drop for Request {
     }
 }
 
+fn request(
+    shared: &Arc<Mutex<Shared>>,
+    method: &str,
+    params: Value,
+    timeout: Option<Duration>,
+) -> Request {
+    let (tx, rx) = oneshot::channel();
+    let mut s = shared.lock().expect("server lock");
+    let id = s.next_id;
+    s.next_id += 1;
+    if s.caps.is_none() || s.stopping {
+        let _ = tx.send(Err(format!("{} is not ready", s.key.server)));
+    } else {
+        let body = rpc::request(id, method, params);
+        let again = (method != "workspace/executeCommand").then(|| Again {
+            body: body.clone(),
+            changes: s.changes,
+            left: TRIES,
+        });
+        s.pending.insert(
+            id,
+            Pending {
+                tx,
+                deadline: timeout.map(|t| Instant::now() + t),
+                again,
+            },
+        );
+        s.send(body);
+    }
+    Request {
+        rx,
+        id,
+        done: false,
+        shared: Arc::downgrade(shared),
+    }
+}
+
 impl Server {
     /// Connects to `transport`, sends `initialize` and returns at once;
     /// the server reports `Running` through `events` when it answers.
@@ -388,6 +425,7 @@ impl Server {
                     "typeDefinition": { "linkSupport": true },
                     "implementation": { "linkSupport": true },
                     "references": {},
+                    "callHierarchy": { "dynamicRegistration": false },
                     "codeAction": {
                         "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
                             "", "quickfix", "refactor", "refactor.extract",
@@ -443,35 +481,14 @@ impl Server {
     /// Sends a request once the server is ready; before that it fails at
     /// once. `timeout` is for requests the user waits for (FR-016).
     pub fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Request {
-        let (tx, rx) = oneshot::channel();
-        let mut s = self.shared.lock().expect("server lock");
-        let id = s.next_id;
-        s.next_id += 1;
-        if s.caps.is_none() || s.stopping {
-            let _ = tx.send(Err(format!("{} is not ready", s.key.server)));
-        } else {
-            let body = rpc::request(id, method, params);
-            let again = (method != "workspace/executeCommand").then(|| Again {
-                body: body.clone(),
-                changes: s.changes,
-                left: TRIES,
-            });
-            s.pending.insert(
-                id,
-                Pending {
-                    tx,
-                    deadline: timeout.map(|t| Instant::now() + t),
-                    again,
-                },
-            );
-            s.send(body);
-        }
-        Request {
-            rx,
-            id,
-            done: false,
-            shared: Arc::downgrade(&self.shared),
-        }
+        request(&self.shared, method, params, timeout)
+    }
+
+    /// Sends a request that follows from the answer of another; it does not
+    /// keep the server running.
+    pub fn later(&self) -> impl Fn(&str, Value, Option<Duration>) -> Option<Request> + use<> {
+        let shared = Arc::downgrade(&self.shared);
+        move |method, params, timeout| Some(request(&shared.upgrade()?, method, params, timeout))
     }
 
     /// Runs one of the server's commands; until it ends, the server may ask

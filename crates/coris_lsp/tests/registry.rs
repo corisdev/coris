@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use coris_lsp::calls::{Call, Direction};
 use coris_lsp::plan::plan;
 use coris_lsp::testing::Script;
-use coris_lsp::{Edit, Launcher, LspEvent, Offers, Registry, ServerKey, ServerState};
+use coris_lsp::{Edit, Launcher, LspEvent, Offers, Registry, ServerKey, ServerState, Standing};
 use coris_settings::{LspFolderSettings, LspServerSettings, LspSettings};
 use futures::channel::mpsc::UnboundedReceiver;
 use serde_json::json;
@@ -947,4 +948,259 @@ fn offers_reads_what_the_server_announced() {
         }
     );
     assert_eq!(offers(Some(json!({}))), Offers::default());
+}
+
+// --- Callers (`078`) ----------------------------------------------------
+
+fn at(line: u32, start: u32, end: u32) -> serde_json::Value {
+    json!({ "start": { "line": line, "character": start },
+            "end": { "line": line, "character": end } })
+}
+
+/// A function as a server names it.
+fn item(path: &Path, name: &str, line: u32) -> serde_json::Value {
+    let selection = at(line, 3, 3 + name.len() as u32);
+    json!({ "name": name, "kind": 12, "uri": format!("file://{}", path.display()),
+            "range": at(line, 0, 40), "selectionRange": selection, "data": 7 })
+}
+
+const PREPARE: &str = "textDocument/prepareCallHierarchy";
+
+fn with_calls(mut capabilities: serde_json::Value) -> Script {
+    capabilities["callHierarchyProvider"] = json!(true);
+    Script {
+        capabilities: Some(capabilities),
+        ..Script::default()
+    }
+}
+
+fn ask(f: &Fixture, path: &Path, offset: usize) -> Result<Option<Call>, String> {
+    futures::executor::block_on(f.registry.call_hierarchy(path, offset).unwrap())
+}
+
+const TEXT: &str = "fn refund() {\n    pay();\n}\nfn main() { refund(); refund(); }\n";
+
+#[test]
+fn callers_and_called_functions_come_with_their_places() {
+    let outside = tempfile::tempdir().expect("temp dir");
+    let lib = outside.path().join("lib.txt");
+    std::fs::write(&lib, "fn far() { refund() }\n").unwrap();
+    let folder = tempfile::tempdir().expect("temp dir");
+    let a = folder.path().join("a.txt");
+    let gone = folder.path().join("gone.txt");
+    let script = with_calls(Script::default_capabilities())
+        .reply(PREPARE, json!([item(&a, "refund", 0), item(&a, "main", 3)]))
+        .reply(
+            "callHierarchy/incomingCalls",
+            json!([{ "from": item(&a, "main", 3), "fromRanges": [at(3, 12, 18), at(3, 22, 28)] },
+                   { "from": item(&lib, "far", 0), "fromRanges": [at(0, 11, 17)] },
+                   { "from": item(&gone, "gone", 0), "fromRanges": [at(0, 0, 1)] }]),
+        )
+        .reply(
+            "callHierarchy/outgoingCalls",
+            json!([{ "to": item(&lib, "far", 0), "fromRanges": [at(1, 4, 7)] }]),
+        );
+    let mut f = fixture_at(folder, script, true, true);
+    f.registry.open(&a, TEXT);
+    f.running();
+    assert!(f.registry.offers(&a).calls);
+
+    let refund = ask(&f, &a, 4).unwrap().expect("a function");
+    assert_eq!((&*refund.name, refund.at.line), ("refund", 1));
+    assert_eq!(refund.at.range, 3..9);
+    assert!(refund.places.is_empty() && !refund.at.read_only);
+
+    let callers = f.registry.calls(&refund, Direction::Callers).unwrap();
+    let callers = futures::executor::block_on(callers).unwrap();
+    assert!(!callers.more);
+    let names: Vec<_> = callers.calls.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["main", "far"], "a file that is gone is left out");
+    let main = &callers.calls[0];
+    let columns: Vec<_> = main.places.iter().map(|l| (l.line, l.column)).collect();
+    assert_eq!(columns, [(4, 13), (4, 23)]);
+    assert!(!main.places[0].read_only);
+    let far = &callers.calls[1];
+    assert!(far.at.read_only && far.places[0].read_only);
+    // The server gets its own item back.
+    let sent = f.script.recorder.with("callHierarchy/incomingCalls");
+    assert_eq!(sent[0]["params"]["item"], item(&a, "refund", 0));
+
+    // What it calls is called in its own file.
+    let called = f.registry.calls(&refund, Direction::Called).unwrap();
+    let called = futures::executor::block_on(called).unwrap().calls;
+    assert_eq!((&called[0].name, &called[0].at.path), (&"far".into(), &lib));
+    assert_eq!(
+        (&called[0].places[0].path, called[0].places[0].line),
+        (&a, 2)
+    );
+    assert!(called[0].at.read_only && !called[0].places[0].read_only);
+}
+
+#[test]
+fn inside_a_function_it_is_asked_for_by_its_name() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let a = folder.path().join("a.txt");
+    let mut symbols = json!([{ "name": "Api", "kind": 5, "range": at(0, 0, 99),
+        "selectionRange": at(0, 0, 1), "children": [
+            { "name": "refund", "kind": 6, "range": { "start": { "line": 0, "character": 0 },
+              "end": { "line": 2, "character": 1 } }, "selectionRange": at(0, 3, 9) }] }]);
+    symbols[0]["range"]["end"] = json!({ "line": 3, "character": 33 });
+    let mut script =
+        with_calls(Script::default_capabilities()).reply("textDocument/documentSymbol", symbols);
+    script.calls.insert(
+        PREPARE.into(),
+        vec![json!(null), json!([item(&a, "refund", 0)]), json!([])],
+    );
+    let mut f = fixture_at(folder, script, true, true);
+    f.registry.open(&a, TEXT);
+    f.running();
+    // In the body: nothing, then by the name.
+    assert_eq!(ask(&f, &a, 20).unwrap().unwrap().name, "refund");
+    let asked = f.script.recorder.with(PREPARE);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        asked[1]["params"]["position"],
+        json!({ "line": 0, "character": 3 })
+    );
+    // Outside any function, though inside a class: not asked again.
+    assert_eq!(ask(&f, &a, TEXT.len() - 4), Ok(None));
+    assert_eq!(f.script.recorder.with(PREPARE).len(), 3);
+}
+
+#[test]
+fn callers_stop_at_the_limit_and_a_dropped_question_is_cancelled() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let a = folder.path().join("a.txt");
+    let many: Vec<_> = (0..1_001)
+        .map(|_| json!({ "from": item(&a, "main", 3), "fromRanges": [at(3, 12, 18)] }))
+        .collect();
+    let mut script = with_calls(Script::default_capabilities())
+        .reply(PREPARE, json!([item(&a, "refund", 0)]))
+        .reply("callHierarchy/incomingCalls", json!(many));
+    script.hang = vec!["callHierarchy/outgoingCalls".into()];
+    let mut f = fixture_at(folder, script, true, true);
+    f.registry.open(&a, TEXT);
+    f.running();
+    let refund = ask(&f, &a, 4).unwrap().unwrap();
+    let callers = f.registry.calls(&refund, Direction::Callers).unwrap();
+    let callers = futures::executor::block_on(callers).unwrap();
+    assert_eq!((callers.calls.len(), callers.more), (1_000, true));
+
+    let called = f.registry.calls(&refund, Direction::Called).unwrap();
+    f.sent("callHierarchy/outgoingCalls", 1);
+    drop(called);
+    f.sent("$/cancelRequest", 1);
+
+    // The text changed while the server was asked.
+    let late = f.registry.call_hierarchy(&a, 4).unwrap();
+    f.registry.sync(&a, "fn refunds() {}");
+    assert_eq!(futures::executor::block_on(late), Ok(None));
+    // Its server is gone.
+    f.registry.stop(&f.key());
+    assert!(f.registry.calls(&refund, Direction::Callers).is_none());
+}
+
+#[test]
+fn a_server_that_lists_no_calls_is_not_asked() {
+    let mut f = fixture(Script::default(), true, true);
+    let path = f.file("a.txt");
+    f.registry.open(&path, TEXT);
+    f.running();
+    assert!(!f.registry.offers(&path).calls);
+    assert!(f.registry.call_hierarchy(&path, 4).is_none());
+}
+
+#[test]
+fn standing_says_why_no_server_answers() {
+    let reason = |f: &Fixture, path: &Path| f.registry.standing(path).reason("api");
+    let off = Some("Language servers are off for api".to_owned());
+    for (enabled, trusted) in [(false, true), (true, false)] {
+        let f = fixture(Script::default(), enabled, trusted);
+        assert_eq!(reason(&f, &f.file("a.txt")), off);
+    }
+    let mut f = fixture(Script::default(), true, true);
+    let path = f.file("a.txt");
+    assert_eq!(reason(&f, Path::new("/elsewhere/a.txt")), off);
+    assert_eq!(
+        reason(&f, &f.file("a.md")).as_deref(),
+        Some("No language server for this file")
+    );
+    let not_ready = Some("fake is not ready".to_owned());
+    assert_eq!(reason(&f, &path), not_ready);
+    f.registry.open(&path, "one");
+    assert_eq!(reason(&f, &path), not_ready, "it starts");
+    f.running();
+    assert_eq!(
+        f.registry.standing(&path),
+        Standing::Ready(vec!["fake".into()])
+    );
+    assert_eq!(reason(&f, &path), None);
+    f.registry.stop(&f.key());
+    assert_eq!(reason(&f, &path), not_ready);
+
+    // Turned off by itself, in a folder that is on.
+    let mut settings = settings(f.folder.path(), true);
+    settings.servers.get_mut("fake").unwrap().enabled = false;
+    f.registry.apply(plan(f.folder.path(), &settings, true));
+    assert_eq!(f.state(), ServerState::Off);
+    assert_eq!(reason(&f, &path), not_ready);
+}
+
+// --- Lent files (`078` R3) ----------------------------------------------
+
+#[test]
+fn a_lent_file_is_answered_for_until_it_is_given_back() {
+    let script = Script::default().reply(
+        "textDocument/hover",
+        json!({ "contents": { "kind": "markdown", "value": "**fn** hello" } }),
+    );
+    let mut f = fixture(script, true, true);
+    let (a, b) = (f.file("a.txt"), f.file("b.txt"));
+    f.registry.open(&a, "one");
+    f.running();
+    f.registry.lend(&b, "hello");
+    f.registry.lend(&b, "hello there");
+    f.sent("textDocument/didOpen", 2);
+    let hover = f.registry.hover(&b, 1).expect("hover request");
+    assert!(futures::executor::block_on(hover).unwrap().is_some());
+    f.registry.give_back(&b);
+    assert!(f.registry.version(&b).is_some(), "it was lent twice");
+
+    // A tab opens it with another text, which the server gets.
+    f.registry.open(&b, "hello you");
+    f.sent("textDocument/didChange", 2);
+    f.registry.lend(&b, "from the disk");
+    f.registry.give_back(&b);
+    f.registry.give_back(&b);
+    assert!(f.registry.version(&b).is_some(), "the tab has it");
+    assert_eq!(f.script.recorder.with("textDocument/didChange").len(), 2);
+    f.registry.close(&b);
+    assert_eq!(f.registry.version(&b), None);
+    f.sent("textDocument/didClose", 1);
+
+    // Its tab closes while it is lent.
+    f.registry.open(&b, "one");
+    f.registry.lend(&b, "one");
+    f.registry.close(&b);
+    assert!(f.registry.version(&b).is_some());
+    f.registry.give_back(&b);
+    assert_eq!(f.registry.version(&b), None);
+    f.registry.give_back(&b);
+}
+
+#[test]
+fn a_lent_file_starts_no_server() {
+    let mut f = fixture(Script::default(), true, true);
+    let folder = f.folder.path().to_path_buf();
+    let path = f.file("a.txt");
+    f.registry.lend(&path, "one");
+    // Neither when another file opens or the settings come again.
+    f.registry.open(&f.file("b.md"), "two");
+    f.registry
+        .apply(plan(&folder, &settings(&folder, true), true));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(f.state(), ServerState::Off);
+    // A tab on it does.
+    f.registry.open(&path, "one");
+    f.running();
 }

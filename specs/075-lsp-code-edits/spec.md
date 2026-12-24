@@ -55,7 +55,7 @@ An agent's code uses a type it did not import. The developer puts the cursor on 
 1. **Given** servers on and the cursor on a line with a problem that has a fix, **When** the cursor rests there, **Then** a light bulb shows beside that line, covering neither code nor the arrow of a line that folds.
 2. **Given** the cursor or a selection, **When** the user presses the light bulb or the Quick Fix key, **Then** a menu lists what the server offers there, in groups: quick fixes, with the preferred one first, then refactorings, then the rest.
 3. **Given** the menu, **When** the user picks an entry with the arrow keys and Enter or a click, **Then** its change is made and the menu closes; Escape closes it without a change.
-4. **Given** nothing on offer, **When** the user presses the key, **Then** a small note at the cursor says "No quick fixes here".
+4. **Given** nothing on offer, **When** the user presses the key, **Then** a small note at the cursor says "No quick fixes here". On a line with a problem the menu opens instead, with the group AGENT of `078`, "Ask the agent to fix this", which is also the last group under a server's fixes.
 5. **Given** an entry the server marks as not possible now, **When** the menu shows, **Then** the entry is disabled and gives the reason.
 6. **Given** a problem's hover or its row in PROBLEMS, **When** it has a fix, **Then** "Quick Fix…" there opens the same menu at the problem.
 

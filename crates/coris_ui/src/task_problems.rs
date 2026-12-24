@@ -385,6 +385,29 @@ pub(crate) mod tests {
         assert_eq!(text, "@a.c:2 no x here (build)");
     }
 
+    /// `078` US4.1: also with servers off.
+    #[gpui_kit::test]
+    fn the_quick_fix_menu_asks_the_agent_about_a_tasks_problem(cx: &mut TestAppContext) {
+        use crate::code_actions::{QuickFix, Refactor};
+        let o = open_file_tasks(cx, &file(&[prints("build", &[ERROR], "exit 1")]));
+        write(&o.proj(), "a.c", "one\ntwo is here and long\n");
+        show_list(cx, &o);
+        run(cx, &o, "build");
+        wait_listed(cx, &o, &["no x here"]);
+        act(cx, &o, |s, w, cx| s.open_file(o.proj().join("a.c"), w, cx));
+        let can = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, cx| {
+                (
+                    w.is_action_available(&QuickFix, cx),
+                    w.is_action_available(&Refactor, cx),
+                )
+            })
+        };
+        assert_eq!(can(cx), (false, false), "not on the first line");
+        crate::edit_commands::tests::select(cx, &o, &[(5..5, false)]);
+        assert_eq!(can(cx), (true, false));
+    }
+
     /// `033` FR-016: paths are the worktree's.
     #[gpui_kit::test]
     fn a_run_in_a_worktree_lists_the_worktrees_files(cx: &mut TestAppContext) {

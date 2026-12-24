@@ -27,13 +27,14 @@ use gpui_kit::{
     deferred, div, point, px, rems,
 };
 
-use crate::Shell;
 use crate::changing::{Kind, run_command};
+use crate::diff_view::DiffId;
 use crate::editor::DocId;
 use crate::icons::{Codicon, codicon};
 use crate::lsp::word_at;
 use crate::theme::{self, color, size};
 use crate::widgets::Fonts;
+use crate::{CenterTab, Shell};
 
 gpui_kit::actions!(editor, [QuickFix, Refactor]);
 
@@ -43,6 +44,8 @@ const REST: Duration = Duration::from_millis(300);
 const OTHERS: Duration = Duration::from_millis(500);
 /// How long the mouse may be off a problem and its card before that closes.
 const LEAVE: Duration = Duration::from_millis(250);
+/// The entry that puts the line's problems in the message box (`078` US4).
+const ASK_AGENT: &str = "Ask the agent to fix this";
 /// The space kept between a popup and the window's edges.
 const EDGE: Pixels = px(8.);
 
@@ -79,9 +82,43 @@ struct Rest {
 
 /// A line at the cursor, gone at the next key or press.
 struct Note {
-    doc: DocId,
-    offset: usize,
+    at: NoteAt,
     text: SharedString,
+}
+
+enum NoteAt {
+    /// A byte of an open file.
+    File(DocId, usize),
+    /// The place clicked in a diff (`078`).
+    Diff(DiffId),
+}
+
+/// The note `text`, from where it is put down. The font of what it is over
+/// is `font` high.
+pub(crate) fn note_below(text: SharedString, font: f32) -> AnyElement {
+    let popup = anchored()
+        .snap_to_window_with_margin(EDGE)
+        .child(note_card(text, font));
+    deferred(popup)
+        .with_priority(POPUP_PRIORITY)
+        .into_any_element()
+}
+
+fn note_card(text: SharedString, font: f32) -> impl IntoElement {
+    div()
+        .id("code-note")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .px(size(theme::SPACE_10))
+        .py(size(theme::SPACE_4))
+        .rounded(size(theme::RADIUS_BUTTON))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .bg(color(theme::ELEVATED))
+        .text_size(px(font))
+        .text_color(color(theme::FOREGROUND))
+        .child(text)
+        .test_support()
 }
 
 /// The problems and the docs under the mouse. Without either it waits for the
@@ -307,7 +344,7 @@ pub(crate) fn server_docs(
 }
 
 /// An entry of the menu; one that is not possible now says why.
-fn row(title: SharedString, reason: Option<SharedString>) -> impl IntoElement {
+pub(crate) fn row(title: SharedString, reason: Option<SharedString>) -> impl IntoElement {
     div()
         .flex_1()
         .min_h(size(theme::ROW_HEIGHT))
@@ -354,13 +391,33 @@ impl Card {
 }
 
 impl Shell {
-    /// The file in front can be asked about: it can be changed, and a server
-    /// offers code actions for it.
-    pub(crate) fn can_fix(&self, cx: &App) -> bool {
+    /// Servers can be asked about the file in front: it can be changed, and
+    /// one offers code actions for it.
+    pub(crate) fn offers_fixes(&self, cx: &App) -> bool {
         let Some(path) = self.active_path(cx) else {
             return false;
         };
         self.front(cx).editable && self.lsp.read(cx).registry.offers(&path).code_action
+    }
+
+    /// Quick Fix… has something to ask: a server, or the agent about a
+    /// problem at the cursor (`078` US4).
+    pub(crate) fn can_fix(&self, cx: &App) -> bool {
+        let problem = |id| !self.problems_at_cursor(id, cx).is_empty();
+        self.offers_fixes(cx) || (self.front(cx).editable && self.active_doc().is_some_and(problem))
+    }
+
+    /// The problems that touch the cursor's line in file `id`.
+    pub(crate) fn problems_at_cursor(&self, id: DocId, cx: &App) -> Vec<Diagnostic> {
+        let Some(doc) = self.editors.read(cx).doc(id) else {
+            return Vec::new();
+        };
+        let mut found = self.lsp.read(cx).registry.diagnostics(&doc.path);
+        let state = doc.state.read(cx);
+        let (text, line) = (state.text(), state.cursor_position().line as usize);
+        let (start, end) = (text.line_start_offset(line), text.line_end_offset(line));
+        found.retain(|d| d.range.start <= end && start <= d.range.end);
+        found
     }
 
     /// Quick Fix…, or Refactor… when `only` names that group: asks every
@@ -371,7 +428,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_fix(cx) {
+        let can = match only {
+            Some(_) => self.offers_fixes(cx),
+            None => self.can_fix(cx),
+        };
+        if !can {
             return;
         }
         let editors = self.editors.read(cx);
@@ -401,11 +462,20 @@ impl Shell {
                     if !same || this.active_doc() != Some(id) {
                         return;
                     }
-                    if !offered.entries.is_empty() {
-                        this.open_fixes(id, offered, window, cx);
-                    } else if let Some(reason) = offered.failed {
+                    let problems = match only {
+                        Some(_) => Vec::new(),
+                        None => this.problems_at_cursor(id, cx),
+                    };
+                    let nothing = offered.entries.is_empty();
+                    if nothing && let Some(reason) = offered.failed.take() {
                         let why = ChangeError::Server(reason);
                         this.say(Kind::Fix.refused(&why), window, cx);
+                        if problems.is_empty() {
+                            return;
+                        }
+                    }
+                    if !nothing || !problems.is_empty() {
+                        this.open_fixes(id, offered, problems, window, cx);
                     } else {
                         let none = match only {
                             Some(Group::Refactor) => "No refactorings here",
@@ -419,24 +489,43 @@ impl Shell {
         );
     }
 
-    /// Says `text` below the cursor until the next key or press.
-    pub(crate) fn note_at_cursor(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    /// Says `text` below the cursor, or the place clicked in a diff, until
+    /// the next key or press.
+    pub(crate) fn note_at_cursor(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let editors = self.editors.read(cx);
-        let Some(doc) = self.active_doc().and_then(|id| editors.doc(id)) else {
-            return;
+        let at = match self.center {
+            CenterTab::Diff(id) => Some(NoteAt::Diff(id)),
+            _ => self.active_doc().and_then(|id| {
+                let cursor = editors.doc(id)?.state.read(cx).cursor();
+                Some(NoteAt::File(id, cursor))
+            }),
         };
-        self.code_actions.note = Some(Note {
-            doc: doc.id,
-            offset: doc.state.read(cx).cursor(),
+        let Some(at) = at else { return };
+        let note = Note {
+            at,
             text: text.into(),
+        };
+        // After the key that asked, which drops what was said before it.
+        let shell = cx.entity();
+        cx.defer(move |cx| {
+            shell.update(cx, |this, cx| {
+                this.code_actions.note = Some(note);
+                cx.notify();
+            })
         });
-        cx.notify();
+    }
+
+    /// What is said in the diff `id`.
+    pub(crate) fn diff_note(&self, id: DiffId) -> Option<SharedString> {
+        let note = self.code_actions.note.as_ref()?;
+        matches!(note.at, NoteAt::Diff(at) if at == id).then(|| note.text.clone())
     }
 
     fn open_fixes(
         &mut self,
         id: DocId,
         offered: Offered,
+        problems: Vec<Diagnostic>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -495,6 +584,37 @@ impl Shell {
                 menu = menu
                     .separator()
                     .item(caption(format!("{names} did not answer in time")));
+            }
+            if !problems.is_empty() {
+                if group.is_some() || !offered.late.is_empty() {
+                    menu = menu.separator();
+                }
+                menu = menu.item(caption("AGENT")).item(
+                    PopupMenuItem::element(|_, _| {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(size(theme::SPACE_8))
+                            .child(codicon(
+                                Codicon::Sparkle,
+                                theme::ICON_SIZE_SMALL,
+                                theme::AGENT,
+                            ))
+                            .child(row(ASK_AGENT.into(), None))
+                    })
+                    .accessibility_label(ASK_AGENT)
+                    .on_click(move |_, window, cx| {
+                        shell
+                            .update(cx, |this, cx| {
+                                let path = this.editors.read(cx).doc(id).map(|d| d.path.clone());
+                                if let Some(path) = path {
+                                    this.send_problems_to_agent(path, &problems, window, cx);
+                                }
+                            })
+                            .ok();
+                    }),
+                );
             }
             menu
         });
@@ -559,17 +679,15 @@ impl Shell {
 
     /// The cursor's line, when it has a problem that a server may fix.
     fn rest(&self, cx: &App) -> Option<(Rest, PathBuf, usize)> {
-        if !self.can_fix(cx) {
+        if !self.offers_fixes(cx) {
             return None;
         }
         let doc = self.editors.read(cx).doc(self.active_doc()?)?;
         let registry = &self.lsp.read(cx).registry;
         let state = doc.state.read(cx);
-        let (text, cursor) = (state.text(), state.cursor());
+        let cursor = state.cursor();
         let line = state.cursor_position().line as usize;
-        let (start, end) = (text.line_start_offset(line), text.line_end_offset(line));
-        let on_line = |d: &Diagnostic| d.range.start <= end && start <= d.range.end;
-        if !registry.diagnostics(&doc.path).iter().any(on_line) {
+        if self.problems_at_cursor(doc.id, cx).is_empty() {
             return None;
         }
         let rest = Rest {
@@ -766,7 +884,7 @@ impl Shell {
         let editors = self.editors.read(cx);
         let gone = |id: DocId| editors.doc(id).is_none();
         self.code_actions.menu.take_if(|m| gone(m.doc));
-        self.code_actions.note.take_if(|n| gone(n.doc));
+        (self.code_actions.note).take_if(|n| matches!(n.at, NoteAt::File(id, _) if gone(id)));
         self.code_actions.card.take_if(|c| gone(c.doc));
     }
 
@@ -791,24 +909,12 @@ impl Shell {
             ));
         }
         if let Some(note) = &actions.note
-            && let Some(state) = shown(note.doc, cx)
+            && let NoteAt::File(id, offset) = note.at
+            && let Some(state) = shown(id, cx)
         {
-            let place = place_of(&state, note.offset, cx);
-            out.push(settle(&state, note.offset, place.map(|p| p.origin), cx).into_any_element());
-            let card = div()
-                .id("code-note")
-                .role(Role::Status)
-                .aria_label(note.text.clone())
-                .px(size(theme::SPACE_10))
-                .py(size(theme::SPACE_4))
-                .rounded(size(theme::RADIUS_BUTTON))
-                .border_1()
-                .border_color(color(theme::BORDER_STRONG))
-                .bg(color(theme::ELEVATED))
-                .text_size(px(self.editors.read(cx).font_size()))
-                .text_color(color(theme::FOREGROUND))
-                .child(note.text.clone())
-                .test_support();
+            let place = place_of(&state, offset, cx);
+            out.push(settle(&state, offset, place.map(|p| p.origin), cx).into_any_element());
+            let card = note_card(note.text.clone(), self.editors.read(cx).font_size());
             out.extend(place.map(|p| below(point(p.left(), p.bottom()), card)));
         }
         if let Some(card) = actions.card.as_ref().filter(|c| !c.is_empty())
@@ -1130,7 +1236,9 @@ mod tests {
                 "Extract",
                 "Inline, not available: used twice",
                 "MORE ACTIONS",
-                "Allow it"
+                "Allow it",
+                "AGENT",
+                ASK_AGENT
             ]
         );
         press(cx, &o, "enter");
@@ -1197,6 +1305,85 @@ mod tests {
         act(cx, &o, |s, w, cx| s.quick_fix(None, w, cx));
         wait(cx, "the note", |cx| present(cx, o.window, "code-note"));
         assert_eq!(label(cx, o.window, "code-note"), "No quick fixes here");
+    }
+
+    /// What the New session draft holds.
+    fn draft(cx: &mut TestAppContext, o: &Opened) -> Option<String> {
+        cx.update(|cx| {
+            let draft = o.shell.read(cx).draft.as_ref()?.read(cx);
+            Some(draft.task.read(cx).value().to_string())
+        })
+    }
+
+    /// `078` US4.1, US4.2: after the server's own, and alone; for all of the
+    /// line's problems.
+    #[gpui_kit::test]
+    fn the_agent_is_asked_from_the_end_of_the_menu(cx: &mut TestAppContext) {
+        let (o, _) = open_problem(cx, |o| Script::default().reply(ASK, json!([import(o)])));
+        press(cx, &o, fix_key());
+        wait_menu(cx, &o);
+        let with_fix = ["QUICK FIX", "Import Map", "AGENT", ASK_AGENT];
+        assert_eq!(items(cx, &o), with_fix);
+        press(cx, &o, "down");
+        press(cx, &o, "enter");
+        assert_eq!(
+            draft(cx, &o).as_deref(),
+            Some("@m.txt:2 unknown Map (fake)")
+        );
+        assert_eq!(unsaved(cx, &o), 0);
+
+        let (o, script) = open_problem(cx, |_| {
+            let mut two = problem(1, 4, 7);
+            let more = json!({ "range": { "start": { "line": 1, "character": 8 },
+                "end": { "line": 1, "character": 12 } }, "severity": 2, "message": "no here" });
+            two.as_array_mut().unwrap().push(more);
+            Script::default().publish("n.txt", two)
+        });
+        put(&o, &[("n.txt", "one\nuse Map here\n")]);
+        open(cx, &o, "n.txt");
+        wait(cx, "two problems", |cx| {
+            cx.update(|cx| o.shell.read(cx).lsp_problem_counts(cx)) == Some((2, 1))
+        });
+        select(cx, &o, &[(4..4, false)]);
+        // Neither for Refactor…, nor does the light bulb show for it.
+        act(cx, &o, |s, w, cx| s.quick_fix(Some(Group::Refactor), w, cx));
+        wait(cx, "the note", |cx| present(cx, o.window, "code-note"));
+        assert!(!menu_open(cx, &o));
+        received(cx, &script, ASK, 2);
+        cx.executor().advance_clock(REST);
+        cx.run_until_parked();
+        assert!(!present(cx, o.window, "quick-fix-bulb"));
+        press(cx, &o, fix_key());
+        wait_menu(cx, &o);
+        assert_eq!(items(cx, &o), ["AGENT", ASK_AGENT]);
+        press(cx, &o, "enter");
+        assert_eq!(
+            draft(cx, &o).as_deref(),
+            Some("@n.txt:2 unknown Map (fake); no here")
+        );
+    }
+
+    /// `078` US4.1, US4.3: a server that fails says so and leaves the entry;
+    /// a line without a problem has none.
+    #[gpui_kit::test]
+    fn the_agent_is_there_when_the_server_fails(cx: &mut TestAppContext) {
+        let (o, _) = open_problem(cx, |_| {
+            let e = json!({ "error": { "code": 1, "message": "boom" } });
+            Script::default().reply(ASK, e)
+        });
+        press(cx, &o, fix_key());
+        wait_menu(cx, &o);
+        assert_eq!(items(cx, &o), ["AGENT", ASK_AGENT]);
+        let (text, detail) = message(cx, &o);
+        assert!(format!("{text} {detail}").contains("boom"));
+        press(cx, &o, "escape");
+        select(cx, &o, &[(0..0, false)]);
+        press(cx, &o, fix_key());
+        wait(cx, "the answer", |cx| {
+            cx.update(|cx| o.shell.read(cx).waiting.is_none())
+        });
+        assert!(!menu_open(cx, &o));
+        assert_eq!(draft(cx, &o), None);
     }
 
     /// US1.1: only on a line whose problem has a fix, and nothing moves.

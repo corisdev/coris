@@ -399,6 +399,41 @@ pub fn changed_rows(old: &str, new: &str) -> Vec<RowChange> {
         .collect()
 }
 
+/// Where line `line` (from 0) of `then` is in `now`; `None` if it was changed
+/// or removed. A `\r` at the end of a line makes no difference, nor does a
+/// missing newline at the end of the text.
+pub fn line_now(then: &str, now: &str, line: usize) -> Option<usize> {
+    let whole = |text: &str| {
+        let mut text = text.replace("\r\n", "\n");
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text
+    };
+    let (then, now) = (whole(then), whole(now));
+    if line >= then.matches('\n').count() {
+        return None;
+    }
+    let mut options = DiffOptions::new();
+    options.context_lines(0).interhunk_lines(0);
+    let (old, new) = (then.as_bytes(), now.as_bytes());
+    let patch = Patch::from_buffers(old, None, new, None, Some(&mut options)).ok()?;
+    let mut at = line;
+    for (hunk, _) in (0..patch.num_hunks()).filter_map(|i| patch.hunk(i).ok()) {
+        let (start, lines) = (hunk.old_start() as usize, hunk.old_lines() as usize);
+        // A hunk without old lines names the line before it.
+        let first = if lines == 0 { start } else { start - 1 };
+        if line < first {
+            break;
+        }
+        if line < first + lines {
+            return None;
+        }
+        at = at + hunk.new_lines() as usize - lines;
+    }
+    Some(at)
+}
+
 /// Moves `changes` with an edit at `row` that added `delta` lines after it,
 /// or removed them, until they are compared again.
 pub fn shift_changes(changes: &mut [RowChange], row: usize, delta: isize) {
@@ -659,7 +694,8 @@ fn has_cr(diff: &FileDiff, line: &DiffLine) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        RowChange, changed_rows, diff_texts, line_ranges, next_change, patch_text, shift_changes,
+        RowChange, changed_rows, diff_texts, line_now, line_ranges, next_change, patch_text,
+        shift_changes,
     };
     use crate::{ChangeKind, DiffSide, LineKind};
     use std::ops::Range;
@@ -695,6 +731,33 @@ mod tests {
         assert_eq!(rows(old.trim_end()), [Range { start: 19, end: 20 }]);
         assert_eq!(changed_rows("", "a\nb"), [Range { start: 0, end: 2 }]);
         assert_eq!(changed_rows("a\n", ""), [Range { start: 0, end: 0 }]);
+    }
+
+    #[test]
+    fn a_line_is_found_in_the_text_as_it_is_now() {
+        let then = "a\nb\nc\nd\n";
+        let all = |now: &str| {
+            (0..4)
+                .map(|line| line_now(then, now, line))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(all(then), [Some(0), Some(1), Some(2), Some(3)]);
+        // Added above, removed above, changed, removed.
+        assert_eq!(
+            all("x\ny\na\nb\nc\nd\n"),
+            [Some(2), Some(3), Some(4), Some(5)]
+        );
+        assert_eq!(all("c\nd\n"), [None, None, Some(0), Some(1)]);
+        assert_eq!(all("a\nB\nc\nx\nd\n"), [Some(0), None, Some(2), Some(4)]);
+        assert_eq!(all(""), [None; 4]);
+        // Line endings, and none at the end.
+        assert_eq!(all("a\r\nb\r\nx\r\nc\r\nd\r\n")[2..], [Some(3), Some(4)]);
+        assert_eq!(all("a\nb\nc\nd"), all(then));
+        assert_eq!(line_now("a\nb", "a\nb\nc\n", 1), Some(1));
+        // Of equal lines, the one in the same place.
+        assert_eq!(line_now("x\nx\nx\n", "x\nx\nx\nx\n", 1), Some(1));
+        assert_eq!(line_now("", "a\n", 0), None);
+        assert_eq!(line_now(then, then, 4), None);
     }
 
     fn change(kind: ChangeKind, rows: Range<usize>) -> RowChange {

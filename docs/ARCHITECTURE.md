@@ -32,7 +32,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`) and the items of the editor's context menu (`editor_menu`, `084`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
 | `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the list of what a search found (`results`) and replacing it in files, with its Undo (`replace`, `072`); writing a change over several files, all or none (`change`), and the indentation a file uses (`indent`, `075`); the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, `.vscode/tasks.json` among them with its variables, inputs and dependent tasks, and the runs of a task (`tasks`, `033`, `076`); the tests a folder has, the commands that run them and their results, read from the output (`testing`, `077`); the problems in a task's output and the filter field of PROBLEMS (`problems`, `076`, `019`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
-| `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics and beside them the problems tasks reported (`076`), the rows of PROBLEMS (`problem_list`), requests (hover, definition, references, completion, symbols, rename, formatting, parameter hints), a server's quick fixes (`actions`), its changes to files in Coris's own terms (`change`), the text and places of a completion (`snippet`) and a call's signatures (`signature`, `075`), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
+| `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics and beside them the problems tasks reported (`076`), the rows of PROBLEMS (`problem_list`), requests (hover, definition, references, completion, symbols, rename, formatting, parameter hints), a server's quick fixes (`actions`), its changes to files in Coris's own terms (`change`), the text and places of a completion (`snippet`) and a call's signatures (`signature`, `075`), the tree of a function's callers (`calls`, `078`), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
 | `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`); a screen without a program, for the output of background tasks (`Terminal::output`, `073`); a copy of a program's output for whoever reads it beside the screen (`tap`, `076`). | no |
 | `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), background tasks with their output and what a question names of them (`tasks`, `073`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`), the agent's plans: which choice is the most careful, their parts, what changed between two and the comments on them (`plan`, `069`). | no |
@@ -404,6 +404,25 @@ stopped for the run.
   whatever ends the wait writes the file as it is. The editor's indentation is
   read from each file (`coris_project::indent`). `Shell` holds one waiting
   request at a time, shown in the status bar after a second.
+- **Callers (`078`).** `coris_lsp::calls::CallTree` holds the levels of the
+  tree; a level is asked for when its row opens, and dropping the tree cancels
+  what is asked. The References tab shows either places or this tree.
+- **Peek (`078`).** `coris_ui::peek` draws a definition or the uses of a
+  symbol in a panel under the line it was asked from, one per tab; its places
+  and the way back are `coris_project::references::Peek`. In a file the panel
+  stands on blank rows of the editor (`SpacerProvider`), so text, undo and
+  line numbers do not change. In a diff it is part of the row of its line, as
+  comments are. It follows its line through edits and through a diff read
+  again (`coris_git::line_now`), and closes when the line is gone.
+- **Lent files (`078`).** A file that is in no tab is opened for the servers
+  that already run with `Registry::lend`, and closed with `give_back`: the
+  file of a diff for one question, the file in the panel while that is open. A
+  lent file starts no server.
+- **A place in a diff (`078`).** `DiffTab::place` is the character last
+  clicked in a diff's code, by turn, file, side and line. The commands ask
+  about it only when the new side is the file as it is now
+  (`DiffKey::shows_file_now`, then `line_now`); otherwise the menu and a note
+  say why (`editor_menu::diff_entries`, `Registry::standing`).
 - **Install (`053`).** Nothing is downloaded without the user pressing
   Install. The catalogue (`defs`) maps nine servers to seven packages, each
   with a source: a GitHub `.gz` (rust-analyzer with its published SHA-256,
@@ -436,7 +455,7 @@ stopped for the run.
 - **Views.** The status bar item and its panel at the top of the window, the PROBLEMS panel, the path
   bar's symbols, the References tab (its list is
   `coris_project::references`; definitions, type definitions, implementations
-  or references), the "Go to" items of the editor's menu
+  or references, or the callers of `078`), the "Go to" items of the editor's menu
   (`Registry::offers` says what the ready server offers), the palette's `@` and Settings › Language
   servers render the registry's state and forward actions.
 

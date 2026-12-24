@@ -81,6 +81,8 @@ actions!(
         OpenSideChat,
         OpenView,
         OpenWorkspace,
+        PeekDefinition,
+        PeekReferences,
         PreviousChange,
         PreviousProblem,
         Pull,
@@ -105,6 +107,7 @@ actions!(
         SaveWorkspaceAs,
         SelectAllOccurrences,
         SessionHistory,
+        ShowCallHierarchy,
         ShowExplorer,
         ShowProblems,
         ShowRunningTasks,
@@ -214,6 +217,9 @@ const RECENT_IN_MENU: usize = 10;
 pub(crate) fn init(cx: &mut App) {
     init_window_menus(cx);
     crate::windows::init(cx);
+    crate::peek::init(cx);
+    let text = Some(crate::edit_commands::CONTEXT);
+    let diff = Some(crate::review_diff::CONTEXT);
     cx.bind_keys([
         KeyBinding::new(CLOSE_WINDOW_KEY, CloseWindow, None),
         KeyBinding::new(NEW_WINDOW_KEY, NewWindow, None),
@@ -233,6 +239,13 @@ pub(crate) fn init(cx: &mut App) {
             Some(crate::editing::CONTEXT),
         ),
         KeyBinding::new("shift-f12", GoToReferences, Some(crate::editing::CONTEXT)),
+        // Not in the whole window: they type a letter elsewhere (`078` R9).
+        // The menus show the last.
+        KeyBinding::new("alt-f12", PeekDefinition, Some(crate::peek::CONTEXT)),
+        KeyBinding::new("alt-f12", PeekDefinition, diff),
+        KeyBinding::new("alt-f12", PeekDefinition, text),
+        KeyBinding::new("shift-alt-h", ShowCallHierarchy, diff),
+        KeyBinding::new("shift-alt-h", ShowCallHierarchy, text),
         KeyBinding::new(WORKSPACE_SYMBOL_KEY, GoToSymbolInWorkspace, None),
         KeyBinding::new(
             "ctrl-space",
@@ -531,6 +544,7 @@ impl Shell {
             .selected_id()
             .is_some_and(|id| agents.offers_side_chat(id));
         let el = self.edit_handlers(el, cx);
+        let in_diff = matches!(self.center, crate::CenterTab::Diff(_));
         let el = self.test_handlers(el, cx);
         self.terminal_handlers(el, cx)
             .on_action(
@@ -624,6 +638,23 @@ impl Shell {
                 .on_action(cx.listener(
                     |this, _: &FindAllImplementations, window, cx| {
                         this.lsp_go_to(AskedKind::Implementations, Show::List, window, cx)
+                    },
+                ))
+            })
+            // In every diff, as they say there why they do not act (`078`).
+            .when(self.active_doc().is_some() || in_diff, |el| {
+                el.on_action(cx.listener(|this, _: &PeekDefinition, window, cx| {
+                    this.peek(AskedKind::Definitions, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PeekReferences, window, cx| {
+                    this.peek(AskedKind::References, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &ShowCallHierarchy, window, cx| match this.center {
+                        crate::CenterTab::Diff(id) => {
+                            this.ask_in_diff(id, AskedKind::Callers, window, cx)
+                        }
+                        _ => this.lsp_go_to(AskedKind::Callers, Show::List, window, cx),
                     },
                 ))
             })

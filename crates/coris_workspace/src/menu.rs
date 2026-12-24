@@ -132,6 +132,7 @@ const EDITOR: &str = "018-editor";
 pub const EDITOR_COMMANDS: &str = "068-editor-commands";
 const CODE_EDITS: &str = "075-lsp-code-edits";
 const LSP: &str = "019-lsp";
+const PEEK: &str = "078-peek-call-hierarchy";
 const PALETTE: &str = "008-command-palette";
 const SESSIONS: &str = "027-agent-sessions";
 const CHAT: &str = "028-chat-details";
@@ -370,9 +371,12 @@ const GO: Menu = Menu {
         ),
         SEP,
         act("Go to Definition", "menu::GoToDefinition", LSP),
+        act("Peek Definition", "menu::PeekDefinition", PEEK),
         act("Go to Type Definition", "menu::GoToTypeDefinition", LSP),
         act("Go to Implementations", "menu::GoToImplementations", LSP),
         act("Find All References", "menu::GoToReferences", LSP),
+        act("Peek References", "menu::PeekReferences", PEEK),
+        act("Show Call Hierarchy", "menu::ShowCallHierarchy", PEEK),
         act("Go to Line\u{2026}", "menu::GoToLine", EDITOR_COMMANDS),
         act("Go to Bracket", "menu::GoToBracket", EDITOR_COMMANDS),
         SEP,
@@ -726,7 +730,7 @@ mod tests {
             ),
             (
                 "Go",
-                "Back|Forward|Last Edit Location|---|Go to File…|Go to Session…|Go to Symbol in Workspace…|Go to Symbol in Editor…|---|Go to Definition|Go to Type Definition|Go to Implementations|Find All References|Go to Line…|Go to Bracket|---|Next Problem|Previous Problem|Next Change|Previous Change|---|Switch Editor ›|Switch Group ›",
+                "Back|Forward|Last Edit Location|---|Go to File…|Go to Session…|Go to Symbol in Workspace…|Go to Symbol in Editor…|---|Go to Definition|Peek Definition|Go to Type Definition|Go to Implementations|Find All References|Peek References|Show Call Hierarchy|Go to Line…|Go to Bracket|---|Next Problem|Previous Problem|Next Change|Previous Change|---|Switch Editor ›|Switch Group ›",
             ),
             (
                 "Session",

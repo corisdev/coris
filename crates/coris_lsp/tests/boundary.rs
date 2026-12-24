@@ -5,8 +5,9 @@
 use std::path::Path;
 
 /// Modules exported as `pub mod` (and the fake server's binary).
-const PUBLIC: [&str; 12] = [
+const PUBLIC: [&str; 13] = [
     "actions.rs",
+    "calls.rs",
     "change.rs",
     "completion.rs",
     "defs.rs",

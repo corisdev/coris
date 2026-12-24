@@ -19,6 +19,7 @@
 //!   only when the user presses Install and tells every window (`053`).
 //! - [`change`], [`actions`]: what a server wants to change, and the entries
 //!   of the Quick Fix menu (`075`).
+//! - [`calls`]: who calls a function, as a tree (`078`).
 //! - [`snippet`], [`signature`]: the placeholders of a completion, and what
 //!   a call takes (`075`).
 //! - [`diagnostics`], [`symbols`], [`completion`]: pure helpers the views
@@ -28,6 +29,7 @@
 //! No `lsp_types` value appears in this crate's public API (constitution V).
 
 pub mod actions;
+pub mod calls;
 pub mod change;
 pub mod completion;
 mod convert;
@@ -53,7 +55,8 @@ use std::time::Instant;
 
 pub use document::Edit;
 pub use registry::{
-    HoverBlock, HoverInfo, Launcher, Location, LspEvent, Offers, REQUEST_TIMEOUT, Registry, Started,
+    HoverBlock, HoverInfo, Launcher, Location, LspEvent, Offers, REQUEST_TIMEOUT, Registry,
+    Standing, Started,
 };
 
 /// Identifies one language server of one workspace folder.

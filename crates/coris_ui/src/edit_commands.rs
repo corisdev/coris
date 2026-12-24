@@ -257,7 +257,9 @@ impl Shell {
             el.on_action(
                 cx.listener(|this, _: &QuickFix, window, cx| this.quick_fix(None, window, cx)),
             )
-            .on_action(cx.listener(|this, _: &Refactor, window, cx| {
+        })
+        .when(self.offers_fixes(cx), |el| {
+            el.on_action(cx.listener(|this, _: &Refactor, window, cx| {
                 this.quick_fix(Some(Group::Refactor), window, cx)
             }))
         })

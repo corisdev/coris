@@ -143,6 +143,7 @@ Before reviewing an agent's work, or before committing their own, the developer 
 - **FR-014**: Colors, sizes and fonts MUST come from the theme (`crates/coris_ui/src/theme.rs`).
 - **FR-015**: Reading diffs and branch lists MUST NOT run anything from the repository (constitution III).
 - **FR-016**: When a switch is refused because local changes would be overwritten, the user MUST be offered Cancel, Stash & Switch, Migrate Changes and Force Switch (User Story 3, scenario 8); Force Switch MUST ask a second time, at the destructive level.
+- **FR-017** (`078`): A click in the code of a diff MUST set the place the lookup commands act on and underline the name there; a drag still selects text. A right-click MUST open a menu with Peek Definition, Peek References and Show Call Hierarchy, each off with its reason where the diff does not show the file as it is now or no server can answer.
 
 ### Key Entities
 

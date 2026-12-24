@@ -2,7 +2,7 @@
 //! `coris_workspace::editor_menu`; here its facts are gathered, the popup is
 //! opened, and the commands that put code in the chat act.
 
-use coris_workspace::editor_menu::{Entry, Place, groups};
+use coris_workspace::editor_menu::{DiffPlace, Entry, Place, diff_entries, groups};
 use coris_workspace::palette::binding_label;
 use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -13,24 +13,25 @@ use gpui_kit::{
     anchored, deferred, div, px,
 };
 
-use crate::Shell;
+use crate::diff_view::DiffId;
 use crate::editor::DocId;
 use crate::palette::{binding_of_action, keystrokes_text};
 use crate::theme::{self, color, size};
+use crate::{CenterTab, Shell};
 
 /// The space kept between the menu and the window's edges.
 const EDGE: Pixels = px(8.);
 
 /// The menu while it is open.
 pub(crate) struct OpenMenu {
-    pub(crate) doc: DocId,
+    pub(crate) of: CenterTab,
     at: Point<Pixels>,
     popup: Entity<PopupMenu>,
     _closed: Subscription,
 }
 
 /// An item as in the app's other menus: its name, and its key at the end.
-fn row(entry: Entry, keys: &str) -> impl IntoElement + use<> {
+fn row(label: &'static str, enabled: bool, keys: &str) -> impl IntoElement + use<> {
     div()
         .flex_1()
         .h(size(theme::MENU_ITEM_HEIGHT))
@@ -39,14 +40,52 @@ fn row(entry: Entry, keys: &str) -> impl IntoElement + use<> {
         .justify_between()
         .gap(size(theme::SPACE_8))
         .text_size(size(theme::TEXT_BASE))
-        .child(entry.label)
+        .child(label)
         .child(
             div()
                 .text_size(size(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(keys.to_owned()),
         )
-        .when(!entry.enabled, |row| row.opacity(theme::DISABLED_OPACITY))
+        .when(!enabled, |row| row.opacity(theme::DISABLED_OPACITY))
+}
+
+/// `menu` with `entries`, whose actions run as if their keys were pressed in
+/// `text`.
+fn with_entries(
+    mut menu: PopupMenu,
+    entries: Vec<Entry>,
+    text: &FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    for entry in entries {
+        if !entry.children.is_empty() {
+            let (children, text) = (entry.children, text.clone());
+            menu = menu.submenu(entry.label, window, cx, move |menu, window, cx| {
+                let menu = (menu.action_context(text.clone())).min_w(size(theme::TAB_MENU_WIDTH));
+                with_entries(menu, children.clone(), &text, window, cx)
+            });
+        } else if let Ok(action) = cx.build_action(entry.action, None) {
+            let keys = keys_in_text(window, &*action, text, cx);
+            let (label, enabled) = (entry.label, entry.enabled);
+            let name = match &entry.reason {
+                Some(reason) => format!("{label}, not available: {reason}"),
+                None => label.to_owned(),
+            };
+            menu = menu.item(
+                PopupMenuItem::element(move |_, _| match entry.reason.clone() {
+                    Some(reason) => crate::code_actions::row(label.into(), Some(reason.into()))
+                        .into_any_element(),
+                    None => row(label, enabled, &keys).into_any_element(),
+                })
+                .accessibility_label(name)
+                .action(action)
+                .disabled(!enabled),
+            );
+        }
+    }
+    menu
 }
 
 /// The key that runs `action` in the text `text`, so the editor's own ones
@@ -79,7 +118,9 @@ impl Shell {
             type_definition: offers.type_definition,
             implementation: offers.implementation,
             references: offers.references,
+            calls: offers.calls,
             code_action: offers.code_action,
+            problem: !self.problems_at_cursor(id, cx).is_empty(),
             rename: offers.rename,
             format: offers.format,
             format_selection: offers.format_selection,
@@ -105,6 +146,78 @@ impl Shell {
         let Some(text) = (self.editors.read(cx).doc(id)).map(|d| d.state.focus_handle(cx)) else {
             return;
         };
+        self.open_menu_of(CenterTab::File(id), groups(&place), text, at, window, cx);
+    }
+
+    /// Opens the menu of the code of diff `id` at `at`, which was made its
+    /// place (`078` FR-013).
+    pub(crate) fn open_diff_menu(
+        &mut self,
+        id: DiffId,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focus) = self.diffs.read(cx).tab(id).map(|t| t.focus.clone()) else {
+            return;
+        };
+        let entries = diff_entries(&self.diff_menu_place(id, cx));
+        self.open_menu_of(CenterTab::Diff(id), vec![entries], focus, at, window, cx);
+    }
+
+    /// What the menu of diff `id` depends on at its place. Reads memory only,
+    /// so a file changed on disk since is found when the command runs.
+    pub(crate) fn diff_menu_place(&self, id: DiffId, cx: &App) -> DiffPlace {
+        let Some(tab) = self.diffs.read(cx).tab(id) else {
+            return DiffPlace::default();
+        };
+        let Some(place) = &tab.place else {
+            let current = tab.key.shows_file_now(false);
+            return DiffPlace {
+                current,
+                ..DiffPlace::default()
+            };
+        };
+        let path = tab.key.root().join(&place.path);
+        let repo = (self.git.read(cx).repos.iter()).find(|r| r.root == tab.key.root());
+        let unstaged = repo.and_then(|r| r.status.as_ref()).is_some_and(|status| {
+            let mut changes = status.changes.iter();
+            changes.any(|c| !c.staged && c.path == place.path)
+        });
+        // An edit in an open tab, saved or not.
+        let editors = self.editors.read(cx);
+        let doc = editors.find(&path).and_then(|id| editors.doc(id));
+        let moved = doc.is_some_and(|doc| {
+            let now = doc.state.read(cx).value();
+            let then = tab.data.text_of(place).unwrap_or_default();
+            coris_git::line_now(then, &now, place.line as usize - 1).is_none()
+        });
+        let registry = &self.lsp.read(cx).registry;
+        let (standing, offers) = (registry.standing(&path), registry.offers(&path));
+        DiffPlace {
+            old_side: place.old_side,
+            current: tab.key.shows_file_now(unstaged) && !moved,
+            unserved: standing.reason(&self.lsp_folder_name(&path, cx)),
+            server: match standing {
+                coris_lsp::Standing::Ready(servers) => servers[0].clone(),
+                _ => String::new(),
+            },
+            definition: offers.definition,
+            references: offers.references,
+            calls: offers.calls,
+        }
+    }
+
+    /// Opens a menu of `groups` at `at`, whose actions run in `text`.
+    fn open_menu_of(
+        &mut self,
+        of: CenterTab,
+        groups: Vec<Vec<Entry>>,
+        text: FocusHandle,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let height = window.viewport_size().height - EDGE * 2.;
         let popup = PopupMenu::build(window, cx, |mut menu, window, cx| {
             // The actions run as if their keys were pressed in the text.
@@ -113,21 +226,11 @@ impl Shell {
                 .min_w(size(theme::TAB_MENU_WIDTH))
                 .max_h(height)
                 .scrollable(true);
-            for (n, group) in groups(&place).into_iter().enumerate() {
+            for (n, group) in groups.into_iter().enumerate() {
                 if n > 0 {
                     menu = menu.separator();
                 }
-                for entry in group {
-                    if let Ok(action) = cx.build_action(entry.action, None) {
-                        let keys = keys_in_text(window, &*action, &text, cx);
-                        menu = menu.item(
-                            PopupMenuItem::element(move |_, _| row(entry, &keys))
-                                .accessibility_label(entry.label)
-                                .action(action)
-                                .disabled(!entry.enabled),
-                        );
-                    }
-                }
+                menu = with_entries(menu, group, &text, window, cx);
             }
             menu
         });
@@ -137,7 +240,7 @@ impl Shell {
         });
         popup.focus_handle(cx).focus(window, cx);
         self.editor_menu = Some(OpenMenu {
-            doc: id,
+            of,
             at,
             popup,
             _closed: closed,
@@ -324,6 +427,7 @@ mod tests {
                 "Go to Definition",
                 "Go to Type Definition",
                 "Go to Implementations",
+                "Peek",
                 "Find All References",
                 "Find All Implementations"
             ]
@@ -335,7 +439,7 @@ mod tests {
             })),
             ..Script::default()
         };
-        assert_eq!(first(cx, part), ["Go to Definition"]);
+        assert_eq!(first(cx, part), ["Go to Definition", "Peek"]);
     }
 
     /// FR-008, SC-002: a server that never answers does not hold the menu.
@@ -464,7 +568,9 @@ mod tests {
                 type_definition: true,
                 implementation: true,
                 references: true,
+                calls: true,
                 code_action: true,
+                problem: true,
                 rename: true,
                 format: true,
                 format_selection: true,
@@ -477,6 +583,10 @@ mod tests {
         let palette = palette_entries();
         let commands = crate::palette::tests::command_rows();
         let entries = (every(true).into_iter().chain(every(false))).flatten();
+        let entries = entries.flat_map(|e| match e.children.is_empty() {
+            true => vec![e],
+            false => e.children,
+        });
         // The editor's own, and Copy Remote URL, have no row in Keymap.
         let not_in_keymap = ["input::", "editor::CopyRemoteUrl"];
         for Entry { label, action, .. } in entries {

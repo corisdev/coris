@@ -12,6 +12,9 @@ pub enum AskedKind {
     Definitions,
     TypeDefinitions,
     Implementations,
+    /// Who calls a function, and what it calls (`078`).
+    Callers,
+    Called,
 }
 
 impl AskedKind {
@@ -22,6 +25,8 @@ impl AskedKind {
             Self::Definitions => "Definition",
             Self::TypeDefinitions => "Type definition",
             Self::Implementations => "Implementation",
+            Self::Callers => "Caller",
+            Self::Called => "Call",
         }
     }
 
@@ -32,6 +37,8 @@ impl AskedKind {
             Self::Definitions => "Definitions of",
             Self::TypeDefinitions => "Type definitions of",
             Self::Implementations => "Implementations of",
+            Self::Callers => "Callers of",
+            Self::Called => "Called by",
         }
     }
 }
@@ -272,6 +279,93 @@ impl ReferenceList {
     }
 }
 
+/// The places a peek shows one at a time, and those of the peeks it was
+/// opened from (`078`). Never without a place.
+#[derive(Debug)]
+pub struct Peek {
+    pub asked: Asked,
+    list: ReferenceList,
+    before: Vec<(Asked, ReferenceList)>,
+}
+
+impl Peek {
+    /// The first place shows; `None` without any.
+    pub fn new(asked: Asked, places: Vec<Place>) -> Option<Self> {
+        Some(Self {
+            asked,
+            list: Self::first(places)?,
+            before: Vec::new(),
+        })
+    }
+
+    fn first(places: Vec<Place>) -> Option<ReferenceList> {
+        let mut list = ReferenceList::new(places);
+        if list.is_empty() {
+            return None;
+        }
+        list.open(0, 0);
+        Some(list)
+    }
+
+    pub fn list(&self) -> &ReferenceList {
+        &self.list
+    }
+
+    /// Shows the answer of a question asked inside the peek; nothing without
+    /// a place.
+    pub fn go_into(&mut self, asked: Asked, places: Vec<Place>) {
+        if let Some(list) = Self::first(places) {
+            let asked = std::mem::replace(&mut self.asked, asked);
+            let list = std::mem::replace(&mut self.list, list);
+            self.before.push((asked, list));
+        }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.before.is_empty()
+    }
+
+    /// The peek before this one, at the place it showed.
+    pub fn back(&mut self) -> bool {
+        let Some((asked, list)) = self.before.pop() else {
+            return false;
+        };
+        (self.asked, self.list) = (asked, list);
+        true
+    }
+
+    /// The place shown.
+    pub fn place(&self) -> &Place {
+        let opened = self.list.opened().map(|(place, _)| place);
+        opened.unwrap_or_else(|| self.list.files[0].place())
+    }
+
+    /// Shows a place of the list.
+    pub fn open(&mut self, file: usize, reference: usize) {
+        self.list.open(file, reference);
+    }
+
+    /// Shows the place below or above; it stops at the ends.
+    pub fn step(&mut self, down: bool) {
+        let ends = match down {
+            true => self
+                .list
+                .opened()
+                .is_some_and(|(_, n)| n == self.list.len()),
+            false => self.list.opened().is_some_and(|(_, n)| n == 1),
+        };
+        if !ends && let Some((file, reference)) = self.list.step(down) {
+            self.list.open(file, reference);
+        }
+    }
+
+    /// What the References tab lists in place of the peek.
+    pub fn into_list(self) -> (Asked, Vec<Place>) {
+        let references = self.list.files.into_iter().flat_map(|f| f.references);
+        (self.asked, references.map(|r| r.place).collect())
+    }
+}
+
 /// Where `name` stands as a whole word in `text`, nearest to `offset`: the
 /// text may have changed since the question was asked there.
 pub fn nearest_word(text: &str, offset: usize, name: &str) -> Option<usize> {
@@ -301,8 +395,15 @@ mod tests {
     #[test]
     fn each_kind_has_its_words() {
         use AskedKind::*;
-        let words = [References, Definitions, TypeDefinitions, Implementations]
-            .map(|kind| (kind.heading(), kind.one()));
+        let words = [
+            References,
+            Definitions,
+            TypeDefinitions,
+            Implementations,
+            Callers,
+            Called,
+        ]
+        .map(|kind| (kind.heading(), kind.one()));
         assert_eq!(
             words,
             [
@@ -310,6 +411,8 @@ mod tests {
                 ("Definitions of", "Definition"),
                 ("Type definitions of", "Type definition"),
                 ("Implementations of", "Implementation"),
+                ("Callers of", "Caller"),
+                ("Called by", "Call"),
             ]
         );
     }
@@ -386,6 +489,55 @@ mod tests {
         assert_eq!(list.selected(), None);
         list.select_beside(true);
         assert_eq!(list.selected(), None);
+    }
+
+    fn asked(name: &str) -> Asked {
+        Asked {
+            kind: AskedKind::References,
+            name: name.into(),
+            path: "/api/a.rs".into(),
+            line: 0,
+            column: 0,
+        }
+    }
+
+    #[test]
+    fn a_peek_steps_through_its_places_and_stops_at_the_ends() {
+        assert!(Peek::new(asked("refund"), Vec::new()).is_none());
+        let places = vec![place("a.rs", 1), place("b.rs", 2), place("a.rs", 3)];
+        let mut peek = Peek::new(asked("refund"), places).unwrap();
+        assert_eq!(peek.place().line, 1);
+        peek.step(false);
+        assert_eq!(peek.place().line, 1);
+        // In the order of the list, which groups by file.
+        let lines = [(); 3].map(|_| {
+            peek.step(true);
+            peek.place().line
+        });
+        assert_eq!(lines, [3, 2, 2]);
+        peek.step(false);
+        assert_eq!(peek.place().line, 3);
+        peek.open(0, 0);
+        let (asked, places) = peek.into_list();
+        assert_eq!(asked.name, "refund");
+        assert_eq!(places.iter().map(|p| p.line).collect::<Vec<_>>(), [1, 3, 2]);
+    }
+
+    #[test]
+    fn a_peek_goes_back_to_the_places_it_showed() {
+        let mut peek = Peek::new(asked("one"), vec![place("a.rs", 1), place("b.rs", 2)]).unwrap();
+        assert!(!peek.back() && !peek.can_go_back());
+        peek.step(true);
+        peek.go_into(asked("two"), vec![place("c.rs", 3), place("c.rs", 4)]);
+        peek.go_into(asked("none"), Vec::new());
+        peek.step(true);
+        peek.go_into(asked("three"), vec![place("d.rs", 5)]);
+        assert_eq!((peek.place().line, peek.asked.name.as_str()), (5, "three"));
+        assert!(peek.back());
+        assert_eq!((peek.place().line, peek.asked.name.as_str()), (4, "two"));
+        assert!(peek.back());
+        assert_eq!((peek.place().line, peek.asked.name.as_str()), (2, "one"));
+        assert!(!peek.back());
     }
 
     #[test]

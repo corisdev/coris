@@ -302,7 +302,9 @@ impl Shell {
             return;
         };
         let wanted: std::collections::BTreeSet<PathBuf> =
-            self.editors.read(cx).watched_dirs().into_iter().collect();
+            (self.editors.read(cx).watched_dirs().into_iter())
+                .chain(self.peek_dirs())
+                .collect();
         let mut watcher = watcher.borrow_mut();
         for dir in self.doc_watched.difference(&wanted) {
             watcher.unwatch_dir(dir);
@@ -453,7 +455,7 @@ impl Shell {
             .map(|d| CenterTab::File(d.id))
         };
         self.editors.update(cx, |editors, cx| editors.close(id, cx));
-        self.editor_menu.take_if(|menu| menu.doc == id);
+        (self.editor_menu).take_if(|menu| menu.of == CenterTab::File(id));
         if was_active {
             let back = match self.previous {
                 CenterTab::File(other)

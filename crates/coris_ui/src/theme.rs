@@ -1011,3 +1011,11 @@ pub const MCP_CONNECTING: u32 = 0xd19a66;
 pub const MCP_ADD_LABEL_WIDTH: f32 = 64.;
 pub const MCP_ADD_FIELD_HEIGHT: f32 = 28.;
 pub const MCP_ADD_SWITCH_HEIGHT: f32 = 26.;
+/// The peek panel (`078`, `PeekCalls.dc.html` @ `fca210c`): its title row, the
+/// list beside the code, and below it in a view narrower than the third.
+pub const PEEK_TITLE_HEIGHT: f32 = 28.;
+pub const PEEK_LIST_WIDTH: f32 = 210.;
+pub const PEEK_LIST_BESIDE: f32 = 480.;
+pub const PEEK_LIST_BELOW: f32 = 96.;
+/// The lines of a file in the list.
+pub const PEEK_LINE_INSET: f32 = 27.;

@@ -20,6 +20,8 @@ pub enum Place {
         line: u32,
     },
     Session(String),
+    /// A diff tab, by its number, that a file was opened from (`078`).
+    Diff(usize),
 }
 
 /// The places behind and ahead of the one being shown.

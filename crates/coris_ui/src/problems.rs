@@ -323,20 +323,28 @@ impl Shell {
 
     /// "Send to agent" (US3.6): a mention of the line, then the message and
     /// its source, at the end of the composer of the session in the Chat
-    /// tab, or of the New session draft. Nothing is sent.
-    pub(crate) fn send_problem_to_agent(
+    /// tab, or of the New session draft. Several problems of a line share its
+    /// mention (`078` R10). Nothing is sent.
+    pub(crate) fn send_problems_to_agent(
         &mut self,
         path: PathBuf,
-        problem: &Diagnostic,
+        problems: &[Diagnostic],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tail = match &problem.source {
-            Some(source) => format!(" {} ({source})", problem.message),
-            None => format!(" {}", problem.message),
+        // The line they are on: one may begin on a line above it.
+        let Some(line) = problems.iter().map(|p| p.line).max() else {
+            return;
         };
-        let lines = problem.line..=problem.line;
-        self.mention_in_chat(path, Some(lines), &tail, window, cx);
+        let texts: Vec<String> = problems
+            .iter()
+            .map(|p| match &p.source {
+                Some(source) => format!("{} ({source})", p.message),
+                None => p.message.clone(),
+            })
+            .collect();
+        let tail = format!(" {}", texts.join("; "));
+        self.mention_in_chat(path, Some(line..=line), &tail, window, cx);
     }
 
     /// Puts a mention of `lines` of `path`, or of the whole file, and then
@@ -1061,7 +1069,12 @@ fn row(state: RowState, path: PathBuf, d: Diagnostic, cx: &mut Context<Shell>) -
                     .child("Send to agent")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.send_problem_to_agent(path.clone(), &d, window, cx)
+                        this.send_problems_to_agent(
+                            path.clone(),
+                            std::slice::from_ref(&d),
+                            window,
+                            cx,
+                        )
                     }))
                     .test_support(),
             )

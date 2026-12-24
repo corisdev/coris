@@ -2,7 +2,7 @@
 //! per `(folder, server)`, the open documents they share, the diagnostics
 //! they publish, and the requests the editor makes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::future::Future;
 use std::ops::Range;
@@ -12,13 +12,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use lsp_types::{
-    CodeActionProviderCapability, CompletionResponse, DocumentSymbolResponse,
-    GotoDefinitionResponse, ImplementationProviderCapability, OneOf, ServerCapabilities,
-    TypeDefinitionProviderCapability, WorkspaceSymbolResponse,
+    CallHierarchyServerCapability, CodeActionProviderCapability, CompletionResponse,
+    DocumentSymbolResponse, GotoDefinitionResponse, ImplementationProviderCapability, OneOf,
+    ServerCapabilities, TypeDefinitionProviderCapability, WorkspaceSymbolResponse,
 };
 use serde_json::{Value, json};
 
 use crate::actions::{Action, Group, Picked};
+use crate::calls::{self, Call, Calls, Direction};
 use crate::change::{ApplyReply, Change, ChangeError, Raw, Refused, Snapshot};
 use crate::completion::{CompletionItem, CompletionList, Resolved};
 use crate::convert::{self, path_to_uri};
@@ -26,10 +27,10 @@ use crate::defs::{Package, Program, ServerDef, servers_for};
 use crate::diagnostics::{Diagnostic, Reported, Store};
 use crate::document::{Document, Edit, diff, reduce};
 use crate::install;
-use crate::plan::FolderPlan;
+use crate::plan::{FolderPlan, FolderSwitch};
 use crate::server::{Request, Server, Transport, no_answer, read_small, spawn_process};
 use crate::signature::Signatures;
-use crate::symbols::{Symbol, WorkspaceSymbol};
+use crate::symbols::{Symbol, WorkspaceSymbol, symbol_chain};
 use crate::{ServerKey, ServerState};
 
 /// Requests the user waits for give up after this (FR-016).
@@ -50,6 +51,34 @@ pub struct Offers {
     pub format: bool,
     pub format_selection: bool,
     pub signature: bool,
+    pub calls: bool,
+}
+
+/// Whether servers can answer for a file (`078`), with their names, the
+/// first to answer first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// The folder is off or not trusted, or the file is in none.
+    Off,
+    /// None is defined for this kind of file.
+    NoServer,
+    /// It starts, is stopped or turned off by itself, is not installed or
+    /// failed.
+    NotReady(String),
+    Ready(Vec<String>),
+}
+
+impl Standing {
+    /// Why no server answers; `None` when one is ready. `folder` is the name
+    /// of the file's folder.
+    pub fn reason(&self, folder: &str) -> Option<String> {
+        match self {
+            Self::Off => Some(format!("Language servers are off for {folder}")),
+            Self::NoServer => Some("No language server for this file".into()),
+            Self::NotReady(server) => Some(format!("{server} is not ready")),
+            Self::Ready(_) => None,
+        }
+    }
 }
 
 /// A file and a place in it (data-model.md `Location`).
@@ -160,6 +189,8 @@ struct Folder {
 pub(crate) struct OpenDoc {
     doc: Arc<Mutex<Document>>,
     views: usize,
+    /// How many times it is lent (`078` R3).
+    lent: usize,
 }
 
 pub(crate) type Docs = Arc<Mutex<BTreeMap<PathBuf, OpenDoc>>>;
@@ -388,8 +419,10 @@ impl Registry {
             .docs
             .lock()
             .expect("docs lock")
-            .keys()
-            .cloned()
+            .iter()
+            // A file only lent starts no server (`078` FR-009).
+            .filter(|(_, open)| open.views > 0)
+            .map(|(path, _)| path.clone())
             .collect();
         let Some(entry) = self.folders.get(folder) else {
             return;
@@ -673,30 +706,62 @@ impl Registry {
     /// A view opened `path` with `text`. Split views of one file share one
     /// document: only the first sends `didOpen`.
     pub fn open(&mut self, path: &Path, text: &str) {
-        let doc = {
+        let views = {
             let mut docs = self.docs.lock().expect("docs lock");
-            if let Some(open) = docs.get_mut(path) {
+            docs.get_mut(path).map(|open| {
                 open.views += 1;
-                return;
-            }
-            let doc = Arc::new(Mutex::new(Document::new(text.to_owned())));
-            docs.insert(
-                path.to_path_buf(),
-                OpenDoc {
-                    doc: doc.clone(),
-                    views: 1,
-                },
-            );
-            doc
+                open.views
+            })
         };
+        match views {
+            None => self.insert(path, text, (1, 0)),
+            // Until now it was only lent, perhaps with another text.
+            Some(1) => self.sync(path, text),
+            Some(_) => return,
+        }
+        if let Some(folder) = self.folder_of(path).map(Path::to_path_buf) {
+            self.ensure(&folder, false);
+        }
+    }
+
+    /// Opens `path` for the servers that run, so that they can be asked
+    /// about it. Starts none, now or later (`078` FR-009). Ended by
+    /// [`give_back`](Self::give_back).
+    pub fn lend(&mut self, path: &Path, text: &str) {
+        let views = {
+            let mut docs = self.docs.lock().expect("docs lock");
+            docs.get_mut(path).map(|open| {
+                open.lent += 1;
+                open.views
+            })
+        };
+        match views {
+            None => self.insert(path, text, (0, 1)),
+            Some(0) => self.sync(path, text),
+            // A tab's text is the newest.
+            Some(_) => {}
+        }
+    }
+
+    pub fn give_back(&mut self, path: &Path) {
+        self.release(path, |open| open.lent = open.lent.saturating_sub(1));
+    }
+
+    fn insert(&mut self, path: &Path, text: &str, (views, lent): (usize, usize)) {
+        let doc = Arc::new(Mutex::new(Document::new(text.to_owned())));
+        self.docs.lock().expect("docs lock").insert(
+            path.to_path_buf(),
+            OpenDoc {
+                doc: doc.clone(),
+                views,
+                lent,
+            },
+        );
         self.store.opened(path, text);
         for slot in self.serving(path) {
             if let Some(server) = &slot.server {
                 server.open(path, doc.clone(), &slot.def.language_id_for(path));
             }
-        }
-        if let Some(folder) = self.folder_of(path).map(Path::to_path_buf) {
-            self.ensure(&folder, false);
         }
     }
 
@@ -738,13 +803,17 @@ impl Registry {
     /// A view of `path` closed; the last one closes the document, and the
     /// server goes back to the text on disk.
     pub fn close(&mut self, path: &Path) {
+        self.release(path, |open| open.views = open.views.saturating_sub(1));
+    }
+
+    fn release(&mut self, path: &Path, one: impl Fn(&mut OpenDoc)) {
         {
             let mut docs = self.docs.lock().expect("docs lock");
             let Some(open) = docs.get_mut(path) else {
                 return;
             };
-            open.views -= 1;
-            if open.views > 0 {
+            one(open);
+            if open.views + open.lent > 0 {
                 return;
             }
             docs.remove(path);
@@ -898,8 +967,32 @@ impl Registry {
             offers.format |= offers_format(&caps);
             offers.format_selection |= offers_format_selection(&caps);
             offers.signature |= caps.signature_help_provider.is_some();
+            offers.calls |= offers_calls(&caps);
         }
         offers
+    }
+
+    /// Whether servers can answer for `path`. Asks nobody.
+    pub fn standing(&self, path: &Path) -> Standing {
+        let on = |f: &&Folder| f.plan.state == FolderSwitch::On;
+        let folder = self.folder_of(path).and_then(|f| self.folders.get(f));
+        let Some(folder) = folder.filter(on) else {
+            return Standing::Off;
+        };
+        let defs = folder.plan.servers.iter().map(|p| &p.def);
+        let names: Vec<&String> = defs.filter(|d| d.serves(path)).map(|d| &d.name).collect();
+        let Some(first) = names.first() else {
+            return Standing::NoServer;
+        };
+        let ready = |name: &&&String| {
+            let server = folder.slots.get(**name).and_then(|s| s.server.as_ref());
+            server.is_some_and(Server::is_ready)
+        };
+        let ready: Vec<String> = names.iter().filter(ready).map(|n| n.to_string()).collect();
+        match ready.is_empty() {
+            true => Standing::NotReady(first.to_string()),
+            false => Standing::Ready(ready),
+        }
     }
 
     /// The characters that open completion for `path`.
@@ -1457,6 +1550,118 @@ impl Registry {
         })
     }
 
+    /// The function at `offset`, or the one around it (`078` US3.1).
+    /// `None`: no ready server lists calls. `Ok(None)`: no function there,
+    /// or the text changed meanwhile.
+    pub fn call_hierarchy(
+        &self,
+        path: &Path,
+        offset: usize,
+    ) -> Option<impl Future<Output = Result<Option<Call>, String>> + Send + 'static + use<>> {
+        let (server, doc) = self.pick(path, offers_calls)?;
+        let key = key(self.folder_of(path)?, &server.name());
+        let text = doc.lock().expect("document lock").clone();
+        let has_symbols = server.capabilities()?.document_symbol_provider.is_some();
+        let (later, timeout) = (server.later(), Some(self.timeout));
+        let uri = path_to_uri(path);
+        let prepare = {
+            let (uri, text) = (uri.clone(), text.clone());
+            move |offset| json!({ "textDocument": { "uri": uri }, "position": text.position(offset) })
+        };
+        const PREPARE: &str = "textDocument/prepareCallHierarchy";
+        let request = server.request(PREPARE, prepare(offset), timeout);
+        let docs = self.docs.clone();
+        let roots: Vec<PathBuf> = self.folders().map(Path::to_path_buf).collect();
+        Some(async move {
+            let changed = || doc.lock().expect("document lock").version() != text.version();
+            let mut doc_of = |p: &Path| doc_for(&docs, p);
+            let mut first = |value: Value| {
+                let item = value.as_array()?.first()?.clone();
+                let mut call = convert::call(item, Vec::new(), None, &key, &mut doc_of)?;
+                call.at.read_only = !roots.iter().any(|r| call.at.path.starts_with(r));
+                Some(call)
+            };
+            let answer = request.await?;
+            if changed() {
+                return Ok(None);
+            }
+            if let Some(call) = first(answer) {
+                return Ok(Some(call));
+            }
+            // Servers answer for a name only: ask by the name of the
+            // function around it.
+            let symbols = json!({ "textDocument": { "uri": uri } });
+            let Some(symbols) = has_symbols
+                .then(|| later("textDocument/documentSymbol", symbols, timeout))
+                .flatten()
+            else {
+                return Ok(None);
+            };
+            let symbols: Option<DocumentSymbolResponse> =
+                serde_json::from_value(symbols.await?).map_err(|e| e.to_string())?;
+            let symbols = symbols.map_or(Vec::new(), |s| convert::document_symbols(s, &text));
+            let around = symbol_chain(&symbols, offset);
+            let Some(function) = around.iter().rev().find(|s| s.kind == "fn") else {
+                return Ok(None);
+            };
+            let name = function.selection.start;
+            let Some(request) = (!changed())
+                .then(|| later(PREPARE, prepare(name), timeout))
+                .flatten()
+            else {
+                return Ok(None);
+            };
+            let answer = request.await?;
+            Ok(if changed() { None } else { first(answer) })
+        })
+    }
+
+    /// Who calls `call`, or what it calls. `None`: its server does not run.
+    /// Reads the files named, so it belongs on a background thread.
+    pub fn calls(
+        &self,
+        call: &Call,
+        direction: Direction,
+    ) -> Option<impl Future<Output = Result<Calls, String>> + Send + 'static + use<>> {
+        let (server, _) = self.server(&call.server)?;
+        let (method, function) = match direction {
+            Direction::Callers => ("callHierarchy/incomingCalls", "from"),
+            Direction::Called => ("callHierarchy/outgoingCalls", "to"),
+        };
+        let params = json!({ "item": call.raw.0 });
+        let request = server.request(method, params, Some(self.timeout));
+        let (docs, key) = (self.docs.clone(), call.server.clone());
+        // What a function calls, it calls in its own file.
+        let caller = (direction == Direction::Called).then(|| path_to_uri(&call.at.path));
+        let roots: Vec<PathBuf> = self.folders().map(Path::to_path_buf).collect();
+        Some(async move {
+            let Value::Array(answers) = request.await? else {
+                return Ok(Calls::default());
+            };
+            let more = answers.len() > calls::LIMIT;
+            // Many calls are in one file.
+            let mut read: HashMap<PathBuf, Option<Document>> = HashMap::new();
+            let mut doc_of = |p: &Path| {
+                read.entry(p.to_path_buf())
+                    .or_insert_with(|| doc_for(&docs, p))
+                    .clone()
+            };
+            let calls = answers.into_iter().take(calls::LIMIT).filter_map(|mut a| {
+                let ranges = serde_json::from_value(a["fromRanges"].take()).ok()?;
+                let item = a[function].take();
+                let mut call = convert::call(item, ranges, caller.as_ref(), &key, &mut doc_of)?;
+                for l in call.places.iter_mut().chain([&mut call.at]) {
+                    l.read_only = !roots.iter().any(|r| l.path.starts_with(r));
+                }
+                Some(call)
+            });
+            Ok(Calls {
+                calls: calls.collect(),
+                more,
+            })
+        })
+    }
+
     /// `workspace/symbol` on every ready server of the window, merged and
     /// deduplicated.
     pub fn workspace_symbols(
@@ -1508,6 +1713,13 @@ fn offers_definition(caps: &ServerCapabilities) -> bool {
 
 fn offers_references(caps: &ServerCapabilities) -> bool {
     !matches!(caps.references_provider, None | Some(OneOf::Left(false)))
+}
+
+fn offers_calls(caps: &ServerCapabilities) -> bool {
+    !matches!(
+        caps.call_hierarchy_provider,
+        None | Some(CallHierarchyServerCapability::Simple(false))
+    )
 }
 
 fn offers_code_action(caps: &ServerCapabilities) -> bool {
