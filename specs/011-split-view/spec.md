@@ -109,6 +109,7 @@ The developer drags a file tab beside the chat to read both, or moves a tab into
 4. **Given** the last tab of a group is closed or moved out, **When** that happens, **Then** the group is removed and its space goes to its neighbours.
 5. **Given** "Split right" in the tab bar, "Split Right / Left / Down" or "Move to Other Group" in a tab's context menu (`018-editor`), **When** chosen, **Then** they do the same without dragging.
 6. **Given** the border between two groups, **When** dragged, **Then** it resizes them with the handle of `003-main-shell` User Story 6.
+7. **Given** files dragged from the system's file manager (Finder, Files), **When** they are over a group's tab bar, **Then** the bar is tinted as for a tab; dropped, each opens in that group as from the Explorer, whether or not a folder of the workspace holds it, and the last one is shown. Folders are passed over. Over the chat they are attached to the message, as before.
 
 ### Edge Cases
 

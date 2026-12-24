@@ -6,11 +6,13 @@
 //! Files, diffs, plans and the Git Graph move between groups; Chat, Terminal,
 //! Interactive Rebase and Settings stay in the main group.
 
+use std::path::PathBuf;
+
 use coris_workspace::groups::{Axis, MAX_GROUPS, Side};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId,
+    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, ExternalPaths,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, relative,
 };
@@ -69,13 +71,18 @@ pub(crate) fn draggable_tab(element: Stateful<Div>, tab: CenterTab, label: &str)
     element.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
 }
 
-/// A tab bar takes a dropped tab into its group.
+/// A tab bar takes a dropped tab into its group, and opens there the files
+/// dropped from the system's file manager.
 pub(crate) fn bar_drop(bar: Div, ix: usize, cx: &mut Context<Shell>) -> Div {
     let mut tint = color(theme::PRIMARY);
     tint.a = theme::DROP_ZONE_ALPHA;
     bar.drag_over::<DraggedTab>(move |style, _, _, _| style.bg(tint))
         .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
             this.drop_tab(drag.tab, ix, None, window, cx)
+        }))
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint))
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+            this.drop_files(paths.paths(), ix, window, cx)
         }))
 }
 
@@ -260,6 +267,24 @@ impl Shell {
         self.show_tab(tab, window, cx);
         self.save_layout(cx);
         cx.notify();
+    }
+
+    /// Files dropped on group `ix`'s tab bar open there as from the Explorer,
+    /// whether or not a folder of the workspace holds them. Folders are
+    /// passed over.
+    fn drop_files(
+        &mut self,
+        paths: &[PathBuf],
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The file manager is in front until now.
+        window.activate_window();
+        self.focus_group(ix, window, cx);
+        for path in paths.iter().filter(|path| !path.is_dir()) {
+            self.open_file_preview(path.clone(), window, cx);
+        }
     }
 
     /// Split Right, Left or Down on `tab` from its group, as a drop on that
@@ -632,6 +657,60 @@ mod tests {
         assert!(!present(cx, o.window, "center-group-1"));
         assert_eq!(groups(cx, &o), vec![vec!["a.rs"]]);
         assert_eq!(center(cx, &o), CenterTab::File(DocId(1)));
+    }
+
+    #[gpui_kit::test]
+    fn files_dropped_on_a_tab_bar_open_in_its_group(cx: &mut TestAppContext) {
+        use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent as _};
+        // Onto the empty part of the bar that holds `button`.
+        let drop = |cx: &mut TestAppContext, o: &Opened, button: &'static str, paths: Vec<_>| {
+            with(cx, o.window, |w, cx| {
+                let position = w.find(button).bounds().center() - point(px(80.), px(0.));
+                let paths = ExternalPaths(paths.into());
+                let entered = FileDropEvent::Entered { position, paths };
+                w.dispatch_event(entered.to_platform_input(), cx);
+                w.render_frame(cx);
+                let submit = FileDropEvent::Submit { position };
+                w.dispatch_event(submit.to_platform_input(), cx);
+            });
+            cx.run_until_parked();
+        };
+        let o = open_proj(cx, |proj| {
+            files(proj);
+            std::fs::write(proj.join("notes.md"), "# Notes\n").unwrap();
+            std::fs::write(proj.join("c.bin"), [0u8, 159, 146, 150, 0]).unwrap();
+        });
+        let outside = o.dir.path().join("elsewhere");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("d.rs"), "d\n").unwrap();
+
+        // Each file opens, one of no folder too; the folder does not.
+        let dropped = vec![o.proj().join("a.rs"), outside.clone(), outside.join("d.rs")];
+        drop(cx, &o, "split-right", dropped);
+        assert_eq!(groups(cx, &o), vec![vec!["a.rs", "d.rs"]]);
+        assert_eq!(center(cx, &o), CenterTab::File(DocId(2)));
+        let folders = cx.update(|cx| o.shell.read(cx).workspace.projects.len());
+        assert_eq!(folders, 1);
+
+        // In the group whose bar it is, though another has the focus.
+        act(cx, &o, |s, w, cx| {
+            s.split_tab(CenterTab::File(DocId(2)), super::Side::Right, w, cx)
+        });
+        click(cx, o.window, "center-tab-file-1");
+        drop(cx, &o, "split-right-1", vec![o.proj().join("b.rs")]);
+        assert_eq!(groups(cx, &o), vec![vec!["a.rs"], vec!["d.rs", "b.rs"]]);
+        assert_eq!(cx.update(|cx| o.shell.read(cx).groups.focused()), 1);
+
+        // One that is refused leaves the tab in front as it was.
+        act(cx, &o, |s, w, cx| {
+            s.open_file(o.proj().join("notes.md"), w, cx)
+        });
+        drop(cx, &o, "split-right-1", vec![o.proj().join("c.bin")]);
+        let preview = act(cx, &o, |s, _, cx| {
+            let id = s.active_doc().unwrap();
+            s.editors.read(cx).doc(id).unwrap().preview
+        });
+        assert!(!preview, "still the text");
     }
 
     #[gpui_kit::test]

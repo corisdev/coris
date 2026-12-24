@@ -252,13 +252,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let svg = MediaKind::of(&path) == Some(MediaKind::Svg);
-        self.open_file(path, window, cx);
+        let file = FileTarget {
+            path,
+            line: None,
+            column: None,
+        };
+        let Ok(id) = self.open_file_at(&file, true, window, cx) else {
+            return;
+        };
         // Opened to stay, unlike a search result (`010` US2).
-        if let Some(id) = self.active_doc() {
-            self.editors.update(cx, |e, cx| e.keep_open(id, cx));
-        }
-        let preview = svg || self.editor_settings().markdown_preview;
-        if let Some(id) = self.active_doc().filter(|_| preview) {
+        self.editors.update(cx, |e, cx| e.keep_open(id, cx));
+        if svg || self.editor_settings().markdown_preview {
             self.editors.update(cx, |e, cx| e.set_preview(id, true, cx));
         }
     }
