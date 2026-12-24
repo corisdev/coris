@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-22
 
-**Status**: Draft
+**Status**: Implemented; the walk by hand in the running app (T036) and a run on Linux are still to do
 
 **Input**: User description: "Peek Definition and References without leaving the diff under review; Call Hierarchy, to know what an agent's change affects; and 'ask the agent to fix' in the Quick Fix menu"
 
@@ -39,6 +39,17 @@ Choices made while writing this spec; each can still be changed before the plan.
 - Q: In which diffs does peek work? → A: In those whose new side is the file as it is now. A server knows only current text, so older versions and the removed lines have none.
 - Q: Does "Ask the agent to fix this" send? → A: No. It fills the message box, like "Send to agent" in PROBLEMS.
 
+### Session 2026-12-24
+
+Agreed while planning.
+
+- Q: Diffs have no cursor. What does "the cursor on a symbol" mean there? → A: The place last clicked, with either button, in the diff's code; the name there is underlined. It is not moved by keyboard.
+- Q: Which diffs show the file as it is now? → A: Unstaged changes, staged changes of a file without unstaged ones, and the review of a session. Commits, comparisons and the Timeline do not, even if their text happens to be the current one. A line changed since, saved or not, counts as an older version.
+- Q: Where is the reason of a disabled command shown? → A: Under its item in the right-click menu of a diff. A menu bar item cannot show one, so the key and the menu bar show it as a note at the cursor.
+- Q: A server without call hierarchy: hidden or disabled? → A: Hidden in the right-click menu of a file, as `084` FR-004 says; the key and the menu bar give the reason.
+- Q: Where does a row of "Called by <name>" lead? → A: To the call, which is in the function above it in the tree. The row shows that place, and its tooltip where the called function is.
+- Q: And when there is no function at the cursor? → A: A note, "No function here".
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Peek at a definition (Priority: P1)
@@ -52,8 +63,8 @@ In the diff of an agent's change, the developer presses the Peek key on a functi
 **Acceptance Scenarios**:
 
 1. **Given** the cursor on a symbol in a file, **When** the user presses the Peek Definition key or picks it from the context menu, **Then** a panel opens below the line, pushing the lines under it down, with the definition's file, path and code, scrolled to the definition and highlighted.
-2. **Given** a diff whose new side is the file as it is now, **When** the user does the same on that side, **Then** it works as in a file, in both the split and the inline form.
-3. **Given** the panel, **When** the user presses Escape or its close button, **Then** it closes, and the focus, cursor and scroll are as before.
+2. **Given** a diff whose new side is the file as it is now, **When** the user clicks a symbol on that side, which underlines it, and does the same, **Then** it works as in a file, in both the split and the inline form.
+3. **Given** the panel, **When** the user presses Escape or its close button, **Then** it closes, and the focus, cursor and scroll are as before it opened, also when the user scrolled the file or diff meanwhile.
 4. **Given** the panel, **When** the user presses Enter, double-clicks in its code or presses its title, **Then** the file opens there, and Go Back returns (`019` FR-013).
 5. **Given** several definitions, **When** the panel opens, **Then** they are listed at its right; ↑ and ↓ show each.
 6. **Given** a symbol in the panel's code, **When** the user peeks at it, **Then** the panel shows that one, and its Back button returns to the one before.
@@ -82,17 +93,18 @@ The agent changed what a function returns. The developer lists its callers, and 
 
 **Why this priority**: References also list imports and mentions, and stop after one step; the effect of a change is followed through calls.
 
-**Independent Test**: For a function called by two others, one of which is called by a third: Show Callers lists the two; opening the first shows the third; a click goes to the call.
+**Independent Test**: For a function called by two others, one of which is called by a third: Show Call Hierarchy lists the two; opening the first shows the third; a click goes to the call.
 
 **Acceptance Scenarios**:
 
 1. **Given** the cursor on or in a function, **When** the user runs Show Call Hierarchy, **Then** the References tab shows "Callers of <name>" with one row per caller: its name, file and line, and how many calls when more than one.
 2. **Given** a caller, **When** the user opens its row, **Then** its own callers are asked for and shown under it, and so on.
-3. **Given** the list, **When** the user presses the button in its title row, **Then** it turns to "Called by <name>", what the function calls, and back.
+3. **Given** the list, **When** the user presses the button in its title row, **Then** it turns to "Called by <name>", what the function calls, and back; a row there shows the place of the call, and its tooltip where the called function is.
 4. **Given** a row, **When** the user clicks it, **Then** the file opens at the call; F4 and Shift F4 go through the rows shown.
 5. **Given** a caller already above itself in the tree, **When** it shows, **Then** it is marked "again" and does not open further.
 6. **Given** callers in files with uncommitted changes, **When** they show, **Then** they carry the file's Git letter, so that callers the agent did not touch stand out.
 7. **Given** a function without callers, **When** the list shows, **Then** it reads "No callers found in <folder>".
+8. **Given** the cursor outside any function, **When** the user runs Show Call Hierarchy, **Then** a note says "No function here" and the list stays as it is.
 
 ---
 
@@ -114,12 +126,17 @@ The server offers no good fix. In the same menu the developer picks "Ask the age
 ### Edge Cases
 
 - **Peek near the bottom of the view**: the view scrolls so that the line and the whole panel are visible.
-- **A small pane**: the panel takes at most half its height, and at least 6 lines; the list at its right goes below a width of 480.
+- **A small pane**: the panel takes at most half its height, but never less than 6 lines of code, even where that is more than half; the list at its right goes below a width of 480.
 - **The file changes while the panel is open**, by the user or an agent: the panel stays and shows the new text; if the line it hangs from is deleted, it closes.
+- **A change kept or rejected in a review while a panel hangs from one of its lines**: the panel closes, as its line is no longer shown.
+- **The panel closes by itself** (its line deleted, its line folded away in a file, or its change kept or rejected): the lines in view stay where they are; the scroll from before is not set again. The focus goes back to the file or diff if the panel had it.
+- **The panel's line is folded away**: in a file the panel closes. In a diff read again, the folded part that took the line opens.
 - **A second peek in the same file**: replaces the first. Another tab keeps its own until it is closed.
 - **A definition outside the workspace**: shown, marked "read only" (`019` FR-014). One in a refused file shows the refusal message in the panel.
-- **A diff of a session's worktree**: works when a server runs for that worktree; else the commands are disabled with "Language servers are off for <folder>".
-- **A server without call hierarchy**: Show Call Hierarchy is disabled with "<server> cannot list callers".
+- **A diff of a session's worktree**: works when a server runs for that worktree; else the commands say "Language servers are off for <folder>".
+- **No server can answer**: the three commands say why, in files and in diffs: "Language servers are off for <folder>", "No language server for this file", or "<server> is not ready" while it starts, is stopped, turned off by itself in Settings, not installed or failed. F12 and Shift F12 keep their messages.
+- **A server without call hierarchy**: Show Call Hierarchy is hidden in the right-click menu of a file (`084` FR-004) and disabled in that of a diff; the key and the menu bar say "<server> cannot list callers".
+- **A server without definitions or references**: in a diff, that item is disabled and says "The language server does not offer this"; the key and the menu bar say the same.
 - **A slow or stopped server, an answer to old text**: the rules of `019` (FR-016) hold.
 - **A method called through a trait or an interface**: the server decides which callers it knows; the list says nothing more than it answers.
 - **A long list**: 1,000 callers per level are shown, then "and more".
@@ -130,7 +147,7 @@ The server offers no good fix. In the same menu the developer picks "Ask the age
 
 **Peek**
 
-- **FR-001**: Peek Definition and Peek References MUST work as in User Stories 1 and 2, in files and in diffs whose new side is the file as it is now. In any other diff, and on removed lines, they MUST be disabled with "Only the file as it is now can be looked up".
+- **FR-001**: Peek Definition and Peek References MUST work as in User Stories 1 and 2, in files and in diffs whose new side is the file as it is now: unstaged changes, staged changes of a file without unstaged ones, and the review of a session. Show Call Hierarchy MUST work in the same files and diffs. In any other diff, on removed lines and on lines changed since, the three commands MUST NOT act and MUST say "Only the file as it is now can be looked up": under the disabled item in the diff's right-click menu, and as a note for the key and the menu bar.
 - **FR-002**: Opening and closing the panel MUST NOT change the text, the undo history, line numbers, the matching of lines in a split diff, or the places visited.
 - **FR-003**: The panel's code MUST be read only, with the highlighting of the editor, and MUST show unsaved edits of an open file.
 - **FR-004**: The panel MUST work by keyboard alone, take the focus when it opens, and be named to screen readers with the symbol, file and line.
@@ -150,7 +167,11 @@ The server offers no good fix. In the same menu the developer picks "Ask the age
 - **FR-009**: None of these commands MUST start a server or trust a folder (constitution III).
 - **FR-010**: Finding what a diff's line is in the current file, and building the tree of calls, MUST live in core crates and be tested without a window; protocol types MUST NOT leave `coris_lsp` (constitution I, II, V).
 - **FR-011**: Window tests MUST cover peek in a file and in both forms of a diff, closing it with the place kept, several definitions, peek inside the panel, callers over two levels, a function that calls itself, and the agent's entry.
-- **FR-012**: The same change MUST update `019`, `035`, `075` (the menu and its "No quick fixes here" note) and `docs/ARCHITECTURE.md`.
+- **FR-012**: The same change MUST update `019`, `021` (the right-click menu in diffs), `035`, `075` (the menu and its "No quick fixes here" note), `084` (its items are built) and `docs/ARCHITECTURE.md`.
+
+**A place in a diff**
+
+- **FR-013**: A click or right-click in a diff's code MUST set the place the commands act on and underline the name there. A right-click MUST open a menu with Peek Definition, Peek References and Show Call Hierarchy. Selecting text in a diff MUST work as before.
 
 ### Shortcuts
 
@@ -160,7 +181,7 @@ The server offers no good fix. In the same menu the developer picks "Ask the age
 | Peek References | none | none | Go, after Find All References |
 | Show Call Hierarchy | Shift Alt H | ⇧ ⌥ H | Go, after Peek References |
 
-They act when a file or a diff has the focus, and are listed in Settings › Keymap (`017`).
+They act when a file or a diff has the focus; in the Go menu and the palette they are on while a file or any diff is in front, so that they can say why they do not act. They are listed in Settings › Keymap (`017`).
 
 ### Key Entities
 
@@ -173,6 +194,8 @@ They act when a file or a diff has the focus, and are listed in Settings › Key
 | Where | Design | This spec | Why |
 |---|---|---|---|
 | Quick Fix menu in `CodeEdits.dc.html` | Ends with "MORE ACTIONS" | A group "AGENT" after it, as in `PeekCalls.dc.html` | This entry leaves the server's own fixes together |
+| The panel's code in `PeekCalls.dc.html` | On a darker background than the editor | On the editor's background | The editor component colors the column of line numbers by the theme, not per editor; two tones side by side would look broken |
+| Peek References in `PeekCalls.dc.html` and `MenuBar.dc.html` | Shift Alt F12 | No key | That key is Find All References (`084`) |
 
 ## Success Criteria *(mandatory)*
 
@@ -180,12 +203,12 @@ They act when a file or a diff has the focus, and are listed in Settings › Key
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
 - **SC-002**: After a peek is opened and closed, scroll, cursor and selection are exactly as before, in files and in both forms of a diff, in tests.
-- **SC-003**: The panel shows within 100 ms of the server's answer, for files up to 5 MiB.
+- **SC-003**: The panel shows within 100 ms of the server's answer, for files up to 5 MiB, in a release build.
 - **SC-004**: In a test Rust folder, the callers listed for a fixed set of functions are all of their direct calls, and no imports or comments.
 - **SC-005**: A reviewer reads a definition and is back in the diff in two key presses.
 
 ## Assumptions
 
 - The diff views do not talk to a server today; giving their new side the file's place in the server is part of this feature.
-- The editor component may not support a panel between lines; if so, the plan may use one that floats over the lines below, and FR-002 still holds.
+- The editor component can keep blank rows between lines, so the panel moves the lines below it (`research.md` R1).
 - User Story 3 does not need 1 and 2, and can ship first.
