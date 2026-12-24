@@ -5,6 +5,33 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.24] - 2026-12-24
+
+### Features
+
+- **agent:** Tag remote control in the composer (040) ([`7c4d201`](https://github.com/shoaldev/coris/commit/7c4d201f9ad7baf7dd5d673e76cf0ccbc528064c))
+- **ui:** Replace in files with preview and undo (072) ([`95fdb53`](https://github.com/shoaldev/coris/commit/95fdb533f34f553c416c58ef619e72620346463d))
+- **ui:** Mark changed lines beside the line numbers (068) ([`d14a7ad`](https://github.com/shoaldev/coris/commit/d14a7ada09291d009218e04e965c52acc2d84d4f))
+- **ui:** Quick fixes, rename, format and completion edits (075) ([`7bcc89c`](https://github.com/shoaldev/coris/commit/7bcc89c12c36df652cc69aa9148f3db3ff2e58ec))
+
+### Bug fixes
+
+- **ui:** No progress bar when git status is read on focus (042) ([`551e7c7`](https://github.com/shoaldev/coris/commit/551e7c7a78d55d19bbedcf786dc06148f453f94a))
+- **agent:** Count a subagent's steps and render its answer (049) ([`da31090`](https://github.com/shoaldev/coris/commit/da31090b2077e79476be534038c326f30a3149ee))
+
+### Specifications
+
+- **spec:** Plan and tasks for replace in files (072) ([`82fbca8`](https://github.com/shoaldev/coris/commit/82fbca8fecdb636b65da2715b1001b46efe0b9d5))
+- **spec:** Plan and tasks for lsp code edits (075) ([`1671cce`](https://github.com/shoaldev/coris/commit/1671ccedbdf1863c47fd0fb2b504a46559300ccd))
+
+### Documentation
+
+- **design:** Point at shoal-design, the design of every app ([`fe06b79`](https://github.com/shoaldev/coris/commit/fe06b79f2647f660320c51adae62d432f4cec43b))
+
+### Miscellaneous
+
+- Follow the organization's new name, shoaldev ([`be63b8c`](https://github.com/shoaldev/coris/commit/be63b8cc5001671c035c8a2f0c1dca3295b21cf2))
+- Rename the app id to dev.shoal.Coris ([`b0b6c13`](https://github.com/shoaldev/coris/commit/b0b6c13b8470cc6fc84129de9cc7955f479259b4))
 ## [0.1.0-alpha.23] - 2026-12-23
 
 ### Features
