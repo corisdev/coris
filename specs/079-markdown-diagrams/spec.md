@@ -4,13 +4,13 @@
 
 **Created**: 2026-12-22
 
-**Status**: Draft
+**Status**: Implemented; the walk by hand in the running app (T032) and a run on Linux are still to do
 
 **Input**: User description: "Render diagrams: draw Mermaid diagrams in agent messages, in plans and in the Markdown preview, which `050-media-preview` left out"
 
 **Design reference**: `shoaldev/shoal-design` @ `2392c37`
 
-**Screens**: `screens/Diagrams.dc.html` (this feature), `screens/PlanReview.dc.html` (the plan in the chat and in its tab)
+**Screens**: `coris/screens/Diagrams.dc.html` (this feature), `coris/screens/PlanReview.dc.html` (the plan in the chat and in its tab)
 
 **Depends on**: `050-media-preview` (the Markdown preview, the image view and its zoom), `027-agent-sessions` (agent messages). It applies to plans when `069-plan-review` is built.
 
@@ -33,12 +33,23 @@ Agents explain a structure or a flow with a Mermaid diagram, and many repositori
 
 ### Session 2026-12-22
 
-Choices made while writing this spec; each can still be changed before the plan.
+Choices made while writing this spec; the plan follows them.
 
 - Q: Which diagrams? → A: Those agents and READMEs use most: flowchart, sequence, class, state, entity relationship and Gantt. Another kind shows its source, with a note.
 - Q: Drawn at once, or on a click? → A: At once. Drawing runs nothing from the text and fetches nothing, so there is nothing to ask about.
 - Q: What shows while the agent is still writing it? → A: The source, as any code block. It turns into the picture when the block is closed, so the chat does not jump on each word.
 - Q: Whose colours? → A: Coris's own, so diagrams read well on its dark background. Colours the author gave to single parts are kept.
+
+### Session 2026-12-24
+
+Agreed with the user after the plan's research.
+
+- Q: What is too large? → A: More than 50,000 bytes of text or 500 lines between boxes, Mermaid's own limits, or 2 seconds.
+- Q: The border of a choice in a flowchart? → A: Blue, as other boxes; the library has no colour for one shape. Deviation.
+- Q: Whose words give the reason? → A: The library's, in English. Deviation.
+- Q: Icons in a diagram? → A: A question mark with the icon's label; icons are neither shipped nor fetched.
+- Q: Links in a saved SVG? → A: They stay as the author wrote them. In Coris they do nothing.
+- Q: What if the download grows by more than 5 MB? → A: Up to 10 MB is accepted, once the release settings of the plan have been tried on Coris itself.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -88,7 +99,7 @@ A diagram of thirty services is too small in the chat. The developer opens it in
 **Acceptance Scenarios**:
 
 1. **Given** a diagram, **When** the user picks Open in Tab or double-clicks it, **Then** a tab shows it alone, with Fit, zoom and scrolling as the image view has (`050` US2), sharp at every zoom.
-2. **Given** that tab, **When** the user picks Save as SVG… or Copy as Image, **Then** the picture is saved where they choose, or put on the clipboard.
+2. **Given** that tab, **When** the user picks Save as SVG… or Copy as Image, **Then** the picture is saved where they choose, or put on the clipboard. Links the author wrote stay in the saved SVG.
 3. **Given** a tab opened from a message or a file, **When** that text changes, **Then** the tab shows the new diagram; if the text is gone, it keeps the last one.
 
 ---
@@ -109,9 +120,10 @@ The agent made a mistake in the diagram. The developer still sees what it wrote.
 
 ### Edge Cases
 
-- **A diagram that takes too long or is too large**: drawing stops after 2 seconds or past a fixed size, and the source shows with "This diagram is too large to draw".
+- **A diagram that takes too long or is too large**: drawing stops after 2 seconds (the source says so after 2.5 seconds at the latest), and past 50,000 bytes of text or 500 lines between boxes it does not start; the source shows with "This diagram is too large to draw".
 - **Links and click actions in a diagram**: drawn as plain text; pressing them does nothing.
 - **Pictures, fonts or styles from the network**: not fetched; the part shows without them.
+- **Icons in a diagram**: a question mark shows in place of the icon, with its label.
 - **HTML in a label**: line breaks work; anything else is shown as text.
 - **Settings inside the diagram** (`%%{init…}%%`, a front matter block): layout direction and spacing are used; its theme is not.
 - **Colours of the author that make text unreadable on them**: the text turns dark or light to stay readable.
@@ -134,7 +146,7 @@ The agent made a mistake in the diagram. The developer still sees what it wrote.
 - **FR-008**: Copying a message, exporting a session and saving a file MUST give the source, never the picture.
 - **FR-009**: Colours, fonts and line widths MUST come from Coris's theme; colours the author set on single parts MUST be kept, with readable text.
 - **FR-010**: A screen reader MUST be told the kind of diagram and its title, if it has one, and MUST be able to reach the source.
-- **FR-011**: "Ask the agent to fix it" MUST only fill the message box of that session.
+- **FR-011**: "Ask the agent to fix it" MUST only fill the message box of that session. It is offered in the agent's own messages, not in a sub-agent's answer or an earlier attempt.
 - **FR-012**: Reading a diagram and turning it into a picture MUST live in a core crate without GPUI and be tested without a window; types of a library used for it MUST stay inside that crate (constitution I, II, V).
 - **FR-013**: Window tests MUST cover a diagram in a message, one that is still arriving, in the preview and in a plan, showing its source, one with a mistake, and the tab with zoom.
 - **FR-014**: The same change MUST update `050` (Out of scope) and `docs/ARCHITECTURE.md`.
@@ -148,6 +160,9 @@ The agent made a mistake in the diagram. The developer still sees what it wrote.
 | Where | Design | This spec | Why |
 |---|---|---|---|
 | Kinds of diagram | Flowchart, sequence and class, as samples | Also state, entity relationship and Gantt (FR-002) | Not drawn on purpose: the drawing library lays out every kind, in the colours of FR-009 |
+| Border of a choice in a flowchart | Yellow | Blue, as other boxes | The library's theme has no colour for one shape |
+| Reason under a source with a mistake | "“]” is missing" | The library's own words | The board's sentence is a sample |
+| Background of a diagram's own tab | The background of the tab | The sunken one, as in a message | A saved or copied picture needs a background, and the same picture is shown |
 
 ## Success Criteria *(mandatory)*
 
@@ -157,11 +172,11 @@ The agent made a mistake in the diagram. The developer still sees what it wrote.
 - **SC-002**: Of a fixed set of 60 diagrams, ten per kind, taken from Mermaid's documentation and from agents' answers, at least 57 are drawn with every box, line and label present; the others show their source with a reason.
 - **SC-003**: A diagram of 50 boxes is drawn within 200 ms in a release build, and scrolling and typing stay responsive meanwhile.
 - **SC-004**: Broken, huge and hostile texts neither end Coris nor reach the network or a file, in 100% of test runs.
-- **SC-005**: Coris's download grows by at most 5 MB.
+- **SC-005**: Coris's download grows by at most 5 MB. If the release settings of the plan, tried on Coris itself, do not reach that, by at most 10 MB.
 
 ## Assumptions
 
 - The picture need not be the same as Mermaid's own, only as clear: same boxes, lines, labels and direction.
-- Coris already draws SVG (`050`), so a library that turns the text into SVG would fit. The `merman` crates do this in Rust alone; they were found by a search and not tried. The plan must check them against SC-002 to SC-005, their license and their upkeep, before relying on them.
+- Coris already draws SVG (`050`), so a library that turns the text into SVG would fit. The `merman` crates do this in Rust alone. The plan's research tried them on samples and chose them (R1); SC-002 to SC-005 are still to be proved on Coris itself.
 - If no library is good enough, the plan should propose fewer kinds rather than a JavaScript engine.
-- User Stories 1, 2 and 4 ship together; 3 can follow.
+- User Stories 1, 2 and 4 ship together; 3 can follow. Open in Tab (US1.3, FR-007) and the window test of the tab (FR-013) come with User Story 3; until then the button is not shown.
